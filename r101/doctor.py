@@ -4,6 +4,8 @@ import platform
 import sys
 import tempfile
 
+import numpy as np
+
 
 def check_versions():
     """Print interpreter, platform, library versions and the chosen device."""
@@ -42,20 +44,32 @@ def check_mlp_fit():
         raise RuntimeError("MLP loss did not fall by 10x")
 
 
+_RENDER_XML = """<mujoco><worldbody><light pos="0 0 3" dir="0 0 -1"/>
+<geom type="sphere" size="0.3" pos="0 0 0.3" rgba="1 0 0 1"/></worldbody></mujoco>"""
+
+
 def check_render():
-    """Render one MuJoCo frame through r101.viz (skipped until that module exists)."""
+    """Render one MuJoCo frame through r101.viz (skipped while that module is missing)."""
     try:
-        from r101.viz import render  # noqa: F401
+        from r101.viz import render
     except ImportError:
         print("render check skipped: r101.viz not available yet")
         return
-    raise NotImplementedError("wire up the render check once r101.viz exists")
+    import mujoco
+    model = mujoco.MjModel.from_xml_string(_RENDER_XML)
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    img = render(model, data, width=160, height=120)
+    if img.shape != (120, 160, 3) or img.dtype != np.uint8:
+        raise RuntimeError(f"render returned shape {img.shape} dtype {img.dtype}, expected (120, 160, 3) uint8")
+    if not img.std() > 1:
+        raise RuntimeError("rendered frame is blank")
+    print("render: one frame OK")
 
 
 def check_imageio():
     """Encode 10 small frames to a temporary mp4 and confirm the file is non-empty."""
     import imageio
-    import numpy as np
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "clip.mp4")
         with imageio.get_writer(path, fps=10) as w:
