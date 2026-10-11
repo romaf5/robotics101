@@ -5,13 +5,14 @@ One narrated, 3Blue1Brown-style Manim video per Part. Scenes are `partNN_*.py` w
 
 - `voice.py`: the voice (Kokoro, a local neural TTS, through `manim-voiceover`), the pronunciation map,
   `R101Scene` with `say` / `narrate`.
-- `style.py`: colour roles, the Part list, text helpers, title card, the loop diagram and outro, takeaway,
-  `rebuild` (animate anything that is a function of one parameter), `planar_arm` / `arm_to`, 3-D shapes in a
-  fixed oblique projection (`proj`, `triad`, `box3d`, `ring3d`, `path3d`), and `num_matrix` (a matrix of numbers
-  that updates in place). Scenes do `from style import *` and never hard-code colours. `style.py` also puts the
-  repository root on `sys.path`, so a scene imports `r101` after it.
-- `part02_transforms.py` is the reference scene: copy its structure (facts asserted at module level, one method
-  per act, `self.clear()` between acts).
+- `style.py`: colour roles (plus `INK` for ordinary text and `EMPH` for emphasis), the Part list, text helpers,
+  title card, the loop diagram and outro, takeaway, `end_act` (the last line of every act), `rebuild` (animate
+  anything that is a function of one parameter), `planar_arm` / `arm_to`, 3-D shapes in a fixed oblique projection
+  (`proj`, `triad`, `box3d`, `ring3d`, `path3d`), and `num_matrix` (a matrix of numbers that updates in place,
+  with `block` to box some of its cells). Scenes do `from style import *` and never hard-code colours. `style.py`
+  also puts the repository root on `sys.path`, so a scene imports `r101` after it.
+- `part02_transforms.py` is the reference scene, and `docs/authoring-a-part.md` is the guide: read both before
+  writing a scene.
 - `render.py`, `preview.py`, `qa_audio.py`, `script.py`: the tools below.
 
 ## Install
@@ -58,11 +59,13 @@ from style import *
 
 class Part06(R101Scene):
     def construct(self):
-        header = title_card(self, 6)
+        title_card(self, 6)                      # also stores self.header
         with self.say("A line of narration, as a string literal."):
             self.play(...)                       # animations run while the line is spoken
         self.narrate("Another line.", FadeIn(thing))   # one animation stretched over the line
-        takeaway(self, "The one-line takeaway.", keep=[header])
+        end_act(self)                            # last line of every act: clears the stage, keeps the header
+        with self.say("The takeaway, as a sentence.") as tr:
+            takeaway(self, "The one-line takeaway.", keep=[self.header], hold=max(2.0, tr.duration - 1.2))
         loop_outro(self, 6)                      # every video ends on the loop with its boxes lit
 ```
 

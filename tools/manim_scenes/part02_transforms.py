@@ -25,6 +25,9 @@ W_XZ = log_so3(R_XZ)
 ANGLE_XZ, AXIS_XZ = np.linalg.norm(W_XZ), W_XZ / np.linalg.norm(W_XZ)
 assert np.isclose(np.rad2deg(ANGLE_XZ), 120) and np.allclose(AXIS_XZ, np.ones(3) / np.sqrt(3))  # "120 degrees about this diagonal"
 
+Q_XZ = quat_from_R(R_XZ)                   # the same turn as a quaternion: (cos of half the angle, sin of it times the axis)
+assert np.allclose(Q_XZ, np.r_[np.cos(ANGLE_XZ / 2), np.sin(ANGLE_XZ / 2) * AXIS_XZ]) and np.allclose(Q_XZ, 0.5)
+
 RPY_0, RPY_1 = np.zeros(3), np.deg2rad([120.0, 60.0, 120.0])     # roll, pitch, yaw of the two orientations to blend
 Q_0, Q_1 = quat_from_R(rpy_to_R(*RPY_0)), quat_from_R(rpy_to_R(*RPY_1))
 TS = np.linspace(0, 1, 121)
@@ -78,7 +81,7 @@ def cup_shape():
 
 class Part02(R101Scene):
     def construct(self):
-        self.header = title_card(self, 2)
+        title_card(self, 2)
         self.hook()
         self.plane()
         self.space()
@@ -89,15 +92,13 @@ class Part02(R101Scene):
         self.quaternion()
         self.pose()
         self.chain()
+        end_act(self)                                  # clear first: no word of the takeaway plays over the old stage
         with self.say("A transform is a change of viewpoint, and chaining viewpoints is matrix multiplication.") as tr:
-            takeaway(self, "A transform is a change of viewpoint; chaining viewpoints is matrix multiplication.",
-                     keep=[self.header], hold=max(2.0, tr.duration - 2.3))     # stay up for the whole sentence
+            takeaway(self, "A transform changes the viewpoint. A chain of them multiplies.", keep=[self.header],
+                     hold=max(2.0, tr.duration - 1.2))
         with self.say("Frames and transforms are how a robot models where things are. In the next part, we chain "
                       "them along an arm."):
             loop_outro(self, 2)
-
-    def clear(self):
-        clear_act(self, keep=[self.header])
 
     # ------------------------------------------------------------------------------------- the robot, drawn in 3-D
     def robot(self, origin, s, T_base=np.eye(4)):
@@ -121,7 +122,7 @@ class Part02(R101Scene):
         """A triad for the frame with pose `T` (base frame), drawn with the robot's `at`, and its name at the
         screen `offset` from the frame's origin (chosen by hand per frame, to keep clear of the arm)."""
         tri = triad(T[:3, :3], length=s * length).shift(at(T[:3, 3]))
-        tag = label(name, size=26, color=WHITE).move_to(at(T[:3, 3]) + np.array([*offset, 0.0]))
+        tag = label(name, size=26, color=INK).move_to(at(T[:3, 3]) + np.array([*offset, 0.0]))
         return VGroup(tri, tag)
 
     # ------------------------------------------------------------------------------------- hook
@@ -130,7 +131,7 @@ class Part02(R101Scene):
         rob = self.robot(origin + s * proj(T_ROOM_BASE[:3, 3]), s)
         T_room = inv_T(T_ROOM_BASE)                                    # the room frame, seen from the base
         frames = [self.frame_at(rob.at, T, s, name, where, length=0.2) for T, name, where in
-                  [(T_room, "room", (0, -0.35)), (np.eye(4), "base", (0, -0.35)), (T_BASE_CAMERA, "camera", (-0.5, 0.42))]]
+                  [(T_room, "room", (0, -0.35)), (np.eye(4), "base", (0, -0.35)), (T_BASE_CAMERA, "camera", (-0.8, 0.42))]]
         rays = [dashed(rob.at(T[:3, 3]), rob.cup.get_center()) for T in (T_room, np.eye(4), T_BASE_CAMERA)]
         rows = VGroup(*[VGroup(T(name, size=30, color=MUTED), T(vec(p), size=38, color=X_C)).arrange(DOWN, buff=0.12)
                         for name, p in [("measured from the room", P_ROOM), ("measured from the base", P_BASE),
@@ -146,18 +147,18 @@ class Part02(R101Scene):
                 self.play(FadeIn(rows[k], shift=0.2 * UP), run_time=0.8)
                 self.wait(pause)
         question = fit(T("Which numbers are the cup?", size=40, color=LIT_C), 6.2).next_to(rows, UP, buff=0.6)
-        boxes = VGroup(*[SurroundingRectangle(f[1], color=LIT_C, buff=0.1, stroke_width=3) for f in frames])
+        boxes = VGroup(*[SurroundingRectangle(f[1], color=EMPH, buff=0.1, stroke_width=3) for f in frames])
         with self.say("Three different answers, and every one of them is correct. So which numbers are the cup? "
                       "None of them, until you say which frame they are measured in. This lesson is about frames, "
                       "and how to move numbers from one to another.") as tr:
-            self.play(LaggedStart(*[Indicate(r[1], color=WHITE, scale_factor=1.12) for r in rows], lag_ratio=0.5),
+            self.play(LaggedStart(*[Indicate(r[1], color=INK, scale_factor=1.12) for r in rows], lag_ratio=0.5),
                       run_time=3)
             self.play(Write(question), run_time=1.5)
             self.wait(1.2)
-            self.play(Create(boxes), *[r[0].animate.set_color(LIT_C) for r in rows], run_time=1.5)
-            self.play(LaggedStart(*[Indicate(f[0], color=WHITE, scale_factor=1.25) for f in frames], lag_ratio=0.4),
+            self.play(Create(boxes), *[r[0].animate.set_color(EMPH) for r in rows], run_time=1.5)
+            self.play(LaggedStart(*[Indicate(f[0], color=INK, scale_factor=1.25) for f in frames], lag_ratio=0.4),
                       run_time=max(1.0, tr.get_remaining_duration() - 1.0))
-        self.clear()
+        end_act(self)
 
     # ------------------------------------------------------------------------------------- act 1: the plane
     def plane(self):
@@ -175,17 +176,17 @@ class Part02(R101Scene):
         world.set_stroke(FAINT, 2)
         circle = DashedVMobject(Circle(radius=u, color=FAINT, stroke_width=2).move_to(c), num_dashes=48)
         names = VGroup(*[T(n, size=30, color=col, slant=ITALIC) for n, col in zip("xy", AXIS_COLORS)])
-        for i, n in enumerate(names):
-            n.add_updater(lambda m, i=i: m.move_to(tip(i, 1.15)))
+        for i, n in enumerate(names):                         # beside each tip, on the side away from the other arrow
+            n.add_updater(lambda m, i=i: m.move_to(tip(i) - (tip(1 - i) - c) * 0.38 / u))
         arc = always_redraw(lambda: Arc(radius=0.7, start_angle=0, angle=th.get_value() or 1e-3, arc_center=c,
-                                        color=WHITE, stroke_width=3))
+                                        color=INK, stroke_width=3))
         theta = MathTex(r"\theta", font_size=40)
         theta.add_updater(lambda m: m.move_to(c + 1.0 * np.array([np.cos(th.get_value() / 2),
                                                                    np.sin(th.get_value() / 2), 0])))
         readout = VGroup(MathTex(r"\theta =", font_size=48), Integer(0, unit=r"^\circ", font_size=48))
         readout.arrange(RIGHT, buff=0.2).move_to([4.0, 2.6, 0])
 
-        M = num_matrix(rot2(0), places=2, size=50, colors=AXIS_COLORS[:2], cell=(1.9, 1.0)).move_to([4.2, 0.8, 0])
+        M = num_matrix(rot2(0), places=2, size=50, colors=AXIS_COLORS[:2], cell=(1.9, 1.0)).move_to([4.2, 1.0, 0])
         lhs = MathTex("R", "=", font_size=56).next_to(M, LEFT, buff=0.3)
 
         static = [arrow(0, static=True), arrow(1, static=True)]
@@ -210,6 +211,7 @@ class Part02(R101Scene):
             p = tip(i)
             drops.append(VGroup(dashed(p, [p[0], c[1], 0], AXIS_COLORS[i]), dashed(p, [c[0], p[1], 0], AXIS_COLORS[i])))
             tags.append(T(vec(R[:, i]), size=30, color=AXIS_COLORS[i]).next_to(p, side, buff=0.45))
+        tags[1].shift(0.4 * LEFT)                              # clear of the vertical axis line
         M.set_values(R)
         with self.say("Look at where the tip of the red arrow landed, and write its coordinates down as a column. "
                       "Then do the same for the green arrow.") as tr:
@@ -219,8 +221,8 @@ class Part02(R101Scene):
             self.play(Create(drops[1]), FadeIn(tags[1]), run_time=1.3)
             self.play(TransformFromCopy(tags[1], M.columns[1]), run_time=1.8)
 
-        rule = fit(T("The columns of a rotation matrix are where the axes land.", size=36, color=LIT_C), 12.5)
-        rule.move_to([0, -3.45, 0])
+        rule = fit(T("The columns of a rotation matrix are where the axes land.", size=36, color=EMPH), 12.5)
+        rule.move_to([0, -3.2, 0])
         with self.say("Those two columns, side by side, are the rotation matrix. There is nothing else in it: the "
                       "columns of a rotation matrix are where the axes land.") as tr:
             self.play(Create(M.brackets), Write(lhs), run_time=1.5)
@@ -231,7 +233,7 @@ class Part02(R101Scene):
 
         sym = Matrix([[r"\cos\theta", r"-\sin\theta"], [r"\sin\theta", r"\cos\theta"]], h_buff=2.3,
                      element_to_mobject_config={"font_size": 44}).set_column_colors(*AXIS_COLORS[:2])
-        sym.scale_to_fit_width(4.4).next_to(M, DOWN, buff=0.7)
+        sym.scale_to_fit_width(4.4).next_to(M, DOWN, buff=0.55)
         eq = MathTex("=", font_size=56).next_to(sym, LEFT, buff=0.3)
         live = VGroup(*M.columns)
         with self.say("Keep turning, and the numbers follow the arrows. The first column is always cosine theta, "
@@ -252,11 +254,11 @@ class Part02(R101Scene):
         ab = num_matrix([[a], [b]], places=1, size=44)
         out = num_matrix([[0], [0]], places=2, size=44, colors=[X_C])
         product = VGroup(MathTex("R", font_size=56), ab, MathTex("=", font_size=56), out).arrange(RIGHT, buff=0.3)
-        product.move_to(VGroup(sym, eq)).shift(0.1 * DOWN)
+        product.move_to([VGroup(sym, eq).get_x(), -1.35, 0])
         point = lambda: (rot2(th.get_value()) @ [a, b])[:, None]
         steps = VGroup(T(f"{a:.1f} × red", size=28, color=AXIS_COLORS[0]), T("then", size=28, color=MUTED),
                        T(f"{b:.1f} × green", size=28, color=AXIS_COLORS[1])).arrange(RIGHT, buff=0.25)
-        steps.next_to(product, DOWN, buff=0.35)
+        steps.next_to(product, DOWN, buff=0.3)
         with self.say("Any other point rides along with the frame. Step along the red arrow, then along the green "
                       "one: that is the matrix, times the point's coordinates.") as tr:
             self.play(FadeOut(sym), FadeOut(eq), FadeOut(rule), run_time=0.6)
@@ -268,7 +270,7 @@ class Part02(R101Scene):
             out.add_updater(lambda m: m.set_values(point()))
             self.play(th.animate.set_value(np.deg2rad(15)), run_time=2.5)
             self.play(th.animate.set_value(np.deg2rad(60)), run_time=max(1.0, tr.get_remaining_duration()))
-        self.clear()
+        end_act(self)
 
     # ------------------------------------------------------------------------------------- act 2: three dimensions
     def space(self):
@@ -295,7 +297,7 @@ class Part02(R101Scene):
             for i in range(3):
                 self.play(Indicate(M.columns[i], color=AXIS_COLORS[i]), Indicate(tri.axes[i], color=AXIS_COLORS[i]),
                           run_time=max(0.8, tr.get_remaining_duration() / (3 - i)))
-        self.clear()
+        end_act(self)
 
     def order(self):
         stations = [np.array([-3.9, 0.75, 0]), np.array([2.9, 0.75, 0])]
@@ -339,24 +341,24 @@ class Part02(R101Scene):
             self.play(FadeIn(worlds[1]), FadeIn(bodies[1]), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             quarter_turns(1)
-        mats = [num_matrix(R, places=0, size=36, colors=AXIS_COLORS, cell=(0.85, 0.62)).move_to([o[0] + 0.3, -2.75, 0])
+        mats = [num_matrix(R, places=0, size=34, colors=AXIS_COLORS, cell=(0.85, 0.55)).move_to([o[0] + 0.3, -2.5, 0])
                 for o, R in zip(stations, finals)]
-        neq = MathTex(r"\neq", font_size=72, color=LIT_C).move_to((mats[0].get_center() + mats[1].get_center()) / 2)
+        neq = MathTex(r"\neq", font_size=72, color=EMPH).move_to((mats[0].get_center() + mats[1].get_center()) / 2)
         with self.say("The two boxes end up in different poses, and the two matrices are different. In three "
                       "dimensions, the order of rotations matters.") as tr:
-            self.play(Indicate(bodies[0], scale_factor=1.08, color=WHITE), Indicate(bodies[1], scale_factor=1.08, color=WHITE),
+            self.play(Indicate(bodies[0], scale_factor=1.08, color=INK), Indicate(bodies[1], scale_factor=1.08, color=INK),
                       run_time=1.5)
             self.play(FadeIn(mats[0], shift=0.2 * UP), FadeIn(mats[1], shift=0.2 * UP), run_time=1.2)
             self.play(Write(neq), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 0.3))
-        self.clear()
+        end_act(self)
 
     # ------------------------------------------------------------------------------------- act 3: shorter descriptions
     def shorter(self):
         R = R_XZ
         counts = [("rotation matrix", R.size), ("axis and angle", len(log_so3(R))), ("Euler angles", len(R_to_rpy(R))),
                   ("quaternion", len(quat_from_R(R)))]
-        rows = VGroup(*[VGroup(T(name, size=40), T(f"{n} numbers", size=40, color=LIT_C if n < 9 else MUTED))
+        rows = VGroup(*[VGroup(T(name, size=40), T(f"{n} numbers", size=40, color=EMPH if n < 9 else MUTED))
                         for name, n in counts])
         for r in rows:
             r[0].move_to([-0.4, 0, 0], aligned_edge=RIGHT)
@@ -367,10 +369,10 @@ class Part02(R101Scene):
         with self.say("A matrix spends nine numbers on something that has only three degrees of freedom. So robots "
                       "use shorter descriptions too, and each has a catch.") as tr:
             self.play(FadeIn(rows[0]), run_time=1)
-            self.play(Indicate(rows[0][1], color=WHITE), run_time=1.5)
+            self.play(Indicate(rows[0][1], color=INK), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.0))
             self.play(LaggedStart(*[FadeIn(r, shift=0.3 * UP) for r in rows[1:]], lag_ratio=0.5), run_time=3)
-        self.clear()
+        end_act(self)
 
     def axis_angle(self):
         o = np.array([-3.4, -0.9, 0])
@@ -381,15 +383,15 @@ class Part02(R101Scene):
         ghost = box3d(R_XZ, size=BOX, color=FAINT, stroke_width=2).shift(o)
         ghost_tag = label("after the two quarter turns", size=26).next_to(ghost, DOWN, buff=0.35)
         tipp = o + proj(2.5 * AXIS_XZ)
-        axis = Arrow(o, tipp, buff=0, color=LIT_C, stroke_width=6, tip_length=0.28)
-        ring = ring3d(AXIS_XZ, radius=0.45, p=1.9 * AXIS_XZ, color=LIT_C, stroke_width=3).shift(o)
+        axis = Arrow(o, tipp, buff=0, color=EMPH, stroke_width=6, tip_length=0.28)
+        ring = ring3d(AXIS_XZ, radius=0.45, p=1.9 * AXIS_XZ, color=EMPH, stroke_width=3).shift(o)
 
         angle = VGroup(T("angle", size=34, color=MUTED), Integer(0, unit=r"^\circ", font_size=52))
         angle.arrange(RIGHT, buff=0.4).move_to([3.6, 1.3, 0])
         axis_row = VGroup(T("axis", size=34, color=MUTED), T(vec(AXIS_XZ), size=36)).arrange(RIGHT, buff=0.4)
         axis_row.move_to([3.6, 0.2, 0])
-        vector = VGroup(T("one arrow:  angle × axis", size=32, color=LIT_C),
-                        T(vec(W_XZ) + "  radians", size=36, color=LIT_C)).arrange(DOWN, buff=0.25).move_to([3.6, -1.6, 0])
+        vector = VGroup(T("one arrow:  angle × axis", size=32, color=EMPH),
+                        T(vec(W_XZ) + "  radians", size=36, color=EMPH)).arrange(DOWN, buff=0.25).move_to([3.6, -1.6, 0])
         with self.say("The first: any rotation at all is a single turn about a single axis. The two quarter turns "
                       "from a moment ago are the same as one turn of a hundred and twenty degrees about this "
                       "diagonal. One arrow holds it: its direction is the axis, and its length is the angle.") as tr:
@@ -402,8 +404,8 @@ class Part02(R101Scene):
                                           .next_to(angle[0], RIGHT, buff=0.4)), run_time=5.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.5))
             self.play(FadeIn(vector, shift=0.2 * UP), run_time=1.2)
-            self.play(Indicate(axis, color=WHITE, scale_factor=1.1), run_time=1.5)
-        self.clear()
+            self.play(Indicate(axis, color=INK, scale_factor=1.1), run_time=1.5)
+        end_act(self)
 
     def euler(self):
         o = np.array([-3.3, -0.4, 0])
@@ -450,12 +452,12 @@ class Part02(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
             self.play(pitch.animate.set_value(QUARTER), run_time=3)
 
-        lock = T("gimbal lock", size=44, color=LIT_C).move_to([3.9, -2.3, 0])
-        same = label("roll and yaw: the same axis", size=28, color=WHITE).next_to(lock, UP, buff=0.3)
+        lock = T("gimbal lock", size=44, color=EMPH).move_to([3.9, -2.3, 0])
+        same = label("roll and yaw: the same axis", size=28, color=INK).next_to(lock, UP, buff=0.3)
         axes = ring_axes()
         assert np.allclose(np.cross(axes["roll"], axes["yaw"]), 0)          # the two rings now share one axis
-        flash = VGroup(*[ring3d(axes[k], radius=radii[k], color=WHITE, stroke_width=8).shift(o) for k in ("yaw", "roll")])
-        line = dashed(o + proj([0, 0, -2.3]), o + proj([0, 0, 2.9]), WHITE)
+        flash = VGroup(*[ring3d(axes[k], radius=radii[k], color=INK, stroke_width=8).shift(o) for k in ("yaw", "roll")])
+        line = dashed(o + proj([0, 0, -2.3]), o + proj([0, 0, 2.9]), INK)
         with self.say("The roll ring has tipped over onto the yaw ring. Roll and yaw now turn the frame about the "
                       "same line. Three angles, but only two different ways to turn. This is gimbal lock.") as tr:
             self.play(ShowPassingFlash(flash, time_width=0.6), run_time=2)
@@ -464,30 +466,52 @@ class Part02(R101Scene):
             wiggle(yaw, np.deg2rad(-40), 2.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.0))
             self.play(Write(lock), run_time=1.2)
-        self.clear()
+        end_act(self)
 
     def quaternion(self):
+        # ---- what the four numbers are: the turn from the axis-and-angle act, written as a quaternion
+        o = np.array([-3.4, -0.9, 0])
+        title = T("quaternion", size=40).move_to([3.6, 2.6, 0])
+        world = triad(np.eye(3), length=1.7).shift(o).set_opacity(0.3)
+        box = VGroup(box3d(R_XZ, size=BOX).shift(o), triad(R_XZ, length=1.5).shift(o))
+        axis = Arrow(o, o + proj(2.5 * AXIS_XZ), buff=0, color=EMPH, stroke_width=6, tip_length=0.28)
+        angle_row = VGroup(T("angle", size=34, color=MUTED), T(f"{np.rad2deg(ANGLE_XZ):.0f}°", size=38)).arrange(RIGHT, buff=0.4)
+        axis_row = VGroup(T("axis", size=34, color=MUTED), T(vec(AXIS_XZ), size=36)).arrange(RIGHT, buff=0.4)
+        angle_row.move_to([3.6, 1.6, 0])
+        axis_row.move_to([3.6, 0.9, 0])
+        q = VGroup(*[T(f"{v:.2f}", size=46) for v in Q_XZ]).arrange(RIGHT, buff=0.45).move_to([3.6, -1.0, 0])
+        cos_brace, sin_brace = Brace(q[0], UP, buff=0.15, color=MUTED), Brace(q[1:], DOWN, buff=0.15, color=MUTED)
+        cos_tag = label("cos(angle / 2)", size=28, color=INK).next_to(cos_brace, UP, buff=0.12)
+        sin_tag = label("sin(angle / 2) × axis", size=28, color=INK).next_to(sin_brace, DOWN, buff=0.12)
+        with self.say("The third: a quaternion, four numbers that encode the axis and the angle.") as tr:
+            self.play(FadeIn(title), FadeIn(world), FadeIn(box), GrowArrow(axis), FadeIn(angle_row), FadeIn(axis_row),
+                      run_time=1.2)
+            self.play(TransformFromCopy(angle_row[1], q[0]), GrowFromCenter(cos_brace), FadeIn(cos_tag), run_time=1.3)
+            self.play(TransformFromCopy(axis_row[1], q[1:]), GrowFromCenter(sin_brace), FadeIn(sin_tag), run_time=1.3)
+            self.play(Indicate(q, color=EMPH, scale_factor=1.08), run_time=max(0.8, tr.get_remaining_duration()))
+        end_act(self)
+
+        # ---- what they are good for: blending two orientations
         stations = [np.array([-3.9, 0.3, 0]), np.array([2.9, 0.3, 0])]
         paths, turns = [SLERP, EULER], [TURN_SLERP, TURN_EULER]
         titles = [T("slerp: the quaternion path", size=34), T("Euler angles, blended", size=34)]
-        for t, o in zip(titles, stations):
-            t.move_to([o[0] + 0.3, 3.0, 0])
-        quat = VGroup(T("quaternion of the target", size=28, color=MUTED), T(vec(Q_1), size=34)).arrange(RIGHT, buff=0.4)
-        quat.move_to([0, -3.4, 0])
+        for t, st in zip(titles, stations):
+            t.move_to([st[0] + 0.3, 3.0, 0])
         L = 1.6
 
         def body(k, i):
             """Station k at step i of its path: the box, its frame, and the trail of the tip of its x axis."""
-            R, o = paths[k][i], stations[k]
+            R, st = paths[k][i], stations[k]
             trail = path3d([L * Rj[:, 0] for Rj in paths[k][:max(i, 1) + 1]], color=AXIS_COLORS[0], stroke_width=3)
-            return VGroup(box3d(R, size=BOX), triad(R, length=L), trail).shift(o)
+            return VGroup(box3d(R, size=BOX), triad(R, length=L), trail).shift(st)
 
         bodies = [body(k, 0) for k in range(2)]
-        ghosts = [box3d(paths[k][-1], size=BOX, color=FAINT, stroke_width=2).shift(stations[k]) for k in range(2)]
+        ghosts = [VGroup(box3d(paths[k][-1], size=BOX, color=FAINT, stroke_width=2).shift(stations[k]),
+                         label("target", size=26).move_to(stations[k] + np.array([2.3, -1.3, 0]))) for k in range(2)]
         counters = []
-        for k, o in enumerate(stations):
+        for k, st in enumerate(stations):
             row = VGroup(T("turned", size=32, color=MUTED), Integer(0, unit=r"^\circ", font_size=50)).arrange(RIGHT, buff=0.35)
-            counters.append(row.move_to([o[0] + 0.3, -2.4, 0]))
+            counters.append(row.move_to([st[0] + 0.3, -2.6, 0]))
 
         def run(k, run_time):
             last = len(TS) - 1
@@ -496,21 +520,17 @@ class Part02(R101Scene):
                                           .next_to(counters[k][0], RIGHT, buff=0.35), rate_func=linear),
                       run_time=run_time)
 
-        with self.say("The third: a quaternion, four numbers that encode the axis and the angle. Its strength is "
-                      "blending two orientations. The quaternion path, called slerp, turns steadily along the "
-                      "shortest route. Blend Euler angles instead, and the frame wanders: a longer path, at an "
-                      "uneven speed.") as tr:
-            self.play(FadeIn(quat), run_time=1.2)
-            self.play(*[FadeIn(b) for b in bodies], *[FadeIn(g) for g in ghosts], run_time=1.5)
-            self.play(Indicate(ghosts[0], color=WHITE, scale_factor=1.06), Indicate(ghosts[1], color=WHITE, scale_factor=1.06),
-                      run_time=1.5)
-            self.wait(max(0.1, tr.get_remaining_duration() - 12.6))
-            self.play(FadeIn(titles[0]), FadeIn(counters[0]), run_time=0.6)
-            run(0, 4.4)
-            self.play(FadeIn(titles[1]), FadeIn(counters[1]), run_time=0.6)
-            run(1, 4.4)
-            self.play(Indicate(counters[1][1], color=LIT_C, scale_factor=1.3), run_time=1.2)
-        self.clear()
+        with self.say("Its strength is blending two orientations. The quaternion path, called slerp, turns "
+                      "steadily along the shortest route. Blend Euler angles instead, and the frame wanders: a "
+                      "longer path, at an uneven speed.") as tr:
+            self.play(*[FadeIn(m) for m in (*bodies, *ghosts, *titles, *counters)], run_time=1.0)
+            self.play(Indicate(ghosts[0], color=INK, scale_factor=1.06), Indicate(ghosts[1], color=INK, scale_factor=1.06),
+                      run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 9.8))
+            run(0, 4.3)
+            run(1, 4.3)
+            self.play(Indicate(counters[1][1], color=EMPH, scale_factor=1.3), run_time=1.2)
+        end_act(self)
 
     # ------------------------------------------------------------------------------------- act 4: rigid transforms
     def pose(self):
@@ -531,19 +551,21 @@ class Part02(R101Scene):
             return parts
 
         body = frame(pose_at(0, 0))
-        M = num_matrix(pose_at(0, 0), places=2, size=40, colors=[*AXIS_COLORS, X_C], cell=(1.35, 0.85))
-        M.move_to([3.45, -0.1, 0])
+        M = num_matrix(pose_at(0, 0), places=2, size=36, colors=[*AXIS_COLORS, X_C], cell=(1.4, 0.85))
+        M.move_to([3.6, -0.1, 0])
         for e in M.entries[3]:
             e.set_color(MUTED)
         rot_block = VGroup(*[M.entries[i][j] for i in range(3) for j in range(3)])
         pos_block = VGroup(*[M.entries[i][3] for i in range(3)])
         bottom = VGroup(*M.entries[3])
-        rot_box = SurroundingRectangle(rot_block, color=WHITE, buff=0.12, stroke_width=2)
-        pos_box = SurroundingRectangle(pos_block, color=X_C, buff=0.12, stroke_width=2)
-        rot_tag = T("rotation", size=30).next_to(rot_box, UP, buff=0.2)
-        pos_tag = T("position", size=30, color=X_C).next_to(pos_box, UP, buff=0.2)
+        # Boxes come from the matrix cells (M.block), never from the digits shown now: "-0.57" is wider than "0.00".
+        rot_box = M.block(range(3), range(3), buff=-0.06, color=INK)
+        pos_box = M.block(range(3), [3], buff=-0.06, color=X_C)
+        above = M.brackets.get_top()[1] + 0.32                 # the tags sit clear of the brackets' top ticks
+        rot_tag = T("rotation", size=30).move_to([rot_box.get_x(), above, 0])
+        pos_tag = T("position", size=28, color=X_C).move_to([pos_box.get_x(), above, 0])
         lhs = MathTex("T", "=", font_size=56).next_to(M, LEFT, buff=0.3)
-        name = T("a rigid transform", size=40, color=LIT_C).next_to(M, DOWN, buff=0.6)
+        name = T("a rigid transform", size=40, color=EMPH).next_to(M, DOWN, buff=0.6)
 
         with self.say("A frame also sits somewhere. So a full pose is a rotation and a position, and both fit in "
                       "one four by four matrix: the rotation in a three by three block, the position in the last "
@@ -561,7 +583,7 @@ class Part02(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 1.6))
             self.play(Write(name), run_time=1.2)
         self.wait(1.0)
-        self.clear()
+        end_act(self)
 
     def chain(self):
         s, origin = 4.8, np.array([-4.4, -3.0, 0])
@@ -575,19 +597,24 @@ class Part02(R101Scene):
         def T_name(a, b, size=38):
             return MathTex(rf"T_{{\text{{{a}}}\,\text{{{b}}}}}", font_size=size)
 
-        def link(a, b, shift):
-            """The transform between two frames: an arrow from origin to origin, and its name."""
-            arrow = Arrow(at_origin[a], at_origin[b], buff=0.12, color=WHITE, stroke_width=3, tip_length=0.2)
-            return VGroup(arrow, T_name(a, b).move_to(arrow.get_center() + np.array([*shift, 0.0])))
+        def link(a, b, shift, leader=False):
+            """The transform between two frames: an arrow from origin to origin, and its name (with a thin leader
+            line to the arrow when the name cannot sit right beside it)."""
+            arrow = Arrow(at_origin[a], at_origin[b], buff=0.12, color=INK, stroke_width=3, tip_length=0.2)
+            name = T_name(a, b).move_to(arrow.get_center() + np.array([*shift, 0.0]))
+            g = VGroup(arrow, name)
+            if leader:
+                g.add(Line(name.get_bottom() + 0.08 * DOWN, arrow.get_center() + 0.12 * UP, color=MUTED, stroke_width=2))
+            return g
 
-        links = {"gc": link("gripper", "camera", (-1.15, 0.75)), "bg": link("base", "gripper", (1.25, 0.0))}
+        links = {"gc": link("gripper", "camera", (-0.25, 1.45), leader=True), "bg": link("base", "gripper", (1.25, 0.0))}
 
         head = T("the cup", size=34, color=X_C)
         rows = VGroup(*[VGroup(T(f"in the {k} frame", size=30, color=MUTED), T(vec(p), size=38, color=X_C))
                         .arrange(DOWN, buff=0.15) for k, p in [("camera", P_CAMERA), ("gripper", P_GRIPPER), ("base", P_BASE)]])
         rows.arrange(DOWN, buff=1.2).move_to([4.6, -0.55, 0])
         head.next_to(rows, UP, buff=0.35)
-        ops = VGroup(*[VGroup(T_name(a, b), T("×", size=32), Arrow(0.32 * UP, 0.32 * DOWN, buff=0, color=WHITE,
+        ops = VGroup(*[VGroup(T_name(a, b), T("×", size=32), Arrow(0.32 * UP, 0.32 * DOWN, buff=0, color=INK,
                                                                    stroke_width=4, tip_length=0.18))
                        .arrange(RIGHT, buff=0.2).move_to((rows[i].get_bottom() + rows[i + 1].get_top()) / 2)
                        for i, (a, b) in enumerate([("gripper", "camera"), ("base", "gripper")])])
@@ -597,18 +624,18 @@ class Part02(R101Scene):
             self.play(FadeIn(rob), *[FadeIn(f) for f in frames.values()], run_time=1.5)
             self.play(Create(ray), FadeIn(head), FadeIn(rows[0], shift=0.2 * UP), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.5))
-            self.play(GrowArrow(links["gc"][0]), FadeIn(links["gc"][1]), run_time=1.5)
+            self.play(GrowArrow(links["gc"][0]), FadeIn(links["gc"][1:]), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.2))
             self.play(GrowArrow(links["bg"][0]), FadeIn(links["bg"][1]), run_time=1.5)
-        result = SurroundingRectangle(rows[2], color=LIT_C, buff=0.14, stroke_width=3)
+        result = SurroundingRectangle(rows[2], color=EMPH, buff=0.14, stroke_width=3)
         with self.say("Multiply the cup's coordinates by the first, and you have the cup as the gripper sees it. "
                       "Multiply by the second, and you have it in the base frame, where the arm can reach for "
                       "it.") as tr:
-            self.play(FadeIn(ops[0]), Indicate(links["gc"], color=LIT_C, scale_factor=1.1), run_time=1.5)
+            self.play(FadeIn(ops[0]), Indicate(links["gc"], color=EMPH, scale_factor=1.1), run_time=1.5)
             self.play(Transform(ray, dashed(at_origin["gripper"], rob.cup.get_center())),
                       FadeIn(rows[1], shift=0.2 * DOWN), run_time=1.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.3))
-            self.play(FadeIn(ops[1]), Indicate(links["bg"], color=LIT_C, scale_factor=1.1), run_time=1.5)
+            self.play(FadeIn(ops[1]), Indicate(links["bg"], color=EMPH, scale_factor=1.1), run_time=1.5)
             self.play(Transform(ray, dashed(at_origin["base"], rob.cup.get_center())),
                       FadeIn(rows[2], shift=0.2 * DOWN), run_time=1.8)
             self.play(Create(result), run_time=1.0)

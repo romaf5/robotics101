@@ -152,7 +152,7 @@ def test_box3d_ring3d_path3d_are_projected_3d_shapes():
     path = style.path3d([[0, 0, 0], [1, 0, 0], [1, 1, 1]])
     assert np.allclose(path.get_start(), 0) and np.allclose(path.get_end(), style.proj([1, 1, 1]))
 
-def test_num_matrix_updates_in_place():
+def test_num_matrix_updates_in_place(tex_tmp):
     import numpy as np, style
     m = style.num_matrix(np.eye(2), places=2, colors=style.AXIS_COLORS[:2]).shift([2, 1, 0])
     assert len(m.entries) == 2 and len(m.entries[0]) == 2 and len(m.columns) == 2
@@ -169,3 +169,48 @@ def test_rebuild_replaces_the_mobject_every_frame():
     anim = style.rebuild(dot, lambda a: style.Dot([2 * a, 0, 0]), rate_func=style.linear)
     anim.interpolate_mobject(0.25)
     assert np.allclose(dot.get_center(), [0.5, 0, 0])
+
+@pytest.fixture
+def tex_tmp(tmp_path, monkeypatch):
+    """Compile TeX for new digit strings into a temporary directory, not into the repository's media/ cache."""
+    import style
+    monkeypatch.setattr(style.config, "tex_dir", str(tmp_path / "Tex"))
+
+def test_num_matrix_copy_is_independent(tex_tmp):
+    import numpy as np, style
+    m = style.num_matrix(np.eye(2))
+    c = m.copy()
+    c.set_values([[5, 6], [7, 8]])
+    assert [[e.get_value() for e in row] for row in m.entries] == [[1, 0], [0, 1]]
+    assert [[e.get_value() for e in row] for row in c.entries] == [[5, 6], [7, 8]]
+    assert isinstance(m, style.NumMatrix) and c.entries[0][0] is not m.entries[0][0]
+
+def test_num_matrix_block_is_sized_from_the_slots_not_the_digits(tex_tmp):
+    import numpy as np, style
+    m = style.num_matrix(np.zeros((4, 4)), cell=(1.4, 0.8)).shift([1, -0.5, 0])
+    wide = m.block(range(3), range(3))
+    assert np.isclose(wide.width, 3 * 1.4) and np.isclose(wide.height, 3 * 0.8)
+    col = m.block(range(3), [3], buff=-0.05)
+    assert np.isclose(col.width, 1.4 - 0.1) and np.isclose(col.get_left()[0], wide.get_right()[0] + 0.05)
+    assert np.allclose(wide.get_center(), (m.slots[0].get_center() + m.slots[10].get_center()) / 2)
+    before = (wide.width, wide.get_center().copy())
+    m.set_values(-np.pi * np.ones((4, 4)))                     # wider digits: a block built now is the same
+    again = m.block(range(3), range(3))
+    assert np.isclose(again.width, before[0]) and np.allclose(again.get_center(), before[1])
+    m.scale(0.5)
+    assert np.isclose(m.block([0], [0]).width, 0.7)            # follows the matrix when it is scaled
+
+def test_end_act_keeps_the_header_and_what_is_named():
+    import style
+    scene = style.Scene()
+    scene.header, kept, gone = style.Dot(), style.Dot(), style.Dot()
+    scene.add(scene.header, kept, gone)
+    played = []
+    scene.play = lambda *a, **k: played.append(a)
+    style.end_act(scene, keep=[kept])
+    assert scene.header in scene.mobjects and kept in scene.mobjects and gone not in scene.mobjects and len(played) == 1
+
+def test_emphasis_colour_is_not_a_role_colour():
+    import style
+    roles = [style.Q_C, style.X_C, style.F_C, style.EST_C, style.LEARN_C, style.REF_C, *style.AXIS_COLORS]
+    assert style.EMPH not in roles and style.INK == style.WHITE and style.LIT_C == style.X_C
