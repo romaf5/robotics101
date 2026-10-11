@@ -59,7 +59,8 @@ ARM = np.array([[0, 0, 0], [0, 0, 0.36], [0.10, 0, 0.74], T_BASE_GRIPPER[:3, 3]]
 assert np.allclose(transform_points(inv_T(T_BASE_CAMERA), P_BASE)[0], P_CAMERA)
 
 # ---- Act 4: the pose that is packed into a 4x4 matrix (scene units)
-R_POSE, P_POSE = rpy_to_R(0.5, -0.4, 0.9), np.array([2.3, 0.6, 1.9])
+R_POSE, P_POSE = rpy_to_R(0.5, -0.4, 0.9), np.array([1.9, 0.6, 2.4])   # steep enough that the dashed line to it
+#                                                                         does not run along the world y axis
 
 
 def vec(p, places=2):
@@ -146,7 +147,7 @@ class Part02(R101Scene):
                 self.play(FadeIn(frames[k]), Create(rays[k]), run_time=1.2)
                 self.play(FadeIn(rows[k], shift=0.2 * UP), run_time=0.8)
                 self.wait(pause)
-        question = fit(T("Which numbers are the cup?", size=40, color=LIT_C), 6.2).next_to(rows, UP, buff=0.6)
+        question = fit(T("Which numbers are the cup?", size=40, color=LIT_C), 5.6).next_to(rows, UP, buff=0.6)
         boxes = VGroup(*[SurroundingRectangle(f[1], color=EMPH, buff=0.1, stroke_width=3) for f in frames])
         with self.say("Three different answers, and every one of them is correct. So which numbers are the cup? "
                       "None of them, until you say which frame they are measured in. This lesson is about frames, "
@@ -254,7 +255,7 @@ class Part02(R101Scene):
         ab = num_matrix([[a], [b]], places=1, size=44)
         out = num_matrix([[0], [0]], places=2, size=44, colors=[X_C])
         product = VGroup(MathTex("R", font_size=56), ab, MathTex("=", font_size=56), out).arrange(RIGHT, buff=0.3)
-        product.move_to([VGroup(sym, eq).get_x(), -1.35, 0])
+        product.move_to([0, -1.35, 0]).align_to(M.brackets, RIGHT)        # right edges in line: both end at x = 6.1
         point = lambda: (rot2(th.get_value()) @ [a, b])[:, None]
         steps = VGroup(T(f"{a:.1f} × red", size=28, color=AXIS_COLORS[0]), T("then", size=28, color=MUTED),
                        T(f"{b:.1f} × green", size=28, color=AXIS_COLORS[1])).arrange(RIGHT, buff=0.25)
@@ -278,7 +279,7 @@ class Part02(R101Scene):
         world = triad(np.eye(3), length=L).shift(o).set_opacity(0.25)
         body = lambda R: triad(R, length=L, labels=True, stroke_width=7).shift(o)
         tri = body(np.eye(3))
-        M = num_matrix(np.eye(3), places=2, size=42, colors=AXIS_COLORS).move_to([3.7, 0.2, 0])
+        M = num_matrix(np.eye(3), places=2, size=42, colors=AXIS_COLORS, cell=(1.6, 0.9)).move_to([4.0, 0.2, 0])   # reaches x = 6.4
         lhs = MathTex("R", "=", font_size=56).next_to(M, LEFT, buff=0.3)
         R_a, R_b = rotz(np.deg2rad(40)) @ rotx(np.deg2rad(30)), rpy_to_R(-0.7, 0.5, -1.0)
 
@@ -300,7 +301,7 @@ class Part02(R101Scene):
         end_act(self)
 
     def order(self):
-        stations = [np.array([-3.9, 0.75, 0]), np.array([2.9, 0.75, 0])]
+        stations = [np.array([-3.9, 0.55, 0]), np.array([2.9, 0.55, 0])]
         orders = [("x", "z"), ("z", "x")]
         rot, axis_of = {"x": rotx, "z": rotz}, {"x": 0, "z": 2}
         finals = [R_XZ, R_ZX]
@@ -316,7 +317,7 @@ class Part02(R101Scene):
         for o, (first, second) in zip(stations, orders):
             cap = VGroup(T(f"about {first},", size=34, color=AXIS_COLORS[axis_of[first]]),
                          T(f"then about {second}", size=34, color=AXIS_COLORS[axis_of[second]])).arrange(RIGHT, buff=0.2)
-            captions.append(cap.move_to([o[0] + 0.3, 3.05, 0]))
+            captions.append(cap.move_to([o[0] + 0.3, 2.8, 0]))
 
         def quarter_turns(k):
             """Animate station k: its first quarter turn, then its second, each with the ring it turns along."""
@@ -492,11 +493,11 @@ class Part02(R101Scene):
         end_act(self)
 
         # ---- what they are good for: blending two orientations
-        stations = [np.array([-3.9, 0.3, 0]), np.array([2.9, 0.3, 0])]
+        stations = [np.array([-3.9, 0.1, 0]), np.array([2.9, 0.1, 0])]
         paths, turns = [SLERP, EULER], [TURN_SLERP, TURN_EULER]
         titles = [T("slerp: the quaternion path", size=34), T("Euler angles, blended", size=34)]
         for t, st in zip(titles, stations):
-            t.move_to([st[0] + 0.3, 3.0, 0])
+            t.move_to([st[0] + 0.3, 2.75, 0])
         L = 1.6
 
         def body(k, i):
@@ -506,12 +507,17 @@ class Part02(R101Scene):
             return VGroup(box3d(R, size=BOX), triad(R, length=L), trail).shift(st)
 
         bodies = [body(k, 0) for k in range(2)]
-        ghosts = [VGroup(box3d(paths[k][-1], size=BOX, color=FAINT, stroke_width=2).shift(stations[k]),
-                         label("target", size=26).move_to(stations[k] + np.array([2.3, -1.3, 0]))) for k in range(2)]
+        ghosts = []
+        for k in range(2):                                     # the pose to reach, named at its own lowest corner
+            ghost = box3d(paths[k][-1], size=BOX, color=FAINT, stroke_width=2)
+            corner = min((proj(c) for c in ghost.corners), key=lambda q: q[1]) + stations[k]
+            tag = label("target", size=26).next_to(corner, DOWN, buff=0.4)
+            leader = Line(tag.get_top() + 0.06 * UP, corner + 0.06 * DOWN, color=MUTED, stroke_width=2)
+            ghosts.append(VGroup(ghost.shift(stations[k]), tag, leader))
         counters = []
         for k, st in enumerate(stations):
             row = VGroup(T("turned", size=32, color=MUTED), Integer(0, unit=r"^\circ", font_size=50)).arrange(RIGHT, buff=0.35)
-            counters.append(row.move_to([st[0] + 0.3, -2.6, 0]))
+            counters.append(row.move_to([st[0] + 0.3, -2.9, 0]))
 
         def run(k, run_time):
             last = len(TS) - 1
@@ -559,8 +565,8 @@ class Part02(R101Scene):
         pos_block = VGroup(*[M.entries[i][3] for i in range(3)])
         bottom = VGroup(*M.entries[3])
         # Boxes come from the matrix cells (M.block), never from the digits shown now: "-0.57" is wider than "0.00".
-        rot_box = M.block(range(3), range(3), buff=-0.06, color=INK)
-        pos_box = M.block(range(3), [3], buff=-0.06, color=X_C)
+        rot_box = M.block(range(3), range(3), color=INK)
+        pos_box = M.block(range(3), [3], color=X_C)
         above = M.brackets.get_top()[1] + 0.32                 # the tags sit clear of the brackets' top ticks
         rot_tag = T("rotation", size=30).move_to([rot_box.get_x(), above, 0])
         pos_tag = T("position", size=28, color=X_C).move_to([pos_box.get_x(), above, 0])
@@ -610,9 +616,9 @@ class Part02(R101Scene):
         links = {"gc": link("gripper", "camera", (-0.25, 1.45), leader=True), "bg": link("base", "gripper", (1.25, 0.0))}
 
         head = T("the cup", size=34, color=X_C)
-        rows = VGroup(*[VGroup(T(f"in the {k} frame", size=30, color=MUTED), T(vec(p), size=38, color=X_C))
+        rows = VGroup(*[VGroup(T(f"in the {k} frame", size=30, color=MUTED), T(vec(p), size=36, color=X_C))
                         .arrange(DOWN, buff=0.15) for k, p in [("camera", P_CAMERA), ("gripper", P_GRIPPER), ("base", P_BASE)]])
-        rows.arrange(DOWN, buff=1.2).move_to([4.6, -0.55, 0])
+        rows.arrange(DOWN, buff=1.2).move_to([4.4, -0.55, 0])    # widest row 4.0: reaches x = 6.4
         head.next_to(rows, UP, buff=0.35)
         ops = VGroup(*[VGroup(T_name(a, b), T("×", size=32), Arrow(0.32 * UP, 0.32 * DOWN, buff=0, color=INK,
                                                                    stroke_width=4, tip_length=0.18))

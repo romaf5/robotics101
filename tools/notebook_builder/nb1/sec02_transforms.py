@@ -73,13 +73,14 @@ theta = np.deg2rad(35)
 R = rot2(theta)
 square = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]], dtype=float)    # corners, one per row
 
-fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4))
+fig, (left, right) = plt.subplots(1, 2, figsize=(11.5, 4))
 for i, name in enumerate("xy"):
     left.annotate("", xy=np.eye(2)[i], xytext=(0, 0), arrowprops=dict(arrowstyle="->", color=XYZ[i], alpha=0.3, lw=2))
     left.annotate("", xy=R[:, i], xytext=(0, 0), arrowprops=dict(arrowstyle="->", color=XYZ[i], lw=2.5))
-    left.text(*(R[:, i] + [0.0, 0.08]), f"column {i + 1} = ({R[0, i]:.2f}, {R[1, i]:.2f})", color=XYZ[i], ha="center")
+    left.text(R[0, i] if i == 0 else -0.06, R[1, i] + 0.08, f"column {i + 1} = ({R[0, i]:.2f}, {R[1, i]:.2f})",
+              color=XYZ[i], ha="left" if i == 0 else "right")      # each label on its own side of the y axis
 left.set(xlim=(-1.6, 1.6), ylim=(-0.7, 1.6), aspect="equal")
-finish(left, "The columns of R(35°) are the rotated axes", "x", "y")
+finish(left, "The columns of R(35°): the rotated axes", "x", "y")
 
 right.plot(*square.T, color=MUTED, lw=1.5, label="original")
 for k, deg in enumerate([30, 75, 120]):
@@ -88,8 +89,8 @@ for k, deg in enumerate([30, 75, 120]):
     right.plot(*turned[2], "o", color=PALETTE[k])       # follow one corner
 right.plot(*square[2], "o", color=MUTED)
 right.set(xlim=(-1.6, 1.6), ylim=(-0.7, 1.6), aspect="equal")
-finish(right, "The same matrix moves every point of a shape", "x", "y", legend=False)
-right.legend(loc="lower right")
+finish(right, "The same matrix moves every point", "x", "y", legend=False)
+right.legend(loc="upper left", bbox_to_anchor=(1.02, 1.0))     # beside the axes, off the shapes
 plt.tight_layout(); plt.show()
 """))
 
@@ -422,7 +423,7 @@ CELLS += quiz_cells("2.2",
     "A drone stores its attitude as roll, pitch and yaw (the convention above) and pitches up to exactly 90°. "
     "What has been lost?",
     ["A degree of freedom of the description: roll and yaw now turn the body about the same line, so some "
-     "turns need infinite angle rates",
+     "turns would need infinite roll and yaw rates",
      "A degree of freedom of the drone: with two axes aligned, its body can no longer physically rotate about the "
      "third direction until it pitches back down",
      "Only uniqueness: several angle triples now describe the same attitude, but every angular velocity still "
@@ -626,7 +627,7 @@ sits 30 cm along it. The same cube has three sets of coordinates, one per frame,
 "true" than the others. The dashed line is the chain the numbers travelled along: each transform re-expresses
 the point one frame closer to the base.
 
-The chain can be walked in the other direction as well: "where is the base, as seen from the camera?" needs
+The chain can be walked in the other direction as well: "where is the base, as seen from the gripper?" needs
 the **inverse** of a transform. Working that out is the first exercise, and using it is the second.
 """))
 
@@ -683,16 +684,16 @@ def my_inv_T(T):
 """, "my_inv_T")
 
 CELLS.append(md(r"""
-The package's version, which the rest of the course imports, is the same two lines. With it, the question from
-above has a one-line answer.
+The package's version, which the rest of the course imports, is the same two lines. With it, a question such as
+"where is the robot's base, as seen from the gripper?" has a one-line answer.
 """))
 
 CELLS.append(src("geometry", "inv_T"))
 
 CELLS.append(code(r"""
-T_camera_base = inv_T(T_base_camera)
-print("the base's origin, seen from the camera:", T_camera_base[:3, 3].round(3))
-print("T_camera_base @ T_base_camera is the identity:", np.allclose(T_camera_base @ T_base_camera, np.eye(4)))
+T_gripper_base = inv_T(T_base_gripper)
+print("the base's origin, seen from the gripper:", T_gripper_base[:3, 3].round(3))
+print("T_gripper_base @ T_base_gripper is the identity:", np.allclose(T_gripper_base @ T_base_gripper, np.eye(4)))
 """))
 
 CELLS += exercise_cells("2.2",
@@ -722,9 +723,14 @@ def _tests(fn):
     got = fn(make_T(I, [1, 2, 3]), make_T(I, [0, 0, 0.1]), np.array([1.1, 2.0, 3.6]))
     assert got is not None, "return the cube's position"
     assert np.shape(got) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got)}"
+    # Particular mistakes first, each recognised by the answer it produces, then the general check.
+    #   chain run forwards:   (1.1, 2, 3.6) + (1, 2, 3) + (0, 0, 0.1) = (2.1, 4, 6.7)
     assert not np.allclose(got, [2.1, 4.0, 6.7]), (
         "that is the chain run forwards (T_base_gripper @ T_gripper_camera applied to the point). The point is "
         "given in the base frame, so the transform you need is T_camera_base")
+    #   stopped at the gripper:  (1.1, 2, 3.6) - (1, 2, 3) = (0.1, 0, 0.6)
+    assert not np.allclose(got, [0.1, 0.0, 0.6]), (
+        "that is the cube in the gripper frame: only T_base_gripper was undone. One more step takes it to the camera")
     assert np.allclose(got, [0.1, 0.0, 0.5]), f"case 1 (no rotations): expected [0.1, 0.0, 0.5], got {np.round(got, 3)}"
 
     # Case 2, by hand.  Gripper: turned 90° about z, at x = 1.  Camera on the gripper: flipped 180° about x, 0.1 along x.
@@ -732,14 +738,13 @@ def _tests(fn):
     #   gripper -> camera:  (0.1, -0.2, -0.3) - (0.1, 0, 0) = (0, -0.2, -0.3);  Rx(-180°) of that = (0, 0.2, 0.3)
     T_bg, T_gc, p = make_T(rotz(np.pi / 2), [1, 0, 0]), make_T(rotx(np.pi), [0.1, 0, 0]), np.array([1.2, 0.1, -0.3])
     got = np.asarray(fn(T_bg, T_gc, p), dtype=float)
-    #   inverses multiplied the wrong way round: first into the "camera" with the gripper's numbers, then the base's:
+    #   The two inverses in the wrong order pass case 1 (pure shifts commute) and show up here:
     #   (1.2, 0.1, -0.3) - (0.1, 0, 0) = (1.1, 0.1, -0.3); Rx(-180°) -> (1.1, -0.1, 0.3); - (1, 0, 0) -> (0.1, -0.1, 0.3);
     #   Rz(-90°) -> (-0.1, -0.1, 0.3)
     assert not np.allclose(got, [-0.1, -0.1, 0.3]), (
         "the two inverses are applied in the wrong order: the inverse of a product reverses it, "
         "inv(A @ B) = inv(B) @ inv(A). Going from base to camera passes through the gripper frame first")
-    assert not np.allclose(got, [0.1, -0.2, -0.3]), "that is the cube in the gripper frame; one more step to the camera"
-    assert np.allclose(got, [0.0, 0.2, 0.3]), f"case 2: expected [0.0, 0.2, 0.3], got {np.round(got, 3)}"
+    assert np.allclose(got, [0.0, 0.2, 0.3]), f"case 2 (with rotations): expected [0.0, 0.2, 0.3], got {np.round(got, 3)}"
 """,
     r"""
 def cube_in_camera(T_base_gripper, T_gripper_camera, p_base):
