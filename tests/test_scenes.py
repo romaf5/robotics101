@@ -28,6 +28,33 @@ def test_unreadable_flags_symbols_and_unknown_acronyms():
     assert voice.unreadable("the XYZQ method") == ["XYZQ"]
     assert voice.unreadable("PID and IK on a 7-DoF arm, 3 times.") == []
 
+def test_spoken_expands_plurals_and_possessives():
+    import voice
+    assert voice.spoken("VLAs") == "V L As"
+    assert voice.spoken("two VLAs and GPUs, three PIDs") == "two V L As and G P Us, three P I Ds"
+    assert voice.spoken("the GPU's memory") == "the G P U's memory"
+    assert voice.spoken("RRTs and RRT* trees") == "R R Ts and R R T star trees"
+    assert voice.spoken("one DoF, six DoFs") == "one degrees of freedom, six degrees of freedom"
+    assert voice.spoken("the CoM and two CoMs") == "the center of mass and two centers of mass"
+    assert voice.spoken("e.g. 50% vs. A*") == "for example 50 percent versus A star"  # symbol-ending keys unchanged
+    assert voice.spoken("LiDAR, an IMU, URDF and MJCF") == "lie dar, an I M U, U R D F and M J C F"
+    assert voice.spoken("the PDFs") == "the PDFs"  # still no match inside a longer word
+
+def test_unreadable_flags_plural_acronyms():
+    import voice
+    assert voice.unreadable("the XYZs") == ["XYZs"]
+    assert voice.unreadable("the XYZ's output") == ["XYZ"]
+    assert voice.unreadable("two VLAs, the GPU's memory, PIDs and DoFs") == []
+
+def test_unreadable_flags_arrows_and_operators():
+    import voice
+    assert voice.unreadable("sense -> estimate") == ["->"]
+    assert voice.unreadable("plan <- goal => act") == ["<-", "=>"]
+    assert voice.unreadable("x^2 + y = 3") == ["+", "=", "^"]
+    assert voice.unreadable("the optimum q* and x_t") == ["*", "_"]
+    assert voice.unreadable("A* and RRT* search, a 7-DoF arm") == []
+    assert voice.unreadable("PID and IK on a 7-DoF arm, 3 times.") == []
+
 def test_unreadable_uses_the_same_word_boundaries():
     import voice
     assert voice.unreadable("a PDF file") == ["PDF"]
@@ -79,6 +106,15 @@ def test_arm_to_moves_rigidly_and_updates_joints(n):
     expected = style.planar_arm(q1, L, base=[-1, 0, 0], scale=0.5).joints
     assert np.allclose(arm.q, q1) and np.allclose(arm.joints, expected)
     assert np.allclose(arm.ee.get_center(), expected[-1])
+
+def test_contact_sheet_frames_cover_the_whole_video():
+    import preview
+    idx = preview.frame_indices(268, 15.0, 32)                # a 17.9 s preview at 15 fps
+    assert len(idx) == 32 and idx[-1] == 267 and 0 < idx[0] <= 15   # first tile within 1 s, last = final frame
+    idx = preview.frame_indices(3600, 15.0, 32)               # 4 minutes: still 32 tiles, ending on the last frame
+    assert len(idx) == 32 and idx[-1] == 3599 and idx[0] == 15
+    idx = preview.frame_indices(3600, 15.0, 8, start=60, end=120)
+    assert len(idx) == 8 and idx[0] > 900 and idx[-1] == 1800
 
 def test_srt_to_vtt():
     import render

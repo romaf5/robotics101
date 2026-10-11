@@ -81,6 +81,13 @@ Subtitles show the written form, the voice reads the spoken form. Add an entry t
 ```
 
 The longest matching key wins (`"RRT*"` before `"RRT"`). A key that starts or ends with a letter or digit only
-matches at a word boundary on that side, so `"PD"` does not fire inside `"PDF"`. The tests fail on any narration
-line that contains a non-ASCII symbol or an all-caps acronym missing from the map (`voice.unreadable`), so a new
-acronym must be added here (or written out) before its scene passes.
+matches at a word boundary on that side, so `"PD"` does not fire inside `"PDF"`. Plurals and possessives come for
+free (`"VLAs"` is read "V L As", `"GPU's"` "G P U's"); where the plain `s` would sound wrong, add the plural as its
+own key (`"DoFs": "degrees of freedom"`). The tests fail on any narration line that contains a non-ASCII symbol,
+an all-caps acronym (or its plural) missing from the map, or an ASCII arrow or operator (`->`, `<-`, `=>`, `^`,
+`=`, `_`, a stray `*` or `+`): see `voice.unreadable`. Write those out in words, or add the term here, before the
+scene passes.
+
+Each scene class keeps its own caches (`media/voiceovers/`, `media/texts/`, `media/Tex/` under its lower-case
+name), so Parts render in parallel safely. Build mobjects inside `construct`, not at module level, so they use
+them.

@@ -14,18 +14,23 @@ import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
-with warnings.catch_warnings():  # pydub (imported by manim) uses the stdlib's deprecated audioop module
-    warnings.filterwarnings("ignore", "'audioop' is deprecated", DeprecationWarning)
-    from manim import config
-    from manim_voiceover import VoiceoverScene
-    from manim_voiceover.helper import remove_bookmarks
-    from manim_voiceover.services.base import SpeechService, initialize_speech_service
+# pydub (imported by manim) uses the stdlib's deprecated audioop module.  The same filter sits at the top of style.py,
+# so the tools stay quiet whichever of the two is imported first (pytest.ini carries it for the tests).
+warnings.filterwarnings("ignore", ".*audioop.*", DeprecationWarning)
+
+from manim import config  # noqa: E402
+from manim_voiceover import VoiceoverScene  # noqa: E402
+from manim_voiceover.helper import remove_bookmarks  # noqa: E402
+from manim_voiceover.services.base import SpeechService, initialize_speech_service  # noqa: E402
 
 VOICE, SPEED = "af_heart", 1.0     # changed once the samples from Task 1 have been heard
 SAMPLE_RATE = 24000                # Kokoro's output rate
 
 # written form (subtitles) -> spoken form (TTS).  Longest keys win ("RRT*" over "RRT").  A key that starts or ends
 # with a letter or digit only matches at a word boundary on that side, so "PD" does not fire inside "PDF".
+# A key that ends in a letter or digit (other than "s") also matches its plural and possessive, with the suffix
+# re-appended: "VLAs" -> "V L As", "GPU's" -> "G P U's".  Where that would sound wrong ("degrees of freedoms"),
+# the plural has its own key.
 PRONUNCIATION = {
     "SE(3)": "S E three", "SO(3)": "S O three", "SE(2)": "S E two", "SO(2)": "S O two",
     "RRT*": "R R T star", "A*": "A star", "RRT": "R R T", "PRM": "P R M",
@@ -36,28 +41,44 @@ PRONUNCIATION = {
     "DDPM": "D D P M", "VLA": "V L A", "ViT": "V I T", "GPU": "G P U", "CPU": "C P U", "ZMP": "Z M P",
     "3-D": "three D", "2-D": "two D", "6-D": "six D", "vs.": "versus", "e.g.": "for example", "i.e.": "that is",
     "≈": "about", "×": "times", "%": " percent",
+    "LiDAR": "lie dar", "IMU": "I M U", "URDF": "U R D F", "MJCF": "M J C F", "CoM": "center of mass",
+    "DoFs": "degrees of freedom", "CoMs": "centers of mass",
 }
+_SUFFIX = "['’]?s"  # plural or possessive
 
 
 def _key_pattern(key):
     left = r"\b" if key[0].isalnum() else ""
-    right = r"\b" if key[-1].isalnum() else ""
-    return left + re.escape(key) + right
+    if not key[-1].isalnum():
+        return left + re.escape(key)
+    plural = f"(?:{_SUFFIX})?" if key[-1] != "s" else ""
+    return left + re.escape(key) + plural + r"\b"
 
 
 _PATTERN = re.compile("|".join(_key_pattern(k) for k in sorted(PRONUNCIATION, key=len, reverse=True)))
-_ACRONYM = re.compile(r"\b[A-Z][A-Z0-9]{1,}\b")
+_ACRONYM = re.compile(r"\b[A-Z][A-Z0-9]+s?\b")      # "XYZ", "XYZs" (a possessive "XYZ's" is caught as "XYZ")
+_SYMBOL = re.compile(r"->|<-|=>|[\^=_*+]")          # arrows and operators the voice reads badly or not at all
+
+
+def _say(match):
+    text = match.group(0)
+    if text in PRONUNCIATION:
+        return PRONUNCIATION[text]
+    key = re.sub(f"{_SUFFIX}$", "", text)
+    return PRONUNCIATION[key] + text[len(key):]
 
 
 def spoken(text):
-    """The text the voice reads: abbreviations spelled out, symbols in words."""
-    return " ".join(_PATTERN.sub(lambda m: PRONUNCIATION[m.group(0)], text).split())
+    """The text the voice reads: abbreviations spelled out (with their plurals), symbols in words."""
+    return " ".join(_PATTERN.sub(_say, text).split())
 
 
 def unreadable(text):
-    """Things in a narration line the voice would garble: non-ASCII symbols and acronyms missing from the map."""
+    """Things in a narration line the voice would garble: non-ASCII symbols, acronyms missing from the map, and
+    ASCII arrows and operators (->, <-, =>, ^, =, _, and * or + outside a mapped key such as "A*")."""
     rest = _PATTERN.sub(" ", text)
-    return sorted(set(re.findall(r"[^\x00-\x7F’‘“”–—]", rest)) | set(_ACRONYM.findall(rest)))
+    found = set(re.findall(r"[^\x00-\x7F’‘“”–—]", rest)) | set(_ACRONYM.findall(rest)) | set(_SYMBOL.findall(rest))
+    return sorted(found)
 
 
 class KokoroService(SpeechService):
@@ -104,8 +125,13 @@ class R101Scene(VoiceoverScene):
     """Base scene of every Part: narration via `with self.say("..."):` or `self.narrate("...", *animations)`."""
 
     def setup(self):
-        # one cache per scene class, so Parts can render in parallel without sharing manim-voiceover's cache.json
-        cache = Path(config.media_dir) / "voiceovers" / type(self).__name__.lower()
+        # One set of caches per scene class, so Parts can render in parallel: manim-voiceover's cache.json, and
+        # Manim's Text / Tex SVG caches (written check-then-write, not atomically, so two processes building the
+        # same label could read a half-written file).  Set here, before construct() builds any mobject.
+        name = type(self).__name__.lower()
+        config.text_dir = f"{{media_dir}}/texts/{name}"
+        config.tex_dir = f"{{media_dir}}/Tex/{name}"
+        cache = Path(config.media_dir) / "voiceovers" / name
         cache.mkdir(parents=True, exist_ok=True)
         self.set_speech_service(KokoroService(cache_dir=str(cache)))
 

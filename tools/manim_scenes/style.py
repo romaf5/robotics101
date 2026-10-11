@@ -5,10 +5,17 @@ Contents: colour roles, the Part list and which loop boxes each Part lights, tex
 diagram and the outro built on it, takeaway + clean-up helpers, a planar arm, and 3-D frames in a fixed oblique
 projection.
 """
-import numpy as np
-from manim import *  # noqa: F401,F403
+import warnings
 
-from voice import R101Scene  # noqa: F401  (re-exported for the scenes)
+import numpy as np
+
+# pydub (imported by manim) uses the stdlib's deprecated audioop module; same filter as in voice.py, so the import
+# order of the two does not matter.
+warnings.filterwarnings("ignore", ".*audioop.*", DeprecationWarning)
+
+from manim import *  # noqa: F401,F403,E402
+
+from voice import R101Scene  # noqa: F401,E402  (re-exported for the scenes)
 
 # ------------------------------------------------------------------------------------------------ colour roles
 Q_C = BLUE_C        # joint angles, configuration space

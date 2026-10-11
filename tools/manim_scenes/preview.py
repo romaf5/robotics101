@@ -8,31 +8,45 @@ import argparse
 import pathlib
 import subprocess
 
+import numpy as np
+
 from render import MEDIA, part_files, preview_path
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
 
-def duration(path):
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
-                         capture_output=True, text=True, check=True).stdout
-    return float(out)
+def probe(path):
+    """(frame count, frames per second) of the first video stream."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                          "stream=nb_read_packets,r_frame_rate", "-of", "csv=p=0", str(path)],
+                         capture_output=True, text=True, check=True).stdout.strip().split(",")
+    num, den = out[0].split("/")
+    return int(out[1]), float(num) / float(den)
+
+
+def frame_indices(n_frames, fps, frames, start=None, end=None):
+    """`frames` frame numbers spread evenly from just after `start` (by half a step, at most 1 s, so the first
+    tile is past the opening fade) to the last frame at or before `end` (the last frame of the video by default)."""
+    last = n_frames - 1 if end is None else min(n_frames - 1, int(end * fps))
+    first = 0 if start is None else min(last, int(round(start * fps)))
+    lead = min((last - first) / frames / 2, fps)
+    idx = np.linspace(first + lead, last, frames).round().astype(int)
+    return sorted(set(idx.tolist()))
 
 
 def sheet(video, out, frames=32, width=480, start=None, end=None):
-    d = duration(video)
-    start = 0.0 if start is None else start
-    end = d if end is None else min(end, d)
-    step = (end - start) / frames
-    rows = (frames + 3) // 4
-    vf = (f"fps=1/{step:.4f},scale={width}:-1,"
-          f"drawtext=fontfile={FONT}:text='%{{pts\\:hms\\:{start + step / 2:.3f}}}':x=w-tw-6:y=h-th-6:fontsize=16:"
+    n_frames, fps = probe(video)
+    idx = frame_indices(n_frames, fps, frames, start, end)
+    rows = (len(idx) + 3) // 4
+    select = "+".join(f"eq(n\\,{i})" for i in idx)
+    vf = (f"select='{select}',scale={width}:-1,"
+          f"drawtext=fontfile={FONT}:text='%{{pts\\:hms}}':x=w-tw-6:y=h-th-6:fontsize=16:"
           f"fontcolor=yellow:box=1:boxcolor=black@0.6,"
           f"tile=4x{rows}:padding=4:color=white")
     out.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{start + step / 2:.3f}", "-i", str(video),
-                    "-t", f"{end - start:.3f}", "-vf", vf, "-frames:v", "1", str(out)], check=True)
-    print("wrote", out)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", vf, "-fps_mode", "vfr",
+                    "-frames:v", "1", str(out)], check=True)
+    print(f"wrote {out} ({len(idx)} frames, {idx[0] / fps:.2f} s to {idx[-1] / fps:.2f} s)")
     return out
 
 
