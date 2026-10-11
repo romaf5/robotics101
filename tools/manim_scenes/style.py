@@ -2,12 +2,21 @@
 hard-code colours.
 
 Contents: colour roles, the Part list and which loop boxes each Part lights, text helpers, title card, the loop
-diagram and the outro built on it, takeaway + clean-up helpers, a planar arm, and 3-D frames in a fixed oblique
-projection.
+diagram and the outro built on it, takeaway + clean-up helpers, `rebuild` (animate anything that is a function of
+one parameter), a planar arm, 3-D shapes in a fixed oblique projection (`proj`, `triad`, `box3d`, `ring3d`,
+`path3d`), and `num_matrix`, a matrix of numbers that updates in place.
 """
+import pathlib
+import sys
 import warnings
 
 import numpy as np
+
+# Scenes compute what they draw with the course package.  Manim runs from tools/manim_scenes, so put the repository
+# root on the path here; a scene file does `from style import *` first and can then import r101.
+_REPO = str(pathlib.Path(__file__).resolve().parents[2])
+if _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
 
 # pydub (imported by manim) uses the stdlib's deprecated audioop module; same filter as in voice.py, so the import
 # order of the two does not matter.
@@ -17,6 +26,7 @@ from manim import *  # noqa: F401,F403,E402
 
 from voice import R101Scene  # noqa: F401,E402  (re-exported for the scenes)
 
+from r101.geometry import exp_so3  # noqa: E402
 from r101.kinematics import fk_planar  # noqa: E402
 
 # ------------------------------------------------------------------------------------------------ colour roles
@@ -184,12 +194,15 @@ def loop_outro(scene, n):
 
 
 # ------------------------------------------------------------------------------------------------ acts
-def takeaway(scene, text, keep=()):
-    """Clear the act, show the one-line takeaway in yellow for 2 seconds, then remove it."""
+def takeaway(scene, text, keep=(), hold=2.0):
+    """Clear the act, show the one-line takeaway in yellow for `hold` seconds, then remove it.
+
+    Spoken takeaway: `with self.say(line) as tr: takeaway(self, text, hold=max(2.0, tr.duration - 2.3))` keeps the
+    text on screen until the sentence ends (clearing and fading in take about 1.8 s, plus a little slack)."""
     clear_act(scene, keep=keep)
     t = fit(T(text, size=36, color=LIT_C))
     scene.play(FadeIn(t, shift=0.2 * UP))
-    scene.wait(2)
+    scene.wait(hold)
     scene.play(FadeOut(t))
     scene.remove(t)
 
@@ -203,6 +216,17 @@ def clear_act(scene, keep=(), run_time=0.8):
             m.clear_updaters()
         scene.play(*[FadeOut(m) for m in doomed], run_time=run_time)
     scene.remove(*doomed)
+
+
+def rebuild(mob, build, **kwargs):
+    """Animation: on every frame replace `mob` by `build(alpha)`, alpha running from 0 to 1 (through the rate
+    function, `smooth` by default).
+
+    The way to animate anything computed from a parameter: a frame turning with `triad(exp_so3(alpha * w))`, a box,
+    a trail that grows.  Interpolating between two finished drawings (Transform) would shear a rotating frame;
+    this redraws the true shape at every instant.  Pass `rate_func=linear` for constant speed.
+    """
+    return UpdateFromAlphaFunc(mob, lambda m, alpha: m.become(build(alpha)), **kwargs)
 
 
 # ------------------------------------------------------------------------------------------------ planar arm
@@ -293,3 +317,82 @@ def triad(R, p=ORIGIN, length=1.0, labels=False, stroke_width=5):
     g = VGroup(axes, labs)
     g.axes, g.labels = axes, labs
     return g
+
+
+def box3d(R=np.eye(3), p=ORIGIN, size=(1.6, 1.0, 0.5), color=LINK_C, stroke_width=3):
+    """Wireframe box with orientation `R`, centre `p` (3-D) and edge lengths `size`, drawn through `proj`.
+
+    The three edge lengths differ by default so that the pose of the box can be read from its outline.
+    Handles: `.edges` (12 lines), `.corners` ((8, 3) array, 3-D).
+    """
+    half = np.asarray(size, float) / 2
+    signs = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
+    corners = (signs * half) @ np.asarray(R, float).T + np.asarray(p, float)
+    pairs = [(i, j) for i in range(8) for j in range(i + 1, 8) if bin(i ^ j).count("1") == 1]  # differ in one sign
+    edges = VGroup(*[Line(proj(corners[i]), proj(corners[j]), color=color, stroke_width=stroke_width)
+                     for i, j in pairs])
+    g = VGroup(edges)
+    g.edges, g.corners = edges, corners
+    return g
+
+
+def path3d(points, color=WHITE, stroke_width=3):
+    """Polyline through 3-D `points` (N, 3), drawn through `proj`: trails and paths of points in space."""
+    path = VMobject(color=color, stroke_width=stroke_width)
+    path.set_points_as_corners([proj(q) for q in np.asarray(points, float)])
+    return path
+
+
+def ring3d(axis, radius=1.0, p=ORIGIN, angle=TAU, start=None, color=WHITE, stroke_width=3, n=64):
+    """Circle (or an arc of `angle` radians) of `radius` around the 3-D direction `axis` through `p`, via `proj`.
+
+    The ring a rotation about `axis` sweeps.  It starts at the direction `start` (made perpendicular to the axis;
+    any perpendicular by default) and turns by the right-hand rule, computed with `r101.geometry.exp_so3`.
+    """
+    axis = np.asarray(axis, float) / np.linalg.norm(axis)
+    if start is None:
+        start = np.cross(axis, [0, 0, 1.0]) if abs(axis[2]) < 0.9 else np.array([1.0, 0, 0])
+    start = np.asarray(start, float) - (np.asarray(start, float) @ axis) * axis
+    start = radius * start / np.linalg.norm(start)
+    return path3d([np.asarray(p, float) + exp_so3(t * axis) @ start for t in np.linspace(0, angle, n + 1)],
+                  color=color, stroke_width=stroke_width)
+
+
+# ------------------------------------------------------------------------------------------------ matrices
+def num_matrix(values, places=2, size=36, colors=None, cell=None):
+    """A matrix of numbers between square brackets whose entries can change: `.set_values(M)` rewrites them all.
+
+    `values` is (rows, cols).  `colors` gives one colour per column (for a rotation matrix pass `AXIS_COLORS`, so
+    each column matches the axis it describes).  `cell` is the (width, height) of one slot, chosen from the font
+    size by default.  Use it as an updater target: `m.add_updater(lambda m: m.set_values(rot2(t.get_value())))`.
+    Handles: `.entries[i][j]` (DecimalNumber), `.columns[j]`, `.brackets`.
+    """
+    values = np.atleast_2d(np.asarray(values, float))
+    rows, cols = values.shape
+    w, h = cell if cell is not None else ((1.55 + 0.42 * places) * size / 48, 1.0 * size / 48)
+    slots, entries, flat = VGroup(), [], VGroup()
+    for i in range(rows):
+        row = []
+        for j in range(cols):
+            slot = VectorizedPoint([(j - (cols - 1) / 2) * w, ((rows - 1) / 2 - i) * h, 0])
+            e = DecimalNumber(0, num_decimal_places=places, font_size=size,
+                              color=WHITE if colors is None else colors[j])
+            slots.add(slot); flat.add(e); row.append(e)
+        entries.append(row)
+    half_w, half_h, tick = cols * w / 2, rows * h / 2 + 0.08, 0.18
+    left = VMobject(color=WHITE, stroke_width=3).set_points_as_corners(
+        [[-half_w + tick, half_h, 0], [-half_w, half_h, 0], [-half_w, -half_h, 0], [-half_w + tick, -half_h, 0]])
+    right = left.copy().rotate(PI, about_point=ORIGIN)
+    g = VGroup(slots, flat, VGroup(left, right))
+    g.entries, g.slots, g.brackets = entries, slots, g[2]
+    g.columns = [VGroup(*[entries[i][j] for i in range(rows)]) for j in range(cols)]
+
+    def set_values(M):
+        M = np.round(np.atleast_2d(np.asarray(M, float)), places) + 0.0      # + 0.0: never show "-0.00"
+        for i in range(rows):
+            for j in range(cols):
+                entries[i][j].set_value(M[i, j]).move_to(slots[i * cols + j])
+        return g
+
+    g.set_values = set_values
+    return set_values(values)

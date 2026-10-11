@@ -133,3 +133,39 @@ def test_scene_file_contract(path):
         words = sum(len(t.split()) for _, t in lines)
         assert 450 <= words <= 800, f"{path.name}: {words} narration words"
         assert "loop_outro(self" in src and "title_card(self" in src
+
+def test_box3d_ring3d_path3d_are_projected_3d_shapes():
+    import numpy as np, style
+    from r101.geometry import rotz
+    box = style.box3d(rotz(np.pi / 2), p=[1, 0, 0], size=(2, 1, 0.5))
+    assert len(box.edges) == 12 and box.corners.shape == (8, 3)
+    assert np.allclose(np.abs(box.corners - [1, 0, 0]).max(axis=0), [0.5, 1, 0.25])   # x and y extents swapped by the turn
+    ends = {tuple(np.round(e.get_start(), 6)) for e in box.edges} | {tuple(np.round(e.get_end(), 6)) for e in box.edges}
+    assert ends == {tuple(np.round(style.proj(c), 6)) for c in box.corners}
+    ring = style.ring3d([0, 0, 2], radius=1.5, p=[0, 0, 1])                          # horizontal circle at height 1
+    pts = np.array(ring.get_anchors())
+    assert np.allclose(ring.get_center(), style.proj([0, 0, 1]), atol=1e-2)
+    assert np.isclose(pts[:, 1].max() - pts[:, 1].min(), 2 * 1.5 * 0.30, atol=0.01)  # screen height: the y diameter, receding
+    assert np.allclose(pts[0], pts[-1])                                              # closed
+    arc = style.ring3d([0, 0, 1], radius=1.0, angle=np.pi / 2, start=[1, 0, 0])
+    assert np.allclose(arc.get_start(), style.proj([1, 0, 0])) and np.allclose(arc.get_end(), style.proj([0, 1, 0]))
+    path = style.path3d([[0, 0, 0], [1, 0, 0], [1, 1, 1]])
+    assert np.allclose(path.get_start(), 0) and np.allclose(path.get_end(), style.proj([1, 1, 1]))
+
+def test_num_matrix_updates_in_place():
+    import numpy as np, style
+    m = style.num_matrix(np.eye(2), places=2, colors=style.AXIS_COLORS[:2]).shift([2, 1, 0])
+    assert len(m.entries) == 2 and len(m.entries[0]) == 2 and len(m.columns) == 2
+    centre = m.entries[1][0].get_center().copy()
+    m.set_values([[0.5, -0.25], [-1e-9, 3.0]])
+    assert m.entries[0][1].get_value() == -0.25
+    assert m.entries[1][0].get_value() == 0 and not np.signbit(m.entries[1][0].get_value())   # no "-0.00" on screen
+    assert np.allclose(m.entries[1][0].get_center()[1], centre[1], atol=0.05)                # stays in its slot
+    assert m.entries[0][0].get_x() < m.entries[0][1].get_x() and m.entries[0][0].get_y() > m.entries[1][0].get_y()
+
+def test_rebuild_replaces_the_mobject_every_frame():
+    import numpy as np, style
+    dot = style.Dot([0, 0, 0])
+    anim = style.rebuild(dot, lambda a: style.Dot([2 * a, 0, 0]), rate_func=style.linear)
+    anim.interpolate_mobject(0.25)
+    assert np.allclose(dot.get_center(), [0.5, 0, 0])
