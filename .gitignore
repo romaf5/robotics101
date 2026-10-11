@@ -10,3 +10,4 @@ scratch/
 MUJOCO_LOG.TXT
 .venv-tts/
 .worktrees/
+.claude/
