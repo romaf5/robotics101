@@ -64,21 +64,34 @@ def test_ilqr_does_not_claim_convergence_when_the_line_search_keeps_failing_away
     X, U, info = ilqr(F1, np.array([0.0, 0.3, 0.0, 0.0]), np.zeros((50, 1)), Q, R, Q, np.zeros(4), angle_indices=(1,))
     assert not info["converged"] and len(info["costs"]) == 1
 
-def test_ilqr_with_active_limits_never_reports_a_false_convergence():
-    # Clipping in the forward pass is not a box-constrained solver: with |u| <= 1 active for long stretches, iLQR's
-    # accepted steps shrink once reg has grown. converged=True must still mean "at the constrained optimum".
+DI_OPTIMA = {}                                                               # u_limit -> cost of the box-constrained optimum
+
+def double_integrator_optimum(F_lin, A, B, x0, Q, R, Qf, N, u_limit):
+    if u_limit not in DI_OPTIMA:
+        U = V = np.zeros((N, 1)); t = 1.0
+        for _ in range(1000):                                                # projected gradient descent, step 1/L, with Nesterov momentum (FISTA)
+            g = cost_gradient(np.array([A] * N), np.array([B] * N), rollout(F_lin, x0, V), V, Q, R, Qf)
+            U_new, t_new = np.clip(V - 0.02 * g, -u_limit, u_limit), (1 + np.sqrt(1 + 4 * t * t)) / 2
+            V = U_new + (t - 1) / t_new * (U_new - U); U, t = U_new, t_new
+        DI_OPTIMA[u_limit] = quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
+    return DI_OPTIMA[u_limit]
+
+@pytest.mark.parametrize("u_limit, reg", [(1.0, 1e-3), (0.5, 1e-3), (1.0, 1e3), (1.0, 1e6), (2.0, 1e-3)])
+def test_ilqr_with_active_limits_never_reports_a_false_convergence(u_limit, reg):
+    # Clipping in the forward pass is not a box-constrained solver: with the limit active for long stretches a step
+    # can be small because of clipping, the line search or reg. converged=True must still mean "at the constrained
+    # optimum", whatever the limit and the starting regularisation.
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
     Q, R, Qf, N, x0 = np.eye(2), np.array([[0.01]]), 10 * np.eye(2), 40, np.array([5.0, 0.0])
     F_lin = lambda x, u: A @ x + B @ u
-    J = lambda U: quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
-    U_opt = np.zeros((N, 1))
-    for _ in range(1500):                                                    # projected gradient descent, step 1/L
-        U_opt = np.clip(U_opt - 0.02 * cost_gradient(np.array([A] * N), np.array([B] * N), rollout(F_lin, x0, U_opt), U_opt, Q, R, Qf), -1, 1)
-    assert J(U_opt) == pytest.approx(257.26, abs=0.01)                       # the box-constrained optimum
-    X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Qf, np.zeros(2), iters=200, u_limit=1.0)
-    assert np.abs(U).max() <= 1.0 and all(b <= a for a, b in zip(info["costs"], info["costs"][1:]))
-    assert not info["converged"] or info["costs"][-1] <= J(U_opt) * (1 + 1e-3)
-    assert not info["converged"]          # what happens: it runs out of iterations at J = 257.432 (bound 28.5 > 10 tol J)
+    J_opt = double_integrator_optimum(F_lin, A, B, x0, Q, R, Qf, N, u_limit)
+    assert J_opt == pytest.approx({1.0: 257.2603, 0.5: 340.9334}.get(u_limit, J_opt), abs=1e-3)   # checked with FISTA
+    X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Qf, np.zeros(2), iters=200, reg=reg, u_limit=u_limit)
+    assert np.abs(U).max() <= u_limit and all(b <= a for a, b in zip(info["costs"], info["costs"][1:]))
+    assert info["costs"][-1] >= J_opt * (1 - 1e-6)                           # the reference really is the optimum
+    assert not info["converged"] or info["costs"][-1] <= J_opt * (1 + 1e-3)
+    print(f"u_limit={u_limit} reg={reg:g} converged={info['converged']} J={info['costs'][-1]:.4f} J*={J_opt:.4f} "
+          f"gap={info['costs'][-1] / J_opt - 1:.2e} accepted={len(info['costs']) - 1}")
 
 def test_cost_gradient_matches_finite_differences():
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, Qf, N = np.diag([1.0, 2.0]), np.eye(1) * 0.3, np.eye(2) * 5, 20
