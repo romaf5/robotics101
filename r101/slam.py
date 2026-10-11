@@ -96,7 +96,7 @@ def connected_poses(edges, start):
 
 
 def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
-    """Gauss-Newton on the pose graph, holding pose `fixed`; edge Jacobians by central differences of edge_error."""
+    """Gauss-Newton holding pose `fixed`; Jacobians by central differences of edge_error, with the heading wrapped."""
     poses, N = np.array(poses, dtype=float), len(poses)
     # check the graph is constrained: one pose must fix the gauge, and every pose must be tied to it by edges
     if fixed is None:
@@ -121,8 +121,11 @@ def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
             # Jacobians: J = [A in the columns of pose i, B in the columns of pose j], by central differences
             J = np.zeros((3, 3 * N))
             for k, d in enumerate(eps * np.eye(3)):
-                J[:, 3 * edge.i + k] = (edge_error(xi + d, xj, edge.z) - edge_error(xi - d, xj, edge.z)) / (2 * eps)
-                J[:, 3 * edge.j + k] = (edge_error(xi, xj + d, edge.z) - edge_error(xi, xj - d, edge.z)) / (2 * eps)
+                dA = edge_error(xi + d, xj, edge.z) - edge_error(xi - d, xj, edge.z)
+                dB = edge_error(xi, xj + d, edge.z) - edge_error(xi, xj - d, edge.z)
+                dA[2], dB[2] = wrap_angle(dA[2]), wrap_angle(dB[2])  # a heading error near ±π must not jump by 2π
+                J[:, 3 * edge.i + k] = dA / (2 * eps)
+                J[:, 3 * edge.j + k] = dB / (2 * eps)
             # accumulate H and b
             H += J.T @ edge.info @ J
             b += J.T @ edge.info @ e
@@ -149,10 +152,13 @@ def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
     return poses, {"chi2": chi2, "H": H, "iters": len(chi2) - 1}
 
 
-def make_loop(n=40, radius=4.0, odom_noise=(0.03, 0.03, 0.02), closures=((0, 39),),
+def make_loop(n=40, radius=4.0, odom_noise=(0.03, 0.03, 0.02), closures=None,
               closure_noise=(0.02, 0.02, 0.01), rng=None):
-    """A robot driving once round a circle: (truth, dead-reckoned odometry, odometry and loop-closure edges)."""
+    """A robot driving once round a circle: (truth, odometry, edges); closures=None closes pose 0 to pose n - 1."""
     rng = np.random.default_rng(0) if rng is None else rng
+    closures = ((0, n - 1),) if closures is None else closures
+    if any(not (0 <= k < n) for pair in closures for k in pair):
+        raise ValueError("closure index out of range")
     # ground truth: n poses evenly spaced on the circle, each heading along the tangent
     phi = 2 * np.pi * np.arange(n) / n
     truth = np.column_stack([radius * np.cos(phi), radius * np.sin(phi), wrap_angle(phi + np.pi / 2)])

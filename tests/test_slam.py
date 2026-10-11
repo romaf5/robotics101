@@ -29,6 +29,30 @@ def test_loop_closure_pulls_the_drifted_map_into_shape():
     without, _ = optimize_pose_graph(odom.copy(), edges[:-1])              # odometry alone: nothing to correct
     assert np.allclose(without, odom, atol=1e-6)
 
+def test_a_wrong_closure_with_a_heading_error_of_pi_is_optimised_properly():
+    # A clean loop plus a wrong closure "pose n//2 is where pose 0 is": its heading error starts at exactly -pi, where
+    # differences of the wrapped error jump by 2 pi. Shifting pose n//2's heading by 1e-5 moves the start off the wrap
+    # (a uniform shift of every heading would not: relative headings would stay the same). Measured: both runs end at
+    # chi2 = 157184.7629 (relative difference 1e-15; 7e-9 when shifting by -1e-5 instead), max |H| = 2.4e6. With
+    # unwrapped differences the run from -pi stalled at chi2 = 239959 (relative gap 0.53) with max |H| = 9.9e16, so
+    # rel=1e-6 leaves 100x headroom over the measured spread and still catches the stall by five orders of magnitude.
+    truth, _, edges = make_loop(odom_noise=(0, 0, 0), closures=(), rng=np.random.default_rng(0))
+    n = len(truth); wrong = edges + [Edge(0, n // 2, np.zeros(3), np.diag([2500.0, 2500.0, 1e4]))]
+    assert np.isclose(abs(edge_error(truth[0], truth[n // 2], np.zeros(3))[2]), np.pi)
+    _, info = optimize_pose_graph(truth.copy(), wrong)
+    shifted = truth.copy(); shifted[n // 2, 2] += 1e-5
+    _, info_shifted = optimize_pose_graph(shifted, wrong)
+    assert info["chi2"][-1] == pytest.approx(info_shifted["chi2"][-1], rel=1e-6)
+    assert np.abs(info["H"]).max() < 1e8
+
+def test_make_loop_closes_the_loop_by_default_for_any_n():
+    truth, _, edges = make_loop(n=20, rng=np.random.default_rng(0))
+    assert len(truth) == 20 and len(edges) == 20 and (edges[-1].i, edges[-1].j) == (0, 19)
+    assert len(make_loop(n=20, closures=((0, 10), (5, 15)), rng=np.random.default_rng(0))[2]) == 21
+    for bad in (((0, 20),), ((-1, 3),)):
+        with pytest.raises(ValueError, match="closure index out of range"):
+            make_loop(n=20, closures=bad)
+
 def test_information_matrix_is_sparse_like_the_graph():
     _, odom, edges = make_loop(n=20, closures=((0, 19),), rng=np.random.default_rng(2))
     _, info = optimize_pose_graph(odom.copy(), edges, iters=1)
