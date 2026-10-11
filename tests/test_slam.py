@@ -1,0 +1,88 @@
+import mujoco, numpy as np, pytest
+from r101.geometry import wrap_angle
+from r101.slam import *
+rng = np.random.default_rng(0)
+
+def range_bearing(x, landmark):
+    # stand-in for r101.envs.unicycle.range_bearing (Task 3, written in parallel): range, then bearing from the heading
+    d = landmark - x[:2]
+    return np.array([np.hypot(d[0], d[1]), wrap_angle(np.arctan2(d[1], d[0]) - x[2])])
+
+def test_se2_helpers_round_trip_and_compose():
+    a, b = np.array([1.0, 2.0, 0.5]), np.array([-0.3, 0.8, -2.0])
+    assert np.allclose(t2v(v2t(a)), a) and np.allclose(v2t(a) @ v2t(relative_pose(a, b)), v2t(b))
+    assert np.allclose(edge_error(a, b, relative_pose(a, b)), 0, atol=1e-12)
+
+def test_a_consistent_graph_has_zero_error_and_is_left_alone():
+    truth, _, edges = make_loop(odom_noise=(0, 0, 0), closure_noise=(0, 0, 0), rng=np.random.default_rng(0))
+    assert graph_error(truth, edges) < 1e-18
+    poses, info = optimize_pose_graph(truth.copy(), edges)
+    assert np.allclose(poses, truth, atol=1e-9)
+
+def test_loop_closure_pulls_the_drifted_map_into_shape():
+    truth, odom, edges = make_loop(rng=np.random.default_rng(1))
+    before = absolute_trajectory_error(odom, truth)
+    poses, info = optimize_pose_graph(odom.copy(), edges)
+    assert absolute_trajectory_error(poses, truth) < 0.5 * before and info["chi2"][-1] < 0.1 * info["chi2"][0]
+    assert all(b <= a * (1 + 1e-6) + 1e-12 for a, b in zip(info["chi2"], info["chi2"][1:]))
+    assert np.allclose(poses[0], odom[0])                                  # the fixed pose did not move
+    without, _ = optimize_pose_graph(odom.copy(), edges[:-1])              # odometry alone: nothing to correct
+    assert np.allclose(without, odom, atol=1e-6)
+
+def test_information_matrix_is_sparse_like_the_graph():
+    _, odom, edges = make_loop(n=20, closures=((0, 19),), rng=np.random.default_rng(2))
+    _, info = optimize_pose_graph(odom.copy(), edges, iters=1)
+    blocks = np.abs(info["H"]).reshape(20, 3, 20, 3).sum(axis=(1, 3)) > 1e-12
+    expected = np.eye(20, dtype=bool) | np.eye(20, k=1, dtype=bool) | np.eye(20, k=-1, dtype=bool)
+    expected[0, 19] = expected[19, 0] = True
+    assert np.array_equal(blocks, expected)
+
+def test_under_constrained_graphs_are_rejected():
+    _, odom, edges = make_loop(n=10, closures=(), rng=np.random.default_rng(0))
+    with pytest.raises(ValueError, match="pose 9 has no edge"):
+        optimize_pose_graph(odom.copy(), [e for e in edges if 9 not in (e.i, e.j)])
+    with pytest.raises(ValueError, match="no pose is fixed"):
+        optimize_pose_graph(odom.copy(), edges, fixed=None)
+
+def test_icp_recovers_a_known_transform():
+    t = np.linspace(0, 1, 60); target = np.concatenate([np.column_stack([3 * t, 0 * t]), np.column_stack([0 * t, 2 * t]), np.column_stack([3 * t, 2 + 0.3 * np.sin(6 * t)])])
+    # ICP is local: from the identity, point-to-point ICP on these 5 cm-spaced points slides into a wrong minimum
+    # (rmse 0.0197) for [0.2, -0.1, 0.15] and its halves 1/2 and 1/4; halved three times it converges exactly
+    T_true = v2t(np.array([0.2, -0.1, 0.15]) / 8); source = (np.linalg.inv(T_true) @ np.column_stack([target, np.ones(len(target))]).T).T[:, :2]
+    T, info = icp_2d(source, target, iters=50)
+    assert np.allclose(T, T_true, atol=1e-6) and info["rmse"][-1] < 1e-8 and info["rmse"][-1] <= info["rmse"][0]
+
+def test_ekf_slam_initialises_landmarks_and_correlates_them_with_the_pose():
+    n_l = 2; mu = np.zeros(3 + 2 * n_l); P = np.zeros((7, 7)); P[:3, :3] = np.diag([0.01, 0.01, 0.005]); seen = np.zeros(n_l, bool)
+    lm = np.array([3.0, 1.0]); z = np.array([np.hypot(3, 1), np.arctan2(1, 3)]); R = np.diag([0.05, 0.02]) ** 2
+    mu, P, seen = ekf_slam_update(mu, P, z, 0, R, seen)
+    assert seen[0] and not seen[1] and np.allclose(mu[3:5], lm, atol=1e-9)
+    assert np.abs(P[:3, 3:5]).max() > 1e-4                                 # the landmark inherits the pose's uncertainty
+    first = np.trace(P[3:5, 3:5])
+    mu, P = ekf_slam_predict(mu, P, np.array([0.5, 0.1]), 0.1, np.diag([0.05, 0.03]) ** 2)
+    assert np.trace(P[3:5, 3:5]) == pytest.approx(first)                   # landmarks do not move
+    for _ in range(5):
+        mu, P, seen = ekf_slam_update(mu, P, range_bearing(mu[:3], lm), 0, R, seen)
+    assert np.trace(P[3:5, 3:5]) < first and np.allclose(P, P.T)
+
+def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
+    # The notebooks paste these functions' source into cells: they must not need any other module-level name.
+    import inspect
+    from dataclasses import dataclass, field
+    import r101.geometry as geometry, r101.slam as slam
+    namespace = {"np": np, "mujoco": mujoco, "dataclass": dataclass, "field": field}
+    for obj in [getattr(geometry, n) for n in geometry.__all__] + [getattr(slam, n) for n in slam.__all__]:
+        exec(inspect.getsource(obj), namespace)
+    truth, odom, edges = namespace["make_loop"](n=12, closures=((0, 11), (2, 8)), rng=np.random.default_rng(3))
+    truth2, odom2, edges2 = make_loop(n=12, closures=((0, 11), (2, 8)), rng=np.random.default_rng(3))
+    assert np.allclose(odom, odom2) and all(np.allclose(a.z, b.z) for a, b in zip(edges, edges2))
+    pasted, info = namespace["optimize_pose_graph"](odom.copy(), edges)
+    poses, info2 = optimize_pose_graph(odom2.copy(), edges2)
+    assert np.allclose(pasted, poses) and np.allclose(info["chi2"], info2["chi2"])
+    source, target = rng.uniform(-1, 1, (30, 2)), rng.uniform(-1, 1, (40, 2))
+    T0 = v2t(np.array([0.1, 0.0, 0.05]))
+    assert np.allclose(namespace["icp_2d"](source, target, 10, T0)[0], icp_2d(source, target, 10, T0)[0])
+    mu, P = np.array([0.0, 0.0, 0.3, 0.0, 0.0]), np.diag([0.01, 0.01, 0.005, 0.0, 0.0])
+    a = namespace["ekf_slam_update"](mu, P, np.array([2.0, 0.4]), 0, np.eye(2) * 1e-3, np.zeros(1, bool))
+    b = ekf_slam_update(mu, P, np.array([2.0, 0.4]), 0, np.eye(2) * 1e-3, np.zeros(1, bool))
+    assert all(np.allclose(x, y) for x, y in zip(a, b))
