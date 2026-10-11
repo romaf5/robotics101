@@ -197,44 +197,16 @@ def clear_act(scene, keep=(), run_time=0.8):
 
 
 # ------------------------------------------------------------------------------------------------ planar arm
-class PlanarArm(VGroup):
-    """A drawn planar arm.  `.points` holds the joint positions (base, each joint, end effector; shape (n+1, 3)).
-
-    Manim stores a mobject's own geometry in `.points`; here the group's own "geometry" is the joint positions, so
-    shifts, scales, rotations and Transforms between arms with the same number of links keep them in step with the
-    drawing.  They are not a Bezier path, so: the group's own stroke and fill are pinned to zero (never painted),
-    `get_anchors` returns them as they are (bounding boxes), and `pointwise_become_partial` (Create, Uncreate)
-    keeps them whole.  Handles: `.base`, `.links`, `.joints` (joint circles), `.ee` (end-effector dot).
-    """
-
-    def get_anchors(self):
-        return self.points
-
-    def pointwise_become_partial(self, vmobject, a, b):
-        self.set_points(vmobject.points)
-        return self
-
-    def _hide_own_path(self):
-        self.fill_rgbas[:, 3] = 0
-        self.stroke_width = 0
-        self.background_stroke_width = 0
-        return self
-
-    def set_fill(self, *args, **kwargs):
-        super().set_fill(*args, **kwargs)
-        return self._hide_own_path()
-
-    def set_stroke(self, *args, **kwargs):
-        super().set_stroke(*args, **kwargs)
-        return self._hide_own_path()
-
-
 def planar_arm(q, lengths, base=ORIGIN, scale=1.0):
     """A planar serial arm with joint angles `q` (radians, each relative to the previous link) and link `lengths`.
 
-    Links are light grey, joints are rings in the configuration colour, the end effector is a dot in the
-    task-space colour.  `.points[i]` is the position of joint i (`.points[0]` the base, `.points[-1]` the end
-    effector), in scene coordinates.
+    Returns a plain VGroup.  Links are light grey, joints are rings in the configuration colour, the end effector
+    is a dot in the task-space colour.
+    `.joints`: NumPy array of shape (n+1, 3), the joint positions in scene coordinates from base to tip
+    (`.joints[0]` the base, `.joints[-1]` the end effector).  It is set here and kept current by `arm_to`; after
+    moving the arm some other way (shift, scale), read positions from the drawn parts (`.rings`, `.ee`) instead.
+    Other handles: `.base` (pedestal), `.links`, `.rings` (joint circles), `.ee` (end-effector dot), `.q`,
+    `.lengths`.
     """
     q, lengths = np.asarray(q, float), np.asarray(lengths, float)
     angles = np.cumsum(q)
@@ -251,41 +223,45 @@ def planar_arm(q, lengths, base=ORIGIN, scale=1.0):
     base_g = VGroup(ground, pedestal)
     links = VGroup(*[Line(a, b, color=LINK_C, stroke_width=9 * min(scale, 1.5) ** 0.5).set_cap_style(CapStyleType.ROUND)
                      for a, b in zip(pts[:-1], pts[1:])])
-    joints = VGroup(*[Circle(radius=r).set_fill(BG_C, 1).set_stroke(Q_C, 4).move_to(p) for p in pts[:-1]])
+    rings = VGroup(*[Circle(radius=r).set_fill(BG_C, 1).set_stroke(Q_C, 4).move_to(p) for p in pts[:-1]])
     ee = Dot(pts[-1], radius=0.1 * scale, color=X_C)
 
-    arm = PlanarArm(base_g, links, joints, ee)
-    arm.set_points(pts)
-    arm._hide_own_path()
-    arm.base, arm.links, arm.joints, arm.ee = base_g, links, joints, ee
-    arm.q, arm.lengths = q, lengths
+    arm = VGroup(base_g, links, rings, ee)
+    arm.base, arm.links, arm.rings, arm.ee = base_g, links, rings, ee
+    arm.joints, arm.q, arm.lengths = pts, q, lengths
     return arm
 
 
 def arm_to(arm, q, **kwargs):
     """Animation: move `arm` (from `planar_arm`) rigidly to joint angles `q`, interpolating the angles.
 
-    (A plain Transform between two arms interpolates joint positions instead, so the links stretch on the way.)
-    The base position and scale are read from the arm as it is when the animation is created, so an arm that was
-    shifted or scaled since `planar_arm` moves in place.
+    A plain Transform between two arms interpolates joint positions instead, so the links stretch on the way.
+    The base position and scale are read from the drawn arm when the animation is created, so an arm that was
+    shifted or scaled since `planar_arm` moves in place.  `.q` and `.joints` are updated on every frame.
     """
     q0, q1 = np.asarray(arm.q, float), np.asarray(q, float)
-    base = arm.points[0].copy()
-    scale = np.linalg.norm(arm.points[1] - arm.points[0]) / arm.lengths[0]
+    base = arm.rings[0].get_center()
+    second = arm.rings[1] if len(arm.rings) > 1 else arm.ee
+    scale = np.linalg.norm(second.get_center() - base) / arm.lengths[0]
 
     def update(m, alpha):
         qa = q0 + (q1 - q0) * alpha
-        m.become(planar_arm(qa, m.lengths, base=base, scale=scale))
-        m.q = qa
+        target = planar_arm(qa, m.lengths, base=base, scale=scale)
+        m.become(target)
+        m.q, m.joints = qa, target.joints
 
     return UpdateFromAlphaFunc(arm, update, **kwargs)
 
 
 # ------------------------------------------------------------------------------------------------ 3-D frames
 def proj(p3):
-    """Fixed oblique projection of a 3-D point onto the screen: x' = x - 0.45 y, y' = z - 0.30 y."""
+    """Fixed oblique projection of a 3-D point onto the screen: x' = x + 0.45 y, y' = z + 0.30 y.
+
+    x points right, z up, and +y recedes from the viewer (drawn up and to the right), so a right-handed frame
+    reads as right-handed.
+    """
     x, y, z = np.asarray(p3, float)[:3]
-    return np.array([x - 0.45 * y, z - 0.30 * y, 0.0])
+    return np.array([x + 0.45 * y, z + 0.30 * y, 0.0])
 
 
 def triad(R, p=ORIGIN, length=1.0, labels=False, stroke_width=5):

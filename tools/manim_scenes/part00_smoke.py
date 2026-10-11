@@ -2,19 +2,15 @@
 from style import *
 
 
-def rot_z(a):
-    return np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
-
-
 class Part00(R101Scene):
     def construct(self):
         lengths = [1.7, 1.4, 1.0]
         arm = planar_arm([0.9, -0.5, -0.6], lengths, base=[-4.6, -2.3, 0])
-        frame = triad(rot_z(0.5), p=[2.6, 0, -1.2], length=1.6, labels=True)
+        frame = triad(np.eye(3), p=[2.0, 0, -1.2], length=1.8, labels=True)
         name = label("a frame in SE(3)").next_to(frame, DOWN, buff=0.4)
         with self.say("This is the smoke test of the video pipeline: a planar arm, and a frame in SE(3) drawn "
                       "with its red, green and blue axes.") as tr:
-            self.play(FadeIn(arm.base), Create(arm.links), FadeIn(arm.joints), FadeIn(arm.ee), run_time=1.5)
+            self.play(FadeIn(arm.base), Create(arm.links), FadeIn(arm.rings), FadeIn(arm.ee), run_time=1.5)
             self.play(LaggedStart(*[GrowArrow(a) for a in frame.axes], lag_ratio=0.3), FadeIn(frame.labels),
                       FadeIn(name), run_time=1.5)
             self.play(arm_to(arm, [0.4, 0.9, 0.7]), run_time=max(1.0, tr.get_remaining_duration() - 0.2))
