@@ -55,14 +55,15 @@ class PID:
         self.integral, self.prev_error = 0.0, None
 
 
-def pd_torque(q, qd, q_des, qd_des, kp, kd):
-    """PD joint torques τ = kp e + kd ė, with the angle error e = q_des - q wrapped to [-π, π)."""
-    return kp * wrap_angle(q_des - q) + kd * (qd_des - qd)
+def pd_torque(q, qd, q_des, qd_des, kp, kd, wrap=False):
+    """PD joint torques τ = kp e + kd ė, e = q_des - q; wrap=True only for continuous joints, never for limited ones."""
+    e = wrap_angle(q_des - q) if wrap else q_des - q  # wrapped: the short way round, which may cross a joint limit
+    return kp * e + kd * (qd_des - qd)
 
 
-def computed_torque(q, qd, q_des, qd_des, qdd_des, kp, kd, M, bias):
-    """Computed-torque control: cancel the arm's dynamics so that each joint error obeys ë + kd ė + kp e = 0."""
-    e, ed = wrap_angle(q_des - q), qd_des - qd
+def computed_torque(q, qd, q_des, qd_des, qdd_des, kp, kd, M, bias, wrap=False):
+    """Computed torque: cancel the dynamics so each joint error obeys ë + kd ė + kp e = 0 (wrap as in pd_torque)."""
+    e, ed = (wrap_angle(q_des - q) if wrap else q_des - q), qd_des - qd
     return M @ (qdd_des + kp * e + kd * ed) + bias  # τ = M (q̈_des + kp e + kd ė) + C q̇ + g
 
 
@@ -98,7 +99,9 @@ def saturate(tau, limit):
 
 
 def simulate(model, data, controller, duration, record_fps=None, camera=None, width=480, height=360, tau_limit=None):
-    """Run controller(model, data, t) -> τ (7,) on the Panda's arm motors for duration seconds; return the log."""
+    """Run controller(model, data, t) -> τ (7,) on the Panda's arm motors for duration seconds; return the log.
+
+    After a divergence, rebuild the model and data before simulating again: MuJoCo may have reset the state."""
     tau_limit = model.actuator_ctrlrange[:7, 1] if tau_limit is None else tau_limit  # the motors' torque limits
     steps_per_frame = max(1, round(1 / (record_fps * model.opt.timestep))) if record_fps else None
     if record_fps:

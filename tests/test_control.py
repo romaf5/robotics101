@@ -19,8 +19,18 @@ def test_pid_derivative_acts_on_the_change_of_the_error():
     pid.step(1.0, 0.1)
     assert pid.step(1.5, 0.1) == pytest.approx(0.5 * (1.5 - 1.0) / 0.1)
 
-def test_pd_torque_wraps_the_angle_error():
-    assert pd_torque(np.array([3.1]), np.zeros(1), np.array([-3.1]), np.zeros(1), 10.0, 0.0)[0] == pytest.approx(10.0 * (2 * np.pi - 6.2))
+def test_pd_torque_wraps_the_angle_error_only_when_asked():
+    assert pd_torque(np.array([3.1]), np.zeros(1), np.array([-3.1]), np.zeros(1), 10.0, 0.0, wrap=True)[0] == pytest.approx(10.0 * (2 * np.pi - 6.2))
+    assert pd_torque(np.array([3.1]), np.zeros(1), np.array([-3.1]), np.zeros(1), 10.0, 0.0)[0] == pytest.approx(10.0 * (-6.2))
+
+def test_pd_torque_on_a_limited_joint_drives_through_its_range_not_the_short_way():
+    # A Panda joint with range ±2.8973: from -2.8 to 2.8 the only way is through 0, i.e. a positive torque.
+    assert pd_torque(np.array([-2.8]), np.zeros(1), np.array([2.8]), np.zeros(1), 10.0, 1.0)[0] > 0
+
+def test_computed_torque_wraps_only_when_asked():
+    q, q_des, M, z = np.array([3.1]), np.array([-3.1]), np.eye(1), np.zeros(1)
+    assert computed_torque(q, z, q_des, z, z, 10.0, 0.0, M, z)[0] == pytest.approx(10.0 * (-6.2))
+    assert computed_torque(q, z, q_des, z, z, 10.0, 0.0, M, z, wrap=True)[0] == pytest.approx(10.0 * (2 * np.pi - 6.2))
 
 def test_computed_torque_gives_the_designed_error_dynamics_on_the_two_link_arm():
     p, kp, kd = Arm2Params(), 100.0, 20.0                              # critically damped, natural frequency 10 rad/s
