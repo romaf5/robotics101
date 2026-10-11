@@ -147,13 +147,27 @@ def test_task_space_functions_stay_finite_at_a_singularity():
     damping, a = 1e-4, np.array([1.0, 1.0])
     L, tau = task_inertia(J, M, damping), operational_space_torque(J, M, np.zeros(2), a, damping)
     assert np.abs(L).max() <= 1 / damping**2 and np.abs(tau).max() < 10.0
-    L0, tau0 = task_inertia(J, M, 0.0), operational_space_torque(J, M, np.zeros(2), a, 0.0)   # J is singular up to rounding
-    assert np.abs(L0).max() > 1e6 * np.abs(L).max()
-    # Jᵀ removes the direction in which Λ blows up, so the torque stays O(1) either way; but only the damped one is
-    # the right answer (the pseudo-inverse solution), the undamped one is rounding noise amplified by 1/σ_min.
-    A = J @ np.linalg.solve(M, J.T)
-    tau_ref = J.T @ np.linalg.pinv(A, rcond=1e-10) @ a
-    assert np.abs(tau - tau_ref).max() < 1e-6 and np.abs(tau0 - tau_ref).max() > 1e6 * np.abs(tau - tau_ref).max()
+    # At the straight arm the damped torque is the pseudo-inverse answer, which drops the direction the tip cannot move.
+    tau_ref = J.T @ np.linalg.pinv(J @ np.linalg.solve(M, J.T), rcond=1e-10) @ a
+    assert np.abs(tau - tau_ref).max() < 1e-6
+
+def test_damping_bounds_task_inertia_and_torque_near_a_singularity():
+    # A Jacobian next to the straight arm whose smallest singular value is exactly sigma, by construction, so nothing
+    # depends on how rounding leaves a truly singular matrix.
+    J0, M = jacobian_planar([0.3, 0.0], [1, 1]), arm2_mass_matrix(np.array([0.3, 0.0]), Arm2Params())
+    U, S, Vt = np.linalg.svd(J0)
+    sigma, damping, a = 1e-6, 1e-4, np.array([1.0, 1.0])
+    J = U @ np.diag([S[0], sigma]) @ Vt
+    v = Vt[1]                                                                  # the joint motion that barely moves the tip
+    # Without damping the tip feels a mass of about (vᵀ M v) / σ² ≈ 1.3e11 in the direction it can barely move.
+    assert np.linalg.eigvalsh(task_inertia(J, M, 0.0)).max() == pytest.approx((v @ M @ v) / sigma**2, rel=1e-3)
+    assert np.abs(task_inertia(J, M, damping)).max() <= 1 / damping**2           # with damping: at most 1/λ² = 1e8
+    # Torque: without damping it grows like 1/σ (about 5.6e5 here); with damping it is at most
+    # sqrt(λ_max(M)) |a| / (2λ): with B = J M^(-1/2), τ = M^(1/2) Bᵀ (B Bᵀ + λ² I)⁻¹ a, and every singular value
+    # s / (s² + λ²) of Bᵀ (B Bᵀ + λ² I)⁻¹ is at most 1/(2λ).
+    tau0, tau = operational_space_torque(J, M, np.zeros(2), a, 0.0), operational_space_torque(J, M, np.zeros(2), a, damping)
+    bound = np.sqrt(np.linalg.eigvalsh(M).max()) * np.linalg.norm(a) / (2 * damping)
+    assert np.linalg.norm(tau) <= bound < np.linalg.norm(tau0) and np.linalg.norm(tau0) > 1e5
 
 def test_impedance_torque_accepts_vector_or_matrix_gains_and_adds_posture_in_the_null_space():
     model, data = load_panda(torque_control=True); chain = panda_chain(model)
