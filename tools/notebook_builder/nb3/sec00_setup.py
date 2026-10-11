@@ -1,0 +1,37 @@
+from common import setup_cells, code
+
+PART = None
+
+CELLS = setup_cells("Robotics 101 · Notebook 3 · Planning and estimation", r"""
+**Deciding where to go, and knowing where you are.** A controller follows a path; this notebook finds the path,
+then turns to the other half of autonomy: estimating the robot's state and its map from noisy sensors, and
+seeing the world through a depth camera. You implement each idea, watch it run, and test yourself along the way.
+
+| Part | What you build |
+|---|---|
+| 10. Motion planning | Configuration-space obstacles; A*; PRM; RRT, RRT-Connect and RRT*; smoothing and time parametrisation |
+| 11. State estimation | A histogram Bayes filter; the Kalman filter; an EKF for a unicycle with landmarks; a particle filter |
+| 12. SLAM | A small EKF-SLAM; pose-graph SLAM by Gauss–Newton on SE(2) with loop closures; a 2-D ICP front end |
+| 13. Perception | The pinhole camera; RGB-D from MuJoCo; a point cloud in the world frame; RANSAC table removal; cube pose and a reach |
+
+### How to use this notebook
+
+* **Run it top to bottom.** Every Part reuses helpers from the Parts before it. `Kernel -> Restart & Run All`
+  runs the whole notebook on a laptop CPU.
+* **Watch the lesson, then read the code.** Each Part opens with a narrated video (run its cell; captions
+  included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the
+  same code later notebooks import.
+* **Test your knowledge.** Cells that start with `register_quiz(...)` ask a question; type your answer into
+  the `answer(...)` cell below it. Exercises ask you to implement a function; `check(...)` runs the tests
+  and `solution(...)` reveals a reference implementation.
+
+This notebook reuses notebook 1's transforms and kinematics and the robot models (the Panda, the 2-link arm) by
+importing them from `r101` (next cell) instead of defining them again.
+""") + [
+    code('''
+    # Notebook 1 built these (transforms, kinematics, the Panda and arm loaders); import them, not redefine them.
+    from r101.geometry import *
+    from r101.kinematics import *
+    from r101.robots import *
+    '''),
+]

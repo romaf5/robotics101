@@ -12,6 +12,12 @@ import nbformat
 NOTEBOOKS = {
     1: ("01_geometry.ipynb", ["nb1.sec00_setup", "nb1.sec01_robot_loop", "nb1.sec02_transforms",
                               "nb1.sec03_fk", "nb1.sec04_ik"]),
+    2: ("02_physics_and_control.ipynb", ["nb2.sec00_setup", "nb2.sec05_dynamics", "nb2.sec06_feedback",
+                                         "nb2.sec07_task_space", "nb2.sec08_lqr", "nb2.sec09_mpc"]),
+    3: ("03_planning_and_estimation.ipynb", ["nb3.sec00_setup", "nb3.sec10_planning", "nb3.sec11_estimation",
+                                             "nb3.sec12_slam", "nb3.sec13_perception"]),
+    4: ("04_learning_to_act.ipynb", ["nb4.sec00_setup", "nb4.sec14_rl", "nb4.sec15_sim2real", "nb4.sec16_imitation",
+                                     "nb4.sec17_act", "nb4.sec18_diffusion"]),
 }
 
 

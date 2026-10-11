@@ -70,9 +70,54 @@ def test_build_tags_parts_and_handles_solutions(monkeypatch, tmp_path):
     assert "exercise_solution" in ex[1].metadata and ex[1].source == "starter"   # module cells untouched
 
 
-@pytest.mark.parametrize("n", [1])
+def _fake_section(monkeypatch, name, part, cells):
+    import types
+    mod = types.ModuleType(name); mod.CELLS = cells; mod.PART = part
+    monkeypatch.setitem(sys.modules, name, mod)
+
+
+def test_part_contract_skips_only_notebooks_without_parts(monkeypatch):
+    quiz = common.quiz_cells("f.1", "q?", ["a", "b", "c", "d"], "A", "e")
+    monkeypatch.setitem(assemble.NOTEBOOKS, 98, ("98.ipynb", ["nb1.sec00_setup", "nb1.sec98_not_written"]))
+    with pytest.raises(pytest.skip.Exception, match="notebook 98 has no Part yet"):
+        _check_part_contract(98)
+    _fake_section(monkeypatch, "nb1.sec97_thin", 97, [common.video(97), *quiz])     # one quiz, no exercise
+    monkeypatch.setitem(assemble.NOTEBOOKS, 97, ("97.ipynb", ["nb1.sec00_setup", "nb1.sec97_thin",
+                                                              "nb1.sec97_not_written"]))
+    with pytest.raises(AssertionError):
+        _check_part_contract(97)
+    _fake_section(monkeypatch, "nb1.sec96_untagged", None, [common.video(96)])     # a Part section without PART
+    monkeypatch.setitem(assemble.NOTEBOOKS, 96, ("96.ipynb", ["nb1.sec00_setup", "nb1.sec96_untagged"]))
+    with pytest.raises(AssertionError, match="no Parts"):
+        _check_part_contract(96)
+    _check_part_contract(1)                     # notebook 1 has Parts: checked, not skipped
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_notebook_shells_open_with_setup_and_earlier_imports(n):
+    cells = assemble.build(n).cells
+    assert cells[0].source.startswith(f"# Robotics 101 · Notebook {n} · ") and "| Part | What you build |" in cells[0].source
+    assert "from r101.geometry import *\nfrom r101.kinematics import *" in cells[3].source
+    if n == 4:
+        assert cells[-1].source.startswith('TRAIN = os.environ.get("R101_TRAIN", "0") == "1"')
+
+
+@pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))
 def test_every_part_has_video_quizzes_and_exercise(n):
+    _check_part_contract(n)
+
+
+def _section_exists(name):
+    import importlib.util
+    return name in sys.modules or importlib.util.find_spec(name) is not None
+
+
+def _check_part_contract(n):
+    """Every Part of notebook n has one video cell, two quizzes and an exercise.  Skipped while none of the
+    notebook's Part sections (everything but its setup section) has been written."""
     assert n in assemble.NOTEBOOKS
+    if not any(_section_exists(s) for s in assemble.NOTEBOOKS[n][1] if not s.endswith(".sec00_setup")):
+        pytest.skip(f"notebook {n} has no Part yet")
     nb = assemble.build(n)
     parts = {}
     for c in nb.cells:
