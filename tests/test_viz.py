@@ -96,21 +96,80 @@ def test_render_depth_measures_distance_to_a_plane_and_marks_empty_pixels():
     assert np.isinf(depth[0, 0])                                           # nothing in the corner
 
 
-def test_render_depth_survives_cache_evictions_and_keeps_rgb_separate():
+def test_render_and_render_depth_are_separate_cache_entries():
+    # In-process, on the suite's backend (EGL on Linux). EGL masks the eviction bug that _close guards against,
+    # so this test checks the cache's colour/depth separation; the GLFW subprocess test below guards _close.
     import mujoco
     xml = '''<mujoco><worldbody><light pos="0 0 3"/>
       <geom type="box" size="0.2 0.2 0.01" rgba="1 0 0 1"/>
       <camera name="top" pos="0 0 1.5" xyaxes="1 0 0 0 1 0" fovy="45"/></worldbody></mujoco>'''
-    from r101.robots import load_panda
-    pm, pd = load_panda()  # renderers holding many GL objects (meshes, textures), colour and depth
-    viz.render(pm, pd, width=320, height=240)
-    viz.render_depth(pm, pd, width=320, height=240)
-    models = [_model() for _ in range(viz._MAX_RENDERERS + 3)]
-    for mm, dd in models:  # each new renderer evicts an old one once the cache is full, the Panda's first
-        viz.render(mm, dd, width=32, height=24)
     m = mujoco.MjModel.from_xml_string(xml); d = mujoco.MjData(m); mujoco.mj_forward(m, d)
     depth = viz.render_depth(m, d, camera="top", width=160, height=120)
     assert depth[60, 80] == pytest.approx(1.49, abs=2e-3) and np.isinf(depth[0, 0])
     rgb = viz.render(m, d, camera="top", width=160, height=120)            # a separate entry: still colour, not depth
     assert rgb.shape == (120, 160, 3) and rgb.dtype == np.uint8 and rgb[60, 80, 0] > 100
     assert np.array_equal(viz.render_depth(m, d, camera="top", width=160, height=120), depth)
+
+
+def test_close_always_closes_the_renderer_even_if_freeing_fails():
+    class Broken:
+        def make_current(self):
+            raise RuntimeError("no context")
+
+    class FakeRenderer:
+        _gl_context, _mjr_context, closed = Broken(), object(), False
+
+        def close(self):
+            self.closed = True
+
+    r = FakeRenderer()
+    viz._close(r)
+    assert r.closed
+
+
+# Runs in a subprocess on GLFW, the backend where Renderer.close()'s order corrupts the live renderer (GLFW leaves
+# another renderer's context current while the evicted one's MjrContext is freed). Exit code 77 means "no GLFW".
+EVICTION_SCRIPT = '''
+import sys
+import warnings
+import mujoco
+assert mujoco.GLContext.__module__ == "mujoco.glfw", mujoco.GLContext.__module__
+try:
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # GLFW reports a missing display only as a warning
+        mujoco.Renderer(mujoco.MjModel.from_xml_string("<mujoco/>"), 16, 16).close()
+except Exception as e:
+    print(f"GLFW cannot create a context: {e}")
+    sys.exit(77)
+import numpy as np
+from r101 import viz
+from r101.robots import load_panda
+pm, pd = load_panda()  # renderers holding many GL objects (meshes, textures), colour and depth
+viz.render(pm, pd, width=320, height=240)
+viz.render_depth(pm, pd, width=320, height=240)
+SPHERE = '<mujoco><worldbody><light pos="0 0 3"/><geom type="sphere" size=".2"/></worldbody></mujoco>'
+keep = []
+for _ in range(viz._MAX_RENDERERS + 3):  # each new renderer evicts an old one once the cache is full, Panda's first
+    m = mujoco.MjModel.from_xml_string(SPHERE); d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+    keep.append((m, d))
+    viz.render(m, d, width=32, height=24)
+m = mujoco.MjModel.from_xml_string("""<mujoco><worldbody><light pos="0 0 3"/>
+  <geom type="box" size="0.2 0.2 0.01"/>
+  <camera name="top" pos="0 0 1.5" xyaxes="1 0 0 0 1 0" fovy="45"/></worldbody></mujoco>""")
+d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+depth = viz.render_depth(m, d, camera="top", width=160, height=120)
+print("centre", depth[60, 80], "corner", depth[0, 0])
+assert abs(depth[60, 80] - 1.49) < 2e-3 and np.isinf(depth[0, 0]), "depth corrupted after cache evictions"
+'''
+
+
+def test_render_depth_survives_cache_evictions_on_glfw():
+    import os
+    if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("GLFW needs a display (neither DISPLAY nor WAYLAND_DISPLAY is set)")
+    r = subprocess.run([sys.executable, "-c", EVICTION_SCRIPT], capture_output=True, text=True,
+                       env={**os.environ, "MUJOCO_GL": "glfw"},
+                       cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]))
+    if r.returncode == 77:
+        pytest.skip(r.stdout.strip())
+    assert r.returncode == 0, r.stdout + r.stderr

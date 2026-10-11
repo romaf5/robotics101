@@ -28,17 +28,24 @@ _RENDERERS = OrderedDict()  # (id(model), width, height, depth) -> (model, rende
 
 def _close(renderer):
     # Free the renderer's GL objects (its MjrContext) while its own GL context is current, then the context.
-    # Renderer.close() does it the other way round: it destroys the context first and frees the MjrContext with no
-    # context of its own current. With EGL under WSL that corrupted the next cached renderer (a depth image of inf
-    # and NaN) after the cache had evicted a renderer for a mesh-heavy model such as the Panda.
+    # Renderer.close() destroys the GL context first and frees the MjrContext afterwards. The GLFW and OSMesa
+    # contexts' free() only detaches a context that is current, so when the cache evicts an old renderer the newest
+    # renderer's context is still current, and the MjrContext's deletes remove texture, framebuffer and renderbuffer
+    # names there, where the same numbers belong to the live renderer (its depth image turns to inf and NaN).
+    # EGL masks this (its free() calls eglReleaseThread, so the deletes hit no context); CGL frees with no context
+    # current. The second MjrContext free inside close() is then harmless (already emptied).
     try:
         gl, mjr = getattr(renderer, "_gl_context", None), getattr(renderer, "_mjr_context", None)
         if gl is not None and mjr is not None:
             gl.make_current()
             mjr.free()
-        renderer.close()
     except Exception:
         pass
+    finally:
+        try:
+            renderer.close()
+        except Exception:
+            pass
 
 
 def _close_all_renderers():
