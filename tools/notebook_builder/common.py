@@ -61,10 +61,10 @@ def src(module, *names):
 
 
 def video(n):
-    """Narrated lesson for Part n, with a subtitle track; the notebook lives next to videos/."""
-    cell = md(f'<video src="videos/part{n:02d}.mp4" controls width="100%">'
-              f'<track src="videos/part{n:02d}.vtt" kind="subtitles" srclang="en" label="English"></video>\n\n'
-              f'*Narrated lesson for Part {n}. Captions: the CC button, or `videos/part{n:02d}.srt`.*')
+    """Narrated lesson for Part n with its subtitle track: a code cell calling r101.viz.lesson(n).  A code cell
+    because JupyterLab's Markdown sanitiser strips <track src>, while the output of a cell the learner ran is not
+    sanitised.  The notebook lives next to videos/."""
+    cell = code(f"lesson({n})")
     cell.metadata["companion_video"] = n
     return cell
 
@@ -90,7 +90,7 @@ import torch
 from r101.core import *
 from r101.core import FAST, PALETTE, INK, INK2, MUTED, GRID, AXIS
 from r101.quiz import *
-from r101.viz import render, show_video, fig_to_frame
+from r101.viz import render, show_video, fig_to_frame, lesson
 # Keep r101.viz above mujoco: importing it selects the MuJoCo GL backend, which mujoco reads when it first loads.
 from dataclasses import dataclass, field
 import mujoco

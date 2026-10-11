@@ -187,3 +187,27 @@ def test_render_depth_survives_cache_evictions_on_glfw():
     if r.returncode == 77:
         pytest.skip(r.stdout.strip())
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_lesson_plays_the_part_video_with_its_caption_track(tmp_path, monkeypatch):
+    from IPython.display import HTML
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "videos").mkdir()
+    (tmp_path / "videos" / "part03.mp4").write_bytes(b"")
+    h = viz.lesson(3)
+    assert isinstance(h, HTML)
+    assert '<video controls preload="metadata"' in h.data and 'width="100%"' in h.data
+    assert 'src="videos/part03.mp4"' in h.data
+    assert '<track kind="subtitles" srclang="en" label="English" src="videos/part03.vtt">' in h.data
+    assert h.data.index("<track") < h.data.index("</video>")
+    assert ("Narrated lesson for Part 3. Captions: the CC button (run this cell first), or videos/part03.srt."
+            in h.data)
+    assert 'width="640"' in viz.lesson(3, width="640").data
+
+
+def test_lesson_says_how_to_render_a_missing_video(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    h = viz.lesson(3)
+    assert "<video" not in h.data
+    assert ("videos/part03.mp4 is not here yet; render it with: python tools/manim_scenes/render.py --final 3"
+            in h.data)

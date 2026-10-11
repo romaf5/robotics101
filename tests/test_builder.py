@@ -13,8 +13,10 @@ def test_src_copies_package_source():
 
 
 def test_video_cell_has_subtitle_track():
+    # A code cell, not Markdown: JupyterLab's Markdown sanitiser strips <track src>, cell outputs are not sanitised.
     c = common.video(3)
-    assert 'src="videos/part03.mp4"' in c.source and 'src="videos/part03.vtt"' in c.source and c.metadata["companion_video"] == 3
+    assert c.cell_type == "code" and c.source == "lesson(3)" and c.metadata["companion_video"] == 3
+    assert "lesson" in common.IMPORT_CELL.split("from r101.viz import ")[1].splitlines()[0]
 
 
 def test_quiz_cells_shuffle_but_stay_correct():

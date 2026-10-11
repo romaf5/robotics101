@@ -3,6 +3,9 @@
 Each notebook is generated from per-Part section files (`nb1/secNN_*.py`) so it can be edited and
 regenerated cleanly. Sections export `CELLS` and `PART`; `src("module", "name", ...)` copies function source
 out of the `r101` package so the code a notebook teaches is the code later notebooks import.
+`video(n)` is a code cell calling `lesson(n)` rather than Markdown, because JupyterLab's Markdown sanitiser strips
+the `src` of the `<track>` element (so captions never load), while the output of a code cell the learner has run is
+not sanitised.
 
 **Spoiler warning:** the section files contain the quiz answer keys and exercise solutions in plain text.
 Don't read them if you want to take the quizzes honestly.

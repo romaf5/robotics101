@@ -152,3 +152,16 @@ def show_video(frames, fps=30, width=480):
     from IPython.display import HTML
     b64 = base64.b64encode(encode_mp4(frames, fps)).decode()
     return HTML(f'<video controls loop width="{width}" src="data:video/mp4;base64,{b64}"></video>')
+
+
+def lesson(n, width="100%"):
+    """Part n's narrated video (videos/partNN.mp4) with its English captions, as the output of a code cell."""
+    # Code-cell output, not Markdown: JupyterLab's Markdown sanitiser drops the <track> element's src attribute.
+    from IPython.display import HTML
+    mp4, vtt, srt = (f"videos/part{n:02d}.{ext}" for ext in ("mp4", "vtt", "srt"))
+    if not os.path.exists(mp4):
+        return HTML(f"<p><em>{mp4} is not here yet; render it with: "
+                    f"python tools/manim_scenes/render.py --final {n}</em></p>")
+    return HTML(f'<video controls preload="metadata" width="{width}" src="{mp4}">'
+                f'<track kind="subtitles" srclang="en" label="English" src="{vtt}"></video>\n'
+                f"<p><em>Narrated lesson for Part {n}. Captions: the CC button (run this cell first), or {srt}.</em></p>")
