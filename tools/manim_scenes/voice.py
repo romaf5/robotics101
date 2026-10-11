@@ -140,7 +140,15 @@ class R101Scene(VoiceoverScene):
         """Speak `text` (through the pronunciation map) and show it as the subtitle; yields the tracker."""
         text = " ".join(text.split())
         with self.voiceover(text=spoken(text), subcaption=text) as tracker:
-            yield tracker
+            try:
+                yield tracker
+            except BaseException:
+                # manim-voiceover's voiceover() waits out the clip in a `finally`, even while an exception escapes.
+                # If the exception came from inside a play, that wait opens a new partial-movie encoder over the
+                # open one, whose non-daemon thread then blocks for ever and the process never exits.  With no
+                # current tracker, wait_for_voiceover() does nothing and Manim's own abort seals the open encoder.
+                self.current_tracker = None
+                raise
 
     def narrate(self, text, *animations, lag=0.0, **play_kwargs):
         """Speak `text` while playing `animations` over (most of) its duration."""

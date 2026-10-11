@@ -40,8 +40,17 @@ Run from the repository root with the project venv:
 .venv/bin/python tools/manim_scenes/script.py 2 3             # narration with word counts -> media/script.md
 .venv/bin/python tools/manim_scenes/render.py --final 2       # 1080p30 -> videos/part02.mp4 + .srt + .vtt
 .venv/bin/python tools/manim_scenes/render.py --final all     # every Part from 1 on (the smoke scene 0 only when named)
+.venv/bin/python tools/manim_scenes/render.py 2 --timeout 600 # give up on a Part after 10 minutes
 .venv/bin/python -m pytest -q tests/test_scenes.py            # scene-file contract and pronunciation checks
 ```
+
+`render.py` never hangs, so it is safe to run unattended. Each Part's Manim runs in its own process group with a
+time limit (`--timeout SECONDS`, default 1800 for a preview and 3600 for a final), and its log is watched: a
+Python traceback followed by 30 seconds without further output is a failure straight away. On a failure or a
+timeout the whole process group is killed and the tool prints `part N: FAILED (<reason>; see <log>)` with the
+last lines of the traceback; the other Parts of the batch finish, then the tool exits non-zero. The reasons are
+`exit code N` (the scene raised and Manim exited), `traceback, then no output for 30 s` (it raised and then got
+stuck) and `timed out after T s`.
 
 A final render writes `videos/partNN.mp4` (H.264 + AAC + a soft English `mov_text` subtitle track, faststart),
 `videos/partNN.srt` and `videos/partNN.vtt`. If the mp4 is over 15 MB its video is re-encoded with x264 CRF 24.
@@ -66,6 +75,9 @@ class Part06(R101Scene):
         loop_outro(self, 6)                      # every video ends on the loop with its boxes lit
 ```
 
+Narrate with `self.say` / `self.narrate`, not manim-voiceover's `self.voiceover`: when a scene raises inside a
+narrated `play`, the plain `voiceover` block waits out the clip anyway, opens a second movie encoder over the
+open one, and Manim never exits; `say` skips that wait on an exception.
 Narration lines must be string literals: the tests and `script.py` read them with `ast`. Each line is cached as
 one clip in `media/voiceovers/partNN/`, so editing a line regenerates only that clip.
 

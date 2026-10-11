@@ -19,7 +19,7 @@ def probe(path):
     """(frame count, frames per second) of the first video stream."""
     out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
                           "stream=nb_read_packets,r_frame_rate", "-of", "csv=p=0", str(path)],
-                         capture_output=True, text=True, check=True).stdout.strip().split(",")
+                         capture_output=True, text=True, check=True, timeout=120).stdout.strip().split(",")
     num, den = out[0].split("/")
     return int(out[1]), float(num) / float(den)
 
@@ -45,7 +45,7 @@ def sheet(video, out, frames=32, width=480, start=None, end=None):
           f"tile=4x{rows}:padding=4:color=white")
     out.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-vf", vf, "-fps_mode", "vfr",
-                    "-frames:v", "1", str(out)], check=True)
+                    "-frames:v", "1", str(out)], check=True, stdin=subprocess.DEVNULL, timeout=600)
     print(f"wrote {out} ({len(idx)} frames, {idx[0] / fps:.2f} s to {idx[-1] / fps:.2f} s)")
     return out
 

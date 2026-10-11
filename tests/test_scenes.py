@@ -2,6 +2,18 @@ import ast, pathlib, pytest
 pytestmark = pytest.mark.video
 SCENES = pathlib.Path(__file__).resolve().parents[1] / "tools" / "manim_scenes"
 
+
+@pytest.fixture(autouse=True, scope="module")
+def _manim_media_in_tmp(tmp_path_factory):
+    """In-process Tex and Text (num_matrix, labels) cache under Manim's media_dir, ./media by default.  Keep them out
+    of the repository's media/: its Tex/ holds per-scene folders (R101Scene.setup), and on a cache miss Manim's Tex
+    clean-up unlinks every non-SVG entry there and fails on those folders."""
+    from manim import config
+    old = config.media_dir
+    config.media_dir = str(tmp_path_factory.mktemp("manim_media"))
+    yield
+    config.media_dir = old
+
 def narration(path):
     out = []
     for node in ast.walk(ast.parse(path.read_text())):
@@ -169,3 +181,133 @@ def test_rebuild_replaces_the_mobject_every_frame():
     anim = style.rebuild(dot, lambda a: style.Dot([2 * a, 0, 0]), rate_func=style.linear)
     anim.interpolate_mobject(0.25)
     assert np.allclose(dot.get_center(), [0.5, 0, 0])
+
+
+# ------------------------------------------------------------------------------------- render.py never hangs
+
+TRACEBACK_TEXT = ("╭──────── Traceback (most recent call last) ────────╮\n"
+                  "│ part98_fail.py:9 in construct                     │\n"
+                  "╰───────────────────────────────────────────────────╯\n"
+                  "RuntimeError: deliberate failure\n")
+
+
+def test_log_watch_flags_a_traceback_followed_by_silence(tmp_path):
+    import render
+    log = tmp_path / "part98.log"
+    log.write_text("Animation 0: 50%\n")
+    w = render.LogWatch(log, stall=30)
+    assert w.check(0) is None
+    with open(log, "a") as f:
+        f.write("Animation 0: 100%\n")
+    assert w.check(100) is None and w.check(400) is None    # quiet without a traceback: left to the timeout
+    with open(log, "a") as f:
+        f.write("Animation 1 ... Trace")                     # the marker split across two reads
+    assert w.check(401) is None
+    with open(log, "a") as f:
+        f.write(TRACEBACK_TEXT[TRACEBACK_TEXT.index("back (most"):])
+    assert w.check(402) is None and w.check(431) is None     # 29 s of silence after the traceback
+    with open(log, "a") as f:
+        f.write("still writing\n")                           # output after the traceback restarts the clock
+    assert w.check(432) is None and w.check(461) is None
+    assert w.check(462) == "traceback, then no output for 30 s"
+
+
+def test_traceback_tail_shows_the_end_of_the_last_traceback(tmp_path):
+    import render
+    log = tmp_path / "part98.log"
+    log.write_text("lots of progress\n" * 50 + TRACEBACK_TEXT + "\n\n")
+    tail = render.traceback_tail(log, lines=2)
+    assert tail == ["╰───────────────────────────────────────────────────╯", "RuntimeError: deliberate failure"]
+    log.write_text("no traceback here\nlast line\n")
+    assert render.traceback_tail(log, lines=1) == ["last line"]
+
+
+def _gone(pid, wait=10.0):
+    """True once `pid` has exited (a zombie counts: it runs nothing and its parent was killed)."""
+    import time
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        try:
+            state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+        except FileNotFoundError:
+            return True
+        if state == "Z":
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def test_run_manim_kills_the_whole_process_group_on_timeout(tmp_path):
+    import re, sys, time, render
+    code = ("import subprocess, time; p = subprocess.Popen(['sleep', '600']); print('CHILD PID', p.pid, flush=True); "
+            "time.sleep(600)")
+    log = tmp_path / "x.log"
+    t0 = time.monotonic()
+    assert render.run_manim([sys.executable, "-c", code], log, timeout=3) == "timed out after 3 s"
+    assert time.monotonic() - t0 < 15
+    assert _gone(int(re.search(r"CHILD PID (\d+)", log.read_text()).group(1)))
+    assert render.run_manim([sys.executable, "-c", "print('done')"], log, timeout=30) is None
+    assert render.run_manim([sys.executable, "-c", "raise SystemExit(3)"], log, timeout=30) == "exit code 3"
+
+
+SAY_THEN_FAIL = '''
+from style import *
+
+
+class Part98(R101Scene):
+    def construct(self):
+        with self.say("This scene is about to fail."):
+            self.play(rebuild(Dot(), self.dot_at), run_time=1)   # raises mid-play, with a partial movie open
+
+    def dot_at(self, alpha):
+        if alpha > 0.5:
+            raise RuntimeError("deliberate failure inside a play")
+        return Dot([alpha, 0, 0])
+'''
+
+SAY_THEN_HANG = '''
+import subprocess, threading
+from style import *
+
+
+class Part98(R101Scene):
+    def construct(self):
+        child = subprocess.Popen(["sleep", "600"])
+        print(f"CHILD PID {child.pid}", flush=True)
+        threading.Thread(target=threading.Event().wait, name="never-ends").start()   # non-daemon: blocks exit
+        with self.say("This scene is about to fail."):
+            self.play(FadeIn(Dot()))
+        raise RuntimeError("deliberate failure after the narration")
+'''
+
+
+@pytest.fixture(scope="module")
+def render_media(tmp_path_factory):
+    return tmp_path_factory.mktemp("media")    # shared, so the second scene reuses the first one's voice clip
+
+
+def test_a_scene_that_raises_inside_a_play_exits_and_is_reported(tmp_path, render_media, capsys):
+    # The hang seen on Part 2: manim-voiceover's trailing wait opened a second encoder over the open one.
+    import time, render
+    scene = tmp_path / "part98_fail.py"
+    scene.write_text(SAY_THEN_FAIL)
+    t0 = time.monotonic()
+    assert render.render(98, path=scene, media=render_media, timeout=120) == (98, None)
+    assert time.monotonic() - t0 < 60
+    out = capsys.readouterr().out
+    assert f"part 98: FAILED (exit code 1; see {render_media / 'logs' / 'part98.log'})" in out
+    assert "RuntimeError: deliberate failure inside a play" in out
+
+
+def test_a_scene_that_hangs_after_a_traceback_is_killed(tmp_path, render_media, capsys):
+    import re, time, render
+    scene = tmp_path / "part98_hang.py"
+    scene.write_text(SAY_THEN_HANG)
+    t0 = time.monotonic()
+    assert render.render(98, path=scene, media=render_media, timeout=300) == (98, None)
+    assert time.monotonic() - t0 < 75
+    out = capsys.readouterr().out
+    assert "part 98: FAILED (traceback, then no output for 30 s; see" in out
+    assert "RuntimeError: deliberate failure after the narration" in out
+    log = (render_media / "logs" / "part98.log").read_text()
+    assert _gone(int(re.search(r"CHILD PID (\d+)", log).group(1)))

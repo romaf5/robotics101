@@ -38,7 +38,7 @@ def norm(text):
 
 def load_audio(path):
     raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-f", "f32le", "-ac", "1", "-ar", "16000",
-                          "-"], capture_output=True, check=True).stdout
+                          "-"], capture_output=True, check=True, stdin=subprocess.DEVNULL, timeout=120).stdout
     return np.frombuffer(raw, np.float32)
 
 
