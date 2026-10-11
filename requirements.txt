@@ -1,0 +1,8 @@
+numpy>=2.0
+matplotlib>=3.8
+torch>=2.4
+mujoco>=3.2
+imageio>=2.34
+imageio-ffmpeg>=0.5
+jupyterlab>=4.2
+ipykernel>=6.29

@@ -1,0 +1,10 @@
+-r requirements.txt
+nbformat
+nbclient
+pytest
+manim==0.21.*
+manim-voiceover==0.4.0
+kokoro==0.9.4
+soundfile
+faster-whisper
+av>=14,<16  # faster-whisper 1.2.1 breaks with av 19
