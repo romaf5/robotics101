@@ -1,0 +1,86 @@
+# Video pipeline
+
+One narrated, 3Blue1Brown-style Manim video per Part. Scenes are `partNN_*.py` with a class `PartNN(R101Scene)`;
+`part00_smoke.py` is a 15-second smoke test of the whole pipeline, not a lesson.
+
+- `voice.py`: the voice (Kokoro, a local neural TTS, through `manim-voiceover`), the pronunciation map,
+  `R101Scene` with `say` / `narrate`.
+- `style.py`: colour roles, the Part list, text helpers, title card, the loop diagram and outro, takeaway,
+  `planar_arm` / `arm_to`, `proj` / `triad` for 3-D frames. Scenes do `from style import *` and never hard-code
+  colours.
+- `render.py`, `preview.py`, `qa_audio.py`, `script.py`: the tools below.
+
+## Install
+
+Python packages come from `requirements-dev.txt` (manim, manim-voiceover, kokoro, soundfile, faster-whisper).
+System packages (Debian / Ubuntu / WSL):
+
+```bash
+sudo apt install libcairo2-dev libpango1.0-dev pkg-config ffmpeg texlive-latex-base texlive-latex-extra \
+    texlive-fonts-recommended dvisvgm cm-super espeak-ng
+```
+
+The text font is Latin Modern Roman (shipped with TeX Live as `lmroman*.otf`). Kokoro downloads its weights
+from Hugging Face on first use and runs on the GPU when there is one. The "SoX could not be found" warning from
+manim-voiceover is harmless: SoX is only used to change the speed of finished clips, which this pipeline does not.
+
+## Commands
+
+Run from the repository root with the project venv:
+
+```bash
+.venv/bin/python tools/manim_scenes/render.py 2               # 480p15 preview -> media/videos/part02_*/480p15/Part02.mp4
+.venv/bin/python tools/manim_scenes/render.py 2 3 4 --jobs 3  # several Parts in parallel (logs in media/logs/)
+.venv/bin/python tools/manim_scenes/preview.py 2              # contact sheet (32 frames) -> media/previews/part02.png
+.venv/bin/python tools/manim_scenes/qa_audio.py 2             # Whisper transcribes every clip, flags similarity < 0.8
+.venv/bin/python tools/manim_scenes/script.py 2 3             # narration with word counts -> media/script.md
+.venv/bin/python tools/manim_scenes/render.py --final 2       # 1080p30 -> videos/part02.mp4 + .srt + .vtt
+.venv/bin/python tools/manim_scenes/render.py --final all     # every Part from 1 on (the smoke scene 0 only when named)
+.venv/bin/python -m pytest -q tests/test_scenes.py            # scene-file contract and pronunciation checks
+```
+
+A final render writes `videos/partNN.mp4` (H.264 + AAC + a soft English `mov_text` subtitle track, faststart),
+`videos/partNN.srt` and `videos/partNN.vtt`. If the mp4 is over 15 MB its video is re-encoded with x264 CRF 24.
+Everything under `media/` is a cache and is ignored by git.
+
+Review loop for a Part: render the preview, look at the contact sheet (overlaps, clipping, leftover objects, text
+off-screen), run `qa_audio.py` (0 flagged clips), check the length (3 to 5 minutes, 450 to 800 narration words),
+then render the final.
+
+## Writing a scene
+
+```python
+from style import *
+
+class Part06(R101Scene):
+    def construct(self):
+        header = title_card(self, 6)
+        with self.say("A line of narration, as a string literal."):
+            self.play(...)                       # animations run while the line is spoken
+        self.narrate("Another line.", FadeIn(thing))   # one animation stretched over the line
+        takeaway(self, "The one-line takeaway.", keep=[header])
+        loop_outro(self, 6)                      # every video ends on the loop with its boxes lit
+```
+
+Narration lines must be string literals: the tests and `script.py` read them with `ast`. Each line is cached as
+one clip in `media/voiceovers/partNN/`, so editing a line regenerates only that clip.
+
+## Changing the voice
+
+Set `VOICE` (any Kokoro voice: `af_heart`, `am_michael`, `bm_george`, ...) or `SPEED` in `voice.py` and re-render;
+the clip cache is keyed on the voice and speed, so old clips are not reused. To use another engine (ElevenLabs,
+OpenAI, recorded audio), replace `KokoroService(...)` in `R101Scene.setup` with another manim-voiceover speech
+service. Scene timing follows the audio, so no scene changes.
+
+## Adding a pronunciation
+
+Subtitles show the written form, the voice reads the spoken form. Add an entry to `PRONUNCIATION` in `voice.py`:
+
+```python
+"DDP": "D D P",
+```
+
+The longest matching key wins (`"RRT*"` before `"RRT"`). A key that starts or ends with a letter or digit only
+matches at a word boundary on that side, so `"PD"` does not fire inside `"PDF"`. The tests fail on any narration
+line that contains a non-ASCII symbol or an all-caps acronym missing from the map (`voice.unreadable`), so a new
+acronym must be added here (or written out) before its scene passes.
