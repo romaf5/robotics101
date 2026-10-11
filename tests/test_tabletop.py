@@ -7,7 +7,7 @@ def test_scene_contents_and_resting_cubes():
     model, data = make_tabletop()
     for name in ("cube_red", "cube_green", "cube_blue"):
         assert model.body(name).id > 0
-    for cam in ("overhead", "front"):
+    for cam in ("overhead", "front", "agent"):
         assert model.camera(cam).id >= 0
     assert model.site("tcp").id >= 0 and np.allclose(data.qpos[:7], PANDA_HOME)
     z0 = cube_pose(model, data, "red")[2, 3]
