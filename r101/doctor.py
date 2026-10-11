@@ -1,0 +1,86 @@
+"""Environment self-check: `python -m r101.doctor` exits 0 when everything works."""
+import os
+import platform
+import sys
+import tempfile
+
+
+def check_versions():
+    """Print interpreter, platform, library versions and the chosen device."""
+    import mujoco
+    import torch
+    from r101.core import pick_device
+    print(f"python {platform.python_version()} | {platform.platform()}")
+    print(f"torch {torch.__version__} | mujoco {mujoco.__version__}")
+    print(f"device: {pick_device()}")
+
+
+def check_expected_device():
+    """With R101_EXPECT_MPS=1, fail unless the device is mps."""
+    from r101.core import pick_device
+    if os.environ.get("R101_EXPECT_MPS") == "1" and pick_device().type != "mps":
+        raise RuntimeError(f"R101_EXPECT_MPS=1 but the device is {pick_device()}")
+
+
+def check_mlp_fit():
+    """Fit y = sin(x) with a 2-layer MLP on the device; the loss must fall at least 10x."""
+    import torch
+    from r101.core import pick_device, seed_everything
+    seed_everything(0)
+    dev = pick_device()
+    x = torch.linspace(-3, 3, 256, dtype=torch.float32, device=dev)[:, None]
+    y = torch.sin(x)
+    net = torch.nn.Sequential(torch.nn.Linear(1, 64), torch.nn.Tanh(), torch.nn.Linear(64, 1)).to(dev)
+    opt = torch.optim.Adam(net.parameters(), lr=1e-2)
+    first = None
+    for _ in range(200):
+        loss = torch.nn.functional.mse_loss(net(x), y)
+        first = loss.item() if first is None else first
+        opt.zero_grad(); loss.backward(); opt.step()
+    print(f"mlp fit: loss {first:.4f} -> {loss.item():.5f}")
+    if not loss.item() < first / 10:
+        raise RuntimeError("MLP loss did not fall by 10x")
+
+
+def check_render():
+    """Render one MuJoCo frame through r101.viz (skipped until that module exists)."""
+    try:
+        from r101.viz import render  # noqa: F401
+    except ImportError:
+        print("render check skipped: r101.viz not available yet")
+        return
+    raise NotImplementedError("wire up the render check once r101.viz exists")
+
+
+def check_imageio():
+    """Encode 10 small frames to a temporary mp4 and confirm the file is non-empty."""
+    import imageio
+    import numpy as np
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "clip.mp4")
+        with imageio.get_writer(path, fps=10) as w:
+            for i in range(10):
+                w.append_data(np.full((64, 64, 3), i * 20, dtype=np.uint8))
+        size = os.path.getsize(path)
+    if size == 0:
+        raise RuntimeError("imageio wrote an empty mp4")
+    print(f"imageio: 10 frames -> {size} bytes")
+
+
+CHECKS = [check_versions, check_expected_device, check_mlp_fit, check_render, check_imageio]
+
+
+def main():
+    """Run every check; print OK and return 0, or name the failing check and return 1."""
+    for check in CHECKS:
+        try:
+            check()
+        except Exception as e:
+            print(f"FAILED {check.__name__}: {type(e).__name__}: {e}")
+            return 1
+    print("OK")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
