@@ -33,9 +33,12 @@ u_t = U[t] + K[t] (x_t - X[t]), with a plus sign, so near the goal info["K"][t] 
 #   V_xx = Q_xx + Kᵀ Q_uu K + Kᵀ Q_ux + Q_uxᵀ K
 # starting from V_x = Qf e_N, V_xx = Qf. The backward pass adds reg·I to Q_uu (a smaller, safer step); the
 # forward pass applies u = uₜ + α k + K (x - xₜ) on the real F and halves α until the cost goes down.
-# The model predicts the full step changes the cost by dJ = Σₜ kᵀ Q_u + ½ kᵀ Q_uu k. iLQR has converged when a step
-# lowers the cost by less than tol of it, or when no step lowers it and -dJ is below tol of it: then Q_u ≈ 0, the
-# gradient with respect to the controls vanishes, and we are already at a (local) optimum.
+# Stopping. iLQR has converged when an accepted step lowers the cost by less than tol of it. When no step lowers it,
+# ask whether we are at an optimum: the gradient gₜ = dJ/duₜ, found backwards by the adjoint λₜ = dJ/dxₜ,
+#   λ_N = Qf e_N,    gₜ = R uₜ + Bᵀ λₜ₊₁,    λₜ = Q eₜ + Aᵀ λₜ₊₁,
+# bounds what the model could still gain: its curvature in each uₜ is at least R, so no step gains more than
+# ½ Σₜ gₜᵀ R⁻¹ gₜ. If that is below tol of the cost, we are at a (local) optimum. Otherwise the model is poor
+# here: raise reg and retry, and give up (not converged) once reg passes 1e10.
 #
 # MPPI. Sample K perturbed control sequences Uₖ = U + εₖ, roll them out, and average the perturbations with
 # weights wₖ ∝ exp(-(Jₖ - min J) / λ): the temperature λ moves from "take the best sample" (λ → 0) to "plain
@@ -47,7 +50,7 @@ from r101.dynamics import rk4_step
 from r101.geometry import wrap_angle
 
 __all__ = ["discretize", "linearize", "lqr_infinite", "lqr_finite", "rollout", "state_error", "quadratic_cost",
-           "linearize_trajectory", "ilqr_backward", "ilqr_forward", "ilqr",
+           "linearize_trajectory", "ilqr_backward", "ilqr_forward", "cost_gradient", "ilqr_gain_bound", "ilqr",
            "random_shooting", "cem", "mppi_weights", "mppi"]
 
 
@@ -124,9 +127,9 @@ def linearize_trajectory(F, X, U):
 
 
 def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
-    """iLQR backward pass: k (N, m), K (N, m, n) and the predicted cost change dJ, or None if Q_uu + reg·I is not PD."""
+    """iLQR backward pass: feedforward k (N, m) and gains K (N, m, n), or None if Q_uu + reg·I is not positive definite."""
     N, m = U.shape
-    k, K, dJ = np.zeros((N, m)), np.zeros((N, m, E.shape[1])), 0.0
+    k, K = np.zeros((N, m)), np.zeros((N, m, E.shape[1]))
     V_x, V_xx = Qf @ E[N], Qf  # value function at the end: gradient and Hessian of the terminal cost
     for t in range(N - 1, -1, -1):
         # quadratic model of (cost now + value after the step) in (δx, δu)
@@ -141,8 +144,7 @@ def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
         V_x = Q_x + K[t].T @ Q_uu @ k[t] + K[t].T @ Q_u + Q_ux.T @ k[t]
         V_xx = Q_xx + K[t].T @ Q_uu @ K[t] + K[t].T @ Q_ux + Q_ux.T @ K[t]
         V_xx = (V_xx + V_xx.T) / 2  # keep it symmetric despite rounding
-        dJ += k[t] @ Q_u + 0.5 * k[t] @ Q_uu @ k[t]  # the cost change the model predicts for the full step δu = k
-    return k, K, dJ
+    return k, K
 
 
 def ilqr_forward(F, X, U, k, K, alpha, u_limit=None):
@@ -154,6 +156,24 @@ def ilqr_forward(F, X, U, k, K, alpha, u_limit=None):
             U_new[t] = np.clip(U_new[t], -u_limit, u_limit)
         X_new[t + 1] = F(X_new[t], U_new[t])
     return X_new, U_new
+
+
+def cost_gradient(A, B, E, U, Q, R, Qf):
+    """Gradient g = dJ/dU (N, m) of the quadratic cost along a trajectory with errors E, by the adjoint, backwards."""
+    g = np.zeros(np.shape(U))
+    lam = Qf @ E[-1]  # λ_N = dJ/dx_N: only the terminal cost sees the last state
+    for t in range(len(U) - 1, -1, -1):
+        g[t] = R @ U[t] + B[t].T @ lam  # uₜ costs R uₜ directly and moves xₜ₊₁ by Bₜ
+        lam = Q @ E[t] + A[t].T @ lam  # xₜ costs Q eₜ directly and moves xₜ₊₁ by Aₜ
+    return g
+
+
+def ilqr_gain_bound(A, B, E, U, Q, R, Qf, u_limit=None):
+    """Most the iLQR model could still gain, ½ Σ gᵀ R⁻¹ g with g = dJ/dU; zero at an optimum, whatever reg is."""
+    g = cost_gradient(A, B, E, U, Q, R, Qf)
+    if u_limit is not None:  # a control held at its limit cannot follow a gradient that pushes it further out
+        g[((U >= u_limit) & (g < 0)) | ((U <= -u_limit) & (g > 0))] = 0
+    return 0.5 * np.sum(g * np.linalg.solve(R, g.T).T)  # R is the least curvature any control step can see
 
 
 def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol=1e-6, u_limit=None):
@@ -171,19 +191,20 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
         if gains is None:
             reg *= 10
             continue
-        k, K, dJ = gains
+        k, K = gains
         # 3. forward pass: try the full step, then halve it until the true cost goes down
         for alpha in 0.5 ** np.arange(10):
             X_new, U_new = ilqr_forward(F, X, U, k, K, alpha, u_limit)
             J_new = quadratic_cost(X_new, U_new, Q, R, Qf, x_goal, angle_indices)
             if J_new < J:
                 break
-        else:
-            if -dJ <= tol * abs(J) + 1e-12:  # the model itself sees (almost) nothing to gain: the gradient is ~0,
-                info["converged"] = True  # so U is already a (local) optimum and no step can lower the cost
+        else:  # no step size lowered the cost: already optimal, or a poor model?
+            E = state_error(X, x_goal, angle_indices)
+            if ilqr_gain_bound(A, B, E, U, Q, R, Qf, u_limit) <= tol * abs(J) + 1e-12:  # depends on X, U only
+                info["converged"] = True  # nothing left to gain: U is already a (local) optimum
                 info["K"] = K
                 break
-            reg *= 10  # no step size helped: trust the quadratic model less and try again
+            reg *= 10  # the gradient says there is more to gain: trust the quadratic model less and try again
             continue
         # 4. accept the step, trust the model more, and stop once the cost barely moves
         converged = J - J_new < tol * abs(J)

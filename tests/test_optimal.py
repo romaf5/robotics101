@@ -55,6 +55,23 @@ def test_ilqr_started_at_the_optimum_stops_at_once():
     X, U, info = ilqr(F1, np.zeros(4), np.zeros((150, 1)), Q, R, Qf, np.zeros(4), angle_indices=(1,))   # balanced at the goal
     assert info["converged"] and len(info["costs"]) <= 2 and np.allclose(U, 0)
 
+def test_ilqr_does_not_claim_convergence_when_the_line_search_keeps_failing_away_from_an_optimum(monkeypatch):
+    # A forward pass that never lowers the cost (as when clipping or strong nonlinearity defeats every step size),
+    # at a start whose gradient is far from zero: iLQR must give up at the regularisation cap, not report an optimum.
+    import r101.optimal as optimal
+    monkeypatch.setattr(optimal, "ilqr_forward", lambda F, X, U, k, K, alpha, u_limit=None: (X, U))
+    Q, R = np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.1]])
+    X, U, info = ilqr(F1, np.array([0.0, 0.3, 0.0, 0.0]), np.zeros((50, 1)), Q, R, Q, np.zeros(4), angle_indices=(1,))
+    assert not info["converged"] and len(info["costs"]) == 1
+
+def test_cost_gradient_matches_finite_differences():
+    A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, Qf, N = np.diag([1.0, 2.0]), np.eye(1) * 0.3, np.eye(2) * 5, 20
+    F_lin, x0, U = lambda x, u: A @ x + B @ u, np.array([1.0, -0.5]), rng.normal(size=(N, 1))
+    J = lambda U: quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
+    g = cost_gradient(np.array([A] * N), np.array([B] * N), rollout(F_lin, x0, U), U, Q, R, Qf)
+    g_fd = np.array([(J(U + d) - J(U - d)) / 2e-6 for d in 1e-6 * np.eye(N)[:, :, None]])
+    assert g.shape == (N, 1) and np.allclose(g[:, 0], g_fd, atol=1e-5)
+
 def test_ilqr_resolving_a_converged_swing_up_converges_in_a_couple_of_iterations():
     N, x0 = 150, np.array([0.0, np.pi, 0.0, 0.0])
     Q, R, Qf = np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]), np.diag([100.0, 500.0, 10.0, 10.0])
