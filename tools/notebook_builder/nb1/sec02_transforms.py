@@ -422,7 +422,7 @@ CELLS += quiz_cells("2.2",
     "A drone stores its attitude as roll, pitch and yaw (the convention above) and pitches up to exactly 90°. "
     "What has been lost?",
     ["A degree of freedom of the description: roll and yaw now turn the body about the same line, so some "
-     "angular velocities have no finite roll, pitch and yaw rates",
+     "turns need infinite angle rates",
      "A degree of freedom of the drone: with two axes aligned, its body can no longer physically rotate about the "
      "third direction until it pitches back down",
      "Only uniqueness: several angle triples now describe the same attitude, but every angular velocity still "
@@ -544,7 +544,7 @@ rotation, so a straight line in them is not a straight path for the body.
 CELLS += quiz_cells("2.3",
     "An orientation tracker outputs quaternions [w, x, y, z]. Between two consecutive readings its output goes "
     "from [0.02, 0.71, 0.00, 0.70] to [-0.02, -0.70, 0.00, -0.71]. What did the tracked object do?",
-    ["Almost nothing: the second reading is close to the negative of the first, which is the same rotation",
+    ["Almost nothing: the second reading is close to the negative of the first, the same rotation",
      "It turned by about 180°: negating the vector part reverses the rotation axis",
      "It went back to where it started: the negative of a quaternion is its inverse rotation",
      "The reading is invalid: negating all four components mirrors the object, which a rigid body cannot do"], "A",

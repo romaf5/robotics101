@@ -19,10 +19,23 @@ def _b64(s):
     return base64.b64encode(_clean(s).encode()).decode()
 
 
+_SHORT_OPTION = 30   # options no longer than this (numbers, names) are not checked for length
+
+
 def quiz_cells(qid, question, options, correct, explanation):
     """Two cells: one registers+prints the question, one is the learner's answer slot.
-    Options are shuffled deterministically per question so the correct letter varies."""
+    Options are shuffled deterministically per question so the correct letter varies.
+
+    Raises ValueError if the correct option is the longest of the four or within 5 characters of the longest: a
+    careful, qualified right answer among short wrong ones gives itself away.  Put the reasons and the advice in
+    the explanation.  (Quizzes whose options are all short, such as numbers, are exempt: there length is no hint.)"""
     import random
+    right = options["ABCD".index(correct.upper())]
+    longest_wrong = max(len(o) for o in options if o is not right)
+    if max(map(len, options)) > _SHORT_OPTION and len(right) > longest_wrong - 5:
+        raise ValueError(f"quiz {qid!r}: the correct option ({len(right)} characters) must be at least 5 characters "
+                         f"shorter than the longest wrong option ({longest_wrong}). Shorten it and move the "
+                         f"reasoning into the explanation, or make a wrong option more specific.")
     perm = list(range(len(options))); random.Random(f"shuffle-{qid}").shuffle(perm)
     options = [options[i] for i in perm]
     correct = "ABCD"[perm.index("ABCD".index(correct.upper()))]

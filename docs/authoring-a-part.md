@@ -21,25 +21,35 @@ Run from the repository root with the project's Python. `N` is the notebook numb
 .venv/bin/python tools/notebook_builder/run_nb.py scratch/nbN.sol.ipynb scratch/nbN.sol.out.ipynb
 grep -c "PASS - all tests passed" scratch/nbN.sol.out.ipynb
 
-# video
+# video: iterate on the 480p preview
 .venv/bin/python tools/manim_scenes/script.py P                 # narration with word counts -> media/script.md
-.venv/bin/python tools/manim_scenes/render.py P                 # 480p15 preview
-.venv/bin/python tools/manim_scenes/preview.py P --frames 32    # overview contact sheet -> media/previews/partPP.png
-.venv/bin/python tools/manim_scenes/preview.py P --frames 16 --start 60 --end 120   # a fine sheet of one minute
-.venv/bin/python tools/manim_scenes/preview.py videos/partPP.mp4 --frames 16        # a sheet of any video file
+.venv/bin/python tools/manim_scenes/render.py P                 # 480p15 preview (add --timeout SECONDS to cap it)
+.venv/bin/python tools/manim_scenes/preview.py P                # 32-frame sheet of the preview -> media/previews/partPP.png
+.venv/bin/python tools/manim_scenes/preview.py P --frames 16 --start 60 --end 120   # one minute, closer -> partPP_60-120.png
 .venv/bin/python tools/manim_scenes/qa_audio.py P               # must report 0 flagged
+
+# video: the final render, and the sheets you review and report on
 .venv/bin/python tools/manim_scenes/render.py --final P         # 1080p30 -> videos/partPP.mp4 + .srt + .vtt
+.venv/bin/python tools/manim_scenes/preview.py --final P        # sheet of videos/partPP.mp4 -> media/previews/partPP_final.png
+.venv/bin/python tools/manim_scenes/preview.py --final P --frames 16 --start 60 --end 120   # -> partPP_final_60-120.png
 ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size -of compact videos/partPP.mp4
 
-# everything
-.venv/bin/python -m pytest -q tests
+# tests: the quick run (everything except the tests marked slow)
+.venv/bin/python -m pytest -q tests -m "not slow"
 ```
+
+The tests marked `slow` execute whole notebooks, render scenes end to end and run long simulations; the quick run
+leaves them out and takes a few minutes. Every contact sheet goes to `media/previews/`, which git ignores; nothing
+is written beside the videos, so `git add videos` stages only the mp4, srt and vtt.
 
 A frame at full resolution, for checking a detail:
 `ffmpeg -ss 198 -i videos/partPP.mp4 -frames:v 1 -vf scale=1280:-1 scratch/frame.png`.
 
-If a scene raises, Manim may hang without exiting. Look for "Traceback" in `media/logs/partPP.log` when a render
-takes much longer than the last one.
+`render.py` never hangs. If the scene raises, it prints `part P: FAILED (<reason>; see media/logs/partPP.log)` with
+the end of the traceback and exits non-zero; a Part that runs past its time limit (`--timeout SECONDS`, default
+1800 for a preview and 3600 for a final) is killed and reported the same way. A second render of the same Part at
+the same quality is refused while one is running, so do not start a preview twice; a preview and a final of the
+same Part may run together.
 
 ## Notebook section
 
@@ -74,7 +84,9 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
 
 - **Order of a Part:** header and motivation, `video(P)`, numbered subsections, "On a real robot", takeaways and a
   bridge to the next Part. At least two quizzes and one exercise.
-- **The video cell is `video(P)`**, whatever that helper produces internally. Do not write video HTML yourself.
+- **The video cell is `video(P)`.** It produces a code cell that calls `lesson(P)`, which plays
+  `videos/partPP.mp4` with captions and shows a "not here yet" note until the final render exists, so the
+  notebook executes before the video is made. Do not write video HTML yourself.
 - **Shape of a subsection:** why and the maths in Markdown, then `src(...)`, then one small experiment cell, then
   "**What to notice**".
 - **Write "what to notice" after reading the output.** Check every number in it against the printed output, and
@@ -96,7 +108,9 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   seconds. Creating a matplotlib 3-D figure costs more than drawing it, so never create one per frame.
 - **Quizzes:** four options, each wrong one a statement that is true in a neighbouring situation. Write the correct
   option first as "A" (the builder shuffles). The correct option must not be the longest; advice and reasons go in
-  the explanation, which should also say why each tempting option fails. Do not ask about the exact example the
+  the explanation, which should also say why each tempting option fails. `quiz_cells` refuses a quiz whose
+  correct option is the longest or within 5 characters of the longest (options of 30 characters or fewer, such
+  as numbers, are exempt). Do not ask about the exact example the
   preceding paragraph just worked: change the axes, the numbers or the direction so that the rule has to be applied.
 - **Exercises:** a starter that raises `NotImplementedError`, tests in a function named `_tests`, a reference
   solution. The exercise must not be answerable by copying a worked cell above it: change the direction, the
@@ -166,7 +180,10 @@ class PartPP(R101Scene):
   rotated shapes; they shear. `build` must return the same structure on every frame. After `rebuild`, mobject
   handles (`.axes`, `.edges`) stay valid, but NumPy handles (`.corners`, `.joints`) are stale: recompute them.
 - **Numbers that change:** `num_matrix(...)` with `.set_values(M)`; `Integer` or `DecimalNumber` with `.set_value`.
-  - Copying a `num_matrix` is safe. To box part of one, use `m.block(rows, cols)`.
+  - Copying a `num_matrix` is safe. Its bounding box is exactly what is drawn, so `next_to` and `arrange` leave
+    the gap you ask for, for column and row vectors too.
+  - To box part of a matrix use `m.block(rows, cols)`. By default the box is inset by 0.12 of a cell height:
+    clear of the brackets by that much, with twice that between two neighbouring blocks.
   - Never size a `SurroundingRectangle` or place a tag from a number that will change. Size it from the matrix
     cells (`block`) or from the widest value the entry will show (a minus sign adds width).
   - Do not `FadeIn` or `Transform` a mobject while an updater rewrites its digits: fade in first, add the updater
@@ -181,13 +198,15 @@ class PartPP(R101Scene):
   - The safe area is |x| ≤ 6.6, |y| ≤ 3.5, and it applies to matrices and caption rows too. The header occupies
     the top-left corner.
   - Body text 30 to 40, large numbers 44 to 52, small tags 26 to 28; nothing smaller than 26.
-  - A right-hand panel is centred near x = 3.7 to 4.6 and at most 6 units wide. Two side-by-side 3-D stations sit
-    at x = −3.9 and x = +2.9.
+  - Anything centred at x = c with width w must satisfy |c| + w/2 ≤ 6.6 (and the same in y with 3.5). Work it
+    out before placing a panel. Two layouts from the reference: a 2×2 matrix with cells 1.9 wide (3.8 in all)
+    centred at x = 4.2 reaches 6.1; a 4×4 matrix with cells 1.4 wide (5.6 in all) centred at x = 3.6 reaches 6.4,
+    so its "T =" has to go on the left. Two side-by-side 3-D stations sit at x = −3.9 and x = +2.9.
   - A label sits next to the thing it names. If it cannot, draw a thin leader line. A label near two things reads
     as naming the nearer one.
   - When the last thing to appear in an act matters, `self.wait(1.0)` before `end_act`.
-- **Tests that build TeX numbers** use the `tex_tmp` fixture in `tests/test_scenes.py`, so they do not write into
-  `media/`.
+- **Tests that build mobjects** go in `tests/test_scenes.py`, where a module fixture points Manim's caches at a
+  temporary directory; a new test module that builds mobjects needs the same fixture, or it writes into `media/`.
 
 ## Review checklist before you report
 
@@ -204,8 +223,9 @@ Notebook
 Video
 
 6. `script.py` shows 450 to 800 words; `qa_audio.py` reports 0 flagged; duration is between 3:00 and 5:00.
-7. Contact sheets come from the last render: after the final render, delete the old sheets and regenerate an
-   overview and fine sheets covering the whole video (16 frames per minute).
+7. The sheets you review and report on come from the committed final video: after the final render, delete the
+   old sheets and make an overview and fine sheets covering the whole video (16 frames per minute) with
+   `preview.py --final`. Sheets of a preview are for iterating only.
 8. Go through the sheets tile by tile with the script beside you: overlapping text; anything outside the safe
    area; leftovers from the previous act; a triad that reads left-handed; a stretch of more than about 4 seconds
    where the narration has no picture; a label that sits nearer to something else than to what it names.
@@ -216,6 +236,6 @@ Video
 
 Everything
 
-12. `.venv/bin/python -m pytest -q tests` passes with no warnings.
+12. `.venv/bin/python -m pytest -q tests -m "not slow"` passes with no warnings.
 13. Shared files (`r101/core.py`, `r101/quiz.py`, `r101/viz.py`, `common.py`, `voice.py` apart from
     `PRONUNCIATION`) are unchanged; anything you need in them is in your report.

@@ -36,7 +36,8 @@ Run from the repository root with the project venv:
 ```bash
 .venv/bin/python tools/manim_scenes/render.py 2               # 480p15 preview -> media/videos/part02_*/480p15/Part02.mp4
 .venv/bin/python tools/manim_scenes/render.py 2 3 4 --jobs 3  # several Parts in parallel (logs in media/logs/)
-.venv/bin/python tools/manim_scenes/preview.py 2              # contact sheet (32 frames) -> media/previews/part02.png
+.venv/bin/python tools/manim_scenes/preview.py 2              # contact sheet (32 frames) of the preview -> media/previews/part02.png
+.venv/bin/python tools/manim_scenes/preview.py --final 2      # the same of videos/part02.mp4 -> media/previews/part02_final.png
 .venv/bin/python tools/manim_scenes/qa_audio.py 2             # Whisper transcribes every clip, flags similarity < 0.8
 .venv/bin/python tools/manim_scenes/script.py 2 3             # narration with word counts -> media/script.md
 .venv/bin/python tools/manim_scenes/render.py --final 2       # 1080p30 -> videos/part02.mp4 + .srt + .vtt
