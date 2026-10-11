@@ -7,12 +7,19 @@ Parts render in parallel processes; each scene keeps its own voiceover cache (me
 never share manim-voiceover's cache file.  Manim's output goes to media/logs/partNN[_final].log.
 
 A render never hangs.  Manim runs in its own process group, with a time limit per Part (`--timeout`, default
-1800 s for a preview and 3600 s for a final), and the log is watched while it runs: a Python traceback followed by
-30 s without any further output counts as a failure at once.  On a failure or a timeout the whole process group
-(Manim, ffmpeg, anything a scene started) is killed and `part N: FAILED (<reason>; see <log>)` is printed with
-the last lines of the traceback; the other Parts of the batch carry on, and the script exits non-zero at the end.
+1800 s for a preview and 3600 s for a final), and the log is watched while it runs: a Python traceback at the end
+of the log followed by 30 s without any further output counts as a failure at once.  On a failure or a timeout
+the whole process group (Manim, ffmpeg, anything a scene started) is killed and `part N: FAILED (<reason>; see
+<log>)` is printed with the last lines of the traceback; the other Parts of the batch carry on, and the script
+exits non-zero at the end.
+
+Nothing outlives render.py: Ctrl-C, SIGTERM and SIGHUP kill every running Manim group before it exits (status
+128 + the signal's number for SIGTERM and SIGHUP), and on Linux each Manim also gets SIGKILL from the kernel if
+render.py itself is SIGKILLed.  A Part that is already rendering at the same quality (in this batch or another
+render.py) is refused: media/logs/partNN[_final].lock holds the renderer's PID and an flock that dies with it.
 """
 import argparse
+import fcntl
 import os
 import pathlib
 import re
@@ -32,6 +39,8 @@ PREVIEW_TIMEOUT, FINAL_TIMEOUT = 1800, 3600              # seconds per Part
 STALL = 30                                               # seconds of silence after a traceback that mean "stuck"
 FFMPEG_TIMEOUT = 1800
 TRACEBACK = "Traceback (most recent call last)"          # Python's header; Manim's rich traceback carries it too
+TAIL_BYTES = 32_000   # a traceback counts only this close to the end of the log: Manim's rich tracebacks measured
+                      # 3-16 KB from header to end, and a healthy render writes ~2 KB of progress per animation
 
 
 def part_files():
@@ -84,13 +93,17 @@ def package(n, mp4):
 
 
 class LogWatch:
-    """Follows a growing log file.  `check(now)` returns a reason once a traceback has appeared and the log has
-    then not grown for `stall` seconds (a process that should have exited but did not), else None.  Silence
-    without a traceback is never flagged here: long quiet stretches are normal, and the timeout covers them."""
+    """Follows a growing log file.  `check(now)` returns a reason once the log ends in a traceback (its header lies
+    within the last `tail` bytes) and has not grown for `stall` seconds: a process that should have exited but did
+    not.  Otherwise None: a traceback Manim logged and then carried on from is followed by progress output that
+    pushes it out of the tail, and silence without a traceback is left to the timeout (long quiet stretches are
+    normal)."""
 
-    def __init__(self, path, stall=STALL):
-        self.path, self.stall = pathlib.Path(path), stall
-        self.offset, self.carry, self.seen, self.changed = 0, "", False, None
+    MARKER = TRACEBACK.encode()
+
+    def __init__(self, path, stall=STALL, tail=TAIL_BYTES):
+        self.path, self.stall, self.tail = pathlib.Path(path), stall, tail
+        self.offset, self.carry, self.marker_at, self.changed = 0, b"", None, None
 
     def check(self, now):
         try:
@@ -102,11 +115,14 @@ class LogWatch:
             if size > self.offset:
                 with open(self.path, "rb") as f:
                     f.seek(self.offset)
-                    chunk = self.carry + f.read(size - self.offset).decode("utf-8", errors="replace")
-                self.seen = self.seen or TRACEBACK in chunk
-                self.carry = chunk[-len(TRACEBACK):]       # a marker split across two reads is still found
+                    chunk = self.carry + f.read(size - self.offset)
+                i = chunk.rfind(self.MARKER)
+                if i >= 0:                                 # byte offset of the last traceback's header in the log
+                    self.marker_at = self.offset - len(self.carry) + i
+                self.carry = chunk[-len(self.MARKER):]     # a marker split across two reads is still found
             self.offset = size
-        if self.seen and now - self.changed >= self.stall:
+        at_end = self.marker_at is not None and self.offset - self.marker_at <= self.tail
+        if at_end and now - self.changed >= self.stall:
             return f"traceback, then no output for {self.stall:.0f} s"
         return None
 
@@ -119,8 +135,24 @@ def traceback_tail(log, lines=8):
     return [r for r in rows if r.strip()][-lines:]
 
 
-_LIVE = set()                    # running Manim processes, killed on Ctrl-C
+_LIVE = set()                    # running Manim processes, killed when render.py is interrupted or terminated
 _LIVE_LOCK = threading.Lock()
+
+# Linux only: the job asks the kernel for SIGKILL when render.py dies (PR_SET_PDEATHSIG), so even a SIGKILLed
+# render.py (no handler runs) takes its Manim processes down; the setting survives exec.  It is set in a tiny
+# launcher that then execs the job, not in Popen's preexec_fn, which is unsafe with the worker threads.  The kernel
+# kills only the job's own process; a short-lived child it started (an ffmpeg encode) finishes on its own.  macOS
+# has no such call: there Ctrl-C, SIGTERM and SIGHUP still kill every job (run_all), but a SIGKILLed render.py
+# leaves its running Manim processes behind.
+_PDEATHSIG = sys.platform.startswith("linux")
+_LAUNCHER = ("import ctypes, os, signal, sys; "
+             "ctypes.CDLL(None).prctl(1, signal.SIGKILL); "           # 1 = PR_SET_PDEATHSIG
+             "os._exit(1) if os.getppid() != int(sys.argv[1]) else os.execvp(sys.argv[2], sys.argv[2:])")
+
+
+def _launch(cmd):
+    """The command line that runs `cmd`, behind the parent-death launcher where the platform has one."""
+    return [sys.executable, "-c", _LAUNCHER, str(os.getpid()), *map(str, cmd)] if _PDEATHSIG else list(cmd)
 
 
 def kill_group(proc, grace=5.0):
@@ -148,7 +180,7 @@ def run_manim(cmd, log, timeout, cwd=ROOT, stall=STALL, poll=0.5):
     log = pathlib.Path(log)
     log.parent.mkdir(parents=True, exist_ok=True)
     with open(log, "w") as f:
-        proc = subprocess.Popen(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+        proc = subprocess.Popen(_launch(cmd), cwd=cwd, stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 start_new_session=True)
     with _LIVE_LOCK:
         _LIVE.add(proc)
@@ -173,6 +205,58 @@ def run_manim(cmd, log, timeout, cwd=ROOT, stall=STALL, poll=0.5):
             _LIVE.discard(proc)
 
 
+class LockBusy(Exception):
+    """Another live process holds the lock; `pid` is the PID written in it (0 if unreadable)."""
+
+    def __init__(self, pid):
+        super().__init__(f"locked by PID {pid}")
+        self.pid = pid
+
+
+def acquire_lock(path):
+    """Take the lock file `path` for this process and write our PID in it; returns its open descriptor.  Raises
+    LockBusy if another open lock holds it, in this process or another.  The lock is an flock, which the kernel
+    drops when its holder dies, so a file left by a dead render.py is stale and simply taken over."""
+    path = pathlib.Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            for _ in range(20):        # the holder writes its PID just after taking the lock: give it a moment
+                data = os.pread(fd, 32, 0)
+                if data:
+                    break
+                time.sleep(0.05)
+            try:
+                pid = int(data.decode())
+            except ValueError:
+                pid = 0
+            os.close(fd)
+            raise LockBusy(pid) from None
+        try:
+            same = os.stat(path).st_ino == os.fstat(fd).st_ino
+        except FileNotFoundError:
+            same = False
+        if same:
+            break
+        os.close(fd)               # the holder released and removed the file between our open and our flock: retry
+    os.ftruncate(fd, 0)
+    os.write(fd, str(os.getpid()).encode())
+    return fd
+
+
+def release_lock(path, fd):
+    """Remove the lock file (if it is still ours) and drop the lock."""
+    try:
+        if os.stat(path).st_ino == os.fstat(fd).st_ino:
+            os.unlink(path)
+    except FileNotFoundError:
+        pass
+    os.close(fd)
+
+
 def failed(n, reason, log):
     print(f"part {n}: FAILED ({reason}; see {log})\n" + "\n".join(f"    {r}" for r in traceback_tail(log)), flush=True)
     return n, None
@@ -188,20 +272,72 @@ def render(n, final=False, timeout=None, path=None, media=MEDIA):
     timeout = timeout or (FINAL_TIMEOUT if final else PREVIEW_TIMEOUT)
     q = ["-qh", "--frame_rate", "30"] if final else ["-ql"]
     log = media / "logs" / f"part{n:02d}{'_final' if final else ''}.log"
-    t0 = time.time()
-    reason = run_manim([sys.executable, "-m", "manim", *q, "--media_dir", str(media), str(path), scene_name(path)],
-                       log, timeout)
-    if reason:
-        return failed(n, reason, log)
-    mp4 = final_path(path, media) if final else preview_path(path, media)
-    if final:
+    lock = log.with_suffix(".lock")
+    try:
+        fd = acquire_lock(lock)
+    except LockBusy as busy:
+        print(f"part {n}: FAILED (another {'final' if final else 'preview'} render of part {n} is running, "
+              f"PID {busy.pid}; see {lock})", flush=True)
+        return n, None
+    try:
+        t0 = time.time()
+        reason = run_manim([sys.executable, "-m", "manim", *q, "--media_dir", str(media), str(path),
+                            scene_name(path)], log, timeout)
+        if reason:
+            return failed(n, reason, log)
+        mp4 = final_path(path, media) if final else preview_path(path, media)
+        if final:
+            try:
+                mp4 = package(n, mp4)
+            except (subprocess.SubprocessError, OSError) as e:
+                print(f"part {n}: FAILED (packaging: {e}; see {log})", flush=True)
+                return n, None
+        print(f"part {n}: {mp4} ({time.time() - t0:.0f} s)", flush=True)
+        return n, mp4
+    finally:
+        release_lock(lock, fd)
+
+
+class Stopped(Exception):
+    """render.py received SIGTERM or SIGHUP."""
+
+    def __init__(self, signum):
+        super().__init__(signal.Signals(signum).name)
+        self.signum = signum
+
+
+def _stop(signum, frame):
+    raise Stopped(signum)
+
+
+def kill_all():
+    """SIGKILL every running Manim process group."""
+    with _LIVE_LOCK:
+        live = list(_LIVE)
+    for proc in live:
         try:
-            mp4 = package(n, mp4)
-        except (subprocess.SubprocessError, OSError) as e:
-            print(f"part {n}: FAILED (packaging: {e}; see {log})", flush=True)
-            return n, None
-    print(f"part {n}: {mp4} ({time.time() - t0:.0f} s)", flush=True)
-    return n, mp4
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_all(nums, job, jobs):
+    """job(n) for every n, on `jobs` threads; returns the results.  Ctrl-C, SIGTERM and SIGHUP kill every running
+    Manim group first (the workers then see their Manim exit and return); SIGTERM and SIGHUP then exit with status
+    128 + the signal number.  Call from the main thread (signal handlers can only be installed there)."""
+    for s in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(s, _stop)
+    with ThreadPoolExecutor(jobs) as ex:
+        try:
+            return list(ex.map(job, nums))
+        except KeyboardInterrupt:
+            kill_all()
+            raise
+        except Stopped as e:
+            kill_all()
+            print(f"render.py: stopped by {e}; killed the running Manim jobs", file=sys.stderr, flush=True)
+            exit_code = 128 + e.signum
+    sys.exit(exit_code)        # after the pool has shut down, so the workers' reports are printed first
 
 
 if __name__ == "__main__":
@@ -215,18 +351,7 @@ if __name__ == "__main__":
                         f"{FINAL_TIMEOUT} with --final)")
     a = p.parse_args()
     nums = [n for n in sorted(part_files()) if n > 0] if a.parts == ["all"] else [int(c) for c in a.parts]
-    with ThreadPoolExecutor(a.jobs) as ex:
-        try:
-            results = list(ex.map(lambda n: render(n, a.final, a.timeout), nums))
-        except KeyboardInterrupt:
-            with _LIVE_LOCK:
-                live = list(_LIVE)
-            for proc in live:                         # the workers then see their Manim exit and return
-                try:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-            raise
+    results = run_all(nums, lambda n: render(n, a.final, a.timeout), a.jobs)
     failed_parts = [n for n, m in results if m is None]
     if failed_parts:
         sys.exit(f"failed: {failed_parts}")

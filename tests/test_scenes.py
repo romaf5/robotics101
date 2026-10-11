@@ -222,19 +222,43 @@ def test_traceback_tail_shows_the_end_of_the_last_traceback(tmp_path):
     assert render.traceback_tail(log, lines=1) == ["last line"]
 
 
+def test_log_watch_ignores_an_early_traceback_followed_by_progress(tmp_path):
+    import render
+    log = tmp_path / "part98.log"
+    log.write_text("Animation 0: 100%\n" + TRACEBACK_TEXT)          # a traceback Manim logged and carried on from
+    w = render.LogWatch(log, stall=30)
+    assert w.check(0) is None
+    with open(log, "a") as f:
+        f.write("Animation 1: 100%  INFO Partial movie file written\n" * 1000)   # ~50 KB of progress after it
+    assert w.check(1) is None and w.check(100) is None and w.check(1000) is None   # a quiet stretch: not armed
+    with open(log, "a") as f:
+        f.write(TRACEBACK_TEXT)                                      # a fresh traceback at the end of the log
+    assert w.check(1001) is None and w.check(1030) is None
+    assert w.check(1031) == "traceback, then no output for 30 s"
+
+
 def _gone(pid, wait=10.0):
-    """True once `pid` has exited (a zombie counts: it runs nothing and its parent was killed)."""
-    import time
+    """True once `pid` has exited.  os.kill(pid, 0) works everywhere; on Linux a zombie also counts as gone (it runs
+    nothing; its parent was killed and the reaper has not collected it yet)."""
+    import os, sys, time
     deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
+    while True:
         try:
-            state = pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-        except FileNotFoundError:
+            os.kill(pid, 0)
+        except ProcessLookupError:
             return True
-        if state == "Z":
-            return True
+        except PermissionError:
+            pass                                                    # exists, owned by someone else
+        else:
+            if sys.platform.startswith("linux"):
+                try:
+                    if pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
+                        return True
+                except FileNotFoundError:
+                    return True
+        if time.monotonic() > deadline:
+            return False
         time.sleep(0.2)
-    return False
 
 
 def test_run_manim_kills_the_whole_process_group_on_timeout(tmp_path):
@@ -248,6 +272,88 @@ def test_run_manim_kills_the_whole_process_group_on_timeout(tmp_path):
     assert _gone(int(re.search(r"CHILD PID (\d+)", log.read_text()).group(1)))
     assert render.run_manim([sys.executable, "-c", "print('done')"], log, timeout=30) is None
     assert render.run_manim([sys.executable, "-c", "raise SystemExit(3)"], log, timeout=30) == "exit code 3"
+
+
+# A stand-in for render.py's main: run_all on two worker threads, the job a "Manim" that prints its PID and sleeps.
+BATCH_SCRIPT = '''
+import sys
+sys.path.insert(0, sys.argv[1])
+import render
+log = sys.argv[2]
+render.run_all([1], lambda n: (n, render.run_manim(["sh", "-c", "echo MANIM PID $$; exec sleep 123"], log, 600)), 2)
+'''
+
+
+def _start_batch(tmp_path):
+    import re, subprocess, sys, time
+    log = tmp_path / "batch.log"
+    proc = subprocess.Popen([sys.executable, "-c", BATCH_SCRIPT, str(SCENES), str(log)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        m = re.search(r"MANIM PID (\d+)", log.read_text()) if log.exists() else None
+        if m:
+            return proc, int(m.group(1))
+        time.sleep(0.1)
+    proc.kill()
+    raise AssertionError("the batch never started its job: " + proc.communicate()[1])
+
+
+@pytest.mark.parametrize("sig", ["SIGTERM", "SIGHUP"])
+def test_render_py_takes_its_jobs_down_when_it_is_terminated(tmp_path, sig):
+    import signal
+    proc, manim = _start_batch(tmp_path)
+    proc.send_signal(getattr(signal, sig))
+    _, err = proc.communicate(timeout=30)
+    assert proc.returncode == 128 + getattr(signal, sig), err
+    assert f"stopped by {sig}" in err
+    assert _gone(manim)
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="parent-death signal is Linux-only")
+def test_render_py_takes_its_jobs_down_when_it_is_killed(tmp_path):
+    proc, manim = _start_batch(tmp_path)
+    proc.kill()                                     # SIGKILL: no handler runs; the jobs' parent-death signal fires
+    proc.communicate(timeout=30)
+    assert _gone(manim)
+
+
+def test_part_lock_refuses_a_live_holder_and_takes_over_a_stale_one(tmp_path):
+    import os, subprocess, sys, render
+    lock = tmp_path / "logs" / "part98.lock"
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import render; "
+                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(60)",
+                               str(SCENES), str(lock)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        with pytest.raises(render.LockBusy) as busy:
+            render.acquire_lock(lock)                 # a second start while the first runs is refused
+        assert busy.value.pid == holder.pid and lock.read_text() == str(holder.pid)
+    finally:
+        holder.kill(); holder.wait()
+    assert lock.read_text() == str(holder.pid)        # the holder died without cleaning up: a stale lock
+    fd = render.acquire_lock(lock)                    # ... is taken over
+    assert lock.read_text() == str(os.getpid())
+    with pytest.raises(render.LockBusy):
+        render.acquire_lock(lock)                     # the same Part twice in one batch is refused too
+    render.release_lock(lock, fd)
+    assert not lock.exists()
+
+
+def test_render_refuses_a_part_that_is_already_rendering(tmp_path, capsys):
+    import subprocess, sys, render
+    lock = tmp_path / "logs" / "part98.lock"
+    holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import render; "
+                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(60)",
+                               str(SCENES), str(lock)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "locked"
+        assert render.render(98, path=tmp_path / "part98_x.py", media=tmp_path) == (98, None)
+    finally:
+        holder.kill(); holder.wait()
+    out = capsys.readouterr().out
+    assert f"part 98: FAILED (another preview render of part 98 is running, PID {holder.pid}; see {lock})" in out
+    assert not (tmp_path / "logs" / "part98.log").exists()       # Manim was never started
 
 
 SAY_THEN_FAIL = '''
@@ -286,26 +392,32 @@ def render_media(tmp_path_factory):
     return tmp_path_factory.mktemp("media")    # shared, so the second scene reuses the first one's voice clip
 
 
+@pytest.mark.slow
 def test_a_scene_that_raises_inside_a_play_exits_and_is_reported(tmp_path, render_media, capsys):
     # The hang seen on Part 2: manim-voiceover's trailing wait opened a second encoder over the open one.
     import time, render
     scene = tmp_path / "part98_fail.py"
     scene.write_text(SAY_THEN_FAIL)
     t0 = time.monotonic()
-    assert render.render(98, path=scene, media=render_media, timeout=120) == (98, None)
-    assert time.monotonic() - t0 < 60
+    assert render.render(98, path=scene, media=render_media, timeout=180) == (98, None)
+    # Most of the run is Manim and Kokoro starting up (slower when Hugging Face answers slowly); the property
+    # is that the report follows the traceback (the log's last write) within seconds, not after the stall rule.
+    assert time.time() - (render_media / "logs" / "part98.log").stat().st_mtime < 20
+    assert time.monotonic() - t0 < 120
     out = capsys.readouterr().out
     assert f"part 98: FAILED (exit code 1; see {render_media / 'logs' / 'part98.log'})" in out
     assert "RuntimeError: deliberate failure inside a play" in out
 
 
+@pytest.mark.slow
 def test_a_scene_that_hangs_after_a_traceback_is_killed(tmp_path, render_media, capsys):
     import re, time, render
     scene = tmp_path / "part98_hang.py"
     scene.write_text(SAY_THEN_HANG)
     t0 = time.monotonic()
     assert render.render(98, path=scene, media=render_media, timeout=300) == (98, None)
-    assert time.monotonic() - t0 < 75
+    assert 29 < time.time() - (render_media / "logs" / "part98.log").stat().st_mtime < 45   # killed by the stall rule
+    assert time.monotonic() - t0 < 150
     out = capsys.readouterr().out
     assert "part 98: FAILED (traceback, then no output for 30 s; see" in out
     assert "RuntimeError: deliberate failure after the narration" in out

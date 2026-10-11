@@ -12,7 +12,7 @@ def test_src_copies_package_source():
     assert cell.metadata["r101_src"] == {"module": "core", "names": ["scaled", "seed_everything"]}
 
 
-def test_video_cell_has_subtitle_track():
+def test_video_cell_calls_lesson():
     # A code cell, not Markdown: JupyterLab's Markdown sanitiser strips <track src>, cell outputs are not sanitised.
     c = common.video(3)
     assert c.cell_type == "code" and c.source == "lesson(3)" and c.metadata["companion_video"] == 3

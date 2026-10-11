@@ -46,11 +46,19 @@ Run from the repository root with the project venv:
 
 `render.py` never hangs, so it is safe to run unattended. Each Part's Manim runs in its own process group with a
 time limit (`--timeout SECONDS`, default 1800 for a preview and 3600 for a final), and its log is watched: a
-Python traceback followed by 30 seconds without further output is a failure straight away. On a failure or a
-timeout the whole process group is killed and the tool prints `part N: FAILED (<reason>; see <log>)` with the
-last lines of the traceback; the other Parts of the batch finish, then the tool exits non-zero. The reasons are
-`exit code N` (the scene raised and Manim exited), `traceback, then no output for 30 s` (it raised and then got
-stuck) and `timed out after T s`.
+Python traceback at the end of the log followed by 30 seconds without further output is a failure straight away.
+On a failure or a timeout the whole process group is killed and the tool prints `part N: FAILED (<reason>; see
+<log>)` with the last lines of the traceback; the other Parts of the batch finish, then the tool exits non-zero.
+The reasons are `exit code N` (the scene raised and Manim exited), `traceback, then no output for 30 s` (it raised
+and then got stuck), `timed out after T s`, and `another preview|final render of part N is running, PID P` (a
+lock, `media/logs/partNN[_final].lock`, stops two renders of the same Part and quality from writing the same files;
+the lock dies with its process, so a crash never leaves it stuck).
+
+Nothing outlives `render.py`: Ctrl-C, SIGTERM and SIGHUP (a closed terminal, a harness timing out the command) kill
+every running Manim before it exits (status 143 or 129 for the two signals). On Linux the jobs also die if
+`render.py` is SIGKILLed; on macOS a SIGKILLed `render.py` leaves its running Manim processes behind.
+
+The end-to-end render tests are marked `slow` as well as `video`; `pytest -m "not slow"` skips them.
 
 A final render writes `videos/partNN.mp4` (H.264 + AAC + a soft English `mov_text` subtitle track, faststart),
 `videos/partNN.srt` and `videos/partNN.vtt`. If the mp4 is over 15 MB its video is re-encoded with x264 CRF 24.
