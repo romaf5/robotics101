@@ -44,13 +44,46 @@ def test_under_constrained_graphs_are_rejected():
     with pytest.raises(ValueError, match="no pose is fixed"):
         optimize_pose_graph(odom.copy(), edges, fixed=None)
 
-def test_icp_recovers_a_known_transform():
+def test_disconnected_graphs_and_bad_fixed_indices_are_rejected():
+    _, odom, edges = make_loop(n=10, closures=(), rng=np.random.default_rng(0))
+    two_chains = [e for e in edges if (e.i, e.j) != (4, 5)]                # 0-1-2-3-4 and 5-6-7-8-9
+    with pytest.raises(ValueError, match="pose 5 is not connected to the fixed pose"):
+        optimize_pose_graph(odom.copy(), two_chains)
+    with pytest.raises(ValueError, match="pose 0 is not connected to the fixed pose"):
+        optimize_pose_graph(odom.copy(), two_chains, fixed=7)
+    for bad in (10, -1):
+        with pytest.raises(ValueError, match="fixed pose index out of range"):
+            optimize_pose_graph(odom.copy(), edges, fixed=bad)
+    assert connected_poses(two_chains, 0) == {0, 1, 2, 3, 4} and connected_poses(edges, 9) == set(range(10))
+
+def _walls_scan(v):
+    # three walls sampled every 3/59 m (5 cm) along x and 2/59 m along y; source = target seen from the transform v2t(v)
     t = np.linspace(0, 1, 60); target = np.concatenate([np.column_stack([3 * t, 0 * t]), np.column_stack([0 * t, 2 * t]), np.column_stack([3 * t, 2 + 0.3 * np.sin(6 * t)])])
-    # ICP is local: from the identity, point-to-point ICP on these 5 cm-spaced points slides into a wrong minimum
-    # (rmse 0.0197) for [0.2, -0.1, 0.15] and its halves 1/2 and 1/4; halved three times it converges exactly
-    T_true = v2t(np.array([0.2, -0.1, 0.15]) / 8); source = (np.linalg.inv(T_true) @ np.column_stack([target, np.ones(len(target))]).T).T[:, :2]
+    T_true = v2t(v); source = (np.linalg.inv(T_true) @ np.column_stack([target, np.ones(len(target))]).T).T[:, :2]
+    return source, target, T_true
+
+def test_icp_recovers_a_small_misalignment_exactly():
+    # the brief's [0.2, -0.1, 0.15] divided by 8 (three halvings): the first power-of-two reduction that converges exactly
+    source, target, T_true = _walls_scan(np.array([0.2, -0.1, 0.15]) / 8)
     T, info = icp_2d(source, target, iters=50)
     assert np.allclose(T, T_true, atol=1e-6) and info["rmse"][-1] < 1e-8 and info["rmse"][-1] <= info["rmse"][0]
+
+def test_icp_slides_along_walls_from_a_larger_misalignment():
+    # point-to-point ICP has local minima about one point spacing apart along the straight walls. Measured from the
+    # identity: rmse 0.142 -> 0.0197, never increasing; translation error 0.0414 m, rotation error 0.0156 rad.
+    source, target, T_true = _walls_scan(np.array([0.2, -0.1, 0.15]))
+    T, info = icp_2d(source, target, iters=50)
+    rmse = info["rmse"]
+    assert all(b <= a for a, b in zip(rmse, rmse[1:])) and rmse[-1] < 0.2 * rmse[0]
+    assert np.linalg.norm(T[:2, 2] - T_true[:2, 2]) < 0.062                # about 1.5x the measured 0.0414 m
+    assert abs(t2v(T @ np.linalg.inv(T_true))[2]) < 0.023                 # about 1.5x the measured 0.0156 rad
+
+def test_icp_from_a_rough_initial_guess_recovers_a_larger_misalignment_exactly():
+    # T0 (from odometry, say) puts ICP within a point spacing: the truth composed with the small error used above
+    source, target, T_true = _walls_scan(np.array([0.2, -0.1, 0.15]))
+    T0 = T_true @ v2t(np.array([0.2, -0.1, 0.15]) / 8)
+    T, info = icp_2d(source, target, iters=50, T0=T0)
+    assert np.allclose(T, T_true, atol=1e-6) and info["rmse"][-1] < 1e-8
 
 def test_ekf_slam_initialises_landmarks_and_correlates_them_with_the_pose():
     n_l = 2; mu = np.zeros(3 + 2 * n_l); P = np.zeros((7, 7)); P[:3, :3] = np.diag([0.01, 0.01, 0.005]); seen = np.zeros(n_l, bool)

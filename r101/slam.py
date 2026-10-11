@@ -35,8 +35,8 @@ import numpy as np
 
 from r101.geometry import wrap_angle
 
-__all__ = ["v2t", "t2v", "relative_pose", "Edge", "edge_error", "graph_error", "optimize_pose_graph", "make_loop",
-           "absolute_trajectory_error", "icp_2d", "ekf_slam_predict", "ekf_slam_update"]
+__all__ = ["v2t", "t2v", "relative_pose", "Edge", "edge_error", "graph_error", "connected_poses", "optimize_pose_graph",
+           "make_loop", "absolute_trajectory_error", "icp_2d", "ekf_slam_predict", "ekf_slam_update"]
 
 
 def v2t(v):
@@ -82,16 +82,35 @@ def graph_error(poses, edges):
     return float(total)
 
 
+def connected_poses(edges, start):
+    """Set of pose indices reachable from pose `start` by following edges in either direction."""
+    reached, frontier = {start}, [start]
+    while frontier:  # graph search: visit each reached pose once and add its unvisited neighbours
+        k = frontier.pop()
+        for edge in edges:
+            for a, b in ((edge.i, edge.j), (edge.j, edge.i)):
+                if a == k and b not in reached:
+                    reached.add(b)
+                    frontier.append(b)
+    return reached
+
+
 def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
     """Gauss-Newton on the pose graph, holding pose `fixed`; edge Jacobians by central differences of edge_error."""
     poses, N = np.array(poses, dtype=float), len(poses)
-    # check the graph is constrained: every pose needs an edge, and one pose must fix the gauge
+    # check the graph is constrained: one pose must fix the gauge, and every pose must be tied to it by edges
     if fixed is None:
         raise ValueError("no pose is fixed")
+    if not 0 <= fixed < N:
+        raise ValueError("fixed pose index out of range")
     used = {k for edge in edges for k in (edge.i, edge.j)}
+    reached = connected_poses(edges, fixed)
     for k in range(N):
         if k not in used:
             raise ValueError(f"pose {k} has no edge")
+    for k in range(N):
+        if k not in reached:
+            raise ValueError(f"pose {k} is not connected to the fixed pose")
     chi2, H, eps = [graph_error(poses, edges)], None, 1e-6
     for _ in range(iters):
         H, b = np.zeros((3 * N, 3 * N)), np.zeros(3 * N)
@@ -166,7 +185,7 @@ def absolute_trajectory_error(poses, truth):
 
 
 def icp_2d(source, target, iters=30, T0=None):
-    """Iterative closest point: the (3, 3) transform T mapping the 2-D points source onto target."""
+    """ICP: the (3, 3) T mapping source onto target. A local method: along walls, start T0 within a point spacing."""
     T = np.eye(3) if T0 is None else np.array(T0, dtype=float)
     rmse = []
     for _ in range(iters):
