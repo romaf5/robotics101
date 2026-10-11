@@ -1,0 +1,102 @@
+import mujoco, numpy as np, pytest
+from r101 import viz
+from r101.envs.tabletop import CUBE_SIZE, PANDA_ASIDE, cube_pose, make_tabletop, set_cube_pose
+from r101.geometry import make_T, rotx, transform_points
+from r101.perception import *
+rng = np.random.default_rng(0)
+W, H = 320, 240
+
+@pytest.fixture(scope="module")
+def scene():
+    model, data = make_tabletop(arm_q=PANDA_ASIDE)                          # arm swung out of the overhead view
+    cam = model.camera("overhead").id
+    return model, data, camera_intrinsics(np.deg2rad(model.cam_fovy[cam]), W, H), camera_pose(model, data, "overhead")
+
+def test_intrinsics_and_projection_round_trip():
+    K = camera_intrinsics(np.deg2rad(60), W, H)
+    assert K[0, 0] == pytest.approx(K[1, 1]) and K[1, 1] == pytest.approx(H / 2 / np.tan(np.deg2rad(30))) and np.allclose(K[:2, 2], [W / 2, H / 2])
+    T = make_T(rotx(np.pi), [0.2, -0.1, 2.0])                               # a camera 2 m up, looking down
+    pts = np.column_stack([rng.uniform(-0.5, 0.5, 20), rng.uniform(-0.5, 0.5, 20), rng.uniform(0, 0.3, 20)])
+    uv, depth = project(K, T, pts)
+    assert np.all(depth > 0)
+    cam = np.column_stack([(uv[:, 0] - K[0, 2]) / K[0, 0] * depth, (uv[:, 1] - K[1, 2]) / K[1, 1] * depth, depth])
+    assert np.allclose(transform_points(T, cam), pts, atol=1e-9)
+
+def test_camera_pose_convention_against_a_rendered_image(scene):
+    model, data, K, T = scene
+    centre = cube_pose(model, data, "red")[:3, 3] + [0, 0, CUBE_SIZE / 2]   # top face centre
+    uv, depth = project(K, T, centre[None])
+    rgb = viz.render(model, data, camera="overhead", width=W, height=H); dimg = viz.render_depth(model, data, camera="overhead", width=W, height=H)
+    u, v = np.round(uv[0]).astype(int)
+    assert rgb[v, u, 0] > 150 and rgb[v, u, 1] < 90                          # that pixel is red
+    assert dimg[v, u] == pytest.approx(depth[0], abs=3e-3)
+
+def test_backprojection_recovers_the_table_and_the_cubes(scene):
+    model, data, K, T = scene
+    depth = viz.render_depth(model, data, camera="overhead", width=W, height=H)
+    pts = depth_to_world(K, T, depth)
+    normal, d, inliers = ransac_plane(pts, 200, 0.004, np.random.default_rng(0))
+    assert abs(normal[2]) > 0.999 and abs(d) < 0.003 and inliers.mean() > 0.6           # the table is z = 0
+    above = pts[(~inliers) & (pts[:, 2] > 0.01) & (pts[:, 2] < 0.08)]
+    # Off-axis cubes also show a sliver of side face: one pixel row or column, about 2 cm below the top face, so
+    # more than 0.015 m from it (29 points beside the red cube). A cube's top face is about 196 points: keep >= 50.
+    clusters = euclidean_clusters(above, 0.015, 50)
+    assert len(clusters) == 3
+    centres = np.array([box_pose_from_points(above[c])[:3, 3] for c in clusters])
+    for colour in ("red", "green", "blue"):
+        truth = cube_pose(model, data, colour)[:3, 3]
+        assert np.linalg.norm(centres[:, :2] - truth[:2], axis=1).min() < 0.006
+
+def test_box_yaw_is_recovered(scene):
+    model, data, K, T = scene
+    set_cube_pose(model, data, "red", (0.5, -0.15), yaw=0.4)
+    K2 = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("overhead").id]), 640, 480)    # finer image: the cube is about 28 pixels wide
+    pts = depth_to_world(K2, T, viz.render_depth(model, data, camera="overhead", width=640, height=480))
+    near = pts[(np.linalg.norm(pts[:, :2] - [0.5, -0.15], axis=1) < 0.04) & (pts[:, 2] > 0.02)]
+    Tb = box_pose_from_points(near); yaw = np.arctan2(Tb[1, 0], Tb[0, 0])
+    assert min(abs(((yaw - 0.4) + np.pi / 4) % (np.pi / 2) - np.pi / 4), 1.0) < 0.12      # a square's yaw is defined modulo 90 degrees
+    set_cube_pose(model, data, "red", (0.5, -0.15), yaw=0.0)
+
+def test_invalid_depth_and_degenerate_inputs():
+    K = camera_intrinsics(np.deg2rad(60), 4, 4)
+    depth = np.full((4, 4), np.inf, np.float32); depth[1, 2] = 2.0; depth[0, 0] = 0.0
+    pts, pix = backproject(K, depth)
+    assert pts.shape == (1, 3) and np.allclose(pix, [[2, 1]]) and pts[0, 2] == pytest.approx(2.0)
+    with pytest.raises(ValueError, match="at least 3 points"):
+        ransac_plane(pts, 10, 0.01, np.random.default_rng(0))
+    assert euclidean_clusters(np.zeros((0, 3)), 0.02, 5) == []
+
+def test_voxel_downsample_and_clusters():
+    a, b = rng.normal(0, 0.005, (200, 3)), rng.normal(0, 0.005, (80, 3)) + [0.3, 0, 0]
+    pts = np.concatenate([a, b]); small = voxel_downsample(pts, 0.01)
+    # one point per voxel evens out the density, so compare each blob's mean, not the whole cloud's (200 vs 80 points)
+    assert len(small) < len(pts) and np.allclose(small[small[:, 0] < 0.15].mean(0), a.mean(0), atol=0.02)
+    assert np.allclose(small[small[:, 0] >= 0.15].mean(0), b.mean(0), atol=0.02)
+    two = voxel_downsample(np.array([[0.001, 0.002, 0.003], [0.005, 0.006, 0.009], [0.5, 0.5, 0.5]]), 0.01)
+    assert np.allclose(sorted(two.tolist()), [[0.003, 0.004, 0.006], [0.5, 0.5, 0.5]])           # the mean per voxel
+    clusters = euclidean_clusters(pts, 0.03, 10)
+    assert [len(c) for c in clusters] == [200, 80]
+
+def test_triangulation_from_two_views():
+    K = camera_intrinsics(np.deg2rad(60), W, H); p = np.array([0.1, -0.2, 0.3])
+    T1, T2 = make_T(rotx(np.pi), [0.0, 0.0, 2.0]), make_T(rotx(np.pi) @ rotx(0.3), [0.0, 0.6, 1.9])
+    uv1, _ = project(K, T1, p[None]); uv2, _ = project(K, T2, p[None])
+    assert np.allclose(triangulate(K, T1, T2, uv1[0], uv2[0]), p, atol=1e-8)
+
+def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
+    # The notebooks paste these functions' source into cells: they must not need any other module-level name.
+    import inspect
+    from dataclasses import dataclass, field
+    import r101.geometry as geometry, r101.perception as perception
+    namespace = {"np": np, "mujoco": mujoco, "dataclass": dataclass, "field": field}
+    for obj in [getattr(geometry, n) for n in geometry.__all__] + [getattr(perception, n) for n in perception.__all__]:
+        exec(inspect.getsource(obj), namespace)
+    K = camera_intrinsics(np.deg2rad(45), W, H); T = make_T(rotx(np.pi), [0.1, 0.2, 1.5])
+    pts = rng.uniform(-0.3, 0.3, (50, 3))
+    for a, b in zip(namespace["project"](namespace["camera_intrinsics"](np.deg2rad(45), W, H), T, pts), project(K, T, pts)):
+        assert np.allclose(a, b)
+    plane = np.column_stack([rng.uniform(-1, 1, (300, 2)), rng.normal(0, 0.002, 300)])
+    cloud = np.concatenate([plane, rng.uniform(-1, 1, (60, 3))])
+    n1, d1, in1 = namespace["ransac_plane"](cloud, 50, 0.01, np.random.default_rng(3))
+    n2, d2, in2 = ransac_plane(cloud, 50, 0.01, np.random.default_rng(3))
+    assert np.allclose(n1, n2) and np.isclose(d1, d2) and np.array_equal(in1, in2)
