@@ -110,7 +110,8 @@ class BatchedCartPole:
 
     def step(self, action):
         """Advance every environment by dt; returns (obs, reward, terminated, truncated, info)."""
-        a = torch.as_tensor(action, dtype=torch.float32, device=self.device).reshape(self.n).clamp(-1.0, 1.0)
+        a = torch.as_tensor(action, dtype=torch.float32, device=self.device).detach().reshape(self.n)  # no graph
+        a = torch.nan_to_num(a, nan=0.0).clamp(-1.0, 1.0)  # a diverging policy: NaN pushes nothing, ±inf saturates
         self._past = torch.cat([a[None], self._past[:-1]])  # shift the history of commands by one step
         applied = self._past.gather(0, self.delay[None])[0]  # the command sent `delay` steps ago
         force = applied * self.max_force * self.params["gain"]
@@ -125,12 +126,14 @@ class BatchedCartPole:
         self.t = self.t + 1
 
         p, theta = self.state[:, 0], self.state[:, 1]
-        terminated = p.abs() > self.x_limit  # off the end of the rail
+        finite = torch.isfinite(self.state).all(-1)
+        terminated = (p.abs() > self.x_limit) | ~finite  # off the end of the rail, or the physics broke down
         if self.task == "swingup":
             reward = torch.cos(theta) - 0.01 * p**2 - 0.001 * a**2  # up is +1, down is -1; stay central, push gently
         else:
             reward = torch.ones_like(p)
             terminated = terminated | (theta.abs() > 0.4)  # the pole has fallen
+        reward = torch.where(finite, reward, 0.0)  # a broken state earns nothing rather than NaN
         truncated = (self.t >= self.episode_steps) & ~terminated
         self.episode_return = self.episode_return + reward
 

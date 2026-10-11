@@ -49,6 +49,22 @@ def test_actions_beyond_the_limits_are_clipped():
         b.step(torch.tensor([[1.0], [-1.0]]))
     assert torch.isfinite(a.state).all() and torch.equal(a.state, b.state)
 
+def test_an_action_carrying_a_graph_is_detached():
+    env, w = BatchedCartPole(3), torch.zeros(3, 1, requires_grad=True)
+    obs, r, term, trunc, info = env.step(w + 0.1)
+    assert not (obs.requires_grad or r.requires_grad or env.state.requires_grad or info["final_obs"].requires_grad)
+
+def test_nan_actions_do_nothing_and_a_non_finite_state_terminates():
+    a, b = BatchedCartPole(2, seed=4), BatchedCartPole(2, seed=4)
+    obs, r, *_ = a.step(torch.tensor([[float("nan")], [float("inf")]]))
+    b.step(torch.tensor([[0.0], [1.0]]))
+    assert torch.isfinite(obs).all() and torch.isfinite(r).all() and torch.equal(a.state, b.state)
+    a.state[1] = float("nan")  # e.g. physics broken by hand
+    obs, r, term, trunc, info = a.step(torch.zeros(2, 1))
+    assert term.tolist() == [False, True] and not trunc.any()
+    assert torch.isfinite(obs).all() and torch.isfinite(r).all() and torch.isfinite(a.state).all()
+    assert torch.isfinite(info["episode_return"]).all() and a.t.tolist() == [2, 0]
+
 def test_randomize_set_params_and_privileged():
     env = BatchedCartPole(64, seed=1)
     nominal = BatchedCartPole(64, seed=1)
@@ -76,6 +92,19 @@ def test_delay_applies_the_action_two_steps_late():
     for a, s in zip(actions, shifted):
         late.step(a); now.step(s)
     assert torch.allclose(late.state, now.state, atol=1e-6)
+
+def test_delayed_commands_do_not_carry_into_the_next_episode():
+    late = BatchedCartPole(1, seed=6)
+    late.set_params(delay=2)
+    late.step(torch.ones(1, 1)); late.step(torch.ones(1, 1))  # two commands waiting in the pipeline
+    late.state[0] = torch.tensor([2.39, np.pi, 3.0, 0.0])
+    _, _, term, *_ = late.step(torch.ones(1, 1))  # off the rail: a new episode starts
+    assert term.item()
+    unforced = BatchedCartPole(1)
+    unforced.state = late.state.clone()
+    for _ in range(2):  # the new episode's first two steps feel no force: its history was cleared
+        late.step(torch.ones(1, 1)); unforced.step(torch.zeros(1, 1))
+    assert torch.equal(late.state, unforced.state)
 
 def _rollout(device, seed=0, steps=40):
     env = BatchedCartPole(16, device=device, task="balance", episode_steps=15, seed=seed)
