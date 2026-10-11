@@ -1,0 +1,231 @@
+"""Optimal control in plain NumPy: LQR, iLQR, and sampling-based MPC (random shooting, CEM, MPPI)."""
+# ---------------------------------------------------------------------------------------------------------------
+# Conventions. A discrete-time system is a step function F(x, u) -> x_next. States x have shape (n,) and controls
+# u always carry a trailing axis of size m, even when m = 1: u has shape (m,), a control sequence U has shape
+# (N, m) and a batch of K sequences (K, N, m). Unpacking u for the underlying dynamics is the step function's job,
+# e.g. for the cart-pole, whose force is a scalar:  F1 = lambda x, u: F(x, u[..., 0]).
+# The samplers (random shooting, CEM, MPPI) call a batched step F_batch(X (K, n), U (K, m)) -> (K, n) once per
+# time step, and a batched cost(X (K, N+1, n), U (K, N, m)) -> (K,). Their noise level sigma is a scalar or an
+# (m,) array, and its size sets m. Randomness comes only from the rng argument (np.random.default_rng(seed)).
+#
+# The cost.  J = Σₜ ½ eₜᵀ Q eₜ + ½ uₜᵀ R uₜ  +  ½ e_Nᵀ Qf e_N   with eₜ = xₜ - x_goal, angles wrapped to [-π, π).
+#
+# LQR (linear dynamics x' = A x + B u). The cost-to-go from step t is quadratic, Vₜ(x) = ½ xᵀ Pₜ x, so the
+# Bellman equation   Vₜ(x) = min_u ½ xᵀQx + ½ uᵀRu + Vₜ₊₁(A x + B u)   is a quadratic in u, minimised by
+#   u = -K x,    K = (R + Bᵀ P B)⁻¹ Bᵀ P A                            (P = Pₜ₊₁)
+# and substituting u back gives the Riccati recursion, run backwards in time from P_N = Qf:
+#   Pₜ = Q + Aᵀ P (A - B K)
+# Over an infinite horizon P stops changing; it converges when every unstable mode of A can be controlled.
+#
+# iLQR (nonlinear F). Around a nominal trajectory (X, U), write x = xₜ + δx, u = uₜ + δu and expand to second
+# order. With the value function's gradient V_x and Hessian V_xx at step t+1, and A, B the Jacobians of F:
+#   Q_x  = Q eₜ + Aᵀ V_x        Q_u  = R uₜ + Bᵀ V_x
+#   Q_xx = Q + Aᵀ V_xx A        Q_uu = R + Bᵀ V_xx B        Q_ux = Bᵀ V_xx A
+# Minimising over δu gives δu = k + K δx with k = -Q_uu⁻¹ Q_u and K = -Q_uu⁻¹ Q_ux, and substituting back gives
+#   V_x  = Q_x  + Kᵀ Q_uu k + Kᵀ Q_u  + Q_uxᵀ k
+#   V_xx = Q_xx + Kᵀ Q_uu K + Kᵀ Q_ux + Q_uxᵀ K
+# starting from V_x = Qf e_N, V_xx = Qf. The backward pass adds reg·I to Q_uu (a smaller, safer step); the
+# forward pass applies u = uₜ + α k + K (x - xₜ) on the real F and halves α until the cost goes down.
+#
+# MPPI. Sample K perturbed control sequences Uₖ = U + εₖ, roll them out, and average the perturbations with
+# weights wₖ ∝ exp(-(Jₖ - min J) / λ): the temperature λ moves from "take the best sample" (λ → 0) to "plain
+# average" (λ → ∞).
+# ---------------------------------------------------------------------------------------------------------------
+import numpy as np
+
+from r101.dynamics import rk4_step
+from r101.geometry import wrap_angle
+
+__all__ = ["discretize", "linearize", "lqr_infinite", "lqr_finite", "rollout", "state_error", "quadratic_cost",
+           "linearize_trajectory", "ilqr_backward", "ilqr_forward", "ilqr",
+           "random_shooting", "cem", "mppi_weights", "mppi"]
+
+
+def discretize(f, dt):
+    """Step function F(x, u) = x after one RK4 step of xdot = f(x, u) over dt; batched if f is."""
+    return lambda x, u: rk4_step(f, x, u, dt)
+
+
+def linearize(F, x, u, eps=1e-5):
+    """Jacobians A = ∂F/∂x (n, n) and B = ∂F/∂u (n, m) at (x, u), by central differences."""
+    x, u = np.asarray(x, dtype=float), np.asarray(u, dtype=float)
+    # column j: how the next state changes when we nudge x_j (or u_j) by ±eps
+    A = np.stack([(F(x + d, u) - F(x - d, u)) / (2 * eps) for d in eps * np.eye(len(x))], axis=1)
+    B = np.stack([(F(x, u + d) - F(x, u - d)) / (2 * eps) for d in eps * np.eye(len(u))], axis=1)
+    return A, B
+
+
+def lqr_infinite(A, B, Q, R, tol=1e-10, max_iters=100000):
+    """Infinite-horizon LQR: iterate the Riccati recursion to its fixed point; returns (K, P), control u = -K x."""
+    if np.any(np.linalg.eigvalsh((R + R.T) / 2) <= 0):
+        raise ValueError("R must be positive definite")
+    P = Q
+    with np.errstate(over="ignore", invalid="ignore"):  # a diverging P may overflow: we detect it below instead
+        for _ in range(max_iters):
+            K = np.linalg.solve(R + B.T @ P @ B, B.T @ P @ A)  # best gain when the cost-to-go after the step is P
+            P_next = Q + A.T @ P @ (A - B @ K)  # Riccati recursion: the cost-to-go one more step from the end
+            if not np.all(np.isfinite(P_next)):
+                break  # the cost-to-go blew up: an unstable mode cannot be controlled
+            if np.abs(P_next - P).max() <= tol * (1 + np.abs(P).max()):
+                return np.linalg.solve(R + B.T @ P_next @ B, B.T @ P_next @ A), P_next  # fixed point reached
+            P = P_next
+    raise ValueError("Riccati iteration did not converge: is (A, B) stabilisable?")
+
+
+def lqr_finite(A, B, Q, R, Qf, N):
+    """Finite-horizon LQR over N steps: gains K (N, m, n), u_t = -K[t] x_t, and cost-to-go matrices P (N+1, n, n)."""
+    K, P = np.zeros((N, B.shape[1], A.shape[0])), np.zeros((N + 1,) + A.shape)
+    P[N] = Qf  # at the last step only the terminal cost is left
+    for t in range(N - 1, -1, -1):  # backwards in time
+        K[t] = np.linalg.solve(R + B.T @ P[t + 1] @ B, B.T @ P[t + 1] @ A)  # minimise ½uᵀRu + V_{t+1}(Ax + Bu)
+        P[t] = Q + A.T @ P[t + 1] @ (A - B @ K[t])  # Riccati recursion
+    return K, P
+
+
+def rollout(F, x0, U):
+    """States X (N+1, n) visited from x0 under controls U (N, m); a batch U (K, N, m) gives X (K, N+1, n)."""
+    U = np.asarray(U, dtype=float)
+    X = [np.broadcast_to(np.asarray(x0, dtype=float), U.shape[:-2] + np.shape(x0))]  # every sample starts at x0
+    for t in range(U.shape[-2]):
+        X.append(F(X[-1], U[..., t, :]))
+    return np.stack(X, axis=-2)
+
+
+def state_error(X, x_goal, angle_indices=()):
+    """Error e = x - x_goal, with the components listed in angle_indices wrapped to [-π, π)."""
+    E = np.array(X, dtype=float) - x_goal
+    E[..., list(angle_indices)] = wrap_angle(E[..., list(angle_indices)])  # θ and θ + 2π are the same pose
+    return E
+
+
+def quadratic_cost(X, U, Q, R, Qf, x_goal, angle_indices=()):
+    """Σ ½eᵀQe + ½uᵀRu + ½e_NᵀQf e_N of one trajectory, or (K,) costs for a batch X (K, N+1, n), U (K, N, m)."""
+    E = state_error(X, x_goal, angle_indices)
+    running = 0.5 * np.sum((E[..., :-1, :] @ Q) * E[..., :-1, :], axis=(-2, -1))  # state cost at steps 0..N-1
+    effort = 0.5 * np.sum((U @ R) * U, axis=(-2, -1))  # control cost
+    final = 0.5 * np.sum((E[..., -1, :] @ Qf) * E[..., -1, :], axis=-1)  # terminal cost
+    return running + effort + final
+
+
+def linearize_trajectory(F, X, U):
+    """Jacobians A (N, n, n) and B (N, n, m) of F at every step (X[t], U[t]) of a trajectory."""
+    AB = [linearize(F, x, u) for x, u in zip(X[:-1], U)]
+    return np.array([A for A, _ in AB]), np.array([B for _, B in AB])
+
+
+def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
+    """iLQR backward pass: feedforward k (N, m) and gains K (N, m, n), or None if Q_uu + reg·I is not positive definite."""
+    N, m = U.shape
+    k, K = np.zeros((N, m)), np.zeros((N, m, E.shape[1]))
+    V_x, V_xx = Qf @ E[N], Qf  # value function at the end: gradient and Hessian of the terminal cost
+    for t in range(N - 1, -1, -1):
+        # quadratic model of (cost now + value after the step) in (δx, δu)
+        Q_x, Q_u = Q @ E[t] + A[t].T @ V_x, R @ U[t] + B[t].T @ V_x
+        Q_xx, Q_uu, Q_ux = Q + A[t].T @ V_xx @ A[t], R + B[t].T @ V_xx @ B[t], B[t].T @ V_xx @ A[t]
+        # minimise over δu: δu = k + K δx, with reg·I added to Q_uu for a shorter, safer step
+        Q_uu_reg = Q_uu + reg * np.eye(m)
+        if np.any(np.linalg.eigvalsh(Q_uu_reg) <= 0):
+            return None  # not a minimum: the caller increases reg
+        k[t], K[t] = -np.linalg.solve(Q_uu_reg, Q_u), -np.linalg.solve(Q_uu_reg, Q_ux)
+        # value function at step t: put δu = k + K δx back into the quadratic model
+        V_x = Q_x + K[t].T @ Q_uu @ k[t] + K[t].T @ Q_u + Q_ux.T @ k[t]
+        V_xx = Q_xx + K[t].T @ Q_uu @ K[t] + K[t].T @ Q_ux + Q_ux.T @ K[t]
+        V_xx = (V_xx + V_xx.T) / 2  # keep it symmetric despite rounding
+    return k, K
+
+
+def ilqr_forward(F, X, U, k, K, alpha, u_limit=None):
+    """iLQR forward pass: roll out u = u_nom + alpha k + K (x - x_nom) on the real F, clipped to ±u_limit."""
+    X_new, U_new = np.array(X, dtype=float), np.array(U, dtype=float)
+    for t in range(len(U)):
+        U_new[t] = U[t] + alpha * k[t] + K[t] @ (X_new[t] - X[t])  # feedforward step plus feedback on the deviation
+        if u_limit is not None:
+            U_new[t] = np.clip(U_new[t], -u_limit, u_limit)
+        X_new[t + 1] = F(X_new[t], U_new[t])
+    return X_new, U_new
+
+
+def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol=1e-6, u_limit=None):
+    """Iterative LQR: improve the controls U0 by linearising, a backward pass and a line-searched forward pass."""
+    U = np.array(U0, dtype=float) if u_limit is None else np.clip(U0, -u_limit, u_limit)
+    X = rollout(F, x0, U)
+    J = quadratic_cost(X, U, Q, R, Qf, x_goal, angle_indices)
+    info = {"costs": [J], "X_history": [X], "converged": False, "K": np.zeros(U.shape + (len(X[0]),))}
+    A, B = linearize_trajectory(F, X, U)  # 1. linearise the dynamics along the current trajectory
+    for _ in range(iters):
+        # 2. backward pass: a local controller from the quadratic model of the cost-to-go
+        gains = ilqr_backward(A, B, state_error(X, x_goal, angle_indices), U, Q, R, Qf, reg)
+        if gains is None:
+            reg *= 10
+            continue
+        k, K = gains
+        # 3. forward pass: try the full step, then halve it until the true cost goes down
+        for alpha in 0.5 ** np.arange(10):
+            X_new, U_new = ilqr_forward(F, X, U, k, K, alpha, u_limit)
+            J_new = quadratic_cost(X_new, U_new, Q, R, Qf, x_goal, angle_indices)
+            if J_new < J:
+                break
+        else:
+            reg *= 10  # no step size helped: trust the quadratic model less and try again
+            continue
+        # 4. accept the step, trust the model more, and stop once the cost barely moves
+        converged = J - J_new < tol * abs(J)
+        X, U, J, reg = X_new, U_new, J_new, reg / 10
+        info["costs"].append(J)
+        info["X_history"].append(X)
+        info["K"] = K
+        if converged:
+            info["converged"] = True
+            break
+        A, B = linearize_trajectory(F, X, U)
+    return X, U, info
+
+
+def random_shooting(F_batch, cost, x0, horizon, n_samples, sigma, rng, u_limit=None):
+    """Random shooting: sample control sequences from N(0, sigma²), roll them all out and keep the cheapest."""
+    U = sigma * rng.standard_normal((n_samples, horizon, np.size(sigma)))  # 1. guess n_samples plans
+    if u_limit is not None:
+        U = np.clip(U, -u_limit, u_limit)
+    X = rollout(F_batch, x0, U)  # 2. simulate every plan
+    costs = cost(X, U)  # 3. score them
+    return U[np.argmin(costs)], {"costs": costs, "X": X, "U": U}  # 4. keep the best
+
+
+def cem(F_batch, cost, x0, horizon, n_samples, n_elite, iters, sigma, rng, u_limit=None):
+    """Cross-entropy method: sample plans, refit a diagonal Gaussian to the n_elite cheapest, repeat; best plan seen."""
+    mean = np.zeros((horizon, np.size(sigma)))
+    std = sigma * np.ones_like(mean)
+    U_best, J_best, history = mean, np.inf, []
+    for _ in range(iters):
+        U = mean + std * rng.standard_normal((n_samples,) + mean.shape)  # 1. sample from the current Gaussian
+        if u_limit is not None:
+            U = np.clip(U, -u_limit, u_limit)
+        costs = cost(rollout(F_batch, x0, U), U)  # 2. simulate and score every plan
+        elite = U[np.argsort(costs)[:n_elite]]  # 3. keep the n_elite cheapest
+        mean, std = elite.mean(axis=0), elite.std(axis=0)  # 4. refit the Gaussian to them
+        if costs.min() < J_best:
+            U_best, J_best = U[np.argmin(costs)], costs.min()
+        history.append(J_best)
+    return U_best, {"costs": history, "mean": mean, "std": std}
+
+
+def mppi_weights(costs, lam):
+    """Soft-min weights exp(-(c - min c) / lam), normalised; non-finite costs get weight 0 (uniform if all are)."""
+    c = np.where(np.isfinite(costs), costs, np.inf)  # a NaN or infinite cost counts as infinitely bad
+    if np.all(np.isinf(c)):
+        return np.full(len(c), 1 / len(c))
+    w = np.exp(-(c - c.min()) / lam)  # subtracting the minimum keeps the best weight at exp(0) = 1: no overflow
+    return w / w.sum()
+
+
+def mppi(F_batch, cost, x0, U_nominal, n_samples, sigma, lam, rng, u_limit=None):
+    """One MPPI update: perturb the plan U_nominal (N, m), roll out every sample, average the noise by weight."""
+    eps = sigma * rng.standard_normal((n_samples,) + U_nominal.shape)  # 1. noise around the plan
+    U = U_nominal + eps
+    if u_limit is not None:
+        U = np.clip(U, -u_limit, u_limit)
+        eps = U - U_nominal  # the perturbations actually applied
+    X = rollout(F_batch, x0, U)  # 2. simulate all samples together
+    costs = cost(X, U)  # 3. score them
+    w = mppi_weights(costs, lam)  # 4. low cost, high weight
+    return U_nominal + np.tensordot(w, eps, axes=1), {"costs": costs, "weights": w, "X": X, "U": U}
