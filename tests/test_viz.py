@@ -1,3 +1,5 @@
+import os
+import pathlib
 import subprocess
 import sys
 
@@ -5,6 +7,8 @@ import numpy as np
 import pytest
 
 from r101 import viz
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 XML = '<mujoco><worldbody><light pos="0 0 3"/><geom type="sphere" size="{s}" rgba="1 0 0 1"/></worldbody></mujoco>'
 
@@ -82,3 +86,13 @@ def test_render_process_exits_silently():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]))
     assert r.returncode == 0 and r.stderr == ""
+
+
+def test_any_r101_module_selects_the_gl_backend_before_mujoco_loads():
+    # MuJoCo reads MUJOCO_GL once, when `mujoco` is first imported; r101.kinematics imports mujoco at module level.
+    code = "import os, r101.kinematics; print(os.environ.get('MUJOCO_GL'))"
+    env = {k: v for k, v in os.environ.items() if k != "MUJOCO_GL"}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=str(ROOT))
+    assert out.returncode == 0, out.stderr
+    if sys.platform.startswith("linux"):
+        assert out.stdout.strip() == "egl"

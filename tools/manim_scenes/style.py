@@ -17,6 +17,8 @@ from manim import *  # noqa: F401,F403,E402
 
 from voice import R101Scene  # noqa: F401,E402  (re-exported for the scenes)
 
+from r101.kinematics import fk_planar  # noqa: E402
+
 # ------------------------------------------------------------------------------------------------ colour roles
 Q_C = BLUE_C        # joint angles, configuration space
 X_C = YELLOW        # task space, the end effector
@@ -216,9 +218,8 @@ def planar_arm(q, lengths, base=ORIGIN, scale=1.0):
     `.lengths`.
     """
     q, lengths = np.asarray(q, float), np.asarray(lengths, float)
-    angles = np.cumsum(q)
-    steps = scale * lengths[:, None] * np.stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)], axis=1)
-    pts = np.asarray(base, float) + np.vstack([np.zeros(3), np.cumsum(steps, axis=0)])
+    xy = fk_planar(q, lengths)                     # the same forward kinematics the notebooks teach
+    pts = np.asarray(base, float) + scale * np.hstack([xy, np.zeros((len(xy), 1))])
 
     r = 0.13 * scale
     h = 0.32 * scale  # pedestal height below the base joint
