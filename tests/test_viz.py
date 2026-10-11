@@ -82,3 +82,35 @@ def test_render_process_exits_silently():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                        cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]))
     assert r.returncode == 0 and r.stderr == ""
+
+
+def test_render_depth_measures_distance_to_a_plane_and_marks_empty_pixels():
+    import mujoco
+    xml = '''<mujoco><worldbody><light pos="0 0 3"/>
+      <geom type="box" size="0.2 0.2 0.01" pos="0 0 0"/>
+      <camera name="top" pos="0 0 1.5" xyaxes="1 0 0 0 1 0" fovy="45"/></worldbody></mujoco>'''
+    m = mujoco.MjModel.from_xml_string(xml); d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+    depth = viz.render_depth(m, d, camera="top", width=160, height=120)
+    assert depth.shape == (120, 160) and depth.dtype == np.float32
+    assert depth[60, 80] == pytest.approx(1.5 - 0.01, abs=2e-3)            # the box's top face under the camera
+    assert np.isinf(depth[0, 0])                                           # nothing in the corner
+
+
+def test_render_depth_survives_cache_evictions_and_keeps_rgb_separate():
+    import mujoco
+    xml = '''<mujoco><worldbody><light pos="0 0 3"/>
+      <geom type="box" size="0.2 0.2 0.01" rgba="1 0 0 1"/>
+      <camera name="top" pos="0 0 1.5" xyaxes="1 0 0 0 1 0" fovy="45"/></worldbody></mujoco>'''
+    from r101.robots import load_panda
+    pm, pd = load_panda()  # renderers holding many GL objects (meshes, textures), colour and depth
+    viz.render(pm, pd, width=320, height=240)
+    viz.render_depth(pm, pd, width=320, height=240)
+    models = [_model() for _ in range(viz._MAX_RENDERERS + 3)]
+    for mm, dd in models:  # each new renderer evicts an old one once the cache is full, the Panda's first
+        viz.render(mm, dd, width=32, height=24)
+    m = mujoco.MjModel.from_xml_string(xml); d = mujoco.MjData(m); mujoco.mj_forward(m, d)
+    depth = viz.render_depth(m, d, camera="top", width=160, height=120)
+    assert depth[60, 80] == pytest.approx(1.49, abs=2e-3) and np.isinf(depth[0, 0])
+    rgb = viz.render(m, d, camera="top", width=160, height=120)            # a separate entry: still colour, not depth
+    assert rgb.shape == (120, 160, 3) and rgb.dtype == np.uint8 and rgb[60, 80, 0] > 100
+    assert np.array_equal(viz.render_depth(m, d, camera="top", width=160, height=120), depth)
