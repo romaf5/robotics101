@@ -4,8 +4,14 @@ Quaternions are stored as [w, x, y, z] (scalar first), the MuJoCo convention.
 """
 import numpy as np
 
-__all__ = ["rot2", "rotx", "roty", "rotz", "skew", "exp_so3", "log_so3", "rpy_to_R", "R_to_rpy",
+__all__ = ["wrap_angle", "rot2", "rotx", "roty", "rotz", "skew", "exp_so3", "log_so3", "rpy_to_R", "R_to_rpy",
            "quat_from_R", "R_from_quat", "quat_mul", "slerp", "make_T", "inv_T", "transform_points"]
+
+
+def wrap_angle(a):
+    """Angle(s) a mapped to [-π, π): the same direction, so theta and theta + 2π give the same result."""
+    w = (np.asarray(a, dtype=float) + np.pi) % (2 * np.pi) - np.pi
+    return np.where(w >= np.pi, w - 2 * np.pi, w)  # rounding can land exactly on +π; that direction is -π
 
 
 def rot2(theta):

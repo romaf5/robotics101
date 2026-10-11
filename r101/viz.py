@@ -23,14 +23,29 @@ def setup_mujoco_gl():
 setup_mujoco_gl()
 
 _MAX_RENDERERS = 8
-_RENDERERS = OrderedDict()  # (id(model), width, height) -> (model, renderer), least recently used first
+_RENDERERS = OrderedDict()  # (id(model), width, height, depth) -> (model, renderer), least recently used first
 
 
 def _close(renderer):
+    # Free the renderer's GL objects (its MjrContext) while its own GL context is current, then the context.
+    # Renderer.close() destroys the GL context first and frees the MjrContext afterwards. The GLFW and OSMesa
+    # contexts' free() only detaches a context that is current, so when the cache evicts an old renderer the newest
+    # renderer's context is still current, and the MjrContext's deletes remove texture, framebuffer and renderbuffer
+    # names there, where the same numbers belong to the live renderer (its depth image turns to inf and NaN).
+    # EGL masks this (its free() calls eglReleaseThread, so the deletes hit no context); CGL frees with no context
+    # current. The second MjrContext free inside close() is then harmless (already emptied).
     try:
-        renderer.close()
+        gl, mjr = getattr(renderer, "_gl_context", None), getattr(renderer, "_mjr_context", None)
+        if gl is not None and mjr is not None:
+            gl.make_current()
+            mjr.free()
     except Exception:
         pass
+    finally:
+        try:
+            renderer.close()
+        except Exception:
+            pass
 
 
 def _close_all_renderers():
@@ -50,24 +65,42 @@ def _register_atexit():
         _atexit_registered = True
 
 
-def render(model, data, camera=None, width=480, height=360):
-    """Render one frame as an (H, W, 3) uint8 array. camera: None (free camera), a name, or an id."""
+def _renderer(model, width, height, depth=False):
+    """Cached mujoco.Renderer for this model and size; depth renderers are separate entries, never mode-switched."""
     import mujoco
-    key = (id(model), width, height)
+    key = (id(model), width, height, depth)
     entry = _RENDERERS.get(key)
     if entry is not None and entry[0] is not model:  # id reused after the old model was collected
         _close(_RENDERERS.pop(key)[1])
         entry = None
     if entry is None:
-        entry = (model, mujoco.Renderer(model, height, width))
+        r = mujoco.Renderer(model, height, width)
+        if depth:
+            r.enable_depth_rendering()
+        entry = (model, r)
         _RENDERERS[key] = entry
         _register_atexit()
         while len(_RENDERERS) > _MAX_RENDERERS:
             _close(_RENDERERS.popitem(last=False)[1][1])
     _RENDERERS.move_to_end(key)
-    r = entry[1]
+    return entry[1]
+
+
+def render(model, data, camera=None, width=480, height=360):
+    """Render one frame as an (H, W, 3) uint8 array. camera: None (free camera), a name, or an id."""
+    r = _renderer(model, width, height)
     r.update_scene(data, camera=-1 if camera is None else camera)
     return r.render().copy()
+
+
+def render_depth(model, data, camera=None, width=480, height=360):
+    """Depth image as (H, W) float32 metres along the camera's viewing axis; np.inf where nothing is in view."""
+    r = _renderer(model, width, height, depth=True)
+    r.update_scene(data, camera=-1 if camera is None else camera)
+    depth = np.array(r.render(), dtype=np.float32)  # mujoco's Renderer already linearises to metres (3.15)
+    far = model.vis.map.zfar * model.stat.extent      # the far clipping plane, where the background lands
+    depth[depth >= np.float32(0.999 * far)] = np.inf  # 0.1 % slack: the depth buffer rounds the far plane
+    return depth
 
 
 def fig_to_frame(fig):
