@@ -89,8 +89,8 @@ def test_expert_demos_succeed_replay_open_loop_and_split_in_the_requested_propor
     assert (demos["side"] == -1).sum() == 10 and (demos["side"] == 1).sum() == 10
     env = Reach2D()
     for obs, act, side in episodes(demos):
-        assert 30 <= len(act) <= 60 and 9 <= fork_step(obs) <= 11      # the decision falls in steps 8-10
-        assert np.linalg.norm(obs[:, :2] - C, axis=1).min() > R + 0.05
+        assert 30 <= len(act) <= 60 and 9 <= fork_step(obs) <= 10      # the decision is action 8 or 9
+        assert np.linalg.norm(obs[:, :2] - C, axis=1).min() > R + 0.09 and np.linalg.norm(act, axis=1).max() < 1
         o = env.reset(start=obs[0, :2]); assert np.allclose(o, obs[0])
         for t, a in enumerate(act):                                       # open-loop replay reproduces the recorded path
             assert np.allclose(o, obs[t], atol=1e-12)
@@ -191,9 +191,12 @@ def test_a_chunk_planned_on_the_stem_averages_the_sides_into_the_obstacle():
     collisions = []
     for seed in range(3):
         demos = collect_reach_demos(200, seed=seed)
-        policy = ChunkPolicy(fit_mlp(demos["obs"], chunk_targets(demos), seed=seed))
-        collisions.append(rollout(policy, 50, seed=100 + seed)["collision"])
-    assert np.mean(collisions) >= 0.7
+        result = rollout(ChunkPolicy(fit_mlp(demos["obs"], chunk_targets(demos), seed=seed)), 50, seed=100 + seed)
+        collisions.append(result["collision"])
+        if seed == 0:                                                     # the first plan itself runs into the disc
+            first = [len(p) - 1 <= H and np.linalg.norm(p[-1] - GOAL) >= GOAL_TOL for p in result["paths"]]
+            assert np.mean(first) >= 0.8
+    assert np.mean(collisions) >= 0.85 and min(collisions) >= 0.75
 
 def test_a_chunk_learner_on_one_side_only_succeeds():
     demos = collect_reach_demos(200, seed=0, sides=(-1,))
