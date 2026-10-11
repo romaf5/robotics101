@@ -1,14 +1,13 @@
 """Forward kinematics, Jacobians and inverse kinematics: a planar arm first, then a serial chain of hinge joints."""
 from dataclasses import dataclass
 
+import mujoco
 import numpy as np
 
 from r101.geometry import R_from_quat, exp_so3, log_so3, make_T
 
 __all__ = ["fk_planar", "jacobian_planar", "ik_planar_2link", "numeric_jacobian", "Chain", "fk", "jacobian",
            "pose_error", "manipulability", "ik_dls"]
-
-HINGE = 3  # mujoco.mjtJoint.mjJNT_HINGE
 
 
 def fk_planar(q, lengths):
@@ -85,8 +84,10 @@ class Chain:
         prev_body, prev_anchor = 0, np.zeros(3)  # start in the world frame
         for name in joint_names:
             j = model.joint(name).id
-            if model.jnt_type[j] != HINGE:
+            if model.jnt_type[j] != mujoco.mjtJoint.mjJNT_HINGE:
                 raise ValueError(f"joint {name!r} is not a hinge joint")
+            if model.qpos0[model.jnt_qposadr[j]] != 0:  # MuJoCo would rotate by q - ref, this chain by q
+                raise ValueError(f"joint {name!r} has a non-zero reference angle (ref); Chain assumes ref = 0")
             body, anchor = model.jnt_bodyid[j], model.jnt_pos[j]
             # previous joint frame -> previous body -> (any fixed bodies) -> this body -> this joint's anchor
             T = make_T(np.eye(3), -prev_anchor) @ _body_offset(model, body, prev_body) @ make_T(np.eye(3), anchor)

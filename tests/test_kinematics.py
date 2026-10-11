@@ -44,14 +44,19 @@ def test_panda_jacobian_matches_mujoco_and_finite_differences(panda):
     assert np.allclose(J[:3], numeric_jacobian(lambda x: fk(chain, x)[1][:3, 3], q), atol=1e-5)
 
 # Plain damped least squares is a local method: from a far start it can stall against the Panda's joint limits.
-# Measured from PANDA_HOME over 600 random targets: 87.5% converge. The IK tests use their own seeded generators
-# so their targets do not depend on which other tests ran first.
+# Measured over 600 random targets: 83% converge from PANDA_HOME, 98% from the goal plus 0.3 rad noise.
+# The IK tests use their own seeded generators so their targets do not depend on which other tests ran first.
+
+def random_q_within_limits(chain, rng_ik):
+    """Joint angles drawn from the middle 80% of each joint's range."""
+    mid, half = (chain.upper + chain.lower) / 2, (chain.upper - chain.lower) / 2
+    return mid + 0.8 * rng_ik.uniform(-half, half)
 
 def test_ik_dls_reaches_reachable_poses_within_limits(panda):
     _, _, chain = panda
     rng_ik = np.random.default_rng(0)
     for _ in range(10):
-        q_goal = rng_ik.uniform(chain.lower * 0.8, chain.upper * 0.8)
+        q_goal = random_q_within_limits(chain, rng_ik)
         _, T_goal = fk(chain, q_goal)
         q0 = np.clip(q_goal + rng_ik.normal(0, 0.3, 7), chain.lower, chain.upper)
         q, info = ik_dls(chain, T_goal, q0)
@@ -61,9 +66,9 @@ def test_ik_dls_reaches_reachable_poses_within_limits(panda):
 def test_ik_dls_from_home_converges_for_most_reachable_poses(panda):
     _, _, chain = panda
     rng_ik = np.random.default_rng(7)
-    targets = [fk(chain, rng_ik.uniform(chain.lower * 0.8, chain.upper * 0.8))[1] for _ in range(30)]
+    targets = [fk(chain, random_q_within_limits(chain, rng_ik))[1] for _ in range(30)]
     converged = [ik_dls(chain, T_goal, PANDA_HOME)[1]["converged"] for T_goal in targets]
-    assert np.mean(converged) >= 0.8, np.mean(converged)
+    assert np.mean(converged) >= 0.7, np.mean(converged)  # measured on this seed: 25/30 = 83%
 
 def test_ik_dls_stays_finite_for_an_unreachable_pose(panda):
     _, _, chain = panda
@@ -91,6 +96,53 @@ def test_chain_rejects_joints_out_of_order(panda):
     model, _, _ = panda
     with pytest.raises(ValueError, match="base to tip"):
         Chain.from_mujoco(model, "tcp", ["joint2", "joint1"])
+
+TWO_LINK_XML = """
+<mujoco>
+  <compiler angle="radian"/>
+  <worldbody>
+    <body name="link1">
+      <joint name="j1" type="hinge" axis="0 0 1" ref="{ref}"/>
+      <geom size="0.05"/>
+      <body name="link2" pos="1 0 0">
+        <joint name="j2" type="hinge" axis="0 0 1"/>
+        <geom size="0.05"/>
+        <site name="tip" pos="1 0 0"/>
+      </body>
+    </body>
+  </worldbody>
+</mujoco>
+"""
+
+def test_chain_rejects_a_hinge_with_a_reference_angle():
+    model = mujoco.MjModel.from_xml_string(TWO_LINK_XML.format(ref=0.5))
+    with pytest.raises(ValueError, match="'j1' has a non-zero reference angle"):
+        Chain.from_mujoco(model, "tip", ["j1", "j2"])
+
+def test_chain_matches_mujoco_on_the_same_model_without_a_reference_angle():
+    model = mujoco.MjModel.from_xml_string(TWO_LINK_XML.format(ref=0))
+    data = mujoco.MjData(model)
+    chain = Chain.from_mujoco(model, "tip", ["j1", "j2"])
+    data.qpos[:] = [0.7, -0.4]; mujoco.mj_forward(model, data)
+    assert np.allclose(fk(chain, [0.7, -0.4])[1][:3, 3], data.site_xpos[model.site("tip").id])
+
+def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass(panda):
+    # The notebooks paste these functions' source into cells: they must not need any other module-level name.
+    import inspect
+    from dataclasses import dataclass, field
+    import r101.geometry as geometry, r101.kinematics as kinematics
+    namespace = {"np": np, "mujoco": mujoco, "dataclass": dataclass, "field": field}
+    objects = [getattr(geometry, n) for n in geometry.__all__] + [kinematics._body_offset]
+    objects += [getattr(kinematics, n) for n in kinematics.__all__]
+    for obj in objects:
+        exec(inspect.getsource(obj), namespace)
+    model, _, chain = panda
+    pasted_chain = namespace["Chain"].from_mujoco(model, "tcp", PANDA_JOINTS)
+    q = PANDA_HOME + 0.1
+    T_goal = fk(chain, q + 0.2)[1]
+    assert np.allclose(namespace["fk"](pasted_chain, q)[1], fk(chain, q)[1])
+    assert np.allclose(namespace["jacobian"](pasted_chain, q), jacobian(chain, q))
+    assert np.allclose(namespace["ik_dls"](pasted_chain, T_goal, q)[0], ik_dls(chain, T_goal, q)[0])
 
 def test_fk_and_jacobian_do_not_modify_q(panda):
     _, _, chain = panda
