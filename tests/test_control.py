@@ -99,6 +99,19 @@ def test_simulate_stops_at_an_absurd_velocity_or_a_mujoco_warning_and_keeps_it_q
     out = capfd.readouterr(); assert out.err == "" and out.out == ""
     assert mujoco.get_mju_user_warning() is None                         # MuJoCo's own warning handler is restored
 
+def test_simulate_catches_a_mujoco_reset_when_data_already_has_warnings():
+    # MuJoCo's reset zeroes every warning counter and then sets one to 1, so the total can stay the same or drop.
+    model, data = load_panda(torque_control=True)
+    data.warning[mujoco.mjtWarning.mjWARN_BADCTRL].number = 2                  # left over from earlier runs
+    def ctrl(m, d, t):
+        if t > 0.05:
+            d.qfrc_applied[0] = 1e30                                           # MuJoCo warns about a huge qacc and resets
+        return np.zeros(7)
+    log = simulate(model, data, ctrl, 0.2)
+    assert log["diverged"] and log["t_diverged"] == pytest.approx(0.05, abs=0.01)
+    assert np.all(np.diff(log["t"]) > 0)                                       # time never runs backwards
+    assert np.abs(np.diff(log["q"], axis=0)).max() < 100 * model.opt.timestep    # no jump faster than |qd| <= 100
+
 def test_simulate_logs_shapes_saturates_and_records_frames():
     model, data = load_panda(torque_control=True)
     log = simulate(model, data, lambda m, d, t: np.full(7, 1000.0), 0.2, record_fps=10, width=64, height=48)
@@ -130,6 +143,17 @@ def test_task_space_functions_stay_finite_at_a_singularity():
     J = np.vstack([jacobian_planar([0.3, 0.0], [1, 1]), np.zeros((0, 2))])                # straight arm: rank 1
     M = arm2_mass_matrix(np.array([0.3, 0.0]), Arm2Params())
     assert np.all(np.isfinite(task_inertia(J, M))) and np.all(np.isfinite(operational_space_torque(J, M, np.zeros(2), np.array([1.0, 1.0]))))
+    # The finite values come from the damping: (J M⁻¹ Jᵀ + λ² I)⁻¹ cannot exceed 1/λ², whatever J does.
+    damping, a = 1e-4, np.array([1.0, 1.0])
+    L, tau = task_inertia(J, M, damping), operational_space_torque(J, M, np.zeros(2), a, damping)
+    assert np.abs(L).max() <= 1 / damping**2 and np.abs(tau).max() < 10.0
+    L0, tau0 = task_inertia(J, M, 0.0), operational_space_torque(J, M, np.zeros(2), a, 0.0)   # J is singular up to rounding
+    assert np.abs(L0).max() > 1e6 * np.abs(L).max()
+    # Jᵀ removes the direction in which Λ blows up, so the torque stays O(1) either way; but only the damped one is
+    # the right answer (the pseudo-inverse solution), the undamped one is rounding noise amplified by 1/σ_min.
+    A = J @ np.linalg.solve(M, J.T)
+    tau_ref = J.T @ np.linalg.pinv(A, rcond=1e-10) @ a
+    assert np.abs(tau - tau_ref).max() < 1e-6 and np.abs(tau0 - tau_ref).max() > 1e6 * np.abs(tau - tau_ref).max()
 
 def test_impedance_torque_accepts_vector_or_matrix_gains_and_adds_posture_in_the_null_space():
     model, data = load_panda(torque_control=True); chain = panda_chain(model)

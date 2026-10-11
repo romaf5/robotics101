@@ -110,7 +110,6 @@ def simulate(model, data, controller, duration, record_fps=None, camera=None, wi
     previous_handler = mujoco.get_mju_user_warning()
     mujoco.set_mju_user_warning(lambda message: None)  # silence MuJoCo; its warning counters are checked below
     try:
-        n_warnings = sum(w.number for w in data.warning)
         for k in range(round(duration / model.opt.timestep)):
             # mj_step = mj_step1 + mj_step2. Between the two, data holds kinematics, M and bias forces at the current
             # q, q̇ for the controller to read (with the RK4 integrator mj_step2 would fall back to Euler; the Panda
@@ -127,9 +126,11 @@ def simulate(model, data, controller, duration, record_fps=None, camera=None, wi
             for key, value in zip(["t", "q", "qd", "tau"], [t, q, qd, tau]):
                 log[key].append(value)
             data.ctrl[:7] = tau
+            warnings = [w.number for w in data.warning]
             mujoco.mj_step2(model, data)  # actuator forces, accelerations, integrate one time step
-            unstable = sum(w.number for w in data.warning) > n_warnings  # e.g. MuJoCo found a huge value and reset
-            if unstable or not np.all(np.isfinite(data.qpos)) or np.abs(data.qvel).max() > 100:
+            # On a huge value MuJoCo warns and resets the state (time back to 0, warning counters cleared and one set)
+            reset = [w.number for w in data.warning] != warnings or data.time <= t
+            if reset or not np.all(np.isfinite(data.qpos)) or np.abs(data.qvel).max() > 100:
                 t_diverged = t + model.opt.timestep
                 break
     finally:
