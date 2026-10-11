@@ -389,7 +389,8 @@ class NumMatrix(VGroup):
     """A matrix of numbers between square brackets whose entries can change.  Build it with `num_matrix(...)`.
 
     Everything is looked up from the group's own submobjects, so `.copy()` gives an independent matrix and the
-    matrix can be shifted and scaled freely.
+    matrix can be shifted, scaled and animated freely.  Its bounding box is exactly what is drawn (brackets and
+    numbers), for column and row vectors too, so `next_to` and `arrange` leave the gap you ask for.
     Handles: `.entries[i][j]` (DecimalNumber), `.columns[j]`, `.brackets`, `.slots` (the fixed centre of each cell).
     """
 
@@ -409,8 +410,8 @@ class NumMatrix(VGroup):
         left = VMobject(color=INK, stroke_width=3).set_points_as_corners(
             [[-half_w + tick, half_h, 0], [-half_w, half_h, 0], [-half_w, -half_h, 0], [-half_w + tick, -half_h, 0]])
         right = left.copy().rotate(PI, about_point=ORIGIN)
-        ruler = VGroup(VectorizedPoint(ORIGIN), VectorizedPoint([w, 0, 0]), VectorizedPoint([0, h, 0]))  # one cell
-        self.add(slots, numbers, VGroup(left, right), ruler)
+        self._pad = 2 * 0.08 / h        # the brackets overshoot the rows by this fraction of a cell height, at any scale
+        self.add(slots, numbers, VGroup(left, right))
         self.set_values(values)
 
     slots = property(lambda self: self[0])
@@ -426,9 +427,9 @@ class NumMatrix(VGroup):
 
     @property
     def cell(self):
-        """(width, height) of one cell as currently drawn (it follows a scaled matrix)."""
-        o, x, y = (pt.get_center() for pt in self[3])
-        return np.linalg.norm(x - o), np.linalg.norm(y - o)
+        """(width, height) of one cell as currently drawn, measured from the brackets (it follows a scaled matrix)."""
+        left, right = self[2]
+        return ((right.get_right()[0] - left.get_left()[0]) / self.n_cols, left.height / (self.n_rows + self._pad))
 
     def set_values(self, M):
         """Rewrite every entry from the array `M`; each number stays centred in its cell.  Returns self."""
@@ -437,15 +438,20 @@ class NumMatrix(VGroup):
             number.set_value(M[k // self.n_cols, k % self.n_cols]).move_to(self[0][k])
         return self
 
-    def block(self, rows, cols, buff=0.0, color=None, stroke_width=2, **style):
+    def block(self, rows, cols, buff=None, color=None, stroke_width=2, **style):
         """A rectangle around the cells in `rows` x `cols` (two ranges or lists of indices), not added to the matrix.
 
         It is sized from the cells, never from the digits they show at the moment, so it stays right when the
         entries change (a minus sign widens a number).  Use this, not `SurroundingRectangle`, to box part of a
-        matrix; a negative `buff` leaves a gap between neighbouring blocks.
+        matrix.  By default the rectangle is drawn 0.12 of a cell height inside the cells' outline.  That keeps it
+        the same distance clear of the brackets' verticals, leaves twice that between two neighbouring blocks, and
+        (with the default cell size) still clears the widest two-decimal entry; at size 44 the margin is 0.11
+        units, about 10 pixels in a 1280-pixel frame.  Pass `buff` to change it: 0 is the cells' exact outline,
+        a positive value grows the rectangle.
         """
         rows, cols = list(rows), list(cols)
         w, h = self.cell
+        buff = -0.12 * h if buff is None else buff
         first = self[0][min(rows) * self.n_cols + min(cols)].get_center()
         last = self[0][max(rows) * self.n_cols + max(cols)].get_center()
         rect = Rectangle(width=(max(cols) - min(cols) + 1) * w + 2 * buff, height=(max(rows) - min(rows) + 1) * h + 2 * buff,

@@ -162,3 +162,26 @@ def test_run_nb_exits_1_but_saves_notebook_on_error(tmp_path):
     assert r.returncode == 1, r.stdout + r.stderr
     out = nbformat.read(str(dst), as_version=4)
     assert any(o.output_type == "error" and o.ename == "ValueError" for o in out.cells[0].outputs)
+
+
+LONG = "a wrong statement that is long enough to matter here"   # 52 characters
+
+
+def test_quiz_is_refused_when_the_correct_option_is_the_longest():
+    with pytest.raises(ValueError, match=r"quiz 'q\.1'.*correct option"):
+        common.quiz_cells("q.1", "?", [LONG + " and then some more", LONG, LONG, LONG], "A", "e")
+    with pytest.raises(ValueError, match=r"quiz 'q\.2'"):                 # whichever letter is the correct one
+        common.quiz_cells("q.2", "?", [LONG, LONG, LONG + " and then some more", LONG], "C", "e")
+
+
+def test_quiz_is_refused_when_the_correct_option_ties_or_nearly_ties_the_longest():
+    with pytest.raises(ValueError, match="q.3"):
+        common.quiz_cells("q.3", "?", [LONG, LONG, LONG[:30], LONG[:30]], "A", "e")          # equal to the longest
+    with pytest.raises(ValueError, match="q.4"):
+        common.quiz_cells("q.4", "?", [LONG[:-4], LONG, LONG[:30], LONG[:30]], "A", "e")     # 4 shorter: too close
+    assert len(common.quiz_cells("q.5", "?", [LONG[:-6], LONG, LONG[:30], LONG[:30]], "A", "e")) == 2   # 6 shorter
+
+
+def test_normal_and_short_option_quizzes_build():
+    assert len(common.quiz_cells("q.6", "?", ["short and right", LONG, LONG[:40], LONG[:45]], "A", "e")) == 2
+    assert len(common.quiz_cells("q.7", "2+2?", ["3", "4", "5", "6"], "B", "e")) == 2   # numbers: length is no hint

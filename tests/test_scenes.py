@@ -200,17 +200,17 @@ def test_num_matrix_copy_is_independent(tex_tmp):
 def test_num_matrix_block_is_sized_from_the_slots_not_the_digits(tex_tmp):
     import numpy as np, style
     m = style.num_matrix(np.zeros((4, 4)), cell=(1.4, 0.8)).shift([1, -0.5, 0])
-    wide = m.block(range(3), range(3))
+    wide = m.block(range(3), range(3), buff=0)
     assert np.isclose(wide.width, 3 * 1.4) and np.isclose(wide.height, 3 * 0.8)
     col = m.block(range(3), [3], buff=-0.05)
     assert np.isclose(col.width, 1.4 - 0.1) and np.isclose(col.get_left()[0], wide.get_right()[0] + 0.05)
     assert np.allclose(wide.get_center(), (m.slots[0].get_center() + m.slots[10].get_center()) / 2)
     before = (wide.width, wide.get_center().copy())
     m.set_values(-np.pi * np.ones((4, 4)))                     # wider digits: a block built now is the same
-    again = m.block(range(3), range(3))
+    again = m.block(range(3), range(3), buff=0)
     assert np.isclose(again.width, before[0]) and np.allclose(again.get_center(), before[1])
     m.scale(0.5)
-    assert np.isclose(m.block([0], [0]).width, 0.7)            # follows the matrix when it is scaled
+    assert np.isclose(m.block([0], [0], buff=0).width, 0.7)            # follows the matrix when it is scaled
 
 def test_end_act_keeps_the_header_and_what_is_named():
     import style
@@ -467,3 +467,66 @@ def test_a_scene_that_hangs_after_a_traceback_is_killed(tmp_path, render_media, 
     assert "RuntimeError: deliberate failure after the narration" in out
     log = (render_media / "logs" / "part98.log").read_text()
     assert _gone(int(re.search(r"CHILD PID (\d+)", log).group(1)))
+
+@pytest.mark.parametrize("shape", [(2, 1), (3, 1), (1, 3), (1, 1), (4, 4)])
+def test_num_matrix_bounding_box_is_what_is_drawn(shape):
+    import numpy as np, style
+    m = style.num_matrix(np.zeros(shape), places=2, size=44).shift([1, 2, 0])
+    drawn = style.VGroup(m.brackets, *[e for row in m.entries for e in row])
+    assert abs(m.width - drawn.width) < 1e-6 and abs(m.height - drawn.height) < 1e-6
+    assert np.allclose(m.get_center(), drawn.get_center(), atol=1e-6)
+
+def test_next_to_a_column_vector_leaves_the_requested_gap():
+    import numpy as np, style
+    v = style.num_matrix([[1.2], [0.5]], places=1, size=44)
+    eq = style.Dot().next_to(v, style.RIGHT, buff=0.3)
+    assert np.isclose(eq.get_left()[0] - v.brackets.get_right()[0], 0.3)
+
+def test_num_matrix_block_survives_scale_copy_and_animate():
+    import numpy as np, style
+    m = style.num_matrix(np.zeros((3, 1)), cell=(1.4, 0.8))
+    assert np.allclose(m.cell, (1.4, 0.8))
+    c = m.copy().scale(0.5).shift([3, 0, 0])
+    assert np.allclose(c.cell, (0.7, 0.4)) and np.allclose(m.cell, (1.4, 0.8))
+    full = c.block(range(3), [0], buff=0)
+    assert np.isclose(full.width, 0.7) and np.isclose(full.height, 1.2) and np.allclose(full.get_center(), c.slots[1].get_center())
+    anim = m.animate.scale(2).build()                         # the mobject is interpolated, not re-scaled by a method
+    anim.begin(); anim.interpolate(1.0); anim.finish()
+    assert np.allclose(m.cell, (2.8, 1.6))
+    row = style.num_matrix(np.zeros((1, 3)), cell=(1.0, 0.6)).scale(3)
+    assert np.allclose(row.cell, (3.0, 1.8))
+
+def test_num_matrix_block_default_margin_keeps_boxes_apart_and_inside_the_brackets():
+    import numpy as np, style
+    m = style.num_matrix(np.zeros((4, 4)), size=44)
+    w, h = m.cell
+    left, right = m.block(range(3), range(3)), m.block(range(3), [3])
+    margin = 0.12 * h
+    assert np.isclose(left.get_left()[0] - m.brackets.get_left()[0], margin)        # clear of the bracket's vertical
+    assert np.isclose(m.brackets.get_right()[0] - right.get_right()[0], margin)
+    assert np.isclose(right.get_left()[0] - left.get_right()[0], 2 * margin)         # two blocks never touch
+    assert margin * 1280 / 14.222 > 8                                                # more than 8 px in a 1280-px frame
+    widest = max(e.width for row in style.num_matrix(-0.57 * np.ones((1, 1)), size=44).entries for e in row)
+    assert w - 2 * margin > widest + 0.1                                              # and still clear of "-0.57"
+
+def test_preview_output_paths(tmp_path):
+    import preview
+    from render import MEDIA, VIDEOS, part_files, preview_path
+    sheets = MEDIA / "previews"
+    assert preview.target("2") == (preview_path(part_files()[2]), sheets / "part02.png")
+    assert preview.target("2", start=60, end=120) == (preview_path(part_files()[2]), sheets / "part02_60-120.png")
+    assert preview.target("2", final=True) == (VIDEOS / "part02.mp4", sheets / "part02_final.png")
+    assert preview.target("2", final=True, start=180) == (VIDEOS / "part02.mp4", sheets / "part02_final_180-0.png")
+    clip = tmp_path / "somewhere" / "clip.mp4"                # a video named by path: the sheet still goes to media/previews
+    assert preview.target(str(clip)) == (clip, sheets / "clip.png")
+    assert preview.target(str(clip), end=5) == (clip, sheets / "clip_0-5.png")
+    with pytest.raises(SystemExit, match="--final takes Part numbers"):
+        preview.target(str(clip), final=True)
+
+def test_preview_sheet_of_a_video_is_written_where_asked(tmp_path):
+    import subprocess, preview
+    clip = tmp_path / "v" / "clip.mp4"; clip.parent.mkdir()
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc=duration=2:size=320x180:rate=15",
+                    "-pix_fmt", "yuv420p", str(clip)], check=True, stdin=subprocess.DEVNULL)
+    out = preview.sheet(clip, tmp_path / "sheets" / "clip.png", frames=4)
+    assert out.exists() and sorted(p.name for p in clip.parent.iterdir()) == ["clip.mp4"]   # nothing beside the video

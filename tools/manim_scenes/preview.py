@@ -1,8 +1,13 @@
-"""Contact sheets for visual review: preview.py 2 [4 ...] | preview.py path/to/video.mp4 [--frames 32]
+"""Contact sheets for visual review, always written to media/previews/ (ignored by git):
 
-Writes media/previews/partNN.png (or <video>.png): `--frames` frames spread over the 480p preview, 4 per row, each
-stamped with its time, so overlaps, clipping, leftover objects and empty stretches are visible in one image.
-`--start` / `--end` (seconds) restrict the sheet to a window, for a closer look.
+    preview.py 2 [4 ...]          the 480p preview render       -> media/previews/part02.png
+    preview.py --final 2          the committed videos/part02.mp4 -> media/previews/part02_final.png
+    preview.py path/to/video.mp4  any video                     -> media/previews/video.png
+
+`--frames` frames (default 32) are spread over the video, 4 per row, each stamped with its time, so overlaps,
+clipping, leftover objects and empty stretches are visible in one image.  `--start` / `--end` (seconds) restrict
+the sheet to a window, for a closer look; the window is appended to the file name (part02_final_60-120.png).
+Sheets of the preview are for iterating; the sheets a Part is reviewed on are made with --final.
 """
 import argparse
 import pathlib
@@ -10,7 +15,7 @@ import subprocess
 
 import numpy as np
 
-from render import MEDIA, part_files, preview_path
+from render import MEDIA, VIDEOS, part_files, preview_path
 
 FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 
@@ -50,20 +55,34 @@ def sheet(video, out, frames=32, width=480, start=None, end=None):
     return out
 
 
+def target(t, final=False, start=None, end=None):
+    """(video, sheet) for one command-line target: a Part number (its preview, or with `final` the committed
+    videos/partNN.mp4) or the path of a video.  The sheet is always in media/previews/, never beside the video."""
+    if t.isdigit():
+        n = int(t)
+        video = VIDEOS / f"part{n:02d}.mp4" if final else preview_path(part_files()[n])
+        stem = f"part{n:02d}_final" if final else f"part{n:02d}"
+    elif final:
+        raise SystemExit("--final takes Part numbers (it reads videos/partNN.mp4); give a path without it")
+    else:
+        video = pathlib.Path(t)
+        stem = video.stem
+    if start is not None or end is not None:
+        stem += f"_{start or 0:.0f}-{end or 0:.0f}"
+    return video, MEDIA / "previews" / f"{stem}.png"
+
+
 if __name__ == "__main__":
-    p = argparse.ArgumentParser(description="Contact sheet of a Part's 480p preview (or of any video).")
+    p = argparse.ArgumentParser(description="Contact sheet of a Part's 480p preview, of its committed final video "
+                                            "(--final), or of any video; written to media/previews/.")
     p.add_argument("targets", nargs="+", help="Part numbers or video paths")
+    p.add_argument("--final", action="store_true", help="read videos/partNN.mp4, not the preview render")
     p.add_argument("--frames", type=int, default=32)
     p.add_argument("--start", type=float)
     p.add_argument("--end", type=float)
     a = p.parse_args()
     for t in a.targets:
-        if t.isdigit():
-            video = preview_path(part_files()[int(t)])
-            out = MEDIA / "previews" / f"part{int(t):02d}.png"
-        else:
-            video = pathlib.Path(t)
-            out = video.with_suffix(".png")
-        if a.start is not None or a.end is not None:
-            out = out.with_name(out.stem + f"_{a.start or 0:.0f}-{a.end or 0:.0f}.png")
+        video, out = target(t, a.final, a.start, a.end)
+        if not video.exists():
+            raise SystemExit(f"{video} does not exist: render it first ({'render.py --final' if a.final else 'render.py'})")
         sheet(video, out, a.frames, start=a.start, end=a.end)
