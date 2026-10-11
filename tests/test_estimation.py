@@ -97,6 +97,13 @@ def test_heading_near_pi_is_corrected_the_short_way():
     w, depleted = pf_weights(np.array([[0.0, 0.0, np.pi - 0.05], [0.0, 0.0, 0.5]]), np.array([0.5, 0.5]), z, lm, np.diag([0.01, 0.01]))
     assert not depleted and w[0] > 0.99 and np.all(np.isfinite(w))
 
+def test_pf_weights_wraps_the_bearing_residual():
+    # The landmark is straight behind: the truth sees it at about +3.04, the closer particle predicts about -3.04.
+    lm, x_true = np.array([-5.0, 0.0]), np.array([0.0, 0.0, 0.1])
+    z = range_bearing(x_true, lm)
+    w, depleted = pf_weights(np.array([[0.0, 0.0, -0.1], [0.0, 0.0, 1.0]]), np.array([0.5, 0.5]), z, lm, np.diag([0.01, 0.01]))
+    assert not depleted and w[0] > 0.99                                                                 # residual 0.2 rad, not 6.08
+
 def test_figure_eight_stays_inside_the_world():
     for dt in (0.1, 0.05):
         X = drive(np.array([5.0, 5.0, 0.0]), figure_eight(round(60 / dt), dt), dt, np.zeros(2), np.random.default_rng(0))
