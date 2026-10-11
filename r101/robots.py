@@ -7,18 +7,39 @@ import numpy as np
 from r101.dynamics import Arm2Params, CartPoleParams
 from r101.kinematics import Chain
 
-__all__ = ["ASSETS", "PANDA_HOME", "PANDA_JOINTS", "load_panda", "panda_chain", "load_arm2", "load_cartpole"]
+__all__ = ["ASSETS", "PANDA_HOME", "PANDA_JOINTS", "PANDA_TORQUE_LIMITS", "panda_spec", "load_panda", "panda_chain",
+           "load_arm2", "load_cartpole"]
 
 ASSETS = pathlib.Path(__file__).resolve().parents[1] / "assets"
 PANDA_HOME = np.array([0, -0.785, 0, -2.356, 0, 1.571, 0.785])  # elbow bent, gripper pointing down
 PANDA_JOINTS = [f"joint{i}" for i in range(1, 8)]
+PANDA_TORQUE_LIMITS = np.array([87.0, 87.0, 87.0, 87.0, 12.0, 12.0, 12.0])  # N·m, the Panda's rated joint torques
 
 
-def load_panda():
-    """(model, data) for the Panda scene, with a site 'tcp' between the fingertips and the arm at PANDA_HOME."""
+def panda_spec(torque_control=False):
+    """MjSpec of the Panda scene with a site 'tcp' between the fingertips, not yet compiled.
+
+    The Menagerie model drives each arm joint with a position servo (actuators 0-6) and the gripper with an eighth
+    actuator. With torque_control=True the seven arm actuators become plain motors: gain 1, no bias, control range
+    ± PANDA_TORQUE_LIMITS, so data.ctrl[:7] is the joint torque in N·m. The gripper actuator is left unchanged.
+    """
     spec = mujoco.MjSpec.from_file(str(ASSETS / "franka_emika_panda" / "scene.xml"))
     spec.body("hand").add_site(name="tcp", pos=[0, 0, 0.1034])  # tool centre point, 10.34 cm beyond the hand
-    model = spec.compile()
+    if torque_control:
+        for actuator, limit in zip(spec.actuators[:7], PANDA_TORQUE_LIMITS):
+            actuator.set_to_motor()  # gain 1 and bias type none: the force is ctrl itself
+            actuator.biasprm[:] = 0  # unused without a bias type; cleared so the model reads plainly
+            actuator.ctrlrange = [-limit, limit]
+            actuator.forcerange = [-limit, limit]
+    return spec
+
+
+def load_panda(torque_control=False):
+    """(model, data) for the Panda scene, with a site 'tcp' between the fingertips and the arm at PANDA_HOME.
+
+    torque_control=True turns the seven arm actuators into torque motors (see panda_spec).
+    """
+    model = panda_spec(torque_control).compile()
     data = mujoco.MjData(model)
     data.qpos[:7] = PANDA_HOME
     mujoco.mj_forward(model, data)
