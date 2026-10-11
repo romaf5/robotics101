@@ -6,8 +6,12 @@ One narrated, 3Blue1Brown-style Manim video per Part. Scenes are `partNN_*.py` w
 - `voice.py`: the voice (Kokoro, a local neural TTS, through `manim-voiceover`), the pronunciation map,
   `R101Scene` with `say` / `narrate`.
 - `style.py`: colour roles, the Part list, text helpers, title card, the loop diagram and outro, takeaway,
-  `planar_arm` / `arm_to`, `proj` / `triad` for 3-D frames. Scenes do `from style import *` and never hard-code
-  colours.
+  `rebuild` (animate anything that is a function of one parameter), `planar_arm` / `arm_to`, 3-D shapes in a
+  fixed oblique projection (`proj`, `triad`, `box3d`, `ring3d`, `path3d`), and `num_matrix` (a matrix of numbers
+  that updates in place). Scenes do `from style import *` and never hard-code colours. `style.py` also puts the
+  repository root on `sys.path`, so a scene imports `r101` after it.
+- `part02_transforms.py` is the reference scene: copy its structure (facts asserted at module level, one method
+  per act, `self.clear()` between acts).
 - `render.py`, `preview.py`, `qa_audio.py`, `script.py`: the tools below.
 
 ## Install

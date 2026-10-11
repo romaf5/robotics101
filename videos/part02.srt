@@ -1,0 +1,244 @@
+1
+00:00:03,100 --> 00:00:06,046
+A robot is looking at a cup on a table. Measured
+
+2
+00:00:06,146 --> 00:00:09,092
+from the corner of the room, the cup is at these
+
+3
+00:00:09,192 --> 00:00:13,026
+three numbers. Measured from the robot's base, it is at these.
+
+4
+00:00:13,126 --> 00:00:16,200
+And the camera on the robot's wrist reports these.
+
+5
+00:00:16,300 --> 00:00:19,982
+Three different answers, and every one of them is correct. So
+
+6
+00:00:20,082 --> 00:00:23,331
+which numbers are the cup? None of them, until you say
+
+7
+00:00:23,431 --> 00:00:27,175
+which frame they are measured in. This lesson is about frames,
+
+8
+00:00:27,275 --> 00:00:29,904
+and how to move numbers from one to another.
+
+9
+00:00:30,800 --> 00:00:35,514
+Start flat, in the plane. A frame is two arrows at right angles: x
+
+10
+00:00:35,614 --> 00:00:39,892
+in red, y in green. Now turn the frame by some angle, theta.
+
+11
+00:00:39,966 --> 00:00:43,574
+Look at where the tip of the red arrow landed, and write its
+
+12
+00:00:43,674 --> 00:00:47,714
+coordinates down as a column. Then do the same for the green arrow.
+
+13
+00:00:47,800 --> 00:00:51,004
+Those two columns, side by side, are the rotation
+
+14
+00:00:51,104 --> 00:00:54,241
+matrix. There is nothing else in it: the columns
+
+15
+00:00:54,341 --> 00:00:57,276
+of a rotation matrix are where the axes land.
+
+16
+00:00:57,366 --> 00:01:00,898
+Keep turning, and the numbers follow the arrows. The
+
+17
+00:01:00,998 --> 00:01:04,530
+first column is always cosine theta, sine theta. The
+
+18
+00:01:04,630 --> 00:01:07,394
+second is minus sine theta, cosine theta.
+
+19
+00:01:07,500 --> 00:01:10,544
+Any other point rides along with the frame. Step
+
+20
+00:01:10,644 --> 00:01:13,557
+along the red arrow, then along the green one:
+
+21
+00:01:13,657 --> 00:01:16,832
+that is the matrix, times the point's coordinates.
+
+22
+00:01:17,733 --> 00:01:21,261
+In three dimensions a frame gets a third arrow, z in
+
+23
+00:01:21,361 --> 00:01:24,959
+blue, and the matrix gets a third column. The rule is
+
+24
+00:01:25,059 --> 00:01:28,169
+the same: each column is where one axis lands.
+
+25
+00:01:29,933 --> 00:01:33,635
+But something new happens here. Take a box and give it two
+
+26
+00:01:33,735 --> 00:01:37,633
+quarter turns: first about the x axis, then about the z axis.
+
+27
+00:01:37,733 --> 00:01:40,831
+Take a second box, and make the same two turns
+
+28
+00:01:40,931 --> 00:01:44,377
+in the opposite order: first about z, then about x.
+
+29
+00:01:44,633 --> 00:01:48,023
+The two boxes end up in different poses, and the two
+
+30
+00:01:48,123 --> 00:01:53,125
+matrices are different. In three dimensions, the order of rotations matters.
+
+31
+00:01:54,000 --> 00:01:57,159
+A matrix spends nine numbers on something that has
+
+32
+00:01:57,259 --> 00:02:00,549
+only three degrees of freedom. So robots use shorter
+
+33
+00:02:00,649 --> 00:02:03,092
+descriptions too, and each has a catch.
+
+34
+00:02:03,966 --> 00:02:08,014
+The first: any rotation at all is a single turn about a single
+
+35
+00:02:08,114 --> 00:02:12,095
+axis. The two quarter turns from a moment ago are the same as
+
+36
+00:02:12,195 --> 00:02:16,845
+one turn of a hundred and twenty degrees about this diagonal. One arrow
+
+37
+00:02:16,945 --> 00:02:21,194
+holds it: its direction is the axis, and its length is the angle.
+
+38
+00:02:22,066 --> 00:02:25,727
+The second: three angles, called yaw, pitch and roll, each
+
+39
+00:02:25,827 --> 00:02:28,709
+with its own ring to turn about. They are easy
+
+40
+00:02:28,809 --> 00:02:31,302
+to read. Now pitch up to ninety degrees.
+
+41
+00:02:31,800 --> 00:02:35,460
+The roll ring has tipped over onto the yaw ring. Roll and
+
+42
+00:02:35,560 --> 00:02:39,483
+yaw now turn the frame about the same line. Three angles, but
+
+43
+00:02:39,583 --> 00:02:42,980
+only two different ways to turn. This is gimbal lock.
+
+44
+00:02:43,866 --> 00:02:48,230
+The third: a quaternion, four numbers that encode the axis and the
+
+45
+00:02:48,330 --> 00:02:53,912
+angle. Its strength is blending two orientations. The quaternion path, called slerp,
+
+46
+00:02:54,012 --> 00:02:59,052
+turns steadily along the shortest route. Blend Euler angles instead, and the
+
+47
+00:02:59,152 --> 00:03:02,366
+frame wanders: a longer path, at an uneven speed.
+
+48
+00:03:03,266 --> 00:03:06,562
+A frame also sits somewhere. So a full pose is a
+
+49
+00:03:06,662 --> 00:03:10,241
+rotation and a position, and both fit in one four by
+
+50
+00:03:10,341 --> 00:03:14,203
+four matrix: the rotation in a three by three block, the
+
+51
+00:03:14,303 --> 00:03:18,094
+position in the last column. This is a rigid transform.
+
+52
+00:03:19,966 --> 00:03:23,061
+Now back to the cup. The camera reports the cup in
+
+53
+00:03:23,161 --> 00:03:26,512
+its own frame. The camera's pose on the gripper is one
+
+54
+00:03:26,612 --> 00:03:30,282
+transform. The gripper's pose in the base frame is another.
+
+55
+00:03:30,366 --> 00:03:34,105
+Multiply the cup's coordinates by the first, and you have the cup
+
+56
+00:03:34,205 --> 00:03:37,648
+as the gripper sees it. Multiply by the second, and you have
+
+57
+00:03:37,748 --> 00:03:40,778
+it in the base frame, where the arm can reach for it.
+
+58
+00:03:41,866 --> 00:03:44,317
+A transform is a change of viewpoint,
+
+59
+00:03:44,417 --> 00:03:47,694
+and chaining viewpoints is matrix multiplication.
+
+60
+00:03:48,266 --> 00:03:52,185
+Frames and transforms are how a robot models where things are.
+
+61
+00:03:52,285 --> 00:03:55,102
+In the next part, we chain them along an arm.
+
