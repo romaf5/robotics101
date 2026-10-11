@@ -68,9 +68,7 @@ def test_build_tags_parts_and_handles_solutions(monkeypatch, tmp_path):
     assert "exercise_solution" in ex[1].metadata and ex[1].source == "starter"   # module cells untouched
 
 
-@pytest.mark.parametrize("n", [
-    pytest.param(1, marks=pytest.mark.xfail(strict=True, reason="no Part until Task 7")),
-])
+@pytest.mark.parametrize("n", [1])
 def test_every_part_has_video_quizzes_and_exercise(n):
     assert n in assemble.NOTEBOOKS
     nb = assemble.build(n)
