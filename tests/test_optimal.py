@@ -64,6 +64,22 @@ def test_ilqr_does_not_claim_convergence_when_the_line_search_keeps_failing_away
     X, U, info = ilqr(F1, np.array([0.0, 0.3, 0.0, 0.0]), np.zeros((50, 1)), Q, R, Q, np.zeros(4), angle_indices=(1,))
     assert not info["converged"] and len(info["costs"]) == 1
 
+def test_ilqr_with_active_limits_never_reports_a_false_convergence():
+    # Clipping in the forward pass is not a box-constrained solver: with |u| <= 1 active for long stretches, iLQR's
+    # accepted steps shrink once reg has grown. converged=True must still mean "at the constrained optimum".
+    A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
+    Q, R, Qf, N, x0 = np.eye(2), np.array([[0.01]]), 10 * np.eye(2), 40, np.array([5.0, 0.0])
+    F_lin = lambda x, u: A @ x + B @ u
+    J = lambda U: quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
+    U_opt = np.zeros((N, 1))
+    for _ in range(1500):                                                    # projected gradient descent, step 1/L
+        U_opt = np.clip(U_opt - 0.02 * cost_gradient(np.array([A] * N), np.array([B] * N), rollout(F_lin, x0, U_opt), U_opt, Q, R, Qf), -1, 1)
+    assert J(U_opt) == pytest.approx(257.26, abs=0.01)                       # the box-constrained optimum
+    X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Qf, np.zeros(2), iters=200, u_limit=1.0)
+    assert np.abs(U).max() <= 1.0 and all(b <= a for a, b in zip(info["costs"], info["costs"][1:]))
+    assert not info["converged"] or info["costs"][-1] <= J(U_opt) * (1 + 1e-3)
+    assert not info["converged"]          # what happens: it runs out of iterations at J = 257.432 (bound 28.5 > 10 tol J)
+
 def test_cost_gradient_matches_finite_differences():
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, Qf, N = np.diag([1.0, 2.0]), np.eye(1) * 0.3, np.eye(2) * 5, 20
     F_lin, x0, U = lambda x, u: A @ x + B @ u, np.array([1.0, -0.5]), rng.normal(size=(N, 1))

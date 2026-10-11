@@ -13,6 +13,10 @@ Feedback signs. The LQR functions return gains for u = -K x. ilqr returns (X, U,
 initial rollout's cost, then one entry per accepted iteration), info["X_history"] (the matching trajectories),
 info["converged"] and info["K"] (N, m, n), the time-varying gains of the iLQR sign convention:
 u_t = U[t] + K[t] (x_t - X[t]), with a plus sign, so near the goal info["K"][t] is about minus the LQR gain.
+
+Control limits. ilqr's u_limit clips the controls in the forward pass. That is a simple and common device, not a
+box-constrained solver: when the limits are active for long stretches, ilqr may stop short of the constrained
+optimum, and it then reports info["converged"] = False rather than claiming an optimum.
 """
 # ---------------------------------------------------------------------------------------------------------------
 # The cost.  J = Σₜ ½ eₜᵀ Q eₜ + ½ uₜᵀ R uₜ  +  ½ e_Nᵀ Qf e_N   with eₜ = xₜ - x_goal, angles wrapped to [-π, π).
@@ -33,12 +37,17 @@ u_t = U[t] + K[t] (x_t - X[t]), with a plus sign, so near the goal info["K"][t] 
 #   V_xx = Q_xx + Kᵀ Q_uu K + Kᵀ Q_ux + Q_uxᵀ K
 # starting from V_x = Qf e_N, V_xx = Qf. The backward pass adds reg·I to Q_uu (a smaller, safer step); the
 # forward pass applies u = uₜ + α k + K (x - xₜ) on the real F and halves α until the cost goes down.
-# Stopping. iLQR has converged when an accepted step lowers the cost by less than tol of it. When no step lowers it,
-# ask whether we are at an optimum: the gradient gₜ = dJ/duₜ, found backwards by the adjoint λₜ = dJ/dxₜ,
+# Stopping. Is U an optimum? The gradient gₜ = dJ/duₜ, found backwards by the adjoint λₜ = dJ/dxₜ,
 #   λ_N = Qf e_N,    gₜ = R uₜ + Bᵀ λₜ₊₁,    λₜ = Q eₜ + Aᵀ λₜ₊₁,
-# bounds what the model could still gain: its curvature in each uₜ is at least R, so no step gains more than
-# ½ Σₜ gₜᵀ R⁻¹ gₜ. If that is below tol of the cost, we are at a (local) optimum. Otherwise the model is poor
-# here: raise reg and retry, and give up (not converged) once reg passes 1e10.
+# bounds what the iLQR model (the Gauss-Newton model of J) could still gain: its curvature in each uₜ is at least
+# R, so no step of the model gains more than ½ Σₜ gₜᵀ R⁻¹ gₜ (components pushing a clipped control further out of
+# its limit are left out). The bound is cautious and reads a few times tol·J at plans that have converged, so we
+# call U optimal when it is below 10 tol·J. iLQR stops, converged, when
+#   - an accepted step lowers the cost by less than tol of it, and either the step was taken with no more
+#     regularisation than we started with (so it was small because there was little left to gain, not because a
+#     large reg shortened it) or U passes the gradient test; or
+#   - no step size lowers the cost and U passes the gradient test.
+# A failed line search with more left to gain raises reg; once reg passes 1e10 iLQR gives up, not converged.
 #
 # MPPI. Sample K perturbed control sequences Uₖ = U + εₖ, roll them out, and average the perturbations with
 # weights wₖ ∝ exp(-(Jₖ - min J) / λ): the temperature λ moves from "take the best sample" (λ → 0) to "plain
@@ -127,7 +136,7 @@ def linearize_trajectory(F, X, U):
 
 
 def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
-    """iLQR backward pass: feedforward k (N, m) and gains K (N, m, n), or None if Q_uu + reg·I is not positive definite."""
+    """iLQR backward pass: feedforward k (N, m) and gains K (N, m, n); None if Q_uu + reg·I is not positive definite."""
     N, m = U.shape
     k, K = np.zeros((N, m)), np.zeros((N, m, E.shape[1]))
     V_x, V_xx = Qf @ E[N], Qf  # value function at the end: gradient and Hessian of the terminal cost
@@ -169,10 +178,10 @@ def cost_gradient(A, B, E, U, Q, R, Qf):
 
 
 def ilqr_gain_bound(A, B, E, U, Q, R, Qf, u_limit=None):
-    """Most the iLQR model could still gain, ½ Σ gᵀ R⁻¹ g with g = dJ/dU; zero at an optimum, whatever reg is."""
+    """The most the iLQR model could still gain, ½ Σ gᵀ R⁻¹ g with g = dJ/dU; zero at an optimum, whatever reg is."""
     g = cost_gradient(A, B, E, U, Q, R, Qf)
     if u_limit is not None:  # a control held at its limit cannot follow a gradient that pushes it further out
-        g[((U >= u_limit) & (g < 0)) | ((U <= -u_limit) & (g > 0))] = 0
+        g[((U >= u_limit) & (g < 0)) | ((U <= -u_limit) & (g > 0))] = 0  # (an exact bound for diagonal R)
     return 0.5 * np.sum(g * np.linalg.solve(R, g.T).T)  # R is the least curvature any control step can see
 
 
@@ -182,6 +191,12 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
     X = rollout(F, x0, U)
     J = quadratic_cost(X, U, Q, R, Qf, x_goal, angle_indices)
     info = {"costs": [J], "X_history": [X], "converged": False, "K": np.zeros(U.shape + (len(X[0]),))}
+    reg0 = reg  # steps taken with more regularisation than this were shortened by it
+
+    def at_optimum():  # the gradient test of the header, on the current trajectory X, U, A, B and cost J
+        E = state_error(X, x_goal, angle_indices)
+        return ilqr_gain_bound(A, B, E, U, Q, R, Qf, u_limit) <= 10 * tol * abs(J) + 1e-12
+
     A, B = linearize_trajectory(F, X, U)  # 1. linearise the dynamics along the current trajectory
     for _ in range(iters):
         if reg > 1e10:
@@ -199,23 +214,22 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
             if J_new < J:
                 break
         else:  # no step size lowered the cost: already optimal, or a poor model?
-            E = state_error(X, x_goal, angle_indices)
-            if ilqr_gain_bound(A, B, E, U, Q, R, Qf, u_limit) <= tol * abs(J) + 1e-12:  # depends on X, U only
-                info["converged"] = True  # nothing left to gain: U is already a (local) optimum
-                info["K"] = K
+            if at_optimum():  # nothing left to gain: U is already a (local) optimum
+                info["converged"], info["K"] = True, K
                 break
-            reg *= 10  # the gradient says there is more to gain: trust the quadratic model less and try again
+            reg *= 10  # there is more to gain: trust the quadratic model less and try again
             continue
-        # 4. accept the step, trust the model more, and stop once the cost barely moves
-        converged = J - J_new < tol * abs(J)
+        # 4. accept the step, trust the model more, and linearise along the new trajectory
+        small_step, trusted_step = J - J_new < tol * abs(J), reg <= reg0
         X, U, J, reg = X_new, U_new, J_new, reg / 10
         info["costs"].append(J)
         info["X_history"].append(X)
         info["K"] = K
-        if converged:
+        A, B = linearize_trajectory(F, X, U)
+        # 5. stop once the cost barely moves, unless the step was small only because a large reg shortened it
+        if small_step and (trusted_step or at_optimum()):
             info["converged"] = True
             break
-        A, B = linearize_trajectory(F, X, U)
     return X, U, info  # info["K"]: feedback gains with a plus sign, u = U[t] + K[t] (x - X[t]); LQR uses u = -K x
 
 
