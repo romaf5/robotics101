@@ -4,7 +4,7 @@ hard-code colours.
 Contents: colour roles, the Part list and which loop boxes each Part lights, text helpers, title card, the loop
 diagram and the outro built on it, takeaway + clean-up helpers, `rebuild` (animate anything that is a function of
 one parameter), a planar arm, 3-D shapes in a fixed oblique projection (`proj`, `triad`, `box3d`, `ring3d`,
-`path3d`), and `num_matrix`, a matrix of numbers that updates in place.
+`path3d`), and `num_matrix`, a matrix of numbers that updates in place.  `end_act` closes every act.
 """
 import pathlib
 import sys
@@ -37,7 +37,11 @@ EST_C = TEAL_C      # estimates and beliefs
 LEARN_C = PURPLE_B  # learned components (networks, policies)
 REF_C = GREY_A      # ground truth and references
 MUTED, FAINT = GREY_B, GREY_D   # secondary text / guides and grid lines
-LIT_C = YELLOW      # "this one": the current Part on the title strip, the lit boxes of the loop
+LIT_C = YELLOW      # the current Part on the title strip, the lit loop boxes, the hook question, the takeaway
+INK = WHITE         # ordinary text and lines.  Scenes write INK, never WHITE.
+EMPH = ManimColor("#FFB366")    # emphasis that is not a physical quantity (a key sentence, a highlight box, "this arrow"):
+#                     light orange, deliberately not one of the role colours.  Yellow is reserved: X_C for
+#                     task-space quantities, LIT_C only for the four uses listed on its line.
 LINK_C = GREY_A     # the links of a drawn arm
 BG_C = BLACK        # the background (Manim's default); fill for shapes that must hide what is behind them
 
@@ -69,7 +73,7 @@ LOOP = {  # which boxes of the loop diagram each Part lights
 
 
 # ------------------------------------------------------------------------------------------------ text
-def T(text, size=32, color=WHITE, **kw):
+def T(text, size=32, color=INK, **kw):
     """Serif text in the 3b1b look."""
     return Text(text, font=FONT, font_size=size, color=color, **kw)
 
@@ -104,7 +108,9 @@ def part_strip(current, width=11.0):
 
 
 def title_card(scene, n):
-    """Kicker "Part n", the title and the Part strip; leaves a small header in the top-left corner (returned)."""
+    """Kicker "Part n", the title and the Part strip; leaves a small header in the top-left corner.
+
+    The header is returned and stored as `scene.header`, which is how `end_act` knows to keep it."""
     kicker = T(f"Part {n}", size=30, color=MUTED)
     head = fit(T(PARTS[n - 1], size=60))
     strip = part_strip(n)
@@ -114,6 +120,7 @@ def title_card(scene, n):
     scene.wait(0.6)
     header = T(f"{n} · {PARTS[n - 1]}", size=22, color=MUTED).to_corner(UL, buff=0.3)
     scene.play(FadeOut(kicker), FadeOut(strip), ReplacementTransform(head, header), run_time=1)
+    scene.header = header
     return header
 
 
@@ -128,7 +135,7 @@ def _loop_box(text, lit, width, height, size):
     box = RoundedRectangle(corner_radius=0.18, width=width, height=height)
     if lit:
         box.set_fill(LIT_C, 0.4).set_stroke(LIT_C, 4)
-        txt = T(text, size=size, color=WHITE)
+        txt = T(text, size=size, color=INK)
     else:
         box.set_fill(FAINT, 0.25).set_stroke(FAINT, 2.5)
         txt = T(text, size=size, color=MUTED)
@@ -197,8 +204,13 @@ def loop_outro(scene, n):
 def takeaway(scene, text, keep=(), hold=2.0):
     """Clear the act, show the one-line takeaway in yellow for `hold` seconds, then remove it.
 
-    Spoken takeaway: `with self.say(line) as tr: takeaway(self, text, hold=max(2.0, tr.duration - 2.3))` keeps the
-    text on screen until the sentence ends (clearing and fading in take about 1.8 s, plus a little slack)."""
+    Keep `text` under about 60 characters so it is not shrunk (the narration can be the longer sentence).
+    Spoken takeaway: end the act first, then start the sentence, so that no word plays over the old stage:
+
+        end_act(self)
+        with self.say(sentence) as tr:
+            takeaway(self, text, keep=[self.header], hold=max(2.0, tr.duration - 1.2))
+    """
     clear_act(scene, keep=keep)
     t = fit(T(text, size=36, color=LIT_C))
     scene.play(FadeIn(t, shift=0.2 * UP))
@@ -207,8 +219,17 @@ def takeaway(scene, text, keep=(), hold=2.0):
     scene.remove(t)
 
 
+def end_act(scene, keep=(), run_time=0.8):
+    """End an act: fade out and remove everything except the header from `title_card` and the mobjects in `keep`.
+
+    Call it as the last line of every act.  (Not a method named `clear`: Manim's own `Scene.clear` removes
+    everything at once, header included, without a fade.)"""
+    header = getattr(scene, "header", None)
+    clear_act(scene, keep=[*keep, *([header] if header is not None else [])], run_time=run_time)
+
+
 def clear_act(scene, keep=(), run_time=0.8):
-    """Fade out and remove everything except `keep`."""
+    """Fade out and remove everything except `keep` (the header too, unless it is in `keep`: see `end_act`)."""
     keep_ids = {id(m) for k in keep for m in k.get_family()}
     doomed = [m for m in scene.mobjects if id(m) not in keep_ids]
     if doomed:
@@ -225,6 +246,11 @@ def rebuild(mob, build, **kwargs):
     The way to animate anything computed from a parameter: a frame turning with `triad(exp_so3(alpha * w))`, a box,
     a trail that grows.  Interpolating between two finished drawings (Transform) would shear a rotating frame;
     this redraws the true shape at every instant.  Pass `rate_func=linear` for constant speed.
+
+    `build` must return the same structure on every frame (the same nesting and number of submobjects), because
+    `become` copies it into `mob` piece by piece.  Afterwards the mobject handles of `mob` (`.axes`, `.edges`,
+    indexing) are still valid and show the last frame, but plain-data handles such as `box3d(...).corners` or
+    `planar_arm(...).joints` still hold the values from when `mob` was first built: recompute those.
     """
     return UpdateFromAlphaFunc(mob, lambda m, alpha: m.become(build(alpha)), **kwargs)
 
@@ -336,14 +362,14 @@ def box3d(R=np.eye(3), p=ORIGIN, size=(1.6, 1.0, 0.5), color=LINK_C, stroke_widt
     return g
 
 
-def path3d(points, color=WHITE, stroke_width=3):
+def path3d(points, color=INK, stroke_width=3):
     """Polyline through 3-D `points` (N, 3), drawn through `proj`: trails and paths of points in space."""
     path = VMobject(color=color, stroke_width=stroke_width)
     path.set_points_as_corners([proj(q) for q in np.asarray(points, float)])
     return path
 
 
-def ring3d(axis, radius=1.0, p=ORIGIN, angle=TAU, start=None, color=WHITE, stroke_width=3, n=64):
+def ring3d(axis, radius=1.0, p=ORIGIN, angle=TAU, start=None, color=INK, stroke_width=3, n=64):
     """Circle (or an arc of `angle` radians) of `radius` around the 3-D direction `axis` through `p`, via `proj`.
 
     The ring a rotation about `axis` sweeps.  It starts at the direction `start` (made perpendicular to the axis;
@@ -359,40 +385,81 @@ def ring3d(axis, radius=1.0, p=ORIGIN, angle=TAU, start=None, color=WHITE, strok
 
 
 # ------------------------------------------------------------------------------------------------ matrices
+class NumMatrix(VGroup):
+    """A matrix of numbers between square brackets whose entries can change.  Build it with `num_matrix(...)`.
+
+    Everything is looked up from the group's own submobjects, so `.copy()` gives an independent matrix and the
+    matrix can be shifted and scaled freely.
+    Handles: `.entries[i][j]` (DecimalNumber), `.columns[j]`, `.brackets`, `.slots` (the fixed centre of each cell).
+    """
+
+    def __init__(self, values, places=2, size=36, colors=None, cell=None):
+        super().__init__()
+        values = np.atleast_2d(np.asarray(values, float))
+        self.n_rows, self.n_cols = values.shape
+        self.places = places
+        rows, cols = values.shape
+        w, h = cell if cell is not None else ((1.55 + 0.42 * places) * size / 48, 1.0 * size / 48)
+        slots = VGroup(*[VectorizedPoint([(j - (cols - 1) / 2) * w, ((rows - 1) / 2 - i) * h, 0])
+                         for i in range(rows) for j in range(cols)])
+        numbers = VGroup(*[DecimalNumber(0, num_decimal_places=places, font_size=size,
+                                         color=INK if colors is None else colors[j])
+                           for i in range(rows) for j in range(cols)])
+        half_w, half_h, tick = cols * w / 2, rows * h / 2 + 0.08, 0.18
+        left = VMobject(color=INK, stroke_width=3).set_points_as_corners(
+            [[-half_w + tick, half_h, 0], [-half_w, half_h, 0], [-half_w, -half_h, 0], [-half_w + tick, -half_h, 0]])
+        right = left.copy().rotate(PI, about_point=ORIGIN)
+        ruler = VGroup(VectorizedPoint(ORIGIN), VectorizedPoint([w, 0, 0]), VectorizedPoint([0, h, 0]))  # one cell
+        self.add(slots, numbers, VGroup(left, right), ruler)
+        self.set_values(values)
+
+    slots = property(lambda self: self[0])
+    brackets = property(lambda self: self[2])
+
+    @property
+    def entries(self):
+        return [[self[1][i * self.n_cols + j] for j in range(self.n_cols)] for i in range(self.n_rows)]
+
+    @property
+    def columns(self):
+        return [VGroup(*[self[1][i * self.n_cols + j] for i in range(self.n_rows)]) for j in range(self.n_cols)]
+
+    @property
+    def cell(self):
+        """(width, height) of one cell as currently drawn (it follows a scaled matrix)."""
+        o, x, y = (pt.get_center() for pt in self[3])
+        return np.linalg.norm(x - o), np.linalg.norm(y - o)
+
+    def set_values(self, M):
+        """Rewrite every entry from the array `M`; each number stays centred in its cell.  Returns self."""
+        M = np.round(np.atleast_2d(np.asarray(M, float)), self.places) + 0.0     # + 0.0: never show "-0.00"
+        for k, number in enumerate(self[1]):
+            number.set_value(M[k // self.n_cols, k % self.n_cols]).move_to(self[0][k])
+        return self
+
+    def block(self, rows, cols, buff=0.0, color=None, stroke_width=2, **style):
+        """A rectangle around the cells in `rows` x `cols` (two ranges or lists of indices), not added to the matrix.
+
+        It is sized from the cells, never from the digits they show at the moment, so it stays right when the
+        entries change (a minus sign widens a number).  Use this, not `SurroundingRectangle`, to box part of a
+        matrix; a negative `buff` leaves a gap between neighbouring blocks.
+        """
+        rows, cols = list(rows), list(cols)
+        w, h = self.cell
+        first = self[0][min(rows) * self.n_cols + min(cols)].get_center()
+        last = self[0][max(rows) * self.n_cols + max(cols)].get_center()
+        rect = Rectangle(width=(max(cols) - min(cols) + 1) * w + 2 * buff, height=(max(rows) - min(rows) + 1) * h + 2 * buff,
+                         color=INK if color is None else color, stroke_width=stroke_width, **style)
+        return rect.move_to((first + last) / 2)
+
+
 def num_matrix(values, places=2, size=36, colors=None, cell=None):
-    """A matrix of numbers between square brackets whose entries can change: `.set_values(M)` rewrites them all.
+    """A `NumMatrix`: numbers between square brackets that can change in place with `.set_values(M)`.
 
     `values` is (rows, cols).  `colors` gives one colour per column (for a rotation matrix pass `AXIS_COLORS`, so
-    each column matches the axis it describes).  `cell` is the (width, height) of one slot, chosen from the font
-    size by default.  Use it as an updater target: `m.add_updater(lambda m: m.set_values(rot2(t.get_value())))`.
-    Handles: `.entries[i][j]` (DecimalNumber), `.columns[j]`, `.brackets`.
+    each column matches the axis it describes).  `cell` is the (width, height) of one cell, chosen from the font
+    size by default; with two decimals a cell must be about 1.4 wide at size 36 to hold "-0.57".
+    As an updater target: `m.add_updater(lambda m: m.set_values(rot2(t.get_value())))`.  To box some of its cells
+    use `m.block(rows, cols)`.  Handles: `.entries[i][j]`, `.columns[j]`, `.brackets`, `.slots`.
     """
-    values = np.atleast_2d(np.asarray(values, float))
-    rows, cols = values.shape
-    w, h = cell if cell is not None else ((1.55 + 0.42 * places) * size / 48, 1.0 * size / 48)
-    slots, entries, flat = VGroup(), [], VGroup()
-    for i in range(rows):
-        row = []
-        for j in range(cols):
-            slot = VectorizedPoint([(j - (cols - 1) / 2) * w, ((rows - 1) / 2 - i) * h, 0])
-            e = DecimalNumber(0, num_decimal_places=places, font_size=size,
-                              color=WHITE if colors is None else colors[j])
-            slots.add(slot); flat.add(e); row.append(e)
-        entries.append(row)
-    half_w, half_h, tick = cols * w / 2, rows * h / 2 + 0.08, 0.18
-    left = VMobject(color=WHITE, stroke_width=3).set_points_as_corners(
-        [[-half_w + tick, half_h, 0], [-half_w, half_h, 0], [-half_w, -half_h, 0], [-half_w + tick, -half_h, 0]])
-    right = left.copy().rotate(PI, about_point=ORIGIN)
-    g = VGroup(slots, flat, VGroup(left, right))
-    g.entries, g.slots, g.brackets = entries, slots, g[2]
-    g.columns = [VGroup(*[entries[i][j] for i in range(rows)]) for j in range(cols)]
-
-    def set_values(M):
-        M = np.round(np.atleast_2d(np.asarray(M, float)), places) + 0.0      # + 0.0: never show "-0.00"
-        for i in range(rows):
-            for j in range(cols):
-                entries[i][j].set_value(M[i, j]).move_to(slots[i * cols + j])
-        return g
-
-    g.set_values = set_values
-    return set_values(values)
+    return NumMatrix(values, places=places, size=size, colors=colors, cell=cell)
