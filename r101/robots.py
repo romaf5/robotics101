@@ -9,7 +9,7 @@ from r101.dynamics import Arm2Params, CartPoleParams
 from r101.kinematics import Chain
 
 __all__ = ["ASSETS", "PANDA_HOME", "PANDA_JOINTS", "PANDA_TORQUE_LIMITS", "panda_spec", "load_panda", "panda_chain",
-           "load_arm2", "load_cartpole", "load_g1", "g1_info", "G1_INFO"]
+           "load_arm2", "load_cartpole", "load_g1", "g1_info"]
 
 ASSETS = pathlib.Path(__file__).resolve().parents[1] / "assets"
 PANDA_HOME = np.array([0, -0.785, 0, -2.356, 0, 1.571, 0.785])  # elbow bent, gripper pointing down
@@ -149,7 +149,7 @@ def load_g1():
     control range the joint's torque limit), so data.ctrl is the joint torque in N·m, in the joint order of
     model.actuator_trnid; the keyframe's servo targets are not torques, so data.ctrl starts at zero. A camera
     'track' looks at the robot from the side (from -y, so a push along +x moves it to the right) and follows its
-    centre of mass. The first call also fills G1_INFO.
+    centre of mass. g1_info(model) reads its facts (counts, mass, heights, foot size) off the model.
     """
     spec = mujoco.MjSpec.from_file(str(ASSETS / "unitree_g1" / "scene.xml"))
     for actuator in spec.actuators:
@@ -167,8 +167,6 @@ def load_g1():
     mujoco.mj_resetDataKeyframe(model, data, model.key("stand").id)
     data.ctrl[:] = 0
     mujoco.mj_forward(model, data)
-    if not _G1_INFO:
-        _G1_INFO.update(g1_info(model))
     return model, data
 
 
@@ -194,15 +192,3 @@ def g1_info(model):
             "com_height": float(data.subtree_com[0, 2]),  # m, centre of mass above the floor
             "foot_length": float(pad_x.max() - pad_x.min() + 2 * radius),  # m, heel to toe of the contact pads
             "com_to_toe": float(pad_x.max() + radius - data.subtree_com[0, 0])}  # m, how far ahead the toes reach
-
-
-_G1_INFO = {}
-
-
-def __getattr__(name):
-    # G1_INFO is computed from the model, not typed in: on first access (or the first load_g1 call) the G1 is loaded
-    if name == "G1_INFO":
-        if not _G1_INFO:
-            load_g1()
-        return _G1_INFO
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -31,16 +31,25 @@ support polygons, and a standing-and-push experiment on a humanoid in MuJoCo."""
 # gain K̃ = [Ki, Kx]. The future reference changes are a disturbance known in advance; the cost-to-go picks up a
 # term linear in them, and minimising over Δu gives the feed-forward
 #   Δu_k = -K̃ z_k - Σ_{j=1..N} Gp_j Δp_ref,k+j,        Gp_j = -(R + B̃ᵀP̃B̃)⁻¹ B̃ᵀ ((Ã - B̃K̃)ᵀ)^(j-1) P̃ Ĩ
-# so Gp_1 = -Ki. Adding up the increments from rest gives the controller in its usual form:
-#   u_k = -Ki Σ_{i≤k} e_i - Kx x_k - Σ_{j=1..N} Gp_j p_ref,k+j
+# so Gp_1 = -Ki. Adding up the increments gives the controller in its usual form:
+#   u_k = -Ki s_k - Kx x_k - Σ_{j=1..N} Gp_j p_ref,k+j,        s_k = s_{k-1} + e_k   (the summed error)
 # Signs and units: u is the jerk in m/s³, e = p - p_ref and x in metres; Ki > 0 (per metre of summed error, one
 # sample at a time), Kx = [1/s³, 1/s², 1/s], Gp_j ≤ 0 in 1/s³, so a reference ahead pulls the body towards it.
 # For z_c = 0.8 m, dt = 0.01 s, Qe = 1, R = 1e-6 the preview gains peak 0.04 s ahead and fall below 1% of their peak
-# 1.36 s ahead: the default horizon of 160 steps (1.6 s) sees all that matters. The body moves before the
-# reference does.
+# 1.36 s ahead. The body moves before the reference does.
+#
+# Where the summed error starts. Adding up increments throws away a constant, and the usual form only matches the
+# increment form if that constant is right. At rest above p_ref (x = [p, 0, 0], e = 0, a flat reference ahead) the
+# jerk must be zero, which asks Ki s = -(Kx[0] + Σ Gp_j) p. The infinite preview sum would make Kx[0] + Σ Gp_j = 0,
+# but cutting it at N steps leaves a remainder (112 at N = 160 for the values above, 0.025 at N = 400), and that
+# remainder multiplies the absolute position: starting from s = 0 a plan 2 m from the origin begins with an 18 cm
+# swing of the ZMP. So preview_control starts s at -(Kx x₀ + Σ Gp_j p_ref,j) / Ki, which makes standing still above
+# the first reference point an equilibrium wherever the plan is; the integral action then does the rest.
+#
 # A walk starts from standing: zmp_reference keeps the ZMP between the first two footprints for start = 1.6 s,
-# about one preview horizon, before the first shift. With a shorter lead-in the controller sees the first change
-# too late to prepare for it and the ZMP has to swing far outside the feet to catch up.
+# one preview horizon, before the first shift, so the controller sees the whole first move coming. With a lead-in
+# of 0.2 s it sees the move too late to prepare and the ZMP swings 13 cm, outside the feet; from about 1.2 s on the
+# start leaves no trace (the largest error, 4.6 mm, then comes from the walk itself).
 # ---------------------------------------------------------------------------------------------------------------
 import mujoco
 import numpy as np
@@ -82,6 +91,15 @@ def footsteps(n, step_length, step_width):
 
 def zmp_reference(steps, step_time, double_support, dt, start=1.6):
     """(T, 2) ZMP reference: start seconds standing, then over each stance foot, moving on in double support."""
+    if len(steps) < 2:
+        raise ValueError(f"a walk needs at least two footsteps (it starts standing on the first two); got {len(steps)}")
+    if not dt > 0:
+        raise ValueError(f"dt must be positive; got {dt}")
+    if not 0 < double_support < step_time:
+        raise ValueError(f"double_support must lie strictly between 0 and step_time ({step_time} s); got {double_support}")
+    if not start >= double_support:
+        raise ValueError(f"start ({start} s) must be at least double_support ({double_support} s): the first shift "
+                         "onto a foot happens during the last double support of the standing phase")
     n_double = round(double_support / dt)
     s = (np.arange(n_double) / n_double)[:, None]  # 0 → 1 across a double support: the ZMP slides linearly
     mid = (steps[0] + steps[1]) / 2  # standing on the first two footprints, weight between them
@@ -156,7 +174,9 @@ def preview_control(zmp_ref, z_c, dt, horizon=160, Qe=1.0, R=1e-6):
     A, B, C = lipm_matrices(z_c, dt)
     Ki, Kx, Gp = preview_gains(A, B, C, Qe, R, horizon)
     ref = np.concatenate([zmp_ref, np.full(horizon, zmp_ref[-1])])  # beyond the plan the ZMP stays at its last point
-    x, e_sum = np.array([zmp_ref[0], 0.0, 0.0]), 0.0  # start at rest above the first reference point
+    x = np.array([zmp_ref[0], 0.0, 0.0])  # start at rest above the first reference point
+    # the summed error that makes this start an equilibrium (u = 0 while the reference ahead stays flat); see the top
+    e_sum = -((Kx @ x).item() + Gp @ ref[1:1 + horizon]) / Ki
     com, zmp, jerk = [], [], []
     for k in range(len(zmp_ref)):
         p = (C @ x).item()  # the ZMP now: p = x - (z_c / g) ẍ
@@ -173,6 +193,8 @@ def stand(model, data, duration, kp, kd, push=None, record_fps=None, camera="tra
     """Hold the starting pose with joint PD torques; push = (time, impulse_xyz in N·s) on the torso for 0.1 s."""
     # Logs the torso's height, tilt (rad from vertical) and horizontal position. The run stops when the torso drops
     # below 60% of its starting height, or the simulation diverges (counted as a fall, with "diverged" set).
+    # A fall can come seconds after a push (the joints spring back and tip the robot over its heels), so to call a
+    # push survived, run until 5 s after it: duration = push time + 5 s.
     joints = model.actuator_trnid[:, 0]  # actuator i drives joint joints[i]; ctrl is its torque (r101.robots.load_g1)
     qadr, vadr = model.jnt_qposadr[joints], model.jnt_dofadr[joints]
     q_des, torso = data.qpos[qadr].copy(), model.body("torso_link").id  # the pose to hold is the one we start in
