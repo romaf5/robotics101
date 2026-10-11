@@ -67,7 +67,7 @@ column plus $b$ times the second, which is the product $R\,p$.
 CELLS.append(src("geometry", "rot2"))
 
 CELLS.append(code(r"""
-XYZ = [PALETTE[7], PALETTE[5], PALETTE[0]]      # x red, y green, z blue: the axis colours of every figure and video
+from r101.plot3d import XYZ                     # x red, y green, z blue: the axis colours of every figure and video
 
 theta = np.deg2rad(35)
 R = rot2(theta)
@@ -88,7 +88,8 @@ for k, deg in enumerate([30, 75, 120]):
     right.plot(*turned[2], "o", color=PALETTE[k])       # follow one corner
 right.plot(*square[2], "o", color=MUTED)
 right.set(xlim=(-1.6, 1.6), ylim=(-0.7, 1.6), aspect="equal")
-finish(right, "The same matrix moves every point of a shape", "x", "y")
+finish(right, "The same matrix moves every point of a shape", "x", "y", legend=False)
+right.legend(loc="lower right")
 plt.tight_layout(); plt.show()
 """))
 
@@ -144,55 +145,13 @@ CELLS.append(md(r"""
 Every 3-D rotation, however it was built, is a 3×3 matrix with the two properties from 2.1, and the reading
 rule is unchanged: **column 1 is where the x axis lands, column 2 the y axis, column 3 the z axis.**
 
-The next cell defines four small drawing helpers used for the rest of this notebook (skim them). The cell
-after it draws a rotation as a frame, so the columns can be read off the picture.
+The next cell draws a rotation as a frame, so the columns can be read off the picture. The 3-D drawing helpers
+come from the course package (`r101/plot3d.py`, a page of matplotlib, worth a skim but not the subject here).
 """))
 
 CELLS.append(code(r"""
-from mpl_toolkits.mplot3d.art3d import Line3DCollection
+from r101.plot3d import axes_3d, draw_frame, draw_box, clip_3d      # the course's 3-D drawing helpers
 
-def axes_3d(fig, pos=111, lim=1.1, title=None):
-    '''A clean 3-D plot with equal scale on all axes. lim: one half-width, or ((x0, x1), (y0, y1), (z0, z1)).'''
-    ax = fig.add_subplot(pos, projection="3d")
-    lims = [(-lim, lim)] * 3 if np.isscalar(lim) else lim
-    ax.set(xlim=lims[0], ylim=lims[1], zlim=lims[2], xlabel="x", ylabel="y", zlabel="z")
-    ax.set_box_aspect([hi - lo for lo, hi in lims]); ax.view_init(elev=22, azim=-62)
-    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
-        axis.set_ticklabels([]); axis.set_pane_color("white"); axis.labelpad = -12
-        axis.set_tick_params(length=0)
-    if title: ax.set_title(title)
-    return ax
-
-def draw_frame(ax, R=np.eye(3), p=np.zeros(3), length=1.0, alpha=1.0):
-    '''Draw a frame with orientation R (3x3) and origin p: its x, y, z axes in red, green, blue.'''
-    for i in range(3):
-        ax.quiver(*p, *(length * R[:, i]), color=XYZ[i], alpha=alpha, linewidth=2.5, arrow_length_ratio=0.18)
-
-def draw_box(ax, R, size=(1.2, 0.8, 0.4), color=INK2):
-    '''Draw the 12 edges of a box centred on the origin with orientation R.'''
-    corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]) * np.array(size) / 2
-    corners = corners @ R.T
-    edges = [(i, j) for i in range(8) for j in range(i + 1, 8) if bin(i ^ j).count("1") == 1]   # differ in one coordinate
-    ax.add_collection3d(Line3DCollection([corners[[i, j]] for i, j in edges], colors=color, linewidths=1.2))
-
-def clip_3d(titles, draw, steps, lim=1.0, hold=20, fps=20):
-    '''A short clip with one 3-D panel per title. For every s in steps, draw(ax, i, s) draws panel i.
-    The world frame stays in every panel, and the last frame is held for `hold` frames.'''
-    fig = plt.figure(figsize=(3.2 * len(titles), 3.4), dpi=75)
-    panels = [axes_3d(fig, 100 + 10 * len(titles) + i + 1, lim, title) for i, title in enumerate(titles)]
-    for ax in panels: draw_frame(ax, alpha=0.2)
-    static = [set(ax.get_children()) for ax in panels]
-    frames = []
-    for s in steps:
-        for i, ax in enumerate(panels):
-            for artist in set(ax.get_children()) - static[i]: artist.remove()      # wipe the previous frame's drawing
-            draw(ax, i, s)
-        frames.append(fig_to_frame(fig))
-    plt.close(fig)
-    return show_video(frames + [frames[-1]] * hold, fps=fps, width=480)
-"""))
-
-CELLS.append(code(r"""
 R = rotz(np.deg2rad(40)) @ rotx(np.deg2rad(30))
 print("R =\n", R.round(2))
 
@@ -239,7 +198,8 @@ def draw(ax, i, s):                                  # s from 0 to 1: the first 
     R = rotz(second) @ rotx(first) if i == 0 else rotx(second) @ rotz(first)
     draw_box(ax, R); draw_frame(ax, R, length=0.7)
 
-clip_3d(["about x, then about z", "about z, then about x"], draw, np.linspace(0, 2, 60))
+frames = clip_3d(["about x, then about z", "about z, then about x"], draw, np.linspace(0, 2, 60))
+show_video(frames, fps=20, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -270,16 +230,17 @@ print("\nmoving-axes reading (z, then the new x) equals Rz Rx:", np.allclose(abo
 """))
 
 CELLS += quiz_cells("2.1",
-    "R = Rz(90°) Rx(90°) is applied to a vector v. Read as rotations about the fixed world axes, which rotation "
-    "happens first?",
-    ["The rotation about x: in Rz (Rx v), the matrix next to the vector acts on it first",
-     "The rotation about z: a product is carried out left to right, in the order it is written",
-     "The rotation about z, followed by a rotation about the world's x axis",
-     "It makes no difference: quarter turns about perpendicular axes commute"], "A",
-    "R v = Rz (Rx v): the vector meets Rx first. With fixed world axes a product is read right to left. Reading "
-    "left to right is also legitimate, but then each rotation is about the axes of the moving body: z first, then "
-    "the body's new x axis, not the world's. Both readings give the same matrix; mixing them up (left to right, but "
-    "about world axes) gives Rx Rz, which the cell above shows is a different rotation.")
+    "R = Ry(90°) Rz(90°) is applied to the vector v = (1, 0, 0), with both rotations about the fixed world axes. "
+    "Where does v land?",
+    ["(0, 1, 0): Rz turns it onto the y axis first, and Ry then leaves the y axis where it is",
+     "(0, 0, -1): Ry tips it onto the negative z axis first, and Rz then leaves the z axis where it is",
+     "(0, 0, 1): Ry tips it onto the positive z axis first, and Rz then leaves the z axis where it is",
+     "(1, 0, 0): the two quarter turns are about perpendicular axes, so they cancel for this vector"], "A",
+    "R v = Ry (Rz v): the matrix next to the vector acts first, so with fixed world axes a product is read right "
+    "to left. Rz(90°) takes x to y, and a rotation about y does not move the y axis. Reading left to right about "
+    "world axes (Ry first) gives (0, 0, -1), which is what the product Rz Ry does: a different rotation. "
+    "(0, 0, 1) makes the same mistake and also gets the sign of Ry wrong: y turns z towards x, so x goes to -z. "
+    "Check with (roty(np.pi / 2) @ rotz(np.pi / 2))[:, 0]: the answer is the first column of R.")
 
 # ------------------------------------------------------------------------------------------------------ 2.3
 CELLS.append(md(r"""
@@ -331,7 +292,8 @@ plt.show()
 
 CELLS.append(md(r"""
 The dashed curves are the paths of the three axis tips as the rotation vector grows from zero to `w`: circular
-arcs around the yellow axis, from the faint world frame to the solid rotated one. Scaling a rotation vector scales the angle and keeps the axis. Now three numerical
+arcs around the yellow axis, from the faint world frame to the solid rotated one. Scaling a rotation vector
+scales the angle and keeps the axis. Now three numerical
 checks: against `rotz`, against the infinite series, and the round trip through `log_so3`.
 """))
 
@@ -356,8 +318,10 @@ CELLS.append(md(r"""
 * Three numbers, no constraints: any vector in $\mathbb R^3$ is a valid rotation vector. That is why optimisers
   and learned policies often work with small rotation vectors and apply them through `exp_so3`.
 * `log_so3` answers the question "what single turn takes me from here to there?". For two orientations
-  $R_1, R_2$, the vector `log_so3(R1.T @ R2)` is the turn from one to the other, and its length is the angle
-  between them. Part 4 uses exactly this as the orientation error that inverse kinematics drives to zero.
+  $R_1, R_2$, the vector `log_so3(R1.T @ R2)` is the turn from one to the other, written in the axes of
+  frame 1, and its length is the angle between them. (`log_so3(R2 @ R1.T)` is the same turn written in world
+  axes: same length, different components.) Part 4 uses this as the orientation error that inverse kinematics
+  drives to zero.
 * The price: `log_so3` returns an angle in $[0, \pi]$, so rotation vectors that differ by a full turn are the
   same rotation, and near $\pi$ the axis flips sign abruptly. Rotation vectors are for *small* differences
   between orientations, not for storing an orientation that may wander anywhere.
@@ -384,12 +348,12 @@ CELLS.append(md(r"""
 The trap appears when you ask how the body *turns* as the three angles change. Use the moving-axes reading.
 Changing yaw spins the body about the world's z axis. Changing pitch spins it about the y axis after the yaw.
 Changing roll spins it about the x axis after yaw and pitch. The body's angular velocity $\omega$ (axis of
-spin times rate of spin, as in 2.3) is the sum of the three:
+spin times rate of spin, as in 2.3), written in world axes, is the sum of the three:
 
 $$\omega \;=\; \underbrace{\begin{pmatrix} | & | & | \\ R_z R_y\,\hat x & R_z\,\hat y & \hat z \\ | & | & | \end{pmatrix}}_{E(\text{pitch},\ \text{yaw})}
 \begin{pmatrix}\dot{\text{roll}}\\ \dot{\text{pitch}}\\ \dot{\text{yaw}}\end{pmatrix}.$$
 
-The three columns of $E$ are the three axes the angles turn about. To be able to turn the body in every
+The three columns of $E$ are the three axes the angles turn about, in world coordinates. To be able to turn the body in every
 direction, those three axes must span 3-D space. The smallest singular value of $E$ measures how close they
 are to failing (zero means the three axes lie in one plane).
 """))
@@ -403,6 +367,7 @@ def euler_rate_map(roll, pitch, yaw):
                             z])                              # yaw turns about the world's z axis
 
 # check E against a finite difference: nudge the angles, read off the small turn with log_so3
+# (R_next @ R_now.T, not R_now.T @ R_next: the turn in world axes, the axes E's columns are written in)
 rpy, rates, dt = np.array([0.3, 0.5, -0.4]), np.array([0.2, -0.7, 0.4]), 1e-6
 R_now, R_next = rpy_to_R(*rpy), rpy_to_R(*(rpy + rates * dt))
 print("angular velocity, from E:          ", (euler_rate_map(*rpy) @ rates).round(4))
@@ -444,25 +409,28 @@ for d in [0, 60, 85, 89.9]:
 """))
 
 CELLS.append(md(r"""
-**What to notice.** Far from ±90° the angle rates are about as large as the spin itself. At 89.9° the same
-gentle spin asks roll and yaw to race in opposite directions at hundreds of radians per second. A controller
-or a filter that works in Euler angles will misbehave there, and a network trained to output them sees a target
-that jumps. Robots avoid the problem by keeping Euler angles for *displaying* an orientation to a person and
-doing the arithmetic in something else.
+**What to notice.** At a pitch of 0° the angle rates equal the spin. At 60° they have already doubled, and at
+89.9° the same gentle spin of 1 rad/s asks roll and yaw to race at about 573 rad/s each. Both rates have the
+same sign; they nearly cancel because the roll axis now points opposite to the yaw axis (the two axes printed
+under the plot), and the 1 rad/s is the small difference that is left. A controller or a filter that works in
+Euler angles will misbehave there, and a network trained to output them sees a target that jumps. Robots avoid
+the problem by keeping Euler angles for *displaying* an orientation to a person and doing the arithmetic in
+something else.
 """))
 
 CELLS += quiz_cells("2.2",
     "A drone stores its attitude as roll, pitch and yaw (the convention above) and pitches up to exactly 90°. "
     "What has been lost?",
-    ["A degree of freedom of the description: roll and yaw now turn the body about the same axis, so some turns "
-     "cannot be expressed as finite angle rates. The drone itself can still rotate any way it likes",
+    ["A degree of freedom of the description: roll and yaw now turn the body about the same line, so some "
+     "angular velocities have no finite roll, pitch and yaw rates",
      "A degree of freedom of the drone: with two axes aligned, its body can no longer physically rotate about the "
      "third direction until it pitches back down",
      "Only uniqueness: several angle triples now describe the same attitude, but every angular velocity still "
      "corresponds to some finite roll, pitch and yaw rates",
      "Orthogonality: the matrix Rz Ry Rx built from the three angles is no longer a valid rotation at 90°, so it "
      "has to be re-normalised"], "A",
-    "Gimbal lock is a defect of the three-angle coordinates, not of the rigid body. At 90° of pitch the roll and yaw "
+    "Gimbal lock is a defect of the three-angle coordinates, not of the rigid body: the drone itself can still "
+    "rotate any way it likes. At 90° of pitch the roll and yaw "
     "columns of E are parallel, so E has rank 2: angular velocities outside that plane need unbounded angle rates. "
     "Uniqueness is lost as well (only roll minus yaw matters), but that is not the only loss. The matrix "
     "Rz Ry Rx is a perfectly good rotation at every pitch, and the drone is free to turn; a physical gimbal mount "
@@ -533,13 +501,15 @@ def draw(ax, i, k):
     draw_box(ax, Rs[k]); draw_frame(ax, Rs[k], length=0.9)
     ax.plot(*np.array([0.9 * R[:, 0] for R in Rs[:k + 1]]).T, color=XYZ[0], lw=1.2)     # where the x tip has been
 
-clip_3d(["slerp", "Euler angles, interpolated"], draw, range(len(ts)))
+frames = clip_3d(["slerp", "Euler angles, interpolated"], draw, range(len(ts)))
+show_video(frames, fps=20, width=480)
 """))
 
 CELLS.append(md(r"""
 Both arrive at the same orientation, by different routes: with slerp the body turns about one fixed axis, so
 the tip of its x axis draws a circular arc; with interpolated Euler angles the axis of the turn keeps changing
-and the tip takes a longer way round. To put a number on it, measure how fast the body is turning at each moment: the angle between consecutive orientations (`log_so3` again)
+and the tip takes a longer way round. To put a number on it, measure how fast the body is turning at each
+moment: the angle between consecutive orientations (`log_so3` again)
 divided by the time step.
 """))
 
@@ -574,14 +544,14 @@ rotation, so a straight line in them is not a straight path for the body.
 CELLS += quiz_cells("2.3",
     "An orientation tracker outputs quaternions [w, x, y, z]. Between two consecutive readings its output goes "
     "from [0.02, 0.71, 0.00, 0.70] to [-0.02, -0.70, 0.00, -0.71]. What did the tracked object do?",
-    ["Almost nothing: the second reading is close to the negative of the first, and q and -q are the same "
-     "rotation. Flip the sign of one before comparing or interpolating them",
+    ["Almost nothing: the second reading is close to the negative of the first, which is the same rotation",
      "It turned by about 180°: negating the vector part reverses the rotation axis",
      "It went back to where it started: the negative of a quaternion is its inverse rotation",
      "The reading is invalid: negating all four components mirrors the object, which a rigid body cannot do"], "A",
     "R_from_quat is quadratic in q, so q and -q give the same matrix; the tracker simply switched to the other "
     "of the two quaternions for (almost) the same orientation. The inverse rotation is the conjugate "
-    "[w, -x, -y, -z], which negates only the vector part. This matters in practice: averaging, subtracting or "
+    "[w, -x, -y, -z], which negates only the vector part. This matters in practice: flip the sign of one "
+    "reading before comparing two of them, because averaging, subtracting or "
     "linearly interpolating q and a near -q gives nonsense, and a network regressing quaternions needs a loss "
     "that treats q and -q as equal. slerp handles it with the sign flip on its first lines.")
 
@@ -622,7 +592,7 @@ Three frames, two transforms, one point. Work outwards from the cube, one frame 
 
 CELLS.append(code(r"""
 p_camera = np.array([0.03, -0.02, 0.30])                                  # the cube, as the camera reports it (metres)
-T_gripper_camera = make_T(rotz(np.deg2rad(90)), [0.10, 0.00, 0.05])       # how the camera is mounted on the gripper
+T_gripper_camera = make_T(rotz(np.deg2rad(90)), [0.14, 0.00, 0.06])       # how the camera is mounted on the gripper
 T_base_gripper = make_T(rpy_to_R(np.pi, 0.0, np.deg2rad(30)), [0.45, 0.10, 0.40])   # gripper pose: pointing down
 
 p_gripper = transform_points(T_gripper_camera, p_camera)[0]               # camera frame -> gripper frame
@@ -637,11 +607,11 @@ print("\nsame answer from the composed transform:", np.allclose(transform_points
 
 CELLS.append(code(r"""
 fig = plt.figure(figsize=(6.2, 5.6))
-ax = axes_3d(fig, lim=((0.0, 0.6), (-0.2, 0.4), (0.0, 0.6)), title="Three frames and one cube")
+ax = axes_3d(fig, lim=((0.0, 0.75), (-0.3, 0.45), (0.0, 0.75)), title="Three frames and one cube")
 poses = {"base": np.eye(4), "gripper": T_base_gripper, "camera": T_base_camera}
-label_at = {"base": [0.0, 0.0, -0.06], "gripper": [-0.07, 0.0, 0.05], "camera": [0.09, 0.0, 0.07]}
+label_at = {"base": [0.0, 0.0, -0.06], "gripper": [-0.09, 0.0, 0.04], "camera": [0.07, 0.0, 0.07]}
 for name, T in poses.items():
-    draw_frame(ax, T[:3, :3], T[:3, 3], length=0.1)
+    draw_frame(ax, T[:3, :3], T[:3, 3], length=0.08)
     ax.text(*(T[:3, 3] + label_at[name]), name, color=INK2, ha="center")
 chain = np.array([T[:3, 3] for T in poses.values()] + [p_base])           # base -> gripper -> camera -> cube
 ax.plot(*chain.T, color=MUTED, lw=1.2, ls="--")
@@ -657,7 +627,7 @@ sits 30 cm along it. The same cube has three sets of coordinates, one per frame,
 the point one frame closer to the base.
 
 The chain can be walked in the other direction as well: "where is the base, as seen from the camera?" needs
-the **inverse** of a transform. Working that out is the first exercise.
+the **inverse** of a transform. Working that out is the first exercise, and using it is the second.
 """))
 
 # ------------------------------------------------------------------------------------------------------ exercises
@@ -696,9 +666,12 @@ def _tests(fn):
             assert np.array_equal(T, before), "the input T was modified; build a new matrix instead"
             assert np.allclose(got[3], [0, 0, 0, 1]), "the bottom row of a transform must be [0, 0, 0, 1]"
             assert np.allclose(got[:3, :3], want[:3, :3]), "the rotation block is wrong: the inverse of R is R.T"
-            assert np.allclose(got[:3, 3], want[:3, 3]), (
-                "the rotation is right but the translation is wrong. It is not just -t: "
+            assert not np.allclose(got[:3, 3], -T[:3, 3]), (
+                "the rotation is right, but the translation is not just -t: "
                 "-t is still written in frame a's axes and must be expressed in frame b's")
+            assert np.allclose(got[:3, 3], want[:3, 3]), (
+                "the rotation is right but the translation is wrong: solve p_a = R p_b + t for p_b "
+                "and read off the constant term")
     finally:
         np.linalg.inv = real_inv
 """,
@@ -724,44 +697,56 @@ print("T_camera_base @ T_base_camera is the identity:", np.allclose(T_camera_bas
 
 CELLS += exercise_cells("2.2",
     r"""
-### Exercise 2.2 · Where is the cube?
+### Exercise 2.2 · Where should the camera see it?
 
-Package the worked chain as a function. `cube_in_base(T_base_gripper, T_gripper_camera, p_camera)` receives the
-gripper's pose in the base frame, the camera's pose in the gripper frame, and the cube's position in the camera
-frame (an array of three numbers). Return the cube's position in the base frame as an array of three numbers.
+Now run the chain backwards. The robot has been told that a cube sits at `p_base`, a position in its base
+frame, and wants to check its calibration: if everything is right, where should the cube show up *in the
+camera's frame*?
 
-Let the subscripts tell you the order of the product.
+Implement `cube_in_camera(T_base_gripper, T_gripper_camera, p_base)`. It receives the gripper's pose in the base
+frame, the camera's pose in the gripper frame, and the cube's position in the base frame (an array of three
+numbers), and returns the cube's position in the camera frame as an array of three numbers.
+
+Write down the transform you need by its subscripts first. `inv_T` and `transform_points` are available.
 """,
     r"""
-def cube_in_base(T_base_gripper, T_gripper_camera, p_camera):
+def cube_in_camera(T_base_gripper, T_gripper_camera, p_base):
     # YOUR CODE HERE
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
     I = np.eye(3)
-    # Case 1: no rotations anywhere, so the three offsets simply add up.
-    got = fn(make_T(I, [1, 2, 3]), make_T(I, [0, 0, 0.1]), np.array([0.1, 0.0, 0.5]))
+    # Case 1: no rotations anywhere. The camera sits at (1, 2, 3) + (0, 0, 0.1) = (1, 2, 3.1) in the base frame,
+    #   so the cube at (1.1, 2, 3.6) is at (1.1, 2, 3.6) - (1, 2, 3.1) = (0.1, 0, 0.5) from the camera.
+    got = fn(make_T(I, [1, 2, 3]), make_T(I, [0, 0, 0.1]), np.array([1.1, 2.0, 3.6]))
     assert got is not None, "return the cube's position"
     assert np.shape(got) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got)}"
-    assert np.allclose(got, [1.1, 2.0, 3.6]), f"case 1 (no rotations): expected [1.1, 2.0, 3.6], got {np.round(got, 3)}"
+    assert not np.allclose(got, [2.1, 4.0, 6.7]), (
+        "that is the chain run forwards (T_base_gripper @ T_gripper_camera applied to the point). The point is "
+        "given in the base frame, so the transform you need is T_camera_base")
+    assert np.allclose(got, [0.1, 0.0, 0.5]), f"case 1 (no rotations): expected [0.1, 0.0, 0.5], got {np.round(got, 3)}"
 
-    # Case 2, by hand.  Camera on the gripper: flipped 180° about x, 0.1 along x.  Gripper: turned 90° about z, at x = 1.
-    #   camera -> gripper:  Rx(180°) (0, 0.2, 0.3) = (0, -0.2, -0.3);   + (0.1, 0, 0)  ->  (0.1, -0.2, -0.3)
-    #   gripper -> base:    Rz(90°) (0.1, -0.2, -0.3) = (0.2, 0.1, -0.3);  + (1, 0, 0)  ->  (1.2, 0.1, -0.3)
-    T_bg, T_gc, p = make_T(rotz(np.pi / 2), [1, 0, 0]), make_T(rotx(np.pi), [0.1, 0, 0]), np.array([0.0, 0.2, 0.3])
+    # Case 2, by hand.  Gripper: turned 90° about z, at x = 1.  Camera on the gripper: flipped 180° about x, 0.1 along x.
+    #   base -> gripper:    (1.2, 0.1, -0.3) - (1, 0, 0) = (0.2, 0.1, -0.3);   Rz(-90°) of that = (0.1, -0.2, -0.3)
+    #   gripper -> camera:  (0.1, -0.2, -0.3) - (0.1, 0, 0) = (0, -0.2, -0.3);  Rx(-180°) of that = (0, 0.2, 0.3)
+    T_bg, T_gc, p = make_T(rotz(np.pi / 2), [1, 0, 0]), make_T(rotx(np.pi), [0.1, 0, 0]), np.array([1.2, 0.1, -0.3])
     got = np.asarray(fn(T_bg, T_gc, p), dtype=float)
-    assert not np.allclose(got, [0.9, 0.0, -0.3]), (
-        "the two transforms are multiplied in the wrong order: the point is in the camera frame, so "
-        "T_gripper_camera must act on it first")
-    assert not np.allclose(got, [0.2, 0.1, -0.3]), "only the rotations were applied; the translations are missing"
-    assert np.allclose(got, [1.2, 0.1, -0.3]), f"case 2: expected [1.2, 0.1, -0.3], got {np.round(got, 3)}"
+    #   inverses multiplied the wrong way round: first into the "camera" with the gripper's numbers, then the base's:
+    #   (1.2, 0.1, -0.3) - (0.1, 0, 0) = (1.1, 0.1, -0.3); Rx(-180°) -> (1.1, -0.1, 0.3); - (1, 0, 0) -> (0.1, -0.1, 0.3);
+    #   Rz(-90°) -> (-0.1, -0.1, 0.3)
+    assert not np.allclose(got, [-0.1, -0.1, 0.3]), (
+        "the two inverses are applied in the wrong order: the inverse of a product reverses it, "
+        "inv(A @ B) = inv(B) @ inv(A). Going from base to camera passes through the gripper frame first")
+    assert not np.allclose(got, [0.1, -0.2, -0.3]), "that is the cube in the gripper frame; one more step to the camera"
+    assert np.allclose(got, [0.0, 0.2, 0.3]), f"case 2: expected [0.0, 0.2, 0.3], got {np.round(got, 3)}"
 """,
     r"""
-def cube_in_base(T_base_gripper, T_gripper_camera, p_camera):
-    T_base_camera = T_base_gripper @ T_gripper_camera          # base <- gripper <- camera: the inner names cancel
-    return transform_points(T_base_camera, p_camera)[0]
-""", "cube_in_base")
+def cube_in_camera(T_base_gripper, T_gripper_camera, p_base):
+    T_base_camera = T_base_gripper @ T_gripper_camera          # base <- gripper <- camera
+    T_camera_base = inv_T(T_base_camera)                       # the same edge of the tree, walked the other way
+    return transform_points(T_camera_base, p_base)[0]
+""", "cube_in_camera")
 
 # ------------------------------------------------------------------------------------------------------ real robot
 CELLS.append(md(r"""
@@ -781,7 +766,7 @@ CELLS.append(md(r"""
 > (say, 90° about z) and look at the numbers.
 >
 > **Calibration is where the error gets in.** The mathematics above is exact; the transforms are not. The
-> gripper's pose comes from joint encoders and a model of the arm, and is typically good to about a millimetre. The
+> gripper's pose comes from joint encoders and a model of the arm, and is typically good to a millimetre or a few. The
 > camera's mounting, `T_gripper_camera`, has to be *measured* (hand-eye calibration), and a small angular
 > error there is multiplied by the distance to whatever the camera looks at, as the cell below shows.
 >
