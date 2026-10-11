@@ -1,13 +1,20 @@
-"""Optimal control in plain NumPy: LQR, iLQR, and sampling-based MPC (random shooting, CEM, MPPI)."""
+"""Optimal control in plain NumPy: LQR, iLQR, and sampling-based MPC (random shooting, CEM, MPPI).
+
+Conventions. A discrete-time system is a step function F(x, u) -> x_next. States x have shape (n,) and controls
+u always carry a trailing axis of size m, even when m = 1: u has shape (m,), a control sequence U has shape (N, m)
+and a batch of K sequences (K, N, m). Unpacking u for the underlying dynamics is the step function's job, e.g. for
+the cart-pole, whose force is a scalar:  F1 = lambda x, u: F(x, u[..., 0]).
+
+The samplers (random shooting, CEM, MPPI) call a batched step F_batch(X (K, n), U (K, m)) -> (K, n) once per time
+step, and a batched cost(X (K, N+1, n), U (K, N, m)) -> (K,). Their noise level sigma is a scalar or an (m,) array,
+and its size sets m. Randomness comes only from the rng argument (np.random.default_rng(seed)).
+
+Feedback signs. The LQR functions return gains for u = -K x. ilqr returns (X, U, info) with info["costs"] (the
+initial rollout's cost, then one entry per accepted iteration), info["X_history"] (the matching trajectories),
+info["converged"] and info["K"] (N, m, n), the time-varying gains of the iLQR sign convention:
+u_t = U[t] + K[t] (x_t - X[t]), with a plus sign, so near the goal info["K"][t] is about minus the LQR gain.
+"""
 # ---------------------------------------------------------------------------------------------------------------
-# Conventions. A discrete-time system is a step function F(x, u) -> x_next. States x have shape (n,) and controls
-# u always carry a trailing axis of size m, even when m = 1: u has shape (m,), a control sequence U has shape
-# (N, m) and a batch of K sequences (K, N, m). Unpacking u for the underlying dynamics is the step function's job,
-# e.g. for the cart-pole, whose force is a scalar:  F1 = lambda x, u: F(x, u[..., 0]).
-# The samplers (random shooting, CEM, MPPI) call a batched step F_batch(X (K, n), U (K, m)) -> (K, n) once per
-# time step, and a batched cost(X (K, N+1, n), U (K, N, m)) -> (K,). Their noise level sigma is a scalar or an
-# (m,) array, and its size sets m. Randomness comes only from the rng argument (np.random.default_rng(seed)).
-#
 # The cost.  J = Σₜ ½ eₜᵀ Q eₜ + ½ uₜᵀ R uₜ  +  ½ e_Nᵀ Qf e_N   with eₜ = xₜ - x_goal, angles wrapped to [-π, π).
 #
 # LQR (linear dynamics x' = A x + B u). The cost-to-go from step t is quadratic, Vₜ(x) = ½ xᵀ Pₜ x, so the
@@ -26,6 +33,9 @@
 #   V_xx = Q_xx + Kᵀ Q_uu K + Kᵀ Q_ux + Q_uxᵀ K
 # starting from V_x = Qf e_N, V_xx = Qf. The backward pass adds reg·I to Q_uu (a smaller, safer step); the
 # forward pass applies u = uₜ + α k + K (x - xₜ) on the real F and halves α until the cost goes down.
+# The model predicts the full step changes the cost by dJ = Σₜ kᵀ Q_u + ½ kᵀ Q_uu k. iLQR has converged when a step
+# lowers the cost by less than tol of it, or when no step lowers it and -dJ is below tol of it: then Q_u ≈ 0, the
+# gradient with respect to the controls vanishes, and we are already at a (local) optimum.
 #
 # MPPI. Sample K perturbed control sequences Uₖ = U + εₖ, roll them out, and average the perturbations with
 # weights wₖ ∝ exp(-(Jₖ - min J) / λ): the temperature λ moves from "take the best sample" (λ → 0) to "plain
@@ -114,9 +124,9 @@ def linearize_trajectory(F, X, U):
 
 
 def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
-    """iLQR backward pass: feedforward k (N, m) and gains K (N, m, n), or None if Q_uu + reg·I is not positive definite."""
+    """iLQR backward pass: k (N, m), K (N, m, n) and the predicted cost change dJ, or None if Q_uu + reg·I is not PD."""
     N, m = U.shape
-    k, K = np.zeros((N, m)), np.zeros((N, m, E.shape[1]))
+    k, K, dJ = np.zeros((N, m)), np.zeros((N, m, E.shape[1])), 0.0
     V_x, V_xx = Qf @ E[N], Qf  # value function at the end: gradient and Hessian of the terminal cost
     for t in range(N - 1, -1, -1):
         # quadratic model of (cost now + value after the step) in (δx, δu)
@@ -131,7 +141,8 @@ def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
         V_x = Q_x + K[t].T @ Q_uu @ k[t] + K[t].T @ Q_u + Q_ux.T @ k[t]
         V_xx = Q_xx + K[t].T @ Q_uu @ K[t] + K[t].T @ Q_ux + Q_ux.T @ K[t]
         V_xx = (V_xx + V_xx.T) / 2  # keep it symmetric despite rounding
-    return k, K
+        dJ += k[t] @ Q_u + 0.5 * k[t] @ Q_uu @ k[t]  # the cost change the model predicts for the full step δu = k
+    return k, K, dJ
 
 
 def ilqr_forward(F, X, U, k, K, alpha, u_limit=None):
@@ -153,12 +164,14 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
     info = {"costs": [J], "X_history": [X], "converged": False, "K": np.zeros(U.shape + (len(X[0]),))}
     A, B = linearize_trajectory(F, X, U)  # 1. linearise the dynamics along the current trajectory
     for _ in range(iters):
+        if reg > 1e10:
+            break  # the quadratic model failed again and again: give up, not converged
         # 2. backward pass: a local controller from the quadratic model of the cost-to-go
         gains = ilqr_backward(A, B, state_error(X, x_goal, angle_indices), U, Q, R, Qf, reg)
         if gains is None:
             reg *= 10
             continue
-        k, K = gains
+        k, K, dJ = gains
         # 3. forward pass: try the full step, then halve it until the true cost goes down
         for alpha in 0.5 ** np.arange(10):
             X_new, U_new = ilqr_forward(F, X, U, k, K, alpha, u_limit)
@@ -166,6 +179,10 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
             if J_new < J:
                 break
         else:
+            if -dJ <= tol * abs(J) + 1e-12:  # the model itself sees (almost) nothing to gain: the gradient is ~0,
+                info["converged"] = True  # so U is already a (local) optimum and no step can lower the cost
+                info["K"] = K
+                break
             reg *= 10  # no step size helped: trust the quadratic model less and try again
             continue
         # 4. accept the step, trust the model more, and stop once the cost barely moves
@@ -178,7 +195,7 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
             info["converged"] = True
             break
         A, B = linearize_trajectory(F, X, U)
-    return X, U, info
+    return X, U, info  # info["K"]: feedback gains with a plus sign, u = U[t] + K[t] (x - X[t]); LQR uses u = -K x
 
 
 def random_shooting(F_batch, cost, x0, horizon, n_samples, sigma, rng, u_limit=None):

@@ -50,6 +50,20 @@ def test_ilqr_swings_the_cartpole_up():
     assert abs(wrap_angle(X[-1, 1])) < 0.05 and abs(X[-1, 3]) < 0.3 and np.abs(U).max() <= 20.0 + 1e-9
     assert all(b <= a + 1e-9 for a, b in zip(info["costs"], info["costs"][1:]))                # never gets worse
 
+def test_ilqr_started_at_the_optimum_stops_at_once():
+    Q, R, Qf = np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]), np.diag([100.0, 500.0, 10.0, 10.0])
+    X, U, info = ilqr(F1, np.zeros(4), np.zeros((150, 1)), Q, R, Qf, np.zeros(4), angle_indices=(1,))   # balanced at the goal
+    assert info["converged"] and len(info["costs"]) <= 2 and np.allclose(U, 0)
+
+def test_ilqr_resolving_a_converged_swing_up_converges_in_a_couple_of_iterations():
+    N, x0 = 150, np.array([0.0, np.pi, 0.0, 0.0])
+    Q, R, Qf = np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]), np.diag([100.0, 500.0, 10.0, 10.0])
+    args = (Q, R, Qf, np.zeros(4), (1,))
+    X, U, info = ilqr(F1, x0, 0.1 * np.random.default_rng(0).normal(size=(N, 1)), *args, iters=200, u_limit=20.0)
+    X2, U2, info2 = ilqr(F1, x0, U, *args, iters=200, u_limit=20.0)
+    assert info["converged"] and info2["converged"] and len(info2["costs"]) <= 3
+    assert info2["costs"][-1] <= info["costs"][-1] and np.allclose(U2, U, atol=1e-2)
+
 def test_quadratic_cost_ignores_full_turns():
     Q, R = np.eye(4), np.eye(1); X = np.zeros((1, 3, 4)); X2 = X.copy(); X2[..., 1] += 2 * np.pi
     assert quadratic_cost(X, np.zeros((1, 2, 1)), Q, R, Q, np.zeros(4), (1,)) == pytest.approx(quadratic_cost(X2, np.zeros((1, 2, 1)), Q, R, Q, np.zeros(4), (1,)))
