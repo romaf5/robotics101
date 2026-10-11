@@ -1,0 +1,221 @@
+# Authoring a Part
+
+Every Part is a notebook section and a narrated video. Read this file, then the two reference files, and copy
+their shape:
+
+- `tools/notebook_builder/nb1/sec02_transforms.py` (the section)
+- `tools/manim_scenes/part02_transforms.py` (the scene)
+
+Also useful: `tools/notebook_builder/README.md`, `tools/manim_scenes/README.md`, and the docstrings in
+`tools/manim_scenes/style.py` and `r101/plot3d.py`.
+
+## Commands
+
+Run from the repository root with the project's Python. `N` is the notebook number, `P` the Part number.
+
+```bash
+# notebook: assemble and execute both variants (0 errors twice; the count = number of exercises in the notebook)
+.venv/bin/python tools/notebook_builder/assemble.py N --out scratch/nbN.ipynb
+.venv/bin/python tools/notebook_builder/run_nb.py scratch/nbN.ipynb scratch/nbN.out.ipynb
+.venv/bin/python tools/notebook_builder/assemble.py N --solutions --out scratch/nbN.sol.ipynb
+.venv/bin/python tools/notebook_builder/run_nb.py scratch/nbN.sol.ipynb scratch/nbN.sol.out.ipynb
+grep -c "PASS - all tests passed" scratch/nbN.sol.out.ipynb
+
+# video
+.venv/bin/python tools/manim_scenes/script.py P                 # narration with word counts -> media/script.md
+.venv/bin/python tools/manim_scenes/render.py P                 # 480p15 preview
+.venv/bin/python tools/manim_scenes/preview.py P --frames 32    # overview contact sheet -> media/previews/partPP.png
+.venv/bin/python tools/manim_scenes/preview.py P --frames 16 --start 60 --end 120   # a fine sheet of one minute
+.venv/bin/python tools/manim_scenes/preview.py videos/partPP.mp4 --frames 16        # a sheet of any video file
+.venv/bin/python tools/manim_scenes/qa_audio.py P               # must report 0 flagged
+.venv/bin/python tools/manim_scenes/render.py --final P         # 1080p30 -> videos/partPP.mp4 + .srt + .vtt
+ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size -of compact videos/partPP.mp4
+
+# everything
+.venv/bin/python -m pytest -q tests
+```
+
+A frame at full resolution, for checking a detail:
+`ffmpeg -ss 198 -i videos/partPP.mp4 -frames:v 1 -vf scale=1280:-1 scratch/frame.png`.
+
+If a scene raises, Manim may hang without exiting. Look for "Traceback" in `media/logs/partPP.log` when a render
+takes much longer than the last one.
+
+## Notebook section
+
+### Skeleton
+
+```python
+"""Part P · Title.  One line on what the Part builds."""
+from common import md, code, src, video, quiz_cells, exercise_cells
+
+PART = P
+CELLS = []
+
+CELLS.append(md(r"""
+---
+# Part P · Title
+
+Why this matters, with one concrete situation. **What you build**: a short list. Notation, if any is new.
+"""))
+CELLS.append(video(P))
+
+CELLS.append(md(r"""## P.1 First idea ... intuition, then the maths"""))
+CELLS.append(src("module", "function"))                 # the package's code, defined in the notebook
+CELLS.append(code(r"""...one small experiment that calls it and prints or plots..."""))
+CELLS.append(md(r"""**What to notice** ... only what the output above shows"""))
+CELLS += quiz_cells("P.1", "question", ["correct", "wrong", "wrong", "wrong"], "A", "explanation")
+CELLS += exercise_cells("P.1", task_md, starter, tests, solution, "function_name")
+CELLS.append(md(r"""## On a real robot ..."""))
+CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
+```
+
+### Rules
+
+- **Order of a Part:** header and motivation, `video(P)`, numbered subsections, "On a real robot", takeaways and a
+  bridge to the next Part. At least two quizzes and one exercise.
+- **The video cell is `video(P)`**, whatever that helper produces internally. Do not write video HTML yourself.
+- **Shape of a subsection:** why and the maths in Markdown, then `src(...)`, then one small experiment cell, then
+  "**What to notice**".
+- **Write "what to notice" after reading the output.** Check every number in it against the printed output, and
+  every sign and direction too ("opposite", "larger", "first"). Prefer pointing at printed values over retyping them.
+- **Every Part must run after a kernel restart with only the notebook's setup cells.** Do not use a helper that
+  another Part's cell defines. Code shared by several Parts lives in the `r101` package: algorithms shown with
+  `src(...)`, plotting helpers imported in the cell that uses them (`from r101.plot3d import axes_3d, draw_frame`).
+  Add a plotting helper that more than one Part needs to `r101/plot3d.py` (or a sibling module), with a test.
+  Such modules must not import torch or mujoco.
+- **Cells are small and fast.** One idea per cell, each under about 5 seconds.
+- **Print checks as sentences:** `print("R(a) R(b) == R(a + b):", np.allclose(...))`.
+- **No "-0." in printed arrays:** write `.round(2) + 0.0`.
+- **Say which frame a vector is written in** whenever it could be either (world axes or body axes), in one clause.
+- **Figures show one thing each.** Use `PALETTE` and `finish`; coordinate axes are x red, y green, z blue
+  (`r101.plot3d.XYZ`). In 3-D do not put text at arrow tips; use a legend with coloured proxies or offsets chosen
+  by hand. Check that the thing you want to show is not edge-on to the view. Look at every figure you produce.
+- **Clips:** build frames with `r101.plot3d.clip_3d` (or your own loop with `fig_to_frame`, creating the figure
+  once and closing it) and show them with `show_video(frames, fps=20, width=480)`: at most 480 px wide, 3 to 5
+  seconds. Creating a matplotlib 3-D figure costs more than drawing it, so never create one per frame.
+- **Quizzes:** four options, each wrong one a statement that is true in a neighbouring situation. Write the correct
+  option first as "A" (the builder shuffles). The correct option must not be the longest; advice and reasons go in
+  the explanation, which should also say why each tempting option fails. Do not ask about the exact example the
+  preceding paragraph just worked: change the axes, the numbers or the direction so that the rule has to be applied.
+- **Exercises:** a starter that raises `NotImplementedError`, tests in a function named `_tests`, a reference
+  solution. The exercise must not be answerable by copying a worked cell above it: change the direction, the
+  unknown or the frame. If a package function is the answer, show it with `src` after the exercise, not before.
+  Order the assertions from the most basic failure to the most specific. Add assertions that recognise a
+  particular wrong answer and name the mistake, each guarded so that it fires only for that mistake, with a general
+  message last. Run the tests against two or three wrong solutions before trusting the messages.
+- **The video must not give away a quiz answer.**
+
+## Scene
+
+### Skeleton
+
+```python
+"""Part P - title.  One line per act."""
+from style import *                                    # first: it also puts the repository on sys.path
+from r101.module import thing
+
+VALUE = thing(...)                                     # everything shown is computed by r101 at render time
+assert np.isclose(VALUE, 120)                          # every fact the narration states in words is asserted
+
+
+class PartPP(R101Scene):
+    def construct(self):
+        title_card(self, P)                            # also stores self.header
+        self.hook()
+        self.first_act()
+        end_act(self)                                  # clear the stage before the takeaway is spoken
+        with self.say("The takeaway, as a full sentence.") as tr:
+            takeaway(self, "The takeaway, under 60 characters.", keep=[self.header],
+                     hold=max(2.0, tr.duration - 1.2))
+        with self.say("One line that places the Part in the loop and points to the next one."):
+            loop_outro(self, P)
+
+    def first_act(self):
+        thing_on_screen = ...
+        with self.say("A line of narration, as a string literal.") as tr:
+            self.play(FadeIn(thing_on_screen), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.0))
+            self.play(..., run_time=2.0)               # what the last clause talks about
+        end_act(self)                                  # last line of every act; keeps the header
+```
+
+### Rules
+
+- **Structure:** title card, a question as the hook, three or four acts, a one-line takeaway, the loop outro.
+  450 to 800 narration words, 3 to 5 minutes. One method per act; `end_act(self)` as its last line. Do not define a
+  method named `clear` (Manim has one with a different meaning).
+- **Narration** is plain spoken English in string literals: no symbols, no Greek letters, numbers in words. An
+  acronym missing from `PRONUNCIATION` is added there. `tests/test_scenes.py` enforces this.
+- **Pictures explain, narration points.** Never leave a narration clause without its picture for more than about
+  4 seconds. If the narration says "these numbers encode X", show the encoding. Split a long line into two
+  `say` blocks when its halves need different stages.
+- **Keeping narration and animation in step:** inside `with self.say(...) as tr:` play what belongs to the first
+  clause, then `self.wait(max(0.1, tr.get_remaining_duration() - X))`, where X is the run time of what belongs to
+  the last clause, then play that. A line lasts about its word count divided by 2.7, in seconds.
+- **Takeaway:** end the act first, then start the takeaway's `say`, so no word plays over the old stage. Keep the
+  on-screen takeaway under about 60 characters; the spoken sentence may be longer.
+- **Colours** come from `style.py` only:
+  - role colours for physical quantities (`Q_C`, `X_C`, `F_C`, `EST_C`, `LEARN_C`, `REF_C`) and `AXIS_COLORS` for
+    the axes of a triad;
+  - `INK` for ordinary text and lines (never `WHITE`), `MUTED` and `FAINT` for secondary things;
+  - `EMPH` for emphasis that is not a physical quantity (a key sentence, a highlight box, "this arrow");
+  - yellow means task space (`X_C`). Use `LIT_C` only for the hook question, the takeaway and the lit loop box.
+- **Numbers on screen are computed**, formatted from `r101` results; none is typed.
+- **Animating anything computed:** `rebuild(mob, lambda alpha: build(alpha))`. Do not `Transform` between two
+  rotated shapes; they shear. `build` must return the same structure on every frame. After `rebuild`, mobject
+  handles (`.axes`, `.edges`) stay valid, but NumPy handles (`.corners`, `.joints`) are stale: recompute them.
+- **Numbers that change:** `num_matrix(...)` with `.set_values(M)`; `Integer` or `DecimalNumber` with `.set_value`.
+  - Copying a `num_matrix` is safe. To box part of one, use `m.block(rows, cols)`.
+  - Never size a `SurroundingRectangle` or place a tag from a number that will change. Size it from the matrix
+    cells (`block`) or from the widest value the entry will show (a minus sign adds width).
+  - Do not `FadeIn` or `Transform` a mobject while an updater rewrites its digits: fade in first, add the updater
+    after.
+  - An updater runs only on a mobject that is in the scene: `self.add` the mobject that carries it.
+  - After `set_value`, re-anchor the number (`.next_to(label, RIGHT)`); `set_values` does this itself.
+- **`always_redraw` and intro animations do not mix:** grow a static copy, then swap in the live mobject.
+- **3-D:** no `ThreeDScene`. Build with `triad`, `box3d`, `ring3d`, `path3d` at the origin and `.shift(o)` to a
+  screen position; `proj` sends +y up and to the right, so leave room there. A 3-D helper that other Parts could
+  use goes into `style.py` with a docstring and a test.
+- **Layout:**
+  - The safe area is |x| ≤ 6.6, |y| ≤ 3.5, and it applies to matrices and caption rows too. The header occupies
+    the top-left corner.
+  - Body text 30 to 40, large numbers 44 to 52, small tags 26 to 28; nothing smaller than 26.
+  - A right-hand panel is centred near x = 3.7 to 4.6 and at most 6 units wide. Two side-by-side 3-D stations sit
+    at x = −3.9 and x = +2.9.
+  - A label sits next to the thing it names. If it cannot, draw a thin leader line. A label near two things reads
+    as naming the nearer one.
+  - When the last thing to appear in an act matters, `self.wait(1.0)` before `end_act`.
+- **Tests that build TeX numbers** use the `tex_tmp` fixture in `tests/test_scenes.py`, so they do not write into
+  `media/`.
+
+## Review checklist before you report
+
+Notebook
+
+1. Both variants execute with 0 errors; every exercise prints PASS in the solutions variant; every code cell takes
+   under about 5 seconds.
+2. You have read every output and looked at every figure and at several frames of every clip.
+3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
+4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
+5. No quiz has its correct option as the longest; no quiz repeats the example just worked; no exercise can be
+   answered by copying a cell above it. The exercise tests were run against wrong solutions.
+
+Video
+
+6. `script.py` shows 450 to 800 words; `qa_audio.py` reports 0 flagged; duration is between 3:00 and 5:00.
+7. Contact sheets come from the last render: after the final render, delete the old sheets and regenerate an
+   overview and fine sheets covering the whole video (16 frames per minute).
+8. Go through the sheets tile by tile with the script beside you: overlapping text; anything outside the safe
+   area; leftovers from the previous act; a triad that reads left-handed; a stretch of more than about 4 seconds
+   where the narration has no picture; a label that sits nearer to something else than to what it names.
+9. Wherever text meets a box, a bracket or an arrow, look at a 720p (or larger) frame from the final video: a
+   480-pixel tile hides a line through a digit.
+10. Yellow appears only on task-space quantities, the hook question, the takeaway and the lit loop box.
+11. `videos/partPP.mp4` (under 15 MB; video, audio and subtitle streams), `.srt` and `.vtt` exist.
+
+Everything
+
+12. `.venv/bin/python -m pytest -q tests` passes with no warnings.
+13. Shared files (`r101/core.py`, `r101/quiz.py`, `r101/viz.py`, `common.py`, `voice.py` apart from
+    `PRONUNCIATION`) are unchanged; anything you need in them is in your report.
