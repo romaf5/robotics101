@@ -1,38 +1,55 @@
-"""A point reaching from the bottom of the unit square to the top, round a disc it may pass on either side."""
+"""A point reaching up the unit square round a disc: one shared stem, then a late, sharp fork to the left or right.
+
+The expert climbs a stem whose wobble is independent of the side it will take, so nothing in the observation
+hints at the side until the fork, where it turns sharply (60 degrees) to its side. A closed-loop policy
+re-decides at every step and gets through, but a plan made on the stem (a chunk of actions) averages the two
+turns into "keep going up" and runs into the obstacle.
+
+Constants: START (0.5, 0.08) jittered by +-0.03; GOAL (0.5, 0.94), reached within 0.04; OBSTACLE centre
+(0.5, 0.58), radius 0.14; fork at y = 0.28, reached after 0.45 s (steps 9-10 of a 38-48-step episode); turn
+60 degrees; cruise 0.9 after the fork; each demonstrator's pace within 10%; max_steps 80; dt 0.05.
+"""
 # ---------------------------------------------------------------------------------------------------------------
 # The agent is a point at p = (x, y) in the unit square. An action is a velocity a, clipped to |a| <= 1, held for
 # dt:  p <- p + dt a  (so at most 0.05 per step). It must not touch the disc OBSTACLE = (centre x, centre y,
 # radius) or leave the square, and succeeds when it comes within GOAL_TOL of GOAL. The observation is
 # [x, y, goal_x, goal_y].
 #
-# There are two equally good ways round the disc. The expert picks one (side = -1: left, +1: right) and draws a
-# Bezier curve B(t) = sum_k C(n, k) t^k (1 - t)^(n - k) Q_k from the start to the goal. Its control points Q_k
-# are the start, a point straight above it, three via points well out to the chosen side of the obstacle, a
-# point straight below the goal and the goal, so the curve leaves heading straight up, swings out and comes back
-# in heading straight up; it never reaches its control points, and SWING is set so that it passes the obstacle
-# CLEARANCE beyond its edge. A little noise on the via points (wobble) makes demonstrations a tube rather than a
-# single line. The expert walks along the curve at a constant pace (each demonstrator has their own, within 10%
-# of CRUISE) until it homes in on the goal, slowing in proportion to the distance left, so its last steps are
-# small. The two sides are mirror images in distribution: averaging a left and a right demonstration cancels the
-# sideways motion and leaves "go straight up", which runs into the obstacle.
+# The expert's path is two Bezier curves B(t) = sum_k C(n, k) t^k (1 - t)^(n - k) Q_k, one after the other:
+#   the stem, from the start straight up to a fork point at height FORK, leaving and arriving heading straight up;
+#     the fork's x and a sideways nudge of the stem's middle are random but drawn before, and independently of,
+#     the side, so stems cross and a stem says nothing about where it will go;
+#   the branch, which leaves the fork at TURN degrees from vertical towards the chosen side (side = -1: left,
+#     +1: right), swings out through three via points SWING beside the obstacle's centre and comes back to the
+#     goal heading straight up.
+# The kink at the fork is the decision: the two sides' actions there differ by 2 * CRUISE * sin(TURN) sideways,
+# while their mean, CRUISE * cos(TURN) = 0.45 straight up, is close to the stem's own speed (about 0.44). The
+# expert reaches the fork STEM_TIME after the start, whatever its start's jitter, so the decision always falls
+# in the same few steps; then it walks the branch at CRUISE (each demonstrator's whole path scaled by their own
+# pace, within 10%) and homes in on the goal, slowing in proportion to the distance left over the last HOMING
+# units.
 # ---------------------------------------------------------------------------------------------------------------
 from math import comb
 
 import numpy as np
 
-__all__ = ["START", "GOAL", "OBSTACLE", "GOAL_TOL", "CLEARANCE", "Reach2D", "expert_path",
+__all__ = ["START", "GOAL", "OBSTACLE", "GOAL_TOL", "FORK", "CLEARANCE", "MAX_STEPS", "Reach2D", "expert_path",
            "collect_reach_demos", "rollout", "draw", "draw_paths"]
 
-START = np.array([0.5, 0.1])
-GOAL = np.array([0.5, 0.9])
-OBSTACLE = np.array([0.5, 0.5, 0.15])  # centre x, centre y, radius
+START = np.array([0.5, 0.08])
+GOAL = np.array([0.5, 0.94])
+OBSTACLE = np.array([0.5, 0.58, 0.14])  # centre x, centre y, radius
 GOAL_TOL = 0.04  # success radius round the goal
 START_JITTER = 0.03  # each start coordinate is drawn from START +- this
 DT = 0.05  # the default time step; the expert's actions assume it
-CLEARANCE = 0.12  # how far beyond the obstacle's edge the expert's (wobble-free) path passes at its closest
-SWING = 0.42  # sideways distance of the via points from the obstacle's centre (gives that clearance)
-CRUISE = 0.57  # the expert's typical cruising speed (units per second, about 0.029 per step)
-HOMING = 0.35  # over the last HOMING units of its path the expert's speed is proportional to the distance left
+MAX_STEPS = 80  # the default episode limit
+FORK = 0.28  # height at which the expert's stem ends and it turns to its side
+TURN = 60.0  # degrees from vertical of the expert's heading as it leaves the fork
+STEM_TIME = 0.45  # the expert's typical time from the start to the fork (seconds), whatever the start's jitter
+CRUISE = 0.9  # the expert's typical speed after the fork (at most 0.99 with the 10% spread, so never clipped)
+HOMING = 0.45  # over the last HOMING units of its path the expert's speed is proportional to the distance left
+SWING = 0.40  # sideways distance of the via points from the obstacle's centre
+CLEARANCE = 0.11  # how far beyond the obstacle's edge the wobble-free expert path passes at its closest
 
 
 def _segment_distance(p, q, c):
@@ -45,7 +62,7 @@ def _segment_distance(p, q, c):
 class Reach2D:
     """Point agent, velocity actions, a disc to pass on the left or the right; ends on success, collision or time."""
 
-    def __init__(self, max_steps=80, dt=DT, seed=0):
+    def __init__(self, max_steps=MAX_STEPS, dt=DT, seed=0):
         self.max_steps, self.dt = max_steps, dt
         self.rng = np.random.default_rng(seed)
         self.reset(start=START)  # a valid state without drawing from rng; call reset() to start an episode
@@ -88,17 +105,23 @@ def _bezier(control, n=2000):
 
 
 def expert_path(side, rng, wobble=0.02, start=None):
-    """(T, 2) positions, one per time step of DT, from start (default START) round the given side to GOAL."""
+    """(T, 2) positions, one per time step of DT, from start (default START) up the stem, round the side, to GOAL."""
     start = START if start is None else np.asarray(start, dtype=float)
-    lift = np.array([0.0, 0.2])  # the handles straight above the start and below the goal
-    via = OBSTACLE[:2] + np.array([[side * SWING, -0.2], [side * SWING, 0.0], [side * SWING, 0.2]])
-    via = via + np.clip(rng.normal(0.0, wobble, via.shape), -2 * wobble, 2 * wobble)  # bounded hand wobble
-    curve = _bezier(np.vstack([start, start + lift, via, GOAL - lift, GOAL]))
+    noise = lambda *shape: np.clip(rng.normal(0.0, wobble, shape), -2 * wobble, 2 * wobble)  # bounded hand wobble
+    fork = np.array([0.5 + noise(), FORK])  # drawn before, and independently of, the side
+    lift = np.array([0.0, (FORK - start[1]) / 3])
+    stem = _bezier(np.array([start, start + lift + [noise(), 0.0], fork - lift, fork]))
+    turn = np.radians(TURN)
+    heading = np.array([side * np.sin(turn), np.cos(turn)])
+    via = OBSTACLE[:2] + np.array([[side * SWING, -0.15], [side * SWING, 0.0], [side * SWING, 0.15]]) + noise(3, 2)
+    branch = _bezier(np.vstack([fork, fork + 0.15 * heading, via, GOAL - [0.0, 0.15], GOAL]))
+    curve = np.vstack([stem, branch[1:]])
     arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(curve, axis=0), axis=1))])
-    speed, s = CRUISE * rng.uniform(0.9, 1.1), [0.0]  # each demonstrator moves at their own pace
+    at_fork, pace, s = arc[len(stem) - 1], rng.uniform(0.9, 1.1), [0.0]  # each demonstrator has their own pace
     while s[-1] < arc[-1]:
-        homing = (arc[-1] - s[-1]) / HOMING  # below 1 only in the last HOMING units
-        s.append(min(arc[-1], s[-1] + DT * speed * np.clip(homing, 0.2, 1.0)))  # never below a fifth of the pace
+        speed = pace * (at_fork / STEM_TIME if s[-1] < at_fork else CRUISE)
+        homing = np.clip((arc[-1] - s[-1]) / HOMING, 0.2, 1.0)  # below 1 only in the last HOMING units
+        s.append(min(arc[-1], s[-1] + DT * speed * homing))
     return np.column_stack([np.interp(s, arc, curve[:, 0]), np.interp(s, arc, curve[:, 1])])
 
 
@@ -124,7 +147,7 @@ def collect_reach_demos(n, seed=0, sides=(-1, 1), wobble=0.02):
 
 def rollout(policy_fn, episodes, seed=0):
     """Run policy_fn(obs) -> action for some episodes; rates of success, collision and timeout, sides and paths."""
-    env = Reach2D(seed=seed)
+    env = Reach2D(max_steps=MAX_STEPS, seed=seed)
     success, collision, sides, paths = [], [], [], []
     for _ in range(episodes):
         obs = env.reset()
