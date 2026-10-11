@@ -31,6 +31,32 @@ def test_camera_pose_convention_against_a_rendered_image(scene):
     assert rgb[v, u, 0] > 150 and rgb[v, u, 1] < 90                          # that pixel is red
     assert dimg[v, u] == pytest.approx(depth[0], abs=3e-3)
 
+@pytest.fixture(scope="module", params=[(320, 240), (640, 480)], ids=["320x240", "640x480"])
+def above_table(scene, request):
+    """Points of the default scene that stand on the table, seen by the overhead camera at this resolution."""
+    model, data, _, T = scene
+    w, h = request.param
+    K = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("overhead").id]), w, h)
+    pts = depth_to_world(K, T, viz.render_depth(model, data, camera="overhead", width=w, height=h))
+    normal, d, inliers = ransac_plane(pts, 200, 0.004, np.random.default_rng(0))
+    assert abs(normal[2]) > 0.999 and abs(d) < 0.003 and inliers.mean() > 0.6           # the table is z = 0
+    return pts[(~inliers) & (pts[:, 2] > 0.01) & (pts[:, 2] < 0.08)]
+
+def test_clustering_the_horizontal_projection_finds_the_three_cubes(above_table):
+    # Tabletop objects stand apart horizontally, and a side-face sliver is within a pixel of its top face's edge.
+    assert len(euclidean_clusters(above_table * [1, 1, 0], 0.015, 20)) == 3
+
+@pytest.mark.parametrize("flatten, min_points", [(False, 50), (True, 20)], ids=["3d", "xy"])
+def test_box_pose_is_the_top_face_whatever_the_resolution_and_clustering(scene, above_table, flatten, min_points):
+    model, data, _, _ = scene
+    clusters = euclidean_clusters(above_table * [1, 1, 0] if flatten else above_table, 0.015, min_points)
+    assert len(clusters) == 3
+    tops = np.array([box_pose_from_points(above_table[c])[:3, 3] for c in clusters])
+    assert np.allclose(tops[:, 2], CUBE_SIZE, atol=0.002)                     # the top of the cube, not mid-height
+    for colour in ("red", "green", "blue"):
+        truth = cube_pose(model, data, colour)[:3, 3]
+        assert np.linalg.norm(tops[:, :2] - truth[:2], axis=1).min() < 0.006
+
 def test_backprojection_recovers_the_table_and_the_cubes(scene):
     model, data, K, T = scene
     depth = viz.render_depth(model, data, camera="overhead", width=W, height=H)
@@ -50,12 +76,14 @@ def test_backprojection_recovers_the_table_and_the_cubes(scene):
 def test_box_yaw_is_recovered(scene):
     model, data, K, T = scene
     set_cube_pose(model, data, "red", (0.5, -0.15), yaw=0.4)
-    K2 = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("overhead").id]), 640, 480)    # finer image: the cube is about 28 pixels wide
-    pts = depth_to_world(K2, T, viz.render_depth(model, data, camera="overhead", width=640, height=480))
-    near = pts[(np.linalg.norm(pts[:, :2] - [0.5, -0.15], axis=1) < 0.04) & (pts[:, 2] > 0.02)]
-    Tb = box_pose_from_points(near); yaw = np.arctan2(Tb[1, 0], Tb[0, 0])
-    assert min(abs(((yaw - 0.4) + np.pi / 4) % (np.pi / 2) - np.pi / 4), 1.0) < 0.12      # a square's yaw is defined modulo 90 degrees
-    set_cube_pose(model, data, "red", (0.5, -0.15), yaw=0.0)
+    try:
+        K2 = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("overhead").id]), 640, 480)    # finer image: the cube is about 28 pixels wide
+        pts = depth_to_world(K2, T, viz.render_depth(model, data, camera="overhead", width=640, height=480))
+        near = pts[(np.linalg.norm(pts[:, :2] - [0.5, -0.15], axis=1) < 0.04) & (pts[:, 2] > 0.02)]
+        Tb = box_pose_from_points(near); yaw = np.arctan2(Tb[1, 0], Tb[0, 0])
+        assert min(abs(((yaw - 0.4) + np.pi / 4) % (np.pi / 2) - np.pi / 4), 1.0) < 0.12      # a square's yaw is defined modulo 90 degrees
+    finally:
+        set_cube_pose(model, data, "red", (0.5, -0.15), yaw=0.0)            # the other tests expect the default scene
 
 def test_invalid_depth_and_degenerate_inputs():
     K = camera_intrinsics(np.deg2rad(60), 4, 4)
@@ -83,7 +111,13 @@ def test_triangulation_from_two_views():
     uv1, _ = project(K, T1, p[None]); uv2, _ = project(K, T2, p[None])
     assert np.allclose(triangulate(K, T1, T2, uv1[0], uv2[0]), p, atol=1e-8)
 
-def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
+def _same(a, b):
+    """True when two results (arrays, numbers, or tuples and lists of them) are equal to rounding."""
+    if isinstance(a, (tuple, list)):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return np.shape(a) == np.shape(b) and np.allclose(a, b)
+
+def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass(scene):
     # The notebooks paste these functions' source into cells: they must not need any other module-level name.
     import inspect
     from dataclasses import dataclass, field
@@ -91,12 +125,19 @@ def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
     namespace = {"np": np, "mujoco": mujoco, "dataclass": dataclass, "field": field}
     for obj in [getattr(geometry, n) for n in geometry.__all__] + [getattr(perception, n) for n in perception.__all__]:
         exec(inspect.getsource(obj), namespace)
+    model, data, _, _ = scene
     K = camera_intrinsics(np.deg2rad(45), W, H); T = make_T(rotx(np.pi), [0.1, 0.2, 1.5])
-    pts = rng.uniform(-0.3, 0.3, (50, 3))
-    for a, b in zip(namespace["project"](namespace["camera_intrinsics"](np.deg2rad(45), W, H), T, pts), project(K, T, pts)):
-        assert np.allclose(a, b)
+    depth = np.full((6, 8), np.inf); depth[2:5, 1:7] = rng.uniform(1.0, 2.0, (3, 6))
     plane = np.column_stack([rng.uniform(-1, 1, (300, 2)), rng.normal(0, 0.002, 300)])
     cloud = np.concatenate([plane, rng.uniform(-1, 1, (60, 3))])
-    n1, d1, in1 = namespace["ransac_plane"](cloud, 50, 0.01, np.random.default_rng(3))
-    n2, d2, in2 = ransac_plane(cloud, 50, 0.01, np.random.default_rng(3))
-    assert np.allclose(n1, n2) and np.isclose(d1, d2) and np.array_equal(in1, in2)
+    box = np.column_stack([rng.uniform(-0.02, 0.02, (100, 2)), np.full(100, 0.04)])
+    calls = {"camera_intrinsics": (np.deg2rad(45), W, H), "camera_pose": (model, data, "front"),
+             "project": (K, T, rng.uniform(-0.3, 0.3, (50, 3))), "backproject": (K, depth),
+             "depth_to_world": (K, T, depth), "voxel_downsample": (cloud, 0.1),
+             "ransac_plane": (cloud, 50, 0.01, "rng"), "euclidean_clusters": (cloud, 0.2, 5),
+             "box_pose_from_points": (box,),
+             "triangulate": (K, T, make_T(rotx(np.pi) @ rotx(0.3), [0.0, 0.6, 1.4]), [150.0, 100.0], [170.0, 130.0])}
+    assert set(calls) == set(perception.__all__)                              # every public function, once
+    for name, args in calls.items():
+        fresh = lambda: [np.random.default_rng(3) if isinstance(a, str) and a == "rng" else a for a in args]  # same seed
+        assert _same(namespace[name](*fresh()), getattr(perception, name)(*fresh())), name

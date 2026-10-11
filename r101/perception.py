@@ -131,17 +131,20 @@ def euclidean_clusters(points, radius, min_points):
 
 
 def box_pose_from_points(points):
-    """(4, 4) box pose: yaw and centre of the smallest rectangle around the points seen from above, mid-height z."""
+    """(4, 4) centre and yaw of the object's top face, z axis up; its centre of mass is half its height lower."""
+    # The top: points within 2 mm of the highest one. Slivers of side face, seen at an angle, lie lower and are left
+    # out, so they shift neither the height nor the rectangle. (Fewer than 3 such points: use them all.)
+    top = points[points[:, 2] > points[:, 2].max() - 0.002]
+    top = top if len(top) >= 3 else points
+    z = top[:, 2].mean()  # the top's height: the mean of those points, not the single highest
     yaws = np.deg2rad(np.arange(90))  # a rectangle repeats every 90 degrees, so 0 to 89 covers every yaw
     c, s = np.cos(yaws)[:, None], np.sin(yaws)[:, None]
-    x, y = points[:, 0], points[:, 1]
+    x, y = top[:, 0], top[:, 1]
     a, b = c * x + s * y, -s * x + c * y  # (90, N): the points in a frame turned by each yaw
     k = np.argmin(np.ptp(a, axis=1) * np.ptp(b, axis=1))  # the yaw whose axis-aligned rectangle is smallest
     a_mid, b_mid = (a[k].min() + a[k].max()) / 2, (b[k].min() + b[k].max()) / 2  # rectangle centre, turned frame
     centre_xy = rotz(yaws[k])[:2, :2] @ [a_mid, b_mid]  # back to the world frame
-    # Mid-height of the points. Seen from straight above that is the top face: half the box height above its centre.
-    z = (points[:, 2].min() + points[:, 2].max()) / 2
-    return make_T(rotz(yaws[k]), [centre_xy[0], centre_xy[1], z])  # z axis up
+    return make_T(rotz(yaws[k]), [centre_xy[0], centre_xy[1], z])
 
 
 def triangulate(K, T_world_cam_1, T_world_cam_2, uv1, uv2):
