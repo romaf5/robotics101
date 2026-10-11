@@ -64,6 +64,8 @@ def test_nan_actions_do_nothing_and_a_non_finite_state_terminates():
     assert term.tolist() == [False, True] and not trunc.any()
     assert torch.isfinite(obs).all() and torch.isfinite(r).all() and torch.isfinite(a.state).all()
     assert torch.isfinite(info["episode_return"]).all() and a.t.tolist() == [2, 0]
+    assert torch.isfinite(info["final_obs"]).all() and info["nonfinite"].tolist() == [False, True]
+    assert not a.step(torch.zeros(2, 1))[4]["nonfinite"].any()
 
 def test_randomize_set_params_and_privileged():
     env = BatchedCartPole(64, seed=1)

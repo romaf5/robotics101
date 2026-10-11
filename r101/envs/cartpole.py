@@ -45,6 +45,8 @@ class BatchedCartPole:
     terminates when |p| > x_limit.
     task="balance": starts upright (θ = 0 ± 0.1); reward 1 per step; terminates when |p| > x_limit or |θ| > 0.4.
     Both are truncated after `episode_steps` steps.
+    A state that turns NaN or infinite also terminates, with reward 0 and zeros in its final observation, and is
+    flagged in info["nonfinite"] (N,) so that a bug in the physics or the parameters stays visible.
     """
 
     obs_dim = 5
@@ -137,8 +139,9 @@ class BatchedCartPole:
         truncated = (self.t >= self.episode_steps) & ~terminated
         self.episode_return = self.episode_return + reward
 
-        obs = self._observe()
-        info = {"final_obs": obs, "episode_return": self.episode_return, "episode_length": self.t}  # valid where done
+        obs = torch.nan_to_num(self._observe(), nan=0.0, posinf=0.0, neginf=0.0)  # never hand out NaN or inf
+        info = {"final_obs": obs, "episode_return": self.episode_return, "episode_length": self.t,  # valid where done
+                "nonfinite": ~finite}
         ids = (terminated | truncated).nonzero().squeeze(1)
         if len(ids):
             self._reset(ids)
