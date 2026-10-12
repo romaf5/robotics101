@@ -83,11 +83,11 @@ def total_cost(k, x0, steps=400):
 
 gains = np.linspace(0.6, 20.4, 991)                    # inside the stable range 0.5 < k < 20.5
 fig, ax = plt.subplots(figsize=(8, 3.6))
-for x0 in [1.0, 3.0]:
-    J = total_cost(gains, x0)
-    ax.plot(gains, J, label=f"start at x = {x0:.0f}")
-    ax.plot(gains[J.argmin()], J.min(), "o", color=INK2)
-    print(f"start at x = {x0:.0f}:  cheapest gain k = {gains[J.argmin()]:.2f},  its cost J = {J.min():.3f}")
+for x_start in [1.0, 3.0]:
+    J_k = total_cost(gains, x_start)
+    ax.plot(gains, J_k, label=f"start at x = {x_start:.0f}")
+    ax.plot(gains[J_k.argmin()], J_k.min(), "o", color=INK2)
+    print(f"start at x = {x_start:.0f}:  cheapest gain k = {gains[J_k.argmin()]:.2f},  its cost J = {J_k.min():.3f}")
 ax.set_yscale("log")
 finish(ax, "Every gain has a price", "gain k", "total cost J")
 plt.show()
@@ -154,6 +154,7 @@ because one number per time step describes it completely. The cell below runs th
 """))
 
 CELLS.append(code(r"""
+a, b, q, r = 1.05, 0.1, 1.0, 0.1                       # the system and the cost of 8.1
 N = 40
 p, k = np.zeros(N + 1), np.zeros(N)
 p[N] = q                                               # at the end only the final cost is left: V_N(x) = ½ q x²
@@ -309,8 +310,8 @@ N = 400                                                # 8 seconds
 K_t, P_t = lqr_finite(A_cart, B_cart, Q_cart, R_cart, Q_cart, N)
 K_inf, P_inf = lqr_infinite(A_cart, B_cart, Q_cart, R_cart)
 
-x0 = np.array([1.0, 0.0])                              # start 1 m from the goal, at rest
-x, X_cart, spent = x0, [x0], 0.0
+x_start = np.array([1.0, 0.0])                         # start 1 m from the goal, at rest
+x, X_cart, spent = x_start, [x_start], 0.0
 for t in range(N):
     u = -K_t[t] @ x
     spent += 0.5 * x @ Q_cart @ x + 0.5 * u @ R_cart @ u
@@ -331,7 +332,7 @@ finish(right, "The cart under these gains", "time (s)", None)
 plt.show()
 
 print("first gain of the 8 s problem:", K_t[0].round(4), "   lqr_infinite:", K_inf.round(4))
-print(f"cost predicted before moving, ½ x0ᵀ P[0] x0 = {0.5 * x0 @ P_t[0] @ x0:.6f}")
+print(f"cost predicted before moving, ½ x0ᵀ P[0] x0 = {0.5 * x_start @ P_t[0] @ x_start:.6f}")
 print(f"cost added up along the rollout           = {spent:.6f}")
 """))
 
@@ -402,19 +403,19 @@ from r101.dynamics import CartPoleParams, cartpole_dynamics, rk4_step      # the
 CELLS.append(src("optimal", "discretize", "linearize"))
 
 CELLS.append(code(r"""
-DT = 0.02                                              # 50 control steps per second
-U_MAX = 20.0                                           # the largest force the motor can produce, in newtons
-cartpole_F = discretize(cartpole_dynamics, DT)
-cartpole_step = lambda x, u: cartpole_F(x, u[..., 0])  # controls have shape (1,); the dynamics take the force as a scalar
+TIME_STEP = 0.02                                       # 50 control steps per second
+FORCE_LIMIT = 20.0                                     # the largest force the motor can produce, in newtons
+cartpole_F = discretize(cartpole_dynamics, TIME_STEP)
+cartpole = lambda x, u: cartpole_F(x, u[..., 0])       # controls have shape (1,); the dynamics take the force as a scalar
 
-A_up, B_up = linearize(cartpole_step, np.zeros(4), np.zeros(1))
+A_up, B_up = linearize(cartpole, np.zeros(4), np.zeros(1))
 print("A =\n", A_up.round(3) + 0.0)
 print("B =\n", B_up.round(3) + 0.0)
 
 eigenvalues = np.linalg.eigvals(A_up)
 print("\neigenvalues of A:", np.sort(eigenvalues.real).round(3))
 growth = np.abs(eigenvalues).max()
-print(f"largest: {growth:.3f} per step, so a small lean doubles every {DT * np.log(2) / np.log(growth):.2f} s")
+print(f"largest: {growth:.3f} per step, so a small lean doubles every {TIME_STEP * np.log(2) / np.log(growth):.2f} s")
 """))
 
 CELLS.append(md(r"""
@@ -441,23 +442,23 @@ CELLS.append(code(r"""
 x_real = x_lin = np.array([0.0, np.deg2rad(1.0), 0.0, 0.0])           # leaning 1° to the left, at rest
 real, lin = [x_real], [x_lin]
 for _ in range(80):
-    x_real = cartpole_step(x_real, np.zeros(1))                       # the real cart-pole
+    x_real = cartpole(x_real, np.zeros(1))                            # the real cart-pole
     x_lin = A_up @ x_lin                                              # the linear model
     real.append(x_real); lin.append(x_lin)
 real, lin = np.rad2deg(np.array(real)[:, 1]), np.rad2deg(np.array(lin)[:, 1])
 
 fig, ax = plt.subplots(figsize=(8, 3.4))
-ax.plot(DT * np.arange(81), real, label="cart-pole (nonlinear)")
-ax.plot(DT * np.arange(81), lin, "--", label="linear model A x")
+ax.plot(TIME_STEP * np.arange(81), real, label="cart-pole (nonlinear)")
+ax.plot(TIME_STEP * np.arange(81), lin, "--", label="linear model A x")
 ax.axhline(180, color=MUTED, lw=1, ls=":")
 ax.text(0.02, 185, "hanging straight down", color=MUTED)
 ax.set_ylim(0, 360)
 finish(ax, "A free fall from 1°", "time (s)", "pole angle θ (degrees)")
 plt.show()
 
-for limit in [0.01, 0.10]:
-    first = np.argmax(np.abs(lin - real) > limit * np.abs(real))
-    print(f"the linear model is off by more than {limit:.0%} once the pole passes {real[first]:.0f}°")
+for tolerance in [0.01, 0.10]:
+    first = np.argmax(np.abs(lin - real) > tolerance * np.abs(real))
+    print(f"the linear model is off by more than {tolerance:.0%} once the pole passes {real[first]:.0f}°")
 """))
 
 CELLS.append(md(r"""
@@ -486,13 +487,13 @@ K_lqr, P_lqr = lqr_infinite(A_up, B_up, Q_bal, R_bal)
 print("K =", K_lqr.round(2), "   (u = -K x, state [p, θ, p_dot, θ_dot])")
 print("eigenvalue magnitudes of the closed loop A - B K:", np.sort(np.abs(np.linalg.eigvals(A_up - B_up @ K_lqr))).round(3))
 
-def run_lqr(K, x0, steps, u_max=U_MAX):
+def run_lqr(K, x0, steps, u_max=FORCE_LIMIT):
     '''The nonlinear cart-pole under u = -K x, with the force clipped to ±u_max.  x0 is one state (4,) or a
     batch of states (G, 4).  Returns the states X (..., steps + 1, 4) and the forces U (..., steps, 1).'''
     X, U = [np.asarray(x0, dtype=float)], []
     for _ in range(steps):
         U.append(np.clip(-X[-1] @ K.T, -u_max, u_max))
-        X.append(cartpole_step(X[-1], U[-1]))
+        X.append(cartpole(X[-1], U[-1]))
     return np.stack(X, axis=-2), np.stack(U, axis=-2)
 
 X_bal, U_bal = run_lqr(K_lqr, [0.0, 0.25, 0.0, 0.0], steps=200)          # leaning 0.25 rad (14°) to the left
@@ -502,7 +503,7 @@ print(f"first force: {U_bal[0, 0]:.1f} N,  largest |force|: {np.abs(U_bal).max()
 """))
 
 CELLS.append(code(r"""
-def cartpole_clip(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 1.2), t_start=0.0, then=None):
+def cartpole_frames(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 1.2), t_start=0.0, then=None):
     '''Frames of the cart-pole along the states X (T + 1, 4), one frame per `every` steps (3 steps at 17 frames
     per second is real time).  A red bar at the bottom shows the force U (T, 1), starting under the cart.
     The clock starts at t_start seconds.  then=(step, title) changes the title from that step on.'''
@@ -526,14 +527,14 @@ def cartpole_clip(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 
         if U is not None:
             u = U[min(t, len(U) - 1), 0]
             force.set_data([p_cart, p_cart + u / 25], [-0.63, -0.63])                  # 25 N per metre of bar
-        clock.set_text(f"t = {t_start + t * DT:.1f} s")
+        clock.set_text(f"t = {t_start + t * TIME_STEP:.1f} s")
         if then is not None and t >= then[0]:
             ax.set_title(then[1], fontsize=10, color=PALETTE[1])
         frames.append(fig_to_frame(fig))
     plt.close(fig)
     return frames
 
-show_video(cartpole_clip(X_bal[:151], U_bal, "LQR catches a lean of 0.25 rad (red bar: the force)"), fps=17, width=480)
+show_video(cartpole_frames(X_bal[:151], U_bal, "LQR catches a lean of 0.25 rad (red bar: the force)"), fps=17, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -560,11 +561,11 @@ fig, axes = plt.subplots(1, 3, figsize=(12, 3.3))
 for i, r_force in enumerate([0.01, 0.1, 1.0]):
     K_r, _ = lqr_infinite(A_up, B_up, Q_bal, np.array([[r_force]]))
     X_r, U_r = run_lqr(K_r, [0.0, 0.25, 0.0, 0.0], steps=300)
-    times = DT * np.arange(301)
+    times = TIME_STEP * np.arange(301)
     axes[0].plot(times, np.rad2deg(X_r[:, 1]), color=PALETTE[i], label=f"R = {r_force}")
     axes[1].plot(times, X_r[:, 0], color=PALETTE[i])
     axes[2].plot(times[:-1], U_r[:, 0], color=PALETTE[i])
-    back = DT * (np.nonzero(np.abs(X_r[:, 0]) > 0.05)[0].max() + 1)
+    back = TIME_STEP * (np.nonzero(np.abs(X_r[:, 0]) > 0.05)[0].max() + 1)
     print(f"R = {r_force:<5}  K = {str(K_r[0].round(1)):<28}  largest |force| = {np.abs(U_r).max():5.1f} N,  "
           f"cart back within 5 cm of the origin after {back:.1f} s")
 finish(axes[0], "Pole angle (degrees)", "time (s)")
@@ -593,8 +594,8 @@ clip: at every step, compare $V(x_t)$ with the cost that was really still to com
 
 CELLS.append(code(r"""
 theta_axis, rate_axis = np.linspace(-0.5, 0.5, 101), np.linspace(-2.5, 2.5, 101)
-TH, RATE = np.meshgrid(theta_axis, rate_axis)
-slice_states = np.stack([0 * TH, TH, 0 * TH, RATE], axis=-1)                     # p = 0 and p_dot = 0
+TH, TH_DOT = np.meshgrid(theta_axis, rate_axis)
+slice_states = np.stack([0 * TH, TH, 0 * TH, TH_DOT], axis=-1)                   # p = 0 and p_dot = 0
 V_slice = 0.5 * np.einsum("...i,ij,...j->...", slice_states, P_lqr, slice_states)
 
 def step_costs(X, U):
@@ -605,13 +606,13 @@ still_to_come = step_costs(X_bal, U_bal)[::-1].cumsum()[::-1]                   
 predicted = 0.5 * np.einsum("ti,ij,tj->t", X_bal, P_lqr, X_bal)                  # V(x_t)
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(11, 3.8))
-filled = left.contourf(np.rad2deg(TH), RATE, V_slice, levels=12, cmap="Blues")
-left.contour(np.rad2deg(TH), RATE, V_slice, levels=12, colors="white", linewidths=0.6)
+filled = left.contourf(np.rad2deg(TH), TH_DOT, V_slice, levels=12, cmap="Blues")
+left.contour(np.rad2deg(TH), TH_DOT, V_slice, levels=12, colors="white", linewidths=0.6)
 fig.colorbar(filled, ax=left, label="cost-to-go V")
 left.grid(False)
 finish(left, "The bowl V(x), sliced at p = 0, p_dot = 0", "pole angle θ (degrees)", "pole angular velocity (rad/s)")
-right.plot(DT * np.arange(200), still_to_come, label="cost really still to come")
-right.plot(DT * np.arange(201), predicted, "--", label="V(x_t) = ½ x_tᵀ P x_t")
+right.plot(TIME_STEP * np.arange(200), still_to_come, label="cost really still to come")
+right.plot(TIME_STEP * np.arange(201), predicted, "--", label="V(x_t) = ½ x_tᵀ P x_t")
 finish(right, "Along the rollout from 0.25 rad", "time (s)", "cost")
 plt.show()
 
@@ -657,10 +658,10 @@ CELLS.append(code(r"""
 fig, (left, right) = plt.subplots(1, 2, figsize=(11, 3.4))
 for i, lean_deg in enumerate([20, 45, 60]):
     X_r, U_r = run_lqr(K_lqr, [0.0, np.deg2rad(lean_deg), 0.0, 0.0], steps=150)
-    left.plot(DT * np.arange(151), np.rad2deg(X_r[:, 1]), color=PALETTE[i], label=f"start at {lean_deg}°")
-    right.plot(DT * np.arange(150), U_r[:, 0], color=PALETTE[i])
+    left.plot(TIME_STEP * np.arange(151), np.rad2deg(X_r[:, 1]), color=PALETTE[i], label=f"start at {lean_deg}°")
+    right.plot(TIME_STEP * np.arange(150), U_r[:, 0], color=PALETTE[i])
     print(f"start at {lean_deg}°:  after 3 s  θ = {np.rad2deg(X_r[-1, 1]):8.1f}°,  p = {X_r[-1, 0]:7.2f} m,  "
-          f"force at its limit for {DT * np.sum(np.abs(U_r) >= U_MAX):.2f} s")
+          f"force at its limit for {TIME_STEP * np.sum(np.abs(U_r) >= FORCE_LIMIT):.2f} s")
 left.set_ylim(-100, 70)
 finish(left, "Pole angle (degrees)", "time (s)")
 finish(right, "Force (N), clipped to ±20", "time (s)")
@@ -683,7 +684,7 @@ CELLS += exercise_cells("8.2",
 Implement `region_of_attraction_edge(K, thetas)`. `K` is a gain matrix of shape (1, 4) and `thetas` an array of
 initial pole angles in radians. For each angle, start the cart-pole at rest with that lean
 ($x_0 = [0, \theta_0, 0, 0]$) and run $u = -K x$ on the nonlinear cart-pole with the force clipped to
-$\pm$ `U_MAX`, for 10 seconds (500 steps). Call the start **recovered** if at the end all four state variables
+$\pm$ `FORCE_LIMIT`, for 10 seconds (500 steps). Call the start **recovered** if at the end all four state variables
 are within 0.05 of zero. Return the largest angle in `thetas` that recovers, in radians.
 
 `run_lqr` from 8.4 is available, and it accepts a batch of initial states, so no loop over the angles is needed.
@@ -707,9 +708,9 @@ def _tests(fn):
         assert got <= thetas.max() + 1e-9, f"the answer must be one of the angles in thetas, got {got:.3f}"
         assert not np.isclose(got, thetas.max()), (
             "every start counted as recovered. A pole that fell ends with a large p or θ: test the final state. "
-            "Or you simulated the linear model A x + B u, which never falls: use the nonlinear cartpole_step")
+            "Or you simulated the linear model A x + B u, which never falls: use the nonlinear cartpole")
         assert not np.isclose(got, np.deg2rad(60)), (
-            "60° is the edge when the force is unlimited. Clip the force to ±U_MAX (run_lqr does it by default)")
+            "60° is the edge when the force is unlimited. Clip the force to ±FORCE_LIMIT (run_lqr does it by default)")
         assert not np.isclose(got, np.deg2rad(55)), "55° is the first angle that fails; return the last one that recovers"
         assert np.isclose(got, np.deg2rad(50)), (
             f"for the gain of 8.4 the edge on this grid is 50°, got {np.rad2deg(got):.1f}°. Run all 500 steps "
@@ -726,7 +727,7 @@ def region_of_attraction_edge(K, thetas):
     thetas = np.asarray(thetas, dtype=float)
     x0 = np.zeros((len(thetas), 4))
     x0[:, 1] = thetas                                      # every start at once: a batch of states
-    X, _ = run_lqr(K, x0, steps=500)                       # the force is clipped to ±U_MAX by default
+    X, _ = run_lqr(K, x0, steps=500)                       # the force is clipped to ±FORCE_LIMIT by default
     recovered = np.abs(X[:, -1]).max(axis=1) < 0.05        # all four state variables back near zero
     return thetas[recovered].max()
 """, "region_of_attraction_edge")
@@ -740,15 +741,15 @@ All 3 721 starts are simulated together as one batch.
 
 CELLS.append(code(r"""
 angles, rates = np.deg2rad(np.linspace(-90, 90, 61)), np.linspace(-6, 6, 61)
-TH, RATE = np.meshgrid(angles, rates)
-starts = np.stack([0 * TH, TH, 0 * TH, RATE], axis=-1).reshape(-1, 4)
+TH, TH_DOT = np.meshgrid(angles, rates)
+starts = np.stack([0 * TH, TH, 0 * TH, TH_DOT], axis=-1).reshape(-1, 4)
 X_grid, U_grid = run_lqr(K_lqr, starts, steps=500)
 recovered = (np.abs(X_grid[:, -1]).max(axis=1) < 0.05).reshape(TH.shape)
-saturated = (np.abs(U_grid[:, :, 0]).max(axis=1) >= U_MAX).reshape(TH.shape)        # the force hit its limit at some point
+saturated = (np.abs(U_grid[:, :, 0]).max(axis=1) >= FORCE_LIMIT).reshape(TH.shape)  # the force hit its limit at some point
 
 fig, ax = plt.subplots(figsize=(7.5, 4.6))
-ax.contourf(np.rad2deg(TH), RATE, recovered.astype(float), levels=[-0.5, 0.5, 1.5], colors=["#f3d9d2", "#cfe3f7"])
-ax.contour(np.rad2deg(TH), RATE, (recovered & ~saturated).astype(float), levels=[0.5], colors=[PALETTE[0]], linewidths=1.5)
+ax.contourf(np.rad2deg(TH), TH_DOT, recovered.astype(float), levels=[-0.5, 0.5, 1.5], colors=["#f3d9d2", "#cfe3f7"])
+ax.contour(np.rad2deg(TH), TH_DOT, (recovered & ~saturated).astype(float), levels=[0.5], colors=[PALETTE[0]], linewidths=1.5)
 for lean_deg in [20, 45, 60]:
     ax.plot(lean_deg, 0, "o", color=INK2)
 ax.plot([], [], "s", color="#cfe3f7", markeredgecolor=MUTED, label="recovers")
@@ -863,14 +864,14 @@ Q_s, R_s, Qf_s = np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]), np.diag([1
 swing_cost = lambda X, U: quadratic_cost(X, U, Q_s, R_s, Qf_s, x_goal, angle_indices=(1,))
 
 U_nom = np.zeros((N_SWING, 1))                                           # the plan "do nothing"
-X_nom = rollout(cartpole_step, x_down, U_nom)
+X_nom = rollout(cartpole, x_down, U_nom)
 print(f"cost of doing nothing: {swing_cost(X_nom, U_nom):.1f}")
 
 # iLQR by hand, with neither safeguard: (almost) no regularisation, and always the full step alpha = 1
 for iteration in range(1, 7):
-    A_t, B_t = linearize_trajectory(cartpole_step, X_nom, U_nom)
+    A_t, B_t = linearize_trajectory(cartpole, X_nom, U_nom)
     k_ff, K_fb = ilqr_backward(A_t, B_t, state_error(X_nom, x_goal, (1,)), U_nom, Q_s, R_s, Qf_s, reg=1e-6)
-    tried = {alpha: ilqr_forward(cartpole_step, X_nom, U_nom, k_ff, K_fb, alpha, U_MAX) for alpha in [1.0, 0.5, 0.25]}
+    tried = {alpha: ilqr_forward(cartpole, X_nom, U_nom, k_ff, K_fb, alpha, FORCE_LIMIT) for alpha in [1.0, 0.5, 0.25]}
     print(f"iteration {iteration}:  from {swing_cost(X_nom, U_nom):7.1f}   to, with alpha = 1, 0.5, 0.25:  "
           + "  ".join(f"{swing_cost(*tried[alpha]):7.1f}" for alpha in tried))
     X_nom, U_nom = tried[1.0]                                            # take the full step, whatever it did
@@ -907,14 +908,14 @@ CELLS.append(src("optimal", "cost_gradient", "ilqr_gain_bound", "ilqr"))
 
 CELLS.append(code(r"""
 t0 = time.time()                                                         # the slowest cell of this Part: several seconds
-X_swing, U_swing, info = ilqr(cartpole_step, x_down, np.zeros((N_SWING, 1)), Q_s, R_s, Qf_s, x_goal,
-                              angle_indices=(1,), iters=200, tol=1e-3, u_limit=U_MAX)
+X_swing, U_swing, info = ilqr(cartpole, x_down, np.zeros((N_SWING, 1)), Q_s, R_s, Qf_s, x_goal,
+                              angle_indices=(1,), iters=200, tol=1e-3, u_limit=FORCE_LIMIT)
 costs = np.array(info["costs"])
 print(f"{len(costs) - 1} accepted iterations in {time.time() - t0:.1f} s,  converged: {info['converged']}")
 print(f"cost: {costs[0]:.1f} -> {costs[-1]:.2f},   never increased: {bool(np.all(np.diff(costs) <= 0))}")
 print("final state [p, θ, p_dot, θ_dot]: [" + ", ".join(f"{v:.3f}" for v in X_swing[-1]) + "]")
 print(f"final angle error after wrapping: {np.rad2deg(state_error(X_swing[-1], x_goal, (1,))[1]):.2f}°")
-print(f"largest |force|: {np.abs(U_swing).max():.1f} N of {U_MAX:.0f} allowed,   the cart stays within |p| <= {np.abs(X_swing[:, 0]).max():.2f} m")
+print(f"largest |force|: {np.abs(U_swing).max():.1f} N of {FORCE_LIMIT:.0f} allowed,   the cart stays within |p| <= {np.abs(X_swing[:, 0]).max():.2f} m")
 """))
 
 CELLS.append(code(r"""
@@ -923,7 +924,7 @@ fig, (left, right) = plt.subplots(1, 2, figsize=(11, 3.6))
 left.plot(costs, color=MUTED)
 for i, it in enumerate(shown):
     left.plot(it, costs[it], "o", color=PALETTE[i])
-    right.plot(DT * np.arange(N_SWING + 1), np.rad2deg(info["X_history"][it][:, 1]), color=PALETTE[i],
+    right.plot(TIME_STEP * np.arange(N_SWING + 1), np.rad2deg(info["X_history"][it][:, 1]), color=PALETTE[i],
                label="the first plan: do nothing" if it == 0 else f"after iteration {it}")
 left.set_yscale("log")
 finish(left, "Cost of the plan", "iteration", "cost J")
@@ -936,7 +937,7 @@ print("cost after iterations", shown, ":", costs[shown].round(1))
 """))
 
 CELLS.append(code(r"""
-show_video(cartpole_clip(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed\n(red bar: the force)", view=(-1.5, 1.5),
+show_video(cartpole_frames(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed\n(red bar: the force)", view=(-1.5, 1.5),
                          every=2 if not FAST else 12), fps=12, width=480)
 """))
 
@@ -1000,20 +1001,20 @@ def swing_and_catch(step, steps=300, feedback=False, catch=True):
             u = -K_lqr @ state_error(x, x_goal, angle_indices=(1,))                    # LQR's sign: minus K
         else:
             u = np.zeros(1)
-        U.append(np.clip(u, -U_MAX, U_MAX))
-        x = cartpole_step(x, U[-1]) if step is None else step(x, U[-1])
+        U.append(np.clip(u, -FORCE_LIMIT, FORCE_LIMIT))
+        x = cartpole(x, U[-1]) if step is None else step(x, U[-1])
         X.append(x)
     return np.array(X), np.array(U)
 
-X_free, _ = swing_and_catch(cartpole_step, catch=False)
-X_caught, U_caught = swing_and_catch(cartpole_step, catch=True)
+X_free, _ = swing_and_catch(cartpole, catch=False)
+X_caught, U_caught = swing_and_catch(cartpole, catch=True)
 
 lean = lambda X: np.rad2deg(np.abs(state_error(X, x_goal, (1,))[:, 1]))               # degrees away from upright
 fig, ax = plt.subplots(figsize=(8, 3.4))
-ax.plot(DT * np.arange(301), lean(X_free), label="plan, then no control")
-ax.plot(DT * np.arange(301), lean(X_caught), label="plan, then LQR")
-ax.axvline(DT * N_SWING, color=MUTED, lw=1, ls=":")
-ax.text(DT * N_SWING + 0.05, 165, "the plan ends", color=MUTED)
+ax.plot(TIME_STEP * np.arange(301), lean(X_free), label="plan, then no control")
+ax.plot(TIME_STEP * np.arange(301), lean(X_caught), label="plan, then LQR")
+ax.axvline(TIME_STEP * N_SWING, color=MUTED, lw=1, ls=":")
+ax.text(TIME_STEP * N_SWING + 0.05, 165, "the plan ends", color=MUTED)
 finish(ax, "Distance of the pole from upright", "time (s)", "degrees from upright")
 plt.show()
 print("after the plan ends, with no control the pole swings through the bottom (180° from upright):",
@@ -1023,7 +1024,7 @@ print(f"with LQR it stays within {lean(X_caught)[N_SWING:].max():.1f}° of uprig
 
 CELLS.append(code(r"""
 first = N_SWING - 40                                   # from 0.8 s before the plan ends to 2.6 s after it
-show_video(cartpole_clip(X_caught[first:first + 171], U_caught[first:], "iLQR's plan (until t = 2 s)", t_start=first * DT,
+show_video(cartpole_frames(X_caught[first:first + 171], U_caught[first:], "iLQR's plan (until t = 2 s)", t_start=first * TIME_STEP,
                          then=(40, "LQR has taken over (from t = 2 s)")), fps=17, width=480)
 """))
 
@@ -1046,7 +1047,7 @@ the plan** (they are in `info["K"]`), and they cost nothing extra. Use them: $u_
 """))
 
 CELLS.append(code(r"""
-heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), DT)     # the pole weighs 10 % more
+heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), TIME_STEP)  # the pole weighs 10 % more
 heavy_step = lambda x, u: heavy_F(x, u[..., 0])
 
 for name, feedback in [("plan alone (open loop), then LQR      ", False),

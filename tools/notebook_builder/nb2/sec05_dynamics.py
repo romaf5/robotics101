@@ -105,13 +105,14 @@ from `pendulum_energy` and the arrows from `pendulum_dynamics`. Nothing has been
 """))
 
 CELLS.append(code(r"""
-theta, omega = np.meshgrid(np.linspace(-2 * np.pi, 2 * np.pi, 241), np.linspace(-9, 9, 181))
-energy = pendulum_energy([theta, omega], pend)
+theta_grid, omega_grid = np.meshgrid(np.linspace(-2 * np.pi, 2 * np.pi, 241), np.linspace(-9, 9, 181))
+energy = pendulum_energy([theta_grid, omega_grid], pend)
 E_top = pendulum_energy([np.pi, 0.0], pend)              # the energy of standing still, upright
 
 fig, ax = plt.subplots(figsize=(9, 4.4))
-ax.contour(theta, omega, energy, levels=E_top * np.array([0.05, 0.25, 0.5, 0.75, 1.5, 2.0]), colors=MUTED, linewidths=1)
-ax.contour(theta, omega, energy, levels=[E_top], colors=PALETTE[1], linewidths=2)
+ax.contour(theta_grid, omega_grid, energy, levels=E_top * np.array([0.05, 0.25, 0.5, 0.75, 1.5, 2.0]), colors=MUTED,
+           linewidths=1)
+ax.contour(theta_grid, omega_grid, energy, levels=[E_top], colors=PALETTE[1], linewidths=2)
 gt, go = np.meshgrid(np.linspace(-2 * np.pi, 2 * np.pi, 25), np.linspace(-8, 8, 13))
 d_theta, d_omega = pendulum_dynamics([gt, go], 0.0, pend)
 ax.quiver(gt, go, d_theta, d_omega, color=PALETTE[0], alpha=0.6, width=0.0022)
@@ -312,9 +313,9 @@ and compare the final state with a reference computed with a very small step.
 
 CELLS.append(code(r"""
 seconds = 2.0
-reference = simulate_pendulum("rk4", x0, 1e-4, int(seconds / 1e-4))[-1]
+x_reference = simulate_pendulum("rk4", x0, 1e-4, int(seconds / 1e-4))[-1]
 step_sizes = np.array([0.1, 0.05, 0.02, 0.01, 0.005, 0.002, 0.001])
-errors = {m: np.array([np.linalg.norm(simulate_pendulum(m, x0, h, int(round(seconds / h)))[-1] - reference)
+errors = {m: np.array([np.linalg.norm(simulate_pendulum(m, x0, h, int(round(seconds / h)))[-1] - x_reference)
                        for h in step_sizes]) for m in METHODS}
 
 fig, ax = plt.subplots(figsize=(7, 4))
@@ -577,7 +578,7 @@ fall of 5.3 (its model of this arm is set to use RK4 with a 1 ms step) and compa
 """))
 
 CELLS.append(code(r"""
-mujoco.mj_resetData(model, data)                         # back to q = 0, q_dot = 0: stretched out, at rest
+model, data = load_arm2(arm)                             # a fresh arm at q = 0, q_dot = 0: stretched out, at rest
 steps_per_ms = round(model.opt.timestep / 1e-3)
 x, gap = np.zeros(4), []
 for k in range(4000):
@@ -964,6 +965,7 @@ for k in range(1200):                                                # 2.4 s of 
     if k % 40 == 0:
         frames.append(render(world, state, camera="side", width=480, height=270))
 slide_t, slide_speed, slide_force = np.array(slide_t), np.array(slide_speed), np.array(slide_force)
+slid = state.qpos[0::2].copy()                                       # how far each box has slid along x
 show_video(frames, fps=12, width=480)
 """))
 
@@ -986,7 +988,7 @@ print(f"a box at rest sits {-1e6 * drop_height[-1]:.1f} micrometres inside the f
 for i, mu in enumerate(FRICTIONS):
     moving = slide_speed[:, i] > 0.2
     decel = -np.polyfit(slide_t[moving], slide_speed[moving, i], 1)[0]
-    travelled = state.qpos[2 * i]
+    travelled = slid[i]
     print(f"μ = {mu}: deceleration {decel:.2f} m/s² (μ g = {mu * 9.81:.2f}), slid {travelled:.2f} m "
           f"(v² / 2 μ g = {2.0**2 / (2 * mu * 9.81):.2f} m), largest hop off the floor {1000 * hop[i]:.2f} mm")
 fn, ft, vx, vz = first_step

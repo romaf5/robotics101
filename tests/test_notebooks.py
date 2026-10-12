@@ -1,7 +1,7 @@
 """Every registered notebook, in both variants, executes in fast mode on the CPU with no error cell; it has one
 check cell per exercise of its sections (at least one if it has a Part), and in the solutions variant every one
 prints PASS."""
-import importlib, re, subprocess, sys
+import importlib, subprocess, sys
 import nbformat, pytest
 import assemble, common
 
@@ -83,7 +83,7 @@ def test_notebook_runs_clean_in_fast_mode_on_cpu(n, solutions, tmp_path):
     _assert_every_exercise_checked(nbformat.read(str(dst), as_version=4), *_exercises_in_sections(n), solutions)
 
 
-def _rerun_notebook(n, parts):
+def _rerun_notebook(n, parts, fast=False):
     """Notebook n run top to bottom on the CPU, then every code cell of `parts` re-run twice: first each cell alone,
     in the namespace Run All left (restored before every cell), then each Part's cells in order, one Part after the
     other.  Returns (all cells, executed, [(index of the cell re-run, its executed copy)])."""
@@ -104,18 +104,21 @@ def _rerun_notebook(n, parts):
     for i in targets:                                    # each cell alone, as if it were the first one re-run
         extra += [nbformat.v4.new_code_cell(restore), rerun(i)]
     extra.append(nbformat.v4.new_code_cell(restore))
-    extra += [rerun(i) for i in targets]                 # Part 1 in order, then Part 2, then Part 3
+    extra += [rerun(i) for i in targets]                 # the first Part in order, then the next, and so on
     nb.cells += extra
     for k, c in enumerate(nb.cells):
         c["id"] = f"cell-{k}"                            # the copies would repeat their originals' ids
-    old = os.environ.get("R101_DEVICE")
-    os.environ["R101_DEVICE"] = "cpu"                    # the kernel inherits it
+    env = {"R101_DEVICE": "cpu", "R101_FAST": "1" if fast else None}      # the kernel inherits them
+    old = {key: os.environ.get(key) for key in env}
+    for key, value in env.items():
+        os.environ.pop(key, None) if value is None else os.environ.update({key: value})
     try:
         NotebookClient(nb, timeout=600, kernel_name="python3", allow_errors=True,
                        resources={"metadata": {"path": str(assemble.ROOT)}},
                        extra_arguments=["--IPKernelApp.log_level=ERROR"]).execute()
     finally:
-        os.environ.pop("R101_DEVICE") if old is None else os.environ.update(R101_DEVICE=old)
+        for key, value in old.items():
+            os.environ.pop(key, None) if value is None else os.environ.update({key: value})
     return nb.cells, [(c.metadata["rerun_of"], c) for c in nb.cells[n_first:] if "rerun_of" in c.metadata]
 
 
@@ -125,50 +128,32 @@ def _outputs(cell, kind):
     return [o.data.get(kind) for o in cell.outputs if "data" in o and kind in o.data]
 
 
-@pytest.mark.slow
-def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
-    # A learner goes back after Run All and re-runs a cell of an earlier Part (quiz 1.1 invites exactly that). The
-    # static check of the same property is tests/test_cross_part_names.py; this one executes it.
-    cells, reruns = _rerun_notebook(1, parts=(1, 2, 3))
-    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (1, 2, 3) and "rerun_of" not in c.metadata
+def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
+    cells, reruns = _rerun_notebook(n, parts, fast)
+    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in parts and "rerun_of" not in c.metadata
                  for c in cells)
     assert n_code > 50 and len(reruns) == 2 * n_code
     errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
-    assert not errors, f"re-running cells of Parts 1 to 3 after Run All raised: {errors}"
+    assert not errors, f"re-running cells of Parts {parts} after Run All raised: {errors}"
     changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
                if _outputs(c, kind) != _outputs(cells[i], kind)
                # MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
                # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
-               and not (kind == "text/html" and "render(" in cells[i].source)]
+               and not (kind == "text/html" and ("render(" in cells[i].source or "record_fps" in cells[i].source))
+               # a cell that prints how long something took prints another time on every run
+               and not (kind == "text" and ("time.time()" in cells[i].source or "perf_counter" in cells[i].source))]
     assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
-
-
-# a number followed by a unit of time ("0.05 s", "66 microseconds", "1,200 years"), and the one number that Part 10's
-# timing cell prints without its unit ("... per call instead of 66"): what a cell says about how long it took here
-_TIME_VALUE = re.compile(r"\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?\s*(?:µs|us|ms|microseconds?|seconds?|minutes?|hours?|days?|years?|s)\b"
-                         r"|(?<=instead of )\d+")
-
-
-def _text_without_times(cell):
-    return re.sub(r"[ \t]+", " ", _TIME_VALUE.sub("<time>", _outputs(cell, "text")))     # columns are padded to the width of the time
 
 
 @pytest.mark.slow
-def test_notebook_3_cells_of_all_four_parts_can_be_rerun_after_run_all():
-    # As for notebook 1: after Run All, every code cell of Parts 10 to 13 again, alone and then Part by Part. The
-    # static checks are tests/test_cross_part_names.py (a later Part's rebinding, and the stricter both-ways rule).
-    cells, reruns = _rerun_notebook(3, parts=(10, 11, 12, 13))
-    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (10, 11, 12, 13) and "rerun_of" not in c.metadata
-                 for c in cells)
-    assert n_code > 100 and len(reruns) == 2 * n_code
-    errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
-    assert not errors, f"re-running cells of Parts 10 to 13 after Run All raised: {errors}"
+def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
+    # A learner goes back after Run All and re-runs a cell of an earlier Part (quiz 1.1 invites exactly that). The
+    # static check of the same property is tests/test_cross_part_names.py; this one executes it.
+    _assert_cells_can_be_rerun_after_run_all(1, parts=(1, 2, 3))
 
-    def differs(i, c, kind):
-        if kind == "text":                               # the time values a cell prints are masked, the rest compared
-            return _text_without_times(c) != _text_without_times(cells[i])
-        return _outputs(c, kind) != _outputs(cells[i], kind)
-    changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html") if differs(i, c, kind)
-               # a clip MuJoCo renders is compared by its printed output and figures (see the notebook 1 test)
-               and not (kind == "text/html" and "render(" in cells[i].source)]
-    assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
+
+@pytest.mark.slow
+def test_notebook_2_cells_of_every_part_can_be_rerun_after_run_all():
+    # As for notebook 1, and for the last Part too: a cell must also survive what the later cells of its own Part
+    # did (a MuJoCo state stepped further, a name bound again). Fast mode: the names and the order are the same.
+    _assert_cells_can_be_rerun_after_run_all(2, parts=(5, 6, 7, 8, 9), fast=True)

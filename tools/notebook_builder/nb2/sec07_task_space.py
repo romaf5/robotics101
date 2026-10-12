@@ -86,14 +86,14 @@ The cell below draws the lever arms of a two-link arm and compares the two compu
 """))
 
 CELLS.append(code(r"""
-p = Arm2Params()                                   # the two-link arm of Part 5: two links of 1 m, 1 kg each
-lengths = [p.l1, p.l2]
-q = np.array([0.6, 0.9])                           # joint angles (radians), counter-clockwise, relative
+arm2 = Arm2Params()                                # the two-link arm of Part 5: two links of 1 m, 1 kg each
+arm2_lengths = [arm2.l1, arm2.l2]
+q_arm2 = np.array([0.6, 0.9])                      # joint angles (radians), counter-clockwise, relative
 F = np.array([3.0, -2.0])                          # a force on the tip (newtons), in the plane's x and y axes
 
-points = fk_planar(q, lengths)                     # base, elbow, tip
+points = fk_planar(q_arm2, arm2_lengths)           # base, elbow, tip
 tip = points[-1]
-J = jacobian_planar(q, lengths)
+J = jacobian_planar(q_arm2, arm2_lengths)
 
 fig, ax = plt.subplots(figsize=(6.4, 4.6))
 ax.plot(*points.T, "-o", color=INK2, lw=4, ms=9, mfc="white", mew=2, zorder=3)
@@ -129,20 +129,21 @@ compensation minus $J^\top F$, and read the joint accelerations.
 """))
 
 CELLS.append(code(r"""
-arm, arm_data = load_arm2(p)
-arm_data.qpos[:] = q
-mujoco.mj_forward(arm, arm_data)
+arm2_model, arm2_data = load_arm2(arm2)
+arm2_data.qpos[:] = q_arm2
+mujoco.mj_forward(arm2_model, arm2_data)
 
 F_world = np.array([F[0], 0.0, F[1]])                              # the plane's (x, y) is the world's (x, z)
-tau_from_push = np.zeros(arm.nv)
-mujoco.mj_applyFT(arm, arm_data, F_world, np.zeros(3), arm_data.site("tip").xpos, arm.body("link2").id, tau_from_push)
+tau_from_push = np.zeros(arm2_model.nv)
+mujoco.mj_applyFT(arm2_model, arm2_data, F_world, np.zeros(3), arm2_data.site("tip").xpos, arm2_model.body("link2").id,
+                  tau_from_push)
 print("joint torques equivalent to the push, from MuJoCo:", tau_from_push.round(3))
 print("J.T @ F:                                          ", (J.T @ F).round(3))
 
-arm_data.qfrc_applied[:] = tau_from_push                           # the push acts on the arm ...
-arm_data.ctrl[:] = arm2_gravity(q, p) - J.T @ F                    # ... and the motors hold against gravity and against it
-mujoco.mj_forward(arm, arm_data)
-print("joint accelerations with the motors holding:      ", arm_data.qacc.round(9) + 0.0)
+arm2_data.qfrc_applied[:] = tau_from_push                          # the push acts on the arm ...
+arm2_data.ctrl[:] = arm2_gravity(q_arm2, arm2) - J.T @ F          # ... and the motors hold against gravity and against it
+mujoco.mj_forward(arm2_model, arm2_data)
+print("joint accelerations with the motors holding:      ", arm2_data.qacc.round(9) + 0.0)
 """))
 
 CELLS.append(md(r"""
@@ -360,16 +361,16 @@ way (1 m/s² = 0.25 m).
 CELLS.append(code(r"""
 fig, axes = plt.subplots(1, 3, figsize=(11, 3.9), sharey=True)
 angles = np.linspace(0, 2 * np.pi, 121)
-pushes = np.stack([np.cos(angles), np.sin(angles)])                # unit forces in every direction, one per column
+unit_forces = np.stack([np.cos(angles), np.sin(angles)])           # unit forces in every direction, one per column
 scale = 0.25
 for ax, elbow_deg in zip(axes, [30, 90, 150]):
     q_arm = np.array([np.deg2rad(20), np.deg2rad(elbow_deg)])
-    points = fk_planar(q_arm, lengths)
-    J2, M2 = jacobian_planar(q_arm, lengths), arm2_mass_matrix(q_arm, p)
+    points = fk_planar(q_arm, arm2_lengths)
+    J2, M2 = jacobian_planar(q_arm, arm2_lengths), arm2_mass_matrix(q_arm, arm2)
     mobility = J2 @ np.linalg.solve(M2, J2.T)                      # J M⁻¹ Jᵀ: tip acceleration per unit force
     ax.plot(*points.T, "-o", color=INK2, lw=4, ms=8, mfc="white", mew=2)
-    ax.plot(*(points[-1][:, None] + scale * pushes), color=MUTED, lw=1.2, label="force, 1 N in every direction")
-    ax.plot(*(points[-1][:, None] + scale * mobility @ pushes), color=PALETTE[3], lw=2.2, label="the tip's acceleration")
+    ax.plot(*(points[-1][:, None] + scale * unit_forces), color=MUTED, lw=1.2, label="force, 1 N in every direction")
+    ax.plot(*(points[-1][:, None] + scale * mobility @ unit_forces), color=PALETTE[3], lw=2.2, label="the tip's acceleration")
     push = np.array([0.0, 1.0])                                    # one example: push straight up
     for vec, color in [(push, MUTED), (mobility @ push, PALETTE[3])]:
         ax.annotate("", xy=points[-1] + scale * vec, xytext=points[-1], arrowprops=dict(arrowstyle="-|>", color=color, lw=2))
@@ -421,8 +422,8 @@ under each controller?
 CELLS.append(code(r"""
 model, data = load_panda(torque_control=True)
 M = mj_mass_matrix(model, data)[:7, :7]                            # the arm's 7x7 mass matrix (Part 5)
-J = jacobian(chain, PANDA_HOME)
-mobility = J @ np.linalg.solve(M, J.T)                             # J M⁻¹ Jᵀ, 6x6
+J_home = jacobian(chain, PANDA_HOME)
+mobility = J_home @ np.linalg.solve(M, J_home.T)                   # J M⁻¹ Jᵀ, 6x6
 for name, u in zip("xyz", np.eye(3)):
     print(f"mass the hand feels along {name}: {1 / (u @ mobility[:3, :3] @ u):.1f} kg")
 print(f"(the moving parts of the arm weigh {model.body_subtreemass[model.body('link1').id]:.1f} kg in total)")
@@ -432,7 +433,7 @@ def angle_between(a, b):
 
 e = pose_error(T_home, T_goal)
 a_spring = mobility @ (K * e)                                      # acceleration under the spring of 7.2, at the start
-a_osc = mobility @ task_inertia(J, M) @ (omega**2 * e)             # acceleration under operational-space control
+a_osc = mobility @ task_inertia(J_home, M) @ (omega**2 * e)        # acceleration under operational-space control
 print(f"\nangle between the hand's first acceleration and the direction to the target:")
 print(f"  spring through J.T:        {angle_between(a_spring[:3], e[:3]):.1f}°")
 print(f"  operational-space control: {angle_between(a_osc[:3], e[:3]):.1f}°")
@@ -559,11 +560,11 @@ CELLS.append(src("control", "nullspace_projector"))
 
 CELLS.append(code(r"""
 model, data = load_panda(torque_control=True)
-M, J = mj_mass_matrix(model, data)[:7, :7], jacobian(chain, PANDA_HOME)
-N = nullspace_projector(J, M)
+M, J_home = mj_mass_matrix(model, data)[:7, :7], jacobian(chain, PANDA_HOME)
+N = nullspace_projector(J_home, M)
 tau_0 = np.random.default_rng(0).normal(size=7) * 10               # any joint torque at all (N·m)
-print("hand acceleration caused by tau_0:    ", (J @ np.linalg.solve(M, tau_0)).round(2))
-print("hand acceleration caused by N @ tau_0:", (J @ np.linalg.solve(M, N @ tau_0)).round(6) + 0.0)
+print("hand acceleration caused by tau_0:    ", (J_home @ np.linalg.solve(M, tau_0)).round(2))
+print("hand acceleration caused by N @ tau_0:", (J_home @ np.linalg.solve(M, N @ tau_0)).round(6) + 0.0)
 print("N @ N == N (a projector):", np.allclose(N @ N, N, atol=1e-6), "   rank of N:", np.linalg.matrix_rank(N, tol=1e-6))
 """))
 
@@ -683,8 +684,8 @@ hand feels (7.3 printed the real values, which depend on the direction).
 """))
 
 CELLS.append(code(r"""
-K = np.array([1500.0, 400.0, 150.0, 40.0, 40.0, 40.0])             # stiff along x, soft along z
-D = 2 * np.sqrt(K * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))      # critical damping for 4 kg (0.1 kg·m² in rotation)
+K_axes = np.array([1500.0, 400.0, 150.0, 40.0, 40.0, 40.0])        # stiff along x, soft along z
+D_axes = 2 * np.sqrt(K_axes * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))  # critical damping for 4 kg (0.1 kg·m² in rotation)
 push = np.array([6.0, 6.0, 6.0])                                   # newtons, along world x, y and z
 
 def impedance_hold(K, D, push, T_goal=T_home, t_push=0.5):
@@ -697,19 +698,19 @@ def impedance_hold(K, D, push, T_goal=T_home, t_push=0.5):
     return controller
 
 model, data = load_panda(torque_control=True)
-log_push = simulate(model, data, impedance_hold(K, D, push), 3.0)
+log_push = simulate(model, data, impedance_hold(K_axes, D_axes, push), 3.0)
 moved = hand_path(log_push, every=5) - T_home[:3, 3]
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
 for i, name in enumerate("xyz"):
-    ax.plot(log_push["t"][::5], 1000 * moved[:, i], color=PALETTE[i], label=f"{name}:  K = {K[i]:.0f} N/m")
-    ax.axhline(1000 * push[i] / K[i], color=PALETTE[i], ls="--", lw=1)
+    ax.plot(log_push["t"][::5], 1000 * moved[:, i], color=PALETTE[i], label=f"{name}:  K = {K_axes[i]:.0f} N/m")
+    ax.axhline(1000 * push[i] / K_axes[i], color=PALETTE[i], ls="--", lw=1)
 ax.axvline(0.5, color=MUTED, lw=1)
 finish(ax, "The hand gives way by F / K along each axis (dashed)", "time (s)", "displacement (mm)", legend=False)
 ax.legend(loc="center right")
 plt.show()
 print("displacement at the end (mm):", (1000 * moved[-1]).round(1))
-print("F / K (mm):                  ", (1000 * push / K[:3]).round(1))
+print("F / K (mm):                  ", (1000 * push / K_axes[:3]).round(1))
 """))
 
 CELLS.append(md(r"""

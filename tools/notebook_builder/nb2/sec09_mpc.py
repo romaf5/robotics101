@@ -681,9 +681,9 @@ for _ in range(scaled(18, 6)):                       # a plan for this state: a 
     U_nom, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, K_MPPI, SIGMA, LAM, rng, u_limit=U_MAX)
 U_new, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, K_MPPI, SIGMA, LAM, np.random.default_rng(2), u_limit=U_MAX)
 
-costs = info_fan["costs"]
-order = np.argsort(costs)[::-1]                       # draw the cheapest last, so they end up on top
-shade = plt.cm.viridis_r((costs - costs.min()) / np.ptp(costs))
+fan_costs = info_fan["costs"]
+order = np.argsort(fan_costs)[::-1]                   # draw the cheapest last, so they end up on top
+shade = plt.cm.viridis_r((fan_costs - fan_costs.min()) / np.ptp(fan_costs))
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 3.6))
 for k in order[::max(1, len(order) // 128)]:
     left.plot(DT * np.arange(H + 1), angle_from_upright(info_fan["X"][k]), color=shade[k], lw=0.8, alpha=0.7)
@@ -691,13 +691,13 @@ left.plot(DT * np.arange(H + 1), angle_from_upright(rollout(cartpole_step, x_now
           label="the updated plan")
 finish(left, "Sampled futures from one state (bright = cheap)", "time ahead (s)", "angle from upright (rad)")
 for lam, color in zip([0.1, 1.0, 10.0, 1000.0], PALETTE):
-    w = mppi_weights(costs, lam)
+    w = mppi_weights(fan_costs, lam)
     right.plot(np.arange(1, len(w) + 1), np.cumsum(np.sort(w)[::-1]), color=color, label=f"λ = {lam:g}")
     print(f"lambda = {lam:6g}: largest weight {w.max():.3f}, effective sample size {1 / np.sum(w**2):6.1f} of {len(w)}")
 right.set_xscale("log")
 finish(right, "How many samples carry the weight", "samples, best first", "cumulative weight")
 plt.tight_layout(); plt.show()
-print(f"sampled costs: best {costs.min():.0f}, median {np.median(costs):.0f}, worst {costs.max():.0f}")
+print(f"sampled costs: best {fan_costs.min():.0f}, median {np.median(fan_costs):.0f}, worst {fan_costs.max():.0f}")
 """))
 
 CELLS.append(md(r"""
@@ -893,9 +893,9 @@ defined: nudging a plan that collides gives a plan that still collides, at the s
 """))
 
 CELLS.append(code(r"""
-ARM_L, ARM_DT, QD_MAX = np.array([1.0, 1.0]), 0.05, 2.0        # link lengths (m), time step (s), joint speed limit (rad/s)
-OBSTACLE, RADIUS = np.array([1.25, 0.75]), 0.3                 # centre (m) and radius (m) of the obstacle
-TARGET, Q_START = np.array([0.3, 1.6]), np.array([-0.3, 0.5])  # target for the tip (m); starting joint angles (rad)
+ARM_L, ARM_DT, QD_MAX = np.array([1.0, 1.0]), 0.05, 2.0          # link lengths (m), time step (s), joint speed limit (rad/s)
+OBSTACLE, RADIUS = np.array([1.25, 0.75]), 0.3                   # centre (m) and radius (m) of the obstacle
+TARGET, ARM_START = np.array([0.3, 1.6]), np.array([-0.3, 0.5])  # target for the tip (m); starting joint angles (rad)
 
 def arm_step(Q, U):
     '''The model of the kinematic arm. Joint angles Q (..., 2) and joint velocities U (..., 2) -> next joint angles.'''
@@ -924,7 +924,7 @@ def reach_cost(X, U):
     d2 = np.sum((arm_points(X)[1] - TARGET) ** 2, axis=-1)                        # squared tip-to-target distance
     return d2[..., :-1].sum(-1) + 10 * d2[..., -1] + 100.0 * collides(X).sum(-1) + 0.01 * np.sum(U**2, axis=(-2, -1))
 
-print("tip at the start:", arm_points(Q_START)[1].round(2), "  target:", TARGET, "  start collides:", bool(collides(Q_START)))
+print("tip at the start:", arm_points(ARM_START)[1].round(2), "  target:", TARGET, "  start collides:", bool(collides(ARM_START)))
 """))
 
 CELLS.append(md(r"""
@@ -940,10 +940,10 @@ def plan_gradient(cost, U, eps=1e-4):
     '''dJ/dU by central differences: perturb every entry of the plan up and down, roll all of them out together.'''
     D = eps * np.eye(U.size).reshape(U.size, *U.shape)
     U_all = np.concatenate([U + D, U - D])
-    J = cost(rollout(arm_step, Q_START, U_all), U_all)
+    J = cost(rollout(arm_step, ARM_START, U_all), U_all)
     return ((J[:U.size] - J[U.size:]) / (2 * eps)).reshape(U.shape)
 
-J_plan = lambda U: reach_cost(rollout(arm_step, Q_START, U), U)                  # the true cost of one plan
+J_plan = lambda U: reach_cost(rollout(arm_step, ARM_START, U), U)                # the true cost of one plan
 hit_cost = lambda X, U: 100.0 * collides(X).sum(-1)                               # the collision term on its own
 
 U_gd, accepted, stalled, hit_slopes = np.zeros((80, 2)), 0, False, []
@@ -959,7 +959,7 @@ for _ in range(scaled(200, 30)):
         stalled = True
         break
     U_gd, accepted = U_try, accepted + 1
-X_gd = rollout(arm_step, Q_START, U_gd)
+X_gd = rollout(arm_step, ARM_START, U_gd)
 
 elbow_gd, tip_gd = arm_points(X_gd)
 clearance = min(distance_to_segment(np.zeros(2), elbow_gd, OBSTACLE).min(), distance_to_segment(elbow_gd, tip_gd, OBSTACLE).min()) - RADIUS
@@ -975,11 +975,11 @@ print(f"   largest entry of the collision term's gradient, at each plan visited:
 # term would lead
 alphas = 0.01 * 0.5 ** np.arange(30)                                              # the line search's step sizes
 dist_cost = lambda X, U: reach_cost(X, U) - hit_cost(X, U)                        # the cost without its collision term
-J_dist = lambda U: dist_cost(rollout(arm_step, Q_START, U), U)
+J_dist = lambda U: dist_cost(rollout(arm_step, ARM_START, U), U)
 g_last = plan_gradient(reach_cost, U_gd)
 spiked = np.abs(g_last) > 1000
 rises = [J_dist(np.clip(U_gd - a * g_last, -QD_MAX, QD_MAX)) - J_dist(U_gd) for a in alphas]
-X_out = rollout(arm_step, Q_START, U_gd - 1e-8 * g_last)
+X_out = rollout(arm_step, ARM_START, U_gd - 1e-8 * g_last)
 out = min(distance_to_segment(np.zeros(2), arm_points(X_out)[0], OBSTACLE).min(),
           distance_to_segment(*arm_points(X_out), OBSTACLE).min()) - RADIUS
 print(f"at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to {g_last[spiked].max():.0f} "
@@ -989,7 +989,7 @@ print(f"   along minus this gradient: a step of size 1e-8 moves the arm out to {
 print(f"   and every step size the line search tried raises the cost without its collision term (by {min(rises):.4f} or more)")
 g_dist = plan_gradient(dist_cost, U_gd)                                           # the slope of the cost without its collision term
 for a in alphas:                                                                  # from the largest step size down
-    if not collides(rollout(arm_step, Q_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
+    if not collides(rollout(arm_step, ARM_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
         break
 print(f"   along minus the slope of the cost without its collision term: every step size tried from {2 * a:.1e} up "
       "enters the obstacle;")
@@ -1021,7 +1021,7 @@ ARM_SIGMA, ARM_LAM = 1.0, 10.0                       # noise (rad/s) and tempera
 def arm_mpc(lam):
     rng_arm = np.random.default_rng(0)
     arm_plan = lambda q, U: mppi(arm_step, reach_cost, q, U, scaled(256, 32), ARM_SIGMA, lam, rng_arm, u_limit=QD_MAX)[0]
-    return run_mpc(arm_plan, lambda q, u, t: arm_step(q, u), Q_START, np.zeros((30, 2)), scaled(120, 12))
+    return run_mpc(arm_plan, lambda q, u, t: arm_step(q, u), ARM_START, np.zeros((30, 2)), scaled(120, 12))
 
 X_arm, U_arm = arm_mpc(ARM_LAM)
 for name, X in [("gradient descent", X_gd), ("MPPI, λ = 10", X_arm),

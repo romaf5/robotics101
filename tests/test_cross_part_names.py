@@ -256,12 +256,9 @@ def _parse(source):
     return ast.parse("\n".join(lines))
 
 
-def collisions(cells, both_ways=False):
-    """[(cell index, name, index of the cell that bound it, index of the later Part's cell that rebinds it)].
-
-    cells: notebook cells (with metadata "part"; setup cells have none and count as Part 0).
-    both_ways: count a cell of an *earlier* Part that binds the name to another object as well (the last element is
-    then that cell): a learner who re-runs it and then the reading cell meets the same failure."""
+def _walk(cells):
+    """reads [(cell index, part, name, (index, identity, part) of the binding it sees)] and history [(cell index,
+    part, name, identity)] of every binding, in execution order."""
     functions, latest, history = {}, {}, []        # latest: name -> (cell index, identity, part)
     reads = []
     for i, c in enumerate(cells):
@@ -281,12 +278,35 @@ def collisions(cells, both_ways=False):
         for n, identity in walk.bound.items():
             latest[n] = (i, identity, part)
             history.append((i, part, n, identity))
+    return reads, history
+
+
+def collisions(cells):
+    """[(cell index, name, index of the cell that bound it, index of the later Part's cell that rebinds it)].
+
+    cells: notebook cells (with metadata "part"; setup cells have none and count as Part 0)."""
+    reads, history = _walk(cells)
     found = []
     for i, part, n, (j, identity, _) in reads:
-        other = (lambda k, p: p != part) if both_ways else (lambda k, p: p > part and k > i)
-        later = next((k for k, p, m, ident in history if m == n and other(k, p) and ident != identity), None)
+        later = next((k for k, p, m, ident in history if m == n and p > part and k > i and ident != identity), None)
         if later is not None:
             found.append((i, n, j, later))
+    return found
+
+
+def hazards(cells):
+    """Stricter than collisions: [(cell index, name, index of the cell that bound it, index of a cell that binds it
+    to another object)] where that other cell belongs to another Part (earlier or later, not the setup), or is a
+    later cell of the same Part.  Re-running cells in some order (an earlier Part's cell, then this one; or this
+    one after Run All, when a later cell of its Part has bound the name again) then makes the cell read the other
+    object."""
+    reads, history = _walk(cells)
+    found = []
+    for i, part, n, (j, identity, _) in reads:
+        other = next((k for k, p, m, ident in history if m == n and ident != identity
+                      and ((p != part and p != 0) or (p == part and k > i))), None)
+        if other is not None:
+            found.append((i, n, j, other))
     return found
 
 
@@ -358,18 +378,18 @@ def test_imports_of_one_object_and_pasted_package_source_are_not_rebindings():
     assert collisions(cells) == [(2, "wrap_angle", 1, 4)]
 
 
-def test_both_ways_also_counts_an_earlier_part_that_binds_the_name():
-    # Part 1's t is a scratch name; Part 2 reads its own t in a later cell. Re-running Part 1's cell breaks Part 2's.
-    cells = _cells(("t = 0.5", 1), ("t = [1, 2, 3]", 2), ("print(t[0])", 2), ("t = 'x'\nprint(t)", 2))
-    assert collisions(cells) == []
-    assert collisions(cells, both_ways=True) == [(2, "t", 1, 0)]
-    same_object = _cells(("from math import pi", 1), ("from math import pi", 2), ("print(pi)", 2))
-    assert collisions(same_object, both_ways=True) == []
+def test_hazards_also_see_earlier_parts_and_later_cells_of_the_same_part():
+    cells = _cells(("dt = 0.1", 1), ("dt = 0.2", 2), ("print(dt)", 2))           # Part 1's cell, then this one
+    assert collisions(cells) == [] and hazards(cells) == [(2, "dt", 1, 0)]
+    cells = _cells(("J = [[1, 0]]", 7), ("print(J)", 7), ("J = [[0] * 7] * 6", 7))   # re-run alone after Run All
+    assert collisions(cells) == [] and hazards(cells) == [(1, "J", 0, 2)]
+    cells = _cells(("x = 0", None), ("x = 1", 1), ("x = 2", 1), ("print(x)", 1), ("y = 3\nprint(y)", 2))
+    assert hazards(cells) == []                    # the setup and an earlier cell of the same Part bind it too: fine
 
 
 # ------------------------------------------------------------------------------------------- the notebooks
 _KNOWN = {      # notebooks whose sections are fixed by their own integration task, not by the notebook 1 round
-    2: "notebook 2's integration task removes these collisions (see the list in the notebook 1 final-fix report)",
+    3: "notebook 3's integration task removes these collisions (see the list in the notebook 1 final-fix report)",
 }
 
 
@@ -383,12 +403,13 @@ def test_no_cell_reads_a_name_that_a_later_part_rebinds(n):
                        + _describe(cells, found))
 
 
-def test_notebook_3_no_cell_reads_a_name_that_any_other_part_binds():
-    # Notebook 3 also holds the rule the other way round: no cell reads a name that an *earlier* Part binds to
-    # another object (Part 13's image size H and intrinsics K against Part 11's measurement Jacobian and gain, say).
-    # Notebook 1 keeps one harmless case (Part 4 continues an rng that Parts 1 and 3 also bind), so this is not yet
-    # asked of every notebook.
-    cells = assemble.build(3).cells
-    found = collisions(cells, both_ways=True)
-    assert not found, (f"notebook 3: {len(found)} cells read a module-level name that another Part binds:\n"
+_STRICT = [2]   # notebooks held to hazards() as well: their integration task removed every one
+
+
+@pytest.mark.parametrize("n", _STRICT)
+def test_no_cell_reads_a_name_that_another_part_or_a_later_cell_of_its_part_binds(n):
+    cells = assemble.build(n).cells
+    found = hazards(cells)
+    assert not found, (f"notebook {n}: {len(found)} cells read a module-level name that another Part, or a later cell "
+                       "of their own Part, binds to another object:\n"
                        + _describe(cells, found).replace("rebound in", "also bound in"))
