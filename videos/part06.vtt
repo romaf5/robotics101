@@ -49,166 +49,174 @@ a spring, stretched between the joint and its target. The
 stiffness of the spring is the proportional gain.
 
 13
-00:00:48.066 --> 00:00:50.951
+00:00:48.081 --> 00:00:50.966
 But a spring alone never comes to rest. The joint
 
 14
-00:00:51.051 --> 00:00:54.302
+00:00:51.066 --> 00:00:54.317
 swings through the target, and back, and through again.
 
 15
-00:00:54.433 --> 00:00:58.451
+00:00:54.448 --> 00:00:58.465
 So add a brake: a second torque, against the velocity. That is
 
 16
-00:00:58.551 --> 00:01:02.635
+00:00:58.565 --> 00:01:02.650
 a damper, and its strength is the derivative gain. A spring and
 
 17
-00:01:02.735 --> 00:01:05.757
+00:01:02.750 --> 00:01:05.772
 a damper on the error: this is a PD controller.
 
 18
-00:01:07.433 --> 00:01:12.259
-Two numbers describe everything this joint will do. The natural frequency,
+00:01:07.448 --> 00:01:11.426
+Two numbers describe everything this joint will do. The natural
 
 19
-00:01:12.359 --> 00:01:16.053
-set by the spring against the inertia, says how fast. The
+00:01:11.526 --> 00:01:15.182
+frequency, set by the spring against the inertia, says how
 
 20
-00:01:16.153 --> 00:01:19.381
-damping ratio, set by the damper, says what shape.
+00:01:15.282 --> 00:01:18.678
+fast. The damping ratio, set by the damper against the
 
 21
-00:01:19.466 --> 00:01:23.029
-With too little damping, the joint overshoots and rings.
+00:01:18.778 --> 00:01:21.268
+spring and the inertia, says what shape.
 
 22
-00:01:23.129 --> 00:01:26.169
-With too much, it creeps. In between is critical
+00:01:21.348 --> 00:01:24.911
+With too little damping, the joint overshoots and rings.
 
 23
-00:01:26.269 --> 00:01:29.374
-damping: the fastest way there without overshoot.
+00:01:25.011 --> 00:01:28.050
+With too much, it creeps. In between is critical
 
 24
-00:01:31.066 --> 00:01:34.447
-Now let gravity act on the link, and ask the controller
+00:01:28.150 --> 00:01:31.256
+damping: the fastest way there without overshoot.
 
 25
-00:01:34.547 --> 00:01:37.674
-to hold it level. It stops short. At rest, the only
+00:01:32.948 --> 00:01:36.328
+Now let gravity act on the link, and ask the controller
 
 26
-00:01:37.774 --> 00:01:41.408
-torque a spring can give comes from being stretched. So the
+00:01:36.428 --> 00:01:39.555
+to hold it level. It stops short. At rest, the only
 
 27
-00:01:41.508 --> 00:01:45.078
-link sags, by exactly the stretch that carries its weight.
+00:01:39.655 --> 00:01:43.289
+torque a spring can give comes from being stretched. So the
 
 28
-00:01:45.678 --> 00:01:50.240
-There are two fixes. The first is a third term, the integral: add up the
+00:01:43.389 --> 00:01:46.960
+link sags, by exactly the stretch that carries its weight.
 
 29
-00:01:50.340 --> 00:01:54.708
-error over time, and push harder for as long as any is left. It needs
+00:01:47.548 --> 00:01:52.110
+There are two fixes. The first is a third term, the integral: add up the
 
 30
-00:01:54.808 --> 00:01:58.658
-no model, but it can only react after the error has built up.
+00:01:52.210 --> 00:01:56.578
+error over time, and push harder for as long as any is left. It needs
 
 31
-00:01:59.258 --> 00:02:03.027
-The second fix uses the model. We know the torque gravity
+00:01:56.678 --> 00:02:00.528
+no model, but it can only react after the error has built up.
 
 32
-00:02:03.127 --> 00:02:06.827
-demands at every angle, so the motor simply adds it. The
+00:02:01.114 --> 00:02:04.883
+The second fix uses the model. We know the torque gravity
 
 33
-00:02:06.927 --> 00:02:11.374
-spring is left with nothing to carry. This is gravity compensation.
+00:02:04.983 --> 00:02:08.683
+demands at every angle, so the motor simply adds it. The
 
 34
-00:02:13.274 --> 00:02:16.846
-A fast motion wakes up the rest of the dynamics: inertia
+00:02:08.783 --> 00:02:13.230
+spring is left with nothing to carry. This is gravity compensation.
 
 35
-00:02:16.946 --> 00:02:20.517
-that changes with the pose, and joints that push on each
+00:02:15.114 --> 00:02:18.686
+A fast motion wakes up the rest of the dynamics: inertia
 
 36
-00:02:20.617 --> 00:02:24.910
-other. A spring with gravity compensation trails behind the target.
+00:02:18.786 --> 00:02:22.357
+that changes with the pose, and joints that push on each
 
 37
-00:02:25.010 --> 00:02:28.827
-Computed torque goes all the way. It cancels every term the
+00:02:22.457 --> 00:02:26.750
+other. A spring with gravity compensation trails behind the target.
 
 38
-00:02:28.927 --> 00:02:32.877
-model knows, and scales the feedback by the mass matrix. What
+00:02:26.881 --> 00:02:30.698
+Computed torque goes all the way. It cancels every term the
 
 39
-00:02:32.977 --> 00:02:35.599
-is left of each joint is a unit mass on a
+00:02:30.798 --> 00:02:34.748
+model knows, and scales the feedback by the mass matrix. What
 
 40
-00:02:35.699 --> 00:02:39.118
-spring and a damper, and the arm stays on its target.
+00:02:34.848 --> 00:02:37.470
+is left of each joint is a unit mass on a
 
 41
-00:02:39.218 --> 00:02:41.654
-But it is exactly as good as its model.
+00:02:37.570 --> 00:02:40.989
+spring and a damper, and the arm stays on its target.
 
 42
-00:02:41.754 --> 00:02:44.710
-Whatever the model misses is left for feedback.
+00:02:41.114 --> 00:02:43.550
+But it is exactly as good as its model.
 
 43
-00:02:46.610 --> 00:02:50.378
-Every controller here has the same shape. A target comes in.
+00:02:43.650 --> 00:02:46.606
+Whatever the model misses is left for feedback.
 
 44
-00:02:50.478 --> 00:02:54.052
-The measured angle is subtracted from it, and that is the
+00:02:48.514 --> 00:02:52.216
+Every controller here has this shape. A target comes in. The
 
 45
-00:02:54.152 --> 00:02:58.113
-error. Feedback turns the error into torque. The model adds the
+00:02:52.316 --> 00:02:56.018
+measured angle is subtracted from it, and that is the error.
 
 46
-00:02:58.213 --> 00:03:02.110
-torque it can predict. The robot moves, and is measured again.
+00:02:56.118 --> 00:03:00.010
+Feedback turns the error into torque. The model adds the torque
 
 47
-00:03:02.217 --> 00:03:04.628
-This small loop runs a thousand times a
+00:03:00.110 --> 00:03:03.621
+it can predict, and in computed torque it also scales the
 
 48
-00:03:04.728 --> 00:03:08.490
-second, underneath everything else in this course. Planners,
+00:03:03.721 --> 00:03:06.726
+feedback. The robot moves, and is measured again.
 
 49
-00:03:08.590 --> 00:03:11.645
-and later learned policies, only send it targets.
+00:03:06.848 --> 00:03:09.258
+This small loop runs a thousand times a
 
 50
-00:03:13.545 --> 00:03:16.037
-Feedback is a spring and a damper on the
+00:03:09.358 --> 00:03:13.121
+second, underneath everything else in this course. Planners,
 
 51
-00:03:16.137 --> 00:03:19.277
-error, and a model cancels what the spring cannot.
+00:03:13.221 --> 00:03:16.276
+and later learned policies, only send it targets.
 
 52
-00:03:20.177 --> 00:03:24.293
-Feedback control is the control box of the robot loop. In the next
+00:03:18.148 --> 00:03:20.640
+Feedback is a spring and a damper on the
 
 53
-00:03:24.393 --> 00:03:28.189
+00:03:20.740 --> 00:03:23.880
+error, and a model cancels what the spring cannot.
+
+54
+00:03:24.780 --> 00:03:28.895
+Feedback control is the control box of the robot loop. In the next
+
+55
+00:03:28.995 --> 00:03:32.792
 part, we attach the spring to the hand instead of the joints.
 
