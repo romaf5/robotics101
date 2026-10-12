@@ -3,7 +3,8 @@
     python tools/train/nb5_vla.py --head flow|tokens [--demos N] [--threads T] [--run-dir DIR] [--snapshot-every N]
                                   [--data-dir DIR] [--labels expert|executed] [--shift N] [--device D] [--seed S]
                                   [--eval-seed K] [--out PATH] [--force] [--workers W] [--fast] [--no-deterministic]
-    python tools/train/nb5_vla.py --resume DIR [--threads T]    # go on with a stopped run from its latest snapshot
+    python tools/train/nb5_vla.py --resume DIR [--eval-seed K] [--out PATH] [--force] [--workers W]   # go on, at the
+                                  # run's own thread count (another needs --threads T --allow-thread-change)
     python tools/train/nb5_vla.py --evaluate DIR/model.pt [--eval-seed K] [--out PATH] [--force]   # no training
     python tools/train/nb5_vla.py --baseline [target-state|full-state] [--eval-seed K]   # state-based references
 
@@ -17,10 +18,14 @@ A run trains in its run directory (--run-dir, default scratch/runs/<head>-<date>
 which holds the run's settings (run.json), everything it prints (train.log), a snapshot every --snapshot-every steps
 (2,000; the latest two are kept, written under a temporary name and then renamed) and at the end the model, model.pt,
 saved with its training metrics whatever the evaluation says. SIGTERM or Ctrl-C stops training after the step it is
-in, with a snapshot. --resume DIR goes on from the latest snapshot; on the CPU the result is bit-identical to a run
-that never stopped. After training the model is evaluated exactly as --evaluate DIR/model.pt does: success per task
-on the four training tasks and the two held-out ones on fresh layouts, how the read-out's attention on the image
-falls on the cubes, and the inference time per chunk.
+in, with a snapshot. --resume DIR goes on from the latest snapshot with the run's own settings (those it was started
+with, in run.json) and its own number of CPU threads (the count torch used, also in run.json). On the CPU at that
+thread count the result is bit-identical to a run that never stopped; with another thread count the last bits of the
+sums differ, so --resume refuses another --threads unless --allow-thread-change is given, and the metrics then record
+exact_resume: false. Only one process at a time may use a run directory (it holds a lock on DIR/run.lock). After
+training the model is evaluated exactly as --evaluate DIR/model.pt does: success per task on the four training tasks
+and the two held-out ones on fresh layouts, how the read-out's attention on the image falls on the cubes, and the
+inference time per chunk. The evaluation never uses more CPU threads in total than the thread count.
 
 Evaluation seeds: --eval-seed 0, the default in every mode, gives the final evaluation seeds; --eval-seed 1 (or any
 other) development seeds. Development work passes --eval-seed 1, and every printed result and every stored metric
@@ -120,8 +125,14 @@ def _collect_and_render(job):
 
 
 def build_dataset(n_demos, seed, image_size=96, workers=16, cache_dir=None, noise=NOISE):
-    """n_demos demonstrations of the training tasks with rendered images, as one dict; deterministic for a seed."""
+    """n_demos demonstrations of the training tasks with rendered images, as one dict; deterministic for a seed.
+
+    A render that was killed leaves its temporary cache file behind (gigabytes): those of processes that no longer
+    exist are removed whenever the cache folder is used.
+    """
     cache = cache_dir and os.path.join(cache_dir, cache_name(n_demos, seed, image_size, noise, TRAIN_TASKS))
+    if cache and os.path.isdir(cache_dir):
+        remove_stale_temporaries(cache_dir, CACHE_TEMPORARY)
     if cache and os.path.exists(cache):
         print(f"data: {cache}")
         with np.load(cache) as f:
@@ -184,21 +195,30 @@ def evaluate_parallel(model, episodes, tasks, seed, device, record=False, determ
                       max_steps=None):
     """evaluate_vla task by task in at most `workers` processes (workers=1: here, in this process).
 
-    The episodes and seeds are those of a single evaluate_vla call. The processes share this one's thread count.
+    The episodes and seeds are those of a single evaluate_vla call. The processes share this one's thread count
+    (torch.get_num_threads(), which --threads sets): never more processes than threads, each with an equal part, so
+    that no more threads run in total; one printed line says so when that leaves fewer processes than `workers`.
+    The result also holds "workers" and "threads_per_worker", the numbers used.
     """
-    workers = min(workers, len(tasks))
+    budget, asked = torch.get_num_threads(), workers
+    wanted = min(workers, len(tasks))
+    workers = max(1, min(wanted, budget))
+    threads = budget // workers
+    if workers < wanted:
+        print(f"evaluation: {workers} process{'es' * (workers > 1)} of {threads} thread{'s' * (threads > 1)}, not "
+              f"the {wanted} of --workers {asked}: {budget} CPU thread{'s' * (budget > 1)} in all (--threads) allow "
+              f"no more", flush=True)
     if workers <= 1:
         parts = [evaluate_vla(model, episodes, [task], seed=seed, device=device, record=record, max_steps=max_steps)
                  for task in tasks]
     else:
         state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-        threads = max(1, torch.get_num_threads() // workers)
         jobs = [dict(config=model.config, state=state, device=str(device), task=task, episodes=episodes, seed=seed,
                      record=record, deterministic=deterministic, threads=threads, max_steps=max_steps)
                 for task in tasks]
         with multiprocessing.get_context("spawn").Pool(workers) as pool:
             parts = pool.map(_evaluate_one_task, jobs)
-    result = {"per_task": {}, "episodes": []}
+    result = {"per_task": {}, "episodes": [], "workers": workers, "threads_per_worker": threads}
     for part in parts:
         result["per_task"].update(part["per_task"])
         result["episodes"] += part["episodes"]
@@ -288,6 +308,39 @@ def describe_attention(attention, eval_seed):
 
 # ---- long runs: snapshots, interruptions, resuming ----
 
+CACHE_TEMPORARY = r"nb5_vla_data_v\d+_.+\.npz\.tmp-(\d+)"  # write_atomic's temporary name of a cache file
+RUN_TEMPORARY = r".+\.tmp-(\d+)"  # ... of a snapshot, model.pt or run.json in a run directory
+
+
+def process_exists(pid):
+    """Whether a process with this PID runs on this machine (no signal is sent to it)."""
+    if os.path.isdir("/proc/self"):  # Linux, WSL
+        return os.path.exists(f"/proc/{pid}")
+    try:
+        os.kill(pid, 0)  # signal 0: only asks whether the process exists (macOS)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # it exists, and belongs to someone else
+        return True
+    return True
+
+
+def remove_stale_temporaries(folder, pattern):
+    """Remove the files of folder named like write_atomic's temporary files (pattern, whose group is the writer's
+    PID) whose writer no longer exists, printing one line for each; a file whose writer still runs is left alone."""
+    for name in sorted(os.listdir(folder)):
+        match = re.fullmatch(pattern, name)
+        if match and not process_exists(int(match.group(1))):
+            path = os.path.join(folder, name)
+            try:
+                size = os.path.getsize(path)
+                os.remove(path)
+            except FileNotFoundError:  # gone meanwhile
+                continue
+            print(f"removed {path} ({size / 2**20:.1f} MB): a temporary file left by process {match.group(1)}, "
+                  f"which no longer exists", flush=True)
+
+
 def write_atomic(save, path):
     """save(temporary path), then rename it to path: a reader, or a crash, never sees half a file."""
     temporary = f"{path}.tmp-{os.getpid()}"
@@ -331,6 +384,78 @@ def write_snapshot(run_dir, state, keep=2):
     return path
 
 
+SNAPSHOT_KEYS = ("step", "settings", "model", "optimiser", "schedule", "generator", "torch_rng", "device",
+                 "device_rng", "log")  # what vla_train needs to go on; snapshots of this script add the thread counts
+
+
+def read_snapshot(path):
+    """The snapshot in path, checked for everything a resume needs; ValueError naming the file if it cannot be."""
+    try:
+        snapshot = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as error:  # truncated, empty, not a torch file, unreadable
+        reason = (str(error).splitlines() or [""])[0][:120]
+        raise ValueError(f"{path} cannot be read ({type(error).__name__}{': ' * bool(reason)}{reason})")
+    missing = [key for key in SNAPSHOT_KEYS if not isinstance(snapshot, dict) or key not in snapshot]
+    if missing:
+        raise ValueError(f"{path} is not a whole snapshot: it lacks {', '.join(missing)}")
+    if not isinstance(snapshot["log"], dict) or len(snapshot["log"].get("loss", ())) != snapshot["step"]:
+        raise ValueError(f"{path} is not a whole snapshot: its log does not reach step {snapshot['step']}")
+    return snapshot
+
+
+def choose_snapshot(run_dir):
+    """(snapshot, path) of the latest readable snapshot of run_dir, or (None, None) when there is none at all.
+
+    An unreadable one is named, set aside as <name>.unreadable (kept for a look; never taken again, and out of the way
+    of the two kept snapshots) and the one before it is taken. If none can be read, ValueError: nothing is set aside,
+    so that a later attempt does not quietly start again from step 0.
+    """
+    found, problems = snapshots(run_dir), []
+    for path in reversed(found):
+        try:
+            snapshot = read_snapshot(path)
+        except ValueError as error:
+            problems.append((path, error))
+            continue
+        for bad, error in problems:
+            os.replace(bad, bad + ".unreadable")
+            print(f"{error}; set aside as {os.path.basename(bad)}.unreadable, going on from the one before it, "
+                  f"{os.path.basename(path)}", flush=True)
+        return snapshot, path
+    if problems:
+        raise ValueError(f"none of the snapshots in {run_dir} can be read, so the run cannot go on from them: "
+                         + "; ".join(str(error) for _, error in problems))
+    return None, None
+
+
+LOCK = "run.lock"
+
+
+def lock_run_dir(run_dir):
+    """Take the run directory for this process: an exclusive flock on run_dir/run.lock, held until unlock_run_dir or
+    the end of the process (also when it is killed). Returns the lock's file descriptor; SystemExit if another
+    process holds it (naming it, when its PID can be read)."""
+    import fcntl
+    os.makedirs(run_dir, exist_ok=True)
+    path = os.path.join(run_dir, LOCK)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)  # not truncated: it holds the PID of the holder
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # someone holds it (any other error, such as no flock on this filesystem, is raised)
+        holder = os.read(fd, 32).decode(errors="replace").strip()
+        os.close(fd)
+        build_parser().error(f"{run_dir} is in use by another process ({f'PID {holder}' if holder else 'PID unknown'}"
+                             f", which holds {path}): only one process at a time may use a run directory")
+    os.ftruncate(fd, 0)
+    os.write(fd, f"{os.getpid()}\n".encode())
+    return fd
+
+
+def unlock_run_dir(fd):
+    """Let go of a lock_run_dir lock (closing its file releases the flock; the file stays)."""
+    os.close(fd)
+
+
 class StopRequest:
     """While active, SIGTERM and a first Ctrl-C (SIGINT) only take note; training stops after the step it is in.
 
@@ -358,11 +483,14 @@ class StopRequest:
         return False
 
 
-def snapshot_hook(run_dir, every, steps, stop):
-    """vla_train's checkpoint: a snapshot every `every` steps, at the last step and when a stop was requested."""
+def snapshot_hook(run_dir, every, steps, stop, extra=None):
+    """vla_train's checkpoint: a snapshot every `every` steps, at the last step and when a stop was requested.
+
+    extra (a dict) goes into every snapshot beside vla_train's state: this script keeps the thread counts there.
+    """
     def hook(step, state):
         if stop.signal is not None or step % every == 0 or step == steps:
-            path = write_snapshot(run_dir, state())
+            path = write_snapshot(run_dir, {**state(), **(extra or {})})
             print(f"  snapshot at step {step}: {path}", flush=True)
         return stop.signal is not None
     return hook
@@ -486,6 +614,10 @@ def show(per_task):
 
 FIXED_ON_RESUME = ("head", "labels", "shift", "seed", "demos", "steps", "lr", "batch_size", "weight_decay",
                    "deterministic", "fast", *MODEL)  # they change the numbers: a resumed run keeps the run's own
+# What a resumed session may choose for itself: the evaluation's choices, and choices that leave the numbers alone
+# (--device does not, and its change is reported and recorded as exact_resume: false). --threads has its own rule.
+EVALUATION_CHOICES = ("eval_seed", "out", "force", "workers", "episodes", "scenes", "max_steps")
+SESSION_CHOICES = ("device", "data_dir", "no_cache", "progress", "snapshot_every")
 
 
 def build_parser():
@@ -493,7 +625,13 @@ def build_parser():
     parser.add_argument("--head", choices=["flow", "tokens"])
     parser.add_argument("--baseline", nargs="?", const="both", choices=[*BASELINES, "both"],
                         help="train and evaluate the state-based reference policies instead (default: both)")
-    parser.add_argument("--resume", metavar="DIR", help="go on with the run in DIR from its latest snapshot")
+    parser.add_argument("--resume", metavar="DIR",
+                        help="go on with the run in DIR from its latest readable snapshot, with the run's own training "
+                             "settings and thread count; on the CPU the result is then bit-identical to a run that "
+                             "never stopped (only at the same thread count)")
+    parser.add_argument("--allow-thread-change", action="store_true",
+                        help="with --resume: go on with another --threads than the run's; the result is then no longer "
+                             "bit-identical to an uninterrupted run (exact_resume: false in the metrics)")
     parser.add_argument("--evaluate", metavar="PATH", help="evaluate a saved model (a run's model.pt), no training")
     parser.add_argument("--labels", choices=["expert", "executed"], default="expert",
                         help="learn the expert's clean actions (default) or the noisy actions that were executed")
@@ -503,7 +641,10 @@ def build_parser():
     parser.add_argument("--fast", action="store_true", help="a smoke run: few demonstrations, steps and episodes")
     parser.add_argument("--device", default=None)
     parser.add_argument("--threads", type=int, default=None,
-                        help="CPU threads for torch (default: torch's own choice); recorded in the metrics")
+                        help="CPU threads for torch (default: torch's own choice); the count in use is recorded in "
+                             "run.json and the metrics. --resume applies the run's own count: a resume is "
+                             "bit-identical to an uninterrupted run only at that count, so another one needs "
+                             "--allow-thread-change. The evaluation uses no more threads in total")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", default=None,
                         help="write the evaluated model here (never inside checkpoints/) when it reaches the bar")
@@ -542,7 +683,9 @@ def parse_args(argv=None):
         parser.error(f"--{' and --'.join(modes)} exclude each other")
     if not modes and args.head is None:
         parser.error("give --head flow, --head tokens, --resume DIR, --evaluate PATH or --baseline")
-    if args.force and not args.out:
+    if args.allow_thread_change and not args.resume:
+        parser.error("--allow-thread-change goes with --resume")
+    if args.force and not args.out and not args.resume:  # on resume the run's own --out counts (resumed_args)
         parser.error("--force needs --out: a model below the bar never goes into checkpoints/")
     for name in ("out", "run_dir", "data_dir", "resume"):
         if getattr(args, name) and inside_checkpoints(getattr(args, name)):
@@ -568,24 +711,66 @@ def resolve(args):
     return args
 
 
-def resumed_args(args):
-    """The settings of the run in args.resume; the command line may change those that leave the numbers alone."""
+def typed_flags(argv=None):
+    """The destinations of the flags given on the command line argv, whatever their values (also a parser default)."""
+    parser = build_parser()
+    for action in parser._actions:
+        action.default = argparse.SUPPRESS  # a flag that was not given leaves no attribute
+    return set(vars(parser.parse_args(argv)))
+
+
+def flag(key):
+    return f"--{key.replace('_', '-')}"
+
+
+def resumed_args(args, typed):
+    """(settings of the run in args.resume, notes to print): every flag given (typed) is compared with the run's.
+
+    A training setting that differs is refused by name with both values. The evaluation's choices and those that
+    leave the numbers alone may differ, and a note says so. --threads: the run's own count (run.json's "threads",
+    the count in use when it started) is applied unless --threads is given; another count is refused unless
+    --allow-thread-change. args.threads becomes this session's count and args.run_threads the run's (None for a run
+    of commit 639b12c started without --threads, whose count was never recorded).
+    """
     parser = build_parser()
     path = os.path.join(args.resume, "run.json")
     if not os.path.exists(path):
         parser.error(f"{args.resume} holds no run.json: it is not a run directory of this script")
     with open(path) as f:
         stored = json.load(f)
-    merged = dict(stored)
-    for key, value in vars(args).items():
-        if key in ("resume", "run_dir") or value == parser.get_default(key):
-            continue  # not given
-        if key in FIXED_ON_RESUME and value != stored[key]:
-            parser.error(f"--{key.replace('_', '-')} {value} differs from the run's {stored[key]}: a resumed run "
-                         f"keeps its training settings")
+    run_dir = os.path.abspath(args.resume)
+    may_change = ", ".join(flag(key) for key in (*EVALUATION_CHOICES, *SESSION_CHOICES))
+    merged, notes = {**vars(build_parser().parse_args(["--resume", run_dir])), **stored}, []
+    for key in sorted(typed - {"resume", "allow_thread_change", "threads"}):
+        value, theirs = getattr(args, key), stored.get(key)
+        if key == "data_dir":
+            value, theirs = os.path.abspath(value), theirs and os.path.abspath(theirs)
+        if key == "run_dir":
+            if os.path.abspath(value) != run_dir:
+                parser.error(f"--run-dir {value} is not the run's directory {run_dir}: --resume DIR names it")
+            continue
+        if value == theirs:
+            continue
+        if key not in EVALUATION_CHOICES + SESSION_CHOICES:
+            parser.error(f"{flag(key)} {value} differs from the run's {theirs}: a resumed run keeps its training "
+                         f"settings. Only {may_change} may differ from the run's on --resume (evaluation choices, "
+                         f"and choices that leave the numbers alone); --threads needs --allow-thread-change")
+        kind = "an evaluation choice" if key in EVALUATION_CHOICES else "a choice of this session"
+        notes.append(f"this session: {flag(key)} {value} (the run's {theirs}), {kind}")
         merged[key] = value
-    merged.update(resume=os.path.abspath(args.resume), run_dir=os.path.abspath(args.resume))
-    return argparse.Namespace(**merged)
+    if merged["force"] and not merged["out"]:
+        parser.error("--force needs --out: a model below the bar never goes into checkpoints/ (the run has no --out)")
+    run_threads = stored.get("threads")
+    if "threads" in typed and run_threads is not None and args.threads != run_threads and \
+            not args.allow_thread_change:
+        parser.error(f"--threads {args.threads} differs from the run's {run_threads}: a resumed run reproduces an "
+                     f"uninterrupted one bit for bit only at the same thread count: leave out --threads (the run's "
+                     f"{run_threads} is applied), or pass --allow-thread-change to go on with {args.threads} threads; "
+                     f"the result is then no longer bit-identical to an uninterrupted run (exact_resume: false)")
+    merged["threads"] = args.threads if "threads" in typed else run_threads
+    merged.update(resume=run_dir, run_dir=run_dir, run_threads=run_threads,
+                  allow_thread_change=args.allow_thread_change)
+    return argparse.Namespace(**merged), notes
 
 
 def save_json(value, path):
@@ -624,38 +809,85 @@ def run_baselines(args):
     return 0
 
 
-def training_metrics(args, data, model, log, device):
-    """What model.pt keeps about its training (the evaluation adds its own when a model is written elsewhere)."""
+def training_metrics(args, data, model, log, device, history):
+    """What model.pt keeps about its training (the evaluation adds its own when a model is written elsewhere).
+
+    "threads" is the run's thread count, "threads_per_session" the count of each session (the first, then one for
+    each step in "resumed_at"; None where it was never recorded), and "exact_resume" whether the result is
+    bit-identical to an uninterrupted run at the run's count: True, False, or "unknown".
+    """
     loss = np.array(log["loss"])
     return {"head": args.head, "seed": args.seed, "demonstrations": int(len(np.unique(data["episode"]))),
             "frames": int(len(data["proprio"])), "steps": args.steps, "labels": args.labels, "shift": args.shift,
             "lr": args.lr, "batch_size": args.batch_size, "weight_decay": args.weight_decay,
-            "deterministic": args.deterministic, "threads": torch.get_num_threads(), "device": device.type,
+            "deterministic": args.deterministic, "threads": history["run_threads"], "device": device.type,
             "train_seconds": float(log["seconds"]), "final_loss": float(loss[-200:].mean()),
             "loss_curve": [float(loss[i:i + 100].mean()) for i in range(0, len(loss), 100)],  # means of 100 steps
             "parameters": sum(p.numel() for p in model.parameters()), "resumed_at": list(log["resumed_at"]),
+            "threads_per_session": history["threads_per_session"], "exact_resume": history["exact_resume"],
             "run_dir": args.run_dir}
 
 
-def train_and_evaluate(args):
-    """Train (or go on training) in args.run_dir, save the model there, then evaluate it as --evaluate does."""
+def thread_history(args, resume, device):
+    """The run's thread record after this session starts: {"run_threads", "threads_per_session", "exact_resume"}.
+
+    Prints one line when this session's count is not the run's (only --allow-thread-change gets here) or when the
+    run's count was never recorded. A snapshot of commit 639b12c holds no counts: its first session ran with the
+    --threads of run.json, and the counts of sessions resumed by that code are unknown (None).
+    """
+    actual = torch.get_num_threads()
+    run_threads = args.run_threads if args.resume else args.threads
+    if resume is None:
+        earlier, exact = [], True
+    elif "threads_per_session" in resume:
+        earlier, exact = list(resume["threads_per_session"]), resume["exact_resume"]
+    else:
+        earlier, exact = [run_threads] + [None] * len(resume["log"]["resumed_at"]), True
+    now = ["unknown"] if None in earlier else []
+    if run_threads is None:
+        print(f"warning: the run's thread count was never recorded (its run.json has no --threads): going on with "
+              f"{actual} CPU threads, and whether the result is bit-identical to an uninterrupted run is unknown "
+              f"(exact_resume: \"unknown\")", flush=True)
+        now.append("unknown")
+    elif actual != run_threads:
+        print(f"--allow-thread-change: going on with {actual} CPU threads instead of the run's {run_threads}; the "
+              f"result will no longer be bit-identical to an uninterrupted run (exact_resume: false)", flush=True)
+        now.append(False)
+    if resume is not None and resume["device"] != device.type:
+        now.append(False)
+    if exact is False or False in now:
+        exact = False
+    elif exact == "unknown" or "unknown" in now:
+        exact = "unknown"
+    return {"run_threads": run_threads, "threads_per_session": [*earlier, actual], "exact_resume": exact}
+
+
+def train_and_evaluate(args, notes=()):
+    """Train (or go on training) in args.run_dir, save the model there, then evaluate it as --evaluate does.
+
+    The caller holds the run directory's lock. On resume the snapshot is chosen, and checked, before the data load.
+    """
     set_determinism(args.deterministic)  # before anything touches CUDA
     device = pick_device(args.device)
-    data = load_data(args, device)
+    for note in notes:
+        print(note)
     resume = None
     if args.resume:
-        for name in os.listdir(args.run_dir):
-            if ".tmp-" in name:  # half-written by a process that was killed while writing
-                os.remove(os.path.join(args.run_dir, name))
-        latest = latest_snapshot(args.run_dir)
+        remove_stale_temporaries(args.run_dir, RUN_TEMPORARY)  # half-written by a process killed while writing
+        try:
+            resume, latest = choose_snapshot(args.run_dir)
+        except ValueError as error:
+            print(f"{error}. Move them away to start the run again from step 0, or start a new run.", flush=True)
+            return 1
         if latest is None:
             print("resuming: no snapshot yet, so from step 0")
         else:
-            resume = torch.load(latest, map_location="cpu", weights_only=True)
             print(f"resuming from step {resume['step']} of {args.steps} ({latest})")
             if resume["device"] != device.type:
                 print(f"  note: the snapshot was made on {resume['device']} and this session runs on {device.type}: "
-                      f"the result will not be bit-identical to an uninterrupted run")
+                      f"the result will not be bit-identical to an uninterrupted run (exact_resume: false)")
+    history = thread_history(args, resume, device)
+    data = load_data(args, device)
     model_kwargs = {name: getattr(args, name) for name in MODEL}
     print(f"training head {args.head!r} for {args.steps} steps, image shifts up to {args.shift} px, a snapshot every "
           f"{args.snapshot_every} steps in {args.run_dir}: {model_kwargs}", flush=True)
@@ -665,7 +897,10 @@ def train_and_evaluate(args):
             model, log = vla_train(data, args.head, args.steps, tasks=TRAIN_TASKS, device=device, seed=args.seed,
                                    lr=args.lr, batch_size=args.batch_size, weight_decay=args.weight_decay,
                                    labels=args.labels, shift=args.shift, progress=args.progress, resume=resume,
-                                   checkpoint=snapshot_hook(args.run_dir, args.snapshot_every, args.steps, stop),
+                                   checkpoint=snapshot_hook(args.run_dir, args.snapshot_every, args.steps, stop, dict(
+                                       threads=history["threads_per_session"][-1],
+                                       threads_per_session=history["threads_per_session"],
+                                       exact_resume=history["exact_resume"])),
                                    **model_kwargs)
     except KeyboardInterrupt:
         print(f"interrupted in the middle of a step, where no snapshot can be trusted; the latest is "
@@ -676,7 +911,7 @@ def train_and_evaluate(args):
         print(f"stopped after step {done} ({signal.Signals(stop.signal).name}); its snapshot is in {args.run_dir}. "
               f"Go on with: python tools/train/nb5_vla.py --resume {args.run_dir}", flush=True)
         return 128 + stop.signal
-    metrics = training_metrics(args, data, model, log, device)
+    metrics = training_metrics(args, data, model, log, device, history)
     path = os.path.join(args.run_dir, "model.pt")
     write_atomic(lambda p: save_vla(model, p, metrics), path)
     resumed = f", resumed at steps {metrics['resumed_at']}" if metrics["resumed_at"] else ""
@@ -688,6 +923,14 @@ def train_and_evaluate(args):
               f"python tools/train/nb5_vla.py --evaluate {path}")
         return 128 + stop.signal
     return evaluate_saved(path, args, device)
+
+
+# Every key an evaluation of this script has ever written into a model's metrics (this round's and earlier ones'):
+# an evaluation drops them all from the saved model's metrics and writes its own afresh; the rest is training's.
+EVALUATION_KEYS = {"success", "held_out_success", "per_task", "attention_on_image", "episodes_per_task", "eval_seed",
+                   "eval_seed_kind", "eval_max_steps", "eval_workers", "eval_threads_per_worker", "inference",
+                   "evaluated", "forced",
+                   "attention", "attention_differs", "inference_seconds", "eval_threads"}  # those of earlier rounds
 
 
 def evaluate_saved(path, args, device):
@@ -714,7 +957,8 @@ def evaluate_saved(path, args, device):
     print("inference per chunk: " + ", ".join(
         f"{name} {1000 * t['seconds']:.1f} ms ({t['threads']} CPU thread{'s' * (t['threads'] > 1)}, "
         f"load {t['load'][0]:.0f})" for name, t in times.items()), flush=True)
-    metrics = {**trained, "success": success, "held_out_success": held_out,
+    training = {key: value for key, value in trained.items() if key not in EVALUATION_KEYS}  # as they were
+    metrics = {**training, "success": success, "held_out_success": held_out,
                "per_task": {instruction(t): r for t, r in per_task.items()},
                "attention_on_image": {"measures": ATTENTION_MEASURES, "named": attention["named"],
                                       "other": attention["other"], "uniform": attention["uniform"],
@@ -722,8 +966,9 @@ def evaluate_saved(path, args, device):
                                       "share": {instruction(t): row.tolist() for t, row in
                                                 zip(attention["tasks"], attention["share"])}},
                "episodes_per_task": args.episodes, "eval_seed": args.eval_seed, "eval_seed_kind": kind,
-               "eval_max_steps": args.max_steps, "eval_threads": torch.get_num_threads(),
-               "eval_workers": min(args.workers, len(TASKS)), "inference": times, "evaluated": os.path.abspath(path)}
+               "eval_max_steps": args.max_steps, "eval_workers": result["workers"],
+               "eval_threads_per_worker": result["threads_per_worker"], "inference": times,
+               "evaluated": os.path.abspath(path)}
     if args.fast:
         print("fast mode: nothing is written outside the run directory")
         return 0
@@ -748,30 +993,37 @@ def evaluate_saved(path, args, device):
 def main(argv=None):
     """Run the command line; returns the exit code (128 + the signal's number when a signal stopped training)."""
     args = parse_args(argv)
-    if args.threads:
-        torch.set_num_threads(args.threads)
-    if args.evaluate:
-        set_determinism(args.deterministic)  # before anything touches CUDA
-        return evaluate_saved(args.evaluate, args, pick_device(args.device))
-    if args.baseline:
-        return run_baselines(args)
-    if args.resume:
-        args = resumed_args(args)
+    if args.evaluate or args.baseline:
         if args.threads:
             torch.set_num_threads(args.threads)
+        if args.baseline:
+            return run_baselines(args)
+        set_determinism(args.deterministic)  # before anything touches CUDA
+        return evaluate_saved(args.evaluate, args, pick_device(args.device))
+    notes = []
+    if args.resume:
+        args, notes = resumed_args(args, typed_flags(argv))  # args.threads: the run's count, or an allowed other
     else:
         args = resolve(args)
-        if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
-                os.path.exists(os.path.join(args.run_dir, "model.pt")):
-            build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume {args.run_dir}, "
-                                 f"or choose another --run-dir")
-        os.makedirs(args.run_dir, exist_ok=True)
-        write_atomic(lambda p: save_json(vars(args), p), os.path.join(args.run_dir, "run.json"))
-    with open(os.path.join(args.run_dir, "train.log"), "a", buffering=1) as log_file, \
-            contextlib.redirect_stdout(Tee(sys.stdout, log_file)):
-        print(f"== {time.strftime('%Y-%m-%d %H:%M:%S')}: {'resuming' if args.resume else 'starting'} the run in "
-              f"{args.run_dir} (python tools/train/nb5_vla.py {' '.join(argv if argv is not None else sys.argv[1:])})")
-        return train_and_evaluate(args)
+    if args.threads:
+        torch.set_num_threads(args.threads)
+    lock = lock_run_dir(args.run_dir)  # one process at a time in a run directory, for the life of this one
+    try:
+        if not args.resume:
+            if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
+                    os.path.exists(os.path.join(args.run_dir, "model.pt")):
+                build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume "
+                                     f"{args.run_dir}, or choose another --run-dir")
+            args.threads = torch.get_num_threads()  # the count in use, not the flag: a resume applies it again
+            write_atomic(lambda p: save_json(vars(args), p), os.path.join(args.run_dir, "run.json"))
+        with open(os.path.join(args.run_dir, "train.log"), "a", buffering=1) as log_file, \
+                contextlib.redirect_stdout(Tee(sys.stdout, log_file)):
+            print(f"== {time.strftime('%Y-%m-%d %H:%M:%S')}: {'resuming' if args.resume else 'starting'} the run in "
+                  f"{args.run_dir} (python tools/train/nb5_vla.py "
+                  f"{' '.join(argv if argv is not None else sys.argv[1:])})")
+            return train_and_evaluate(args, notes)
+    finally:
+        unlock_run_dir(lock)
 
 
 if __name__ == "__main__":

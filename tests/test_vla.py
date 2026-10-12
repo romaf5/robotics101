@@ -2,6 +2,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -824,10 +825,11 @@ def test_a_run_always_saves_its_model_and_writes_checkpoints_only_from_final_see
     assert seen_threads == [2]
     # an untrained model misses the bar on the final seeds: exit code 1, nothing in checkpoints/, the model saved
     assert code == 1 and not (tmp_path / "checkpoints").exists()
-    assert sorted(p.name for p in run.iterdir()) == ["model.pt", "run.json", "snapshot-0000004.pt",
+    assert sorted(p.name for p in run.iterdir()) == ["model.pt", "run.json", "run.lock", "snapshot-0000004.pt",
                                                     "snapshot-0000006.pt", "train.log"]
     state, metrics = load_saved(run / "model.pt")
     assert metrics["steps"] == 6 and metrics["threads"] == 2 and metrics["resumed_at"] == []
+    assert metrics["threads_per_session"] == [2] and metrics["exact_resume"] is True
     assert metrics["head"] == "flow" and metrics["labels"] == "expert" and metrics["shift"] == 4
     assert "success" not in metrics  # training metrics only: the evaluation is not part of the saved run
     # the same weights as vla_train called directly with the same settings (the snapshots change nothing)
@@ -855,7 +857,8 @@ def test_a_run_always_saves_its_model_and_writes_checkpoints_only_from_final_see
     written, final = load_saved(tmp_path / "checkpoints" / "tinyvla_flow.pt")
     assert final["eval_seed_kind"] == "final" and final["forced"] is False and final["steps"] == 6
     assert set(final["attention_on_image"]) >= {"named", "other", "uniform", "scenes", "share", "measures"}
-    assert final["threads"] == 2 and final["eval_threads"] == 1 and final["inference"]["cpu"]["threads"] == 1
+    assert final["threads"] == 2 and final["inference"]["cpu"]["threads"] == 1
+    assert final["eval_workers"] == 1 and final["eval_threads_per_worker"] == 1 and "eval_threads" not in final
     assert all(torch.equal(a, b) for a, b in zip(written.values(), state.values()))
     monkeypatch.setattr(script, "THRESHOLD", 1.1)  # out of reach: --force with --out writes, and says so
     assert run_script(["--evaluate", run / "model.pt", "--force", "--out", tmp_path / "forced.pt", *TINY]) == 0
@@ -906,12 +909,14 @@ def test_a_signal_during_training_leaves_a_snapshot_and_the_resumed_run_is_bit_i
     assert "stopped after step 3" in log and "resuming" in log and "from step 3" in log
 
 
-def test_evaluation_starts_no_more_processes_than_the_workers_flag_allows(script, monkeypatch):
+@pytest.fixture
+def inline_pools(script, monkeypatch):
+    """Evaluation pools run their jobs here: returns the list of (processes asked for, threads of each job)."""
     pools = []
 
-    class InlinePool:  # records the size asked for, runs the jobs here
+    class InlinePool:  # records the size asked for and each job's thread count, runs the jobs here
         def __init__(self, processes):
-            pools.append(processes)
+            self.processes = processes
 
         def __enter__(self):
             return self
@@ -920,22 +925,353 @@ def test_evaluation_starts_no_more_processes_than_the_workers_flag_allows(script
             return False
 
         def map(self, function, jobs):
+            pools.append((self.processes, sorted({job["threads"] for job in jobs})))
             return [function(job) for job in jobs]
 
     class Context:
         Pool = InlinePool
     monkeypatch.setattr(script.multiprocessing, "get_context", lambda method: Context())
+    threads = torch.get_num_threads()
+    yield pools
+    torch.set_num_threads(threads)
+    script.set_determinism(False)
+
+
+def test_evaluation_starts_no_more_processes_than_the_workers_flag_allows(script, inline_pools):
     torch.manual_seed(0)
     model = TinyVLA(head="flow", **SMALL)
-    threads = torch.get_num_threads()
+    torch.set_num_threads(16)  # a budget that does not limit the processes here
+    for workers, expected in ((2, [(2, [8])]), (16, [(6, [2])]), (1, [])):
+        inline_pools.clear()
+        torch.set_num_threads(16)
+        result = script.evaluate_parallel(model, 1, TASKS, 1, torch.device("cpu"), workers=workers, max_steps=2)
+        assert inline_pools == expected and len(result["episodes"]) == len(TASKS)
+
+
+def test_the_evaluation_never_uses_more_threads_in_total_than_the_thread_count(script, inline_pools, capsys):
+    torch.manual_seed(0)
+    model = TinyVLA(head="flow", **SMALL)
+    # (threads, --workers) -> processes, threads in each; processes * threads never exceeds the thread count
+    for budget, workers, processes, each in ((4, 6, 4, 1), (8, 6, 6, 1), (2, 6, 2, 1), (12, 3, 3, 4), (16, 2, 2, 8),
+                                             (1, 6, 1, 1), (3, 1, 1, 3)):
+        inline_pools.clear()
+        torch.set_num_threads(budget)
+        result = script.evaluate_parallel(model, 1, TASKS, 1, torch.device("cpu"), workers=workers, max_steps=2)
+        assert (result["workers"], result["threads_per_worker"]) == (processes, each), (budget, workers)
+        assert result["workers"] * result["threads_per_worker"] <= budget
+        assert inline_pools == ([] if processes == 1 else [(processes, [each])])
+        out = capsys.readouterr().out
+        if processes < min(workers, len(TASKS)):  # fewer processes than --workers asked for: one line says why
+            assert len(out.strip().splitlines()) == 1
+            assert f"{processes} process" in out and f"{budget} CPU thread" in out and f"--workers {workers}" in out
+        else:
+            assert out == ""
+
+
+# ---- resuming and evaluating long runs safely ----
+
+def stop_during(script, monkeypatch, step, signum=signal.SIGTERM):
+    """Make the script's training receive signum during `step` (the handler takes note; a snapshot follows).
+    Returns the real vla_train, to put back."""
+    real = script.vla_train
+
+    def interrupted(*args, checkpoint=None, **kwargs):
+        def hook(s, state):
+            if s == step:
+                signal.raise_signal(signum)
+            return checkpoint(s, state)
+        return real(*args, checkpoint=hook, **kwargs)
+    monkeypatch.setattr(script, "vla_train", interrupted)
+    return real
+
+
+def watch_threads(script, monkeypatch, real):
+    """Put back the real vla_train, recording the CPU thread count each call starts with."""
+    seen = []
+
+    def watching(*args, **kwargs):
+        seen.append(torch.get_num_threads())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(script, "vla_train", watching)
+    return seen
+
+
+def stopped_and_straight(script, run_script, monkeypatch, tmp_path, argv):
+    """A run of argv stopped by SIGTERM during step 3 (tmp_path/stopped) and the same run uninterrupted
+    (tmp_path/straight); returns (stopped, straight, the real vla_train)."""
+    straight, stopped = tmp_path / "straight", tmp_path / "stopped"
+    assert run_script([*argv, "--run-dir", straight]) == 0
+    real = stop_during(script, monkeypatch, 3)
+    assert run_script([*argv, "--run-dir", stopped]) == 128 + signal.SIGTERM
+    monkeypatch.setattr(script, "vla_train", real)
+    return stopped, straight, real
+
+
+def same_weights(a, b):
+    (a_state, _), (b_state, _) = load_saved(a / "model.pt"), load_saved(b / "model.pt")
+    return list(a_state) == list(b_state) and all(torch.equal(a_state[k], b_state[k]) for k in a_state)
+
+
+def one_line(text):
+    return " ".join(text.split())
+
+
+def test_a_resume_keeps_the_runs_thread_count_and_refuses_another_unless_allowed(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
+    argv = ["--head", "flow", "--steps", "6", "--snapshot-every", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1",
+            *TINY, "--threads", "2"]
+    stopped, straight, real = stopped_and_straight(script, run_script, monkeypatch, tmp_path, argv)
+    # the actual count in use is kept in run.json, in every snapshot and in the metrics
+    assert json.loads((stopped / "run.json").read_text())["threads"] == 2
+    snapshot = torch.load(stopped / "snapshot-0000003.pt", map_location="cpu", weights_only=True)
+    assert snapshot["threads"] == 2 and snapshot["threads_per_session"] == [2] and snapshot["exact_resume"] is True
+    allowed = tmp_path / "allowed"
+    shutil.copytree(stopped, allowed)
+    capsys.readouterr()
+
+    # another count is refused: why, and how to go on
+    with pytest.raises(SystemExit) as stop:
+        run_script(["--resume", stopped, "--threads", "1"])
+    assert stop.value.code == 2
+    error = one_line(capsys.readouterr().err)
+    assert "--threads 1" in error and "the run's 2" in error and "bit for bit" in error
+    assert "leave out --threads" in error and "--allow-thread-change" in error
+    assert not (stopped / "model.pt").exists()
+
+    # without --threads the run's own count is applied, whatever this process had: bit-identical
+    seen = watch_threads(script, monkeypatch, real)
+    torch.set_num_threads(1)
+    assert run_script(["--resume", stopped]) == 0
+    assert seen == [2] and same_weights(stopped, straight)
+    _, resumed = load_saved(stopped / "model.pt")
+    _, uninterrupted = load_saved(straight / "model.pt")
+    assert resumed["threads"] == 2 and resumed["threads_per_session"] == [2, 2] and resumed["resumed_at"] == [3]
+    assert resumed["exact_resume"] is True and uninterrupted["threads_per_session"] == [2]
+    capsys.readouterr()
+
+    # --allow-thread-change goes on with the other count, says in one line what that costs, and records it
+    seen.clear()
+    assert run_script(["--resume", allowed, "--threads", "1", "--allow-thread-change"]) == 0
+    assert seen == [1]
+    out = capsys.readouterr().out
+    warned = [line for line in out.splitlines() if "no longer be bit-identical" in line]
+    assert len(warned) == 1 and "1" in warned[0] and "2" in warned[0]
+    _, changed = load_saved(allowed / "model.pt")
+    assert changed["exact_resume"] is False and changed["threads_per_session"] == [2, 1] and changed["threads"] == 2
+    assert "no longer be bit-identical" in (allowed / "train.log").read_text()
+
+    # the flag belongs to --resume
+    with pytest.raises(SystemExit) as stop:
+        script.parse_args(["--head", "flow", "--allow-thread-change"])
+    assert stop.value.code == 2
+
+
+# The keys of run.json as commit 639b12c wrote it (before this round): no actual thread count of its own beside the
+# --threads it was started with, and snapshots without "threads", "threads_per_session" and "exact_resume".
+RUN_JSON_639B12C = ["head", "baseline", "resume", "evaluate", "labels", "shift", "deterministic", "fast", "device",
+                    "threads", "seed", "out", "force", "demos", "steps", "lr", "batch_size", "weight_decay",
+                    "episodes", "eval_seed", "max_steps", "scenes", "workers", "data_dir", "no_cache", "run_dir",
+                    "snapshot_every", "progress", "image_size", "patch", "d_model", "n_layers", "n_heads", "horizon"]
+
+
+def as_written_before_this_round(run, threads):
+    """Turn a run directory into one as commit 639b12c wrote it, with `threads` as its run.json's --threads."""
+    settings = json.loads((run / "run.json").read_text())
+    (run / "run.json").write_text(json.dumps({**{k: settings[k] for k in RUN_JSON_639B12C}, "threads": threads}))
+    for path in run.glob("snapshot-*.pt"):
+        snapshot = torch.load(path, map_location="cpu", weights_only=True)
+        for key in ("threads", "threads_per_session", "exact_resume"):
+            del snapshot[key]
+        torch.save(snapshot, path)
+    (run / "run.lock").unlink()
+
+
+def test_a_run_directory_written_before_this_round_resumes_at_the_threads_of_its_run_json(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
+    argv = ["--head", "flow", "--steps", "6", "--snapshot-every", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1",
+            *TINY, "--threads", "2"]
+    stopped, straight, real = stopped_and_straight(script, run_script, monkeypatch, tmp_path, argv)
+    unknown = tmp_path / "unknown"
+    shutil.copytree(stopped, unknown)
+    as_written_before_this_round(stopped, 2)
+    as_written_before_this_round(unknown, None)  # started without --threads: its count was never recorded
+    seen = watch_threads(script, monkeypatch, real)
+    torch.set_num_threads(1)
+    with pytest.raises(SystemExit):  # the --threads of its run.json is the run's count
+        run_script(["--resume", stopped, "--threads", "1"])
+    assert run_script(["--resume", stopped]) == 0
+    assert seen == [2] and same_weights(stopped, straight)
+    _, resumed = load_saved(stopped / "model.pt")
+    assert resumed["threads_per_session"] == [2, 2] and resumed["exact_resume"] is True and resumed["threads"] == 2
+    capsys.readouterr()
+
+    # no count anywhere: it goes on with a warning, and the metrics say that nobody knows
+    assert run_script(["--resume", unknown]) == 0
+    out = one_line(capsys.readouterr().out)
+    assert "warning" in out and "thread count" in out
+    _, guessed = load_saved(unknown / "model.pt")
+    assert guessed["exact_resume"] == "unknown" and guessed["threads_per_session"] == [None, 1]
+
+
+def test_resume_compares_every_flag_given_even_one_equal_to_its_default(
+        script, tiny_cache, run_script, tmp_path, capsys):
+    assert script.typed_flags(["--resume", "x", "--eval-seed", "0", "--no-deterministic"]) == \
+        {"resume", "eval_seed", "deterministic"}
+    assert script.typed_flags(["--head", "flow"]) == {"head"}
+    run, kept = tmp_path / "run", tmp_path / "kept"
+    common = ["--head", "flow", "--steps", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1", "--labels",
+              "executed", "--shift", "2", *TINY]
+    assert run_script([*common, "--run-dir", run]) == 0
+    assert run_script([*common, "--run-dir", kept, "--out", tmp_path / "kept.pt"]) == 1  # below the bar: not kept
+    capsys.readouterr()
+    # training settings: refused by name with both values, even when the value given is the parser's default
+    for given, words in ((["--labels", "expert"], "--labels expert differs from the run's executed"),
+                         (["--shift", "4"], "--shift 4 differs from the run's 2"),
+                         (["--no-deterministic"], "--deterministic False differs from the run's True"),
+                         (["--run-dir", tmp_path / "elsewhere"], "--run-dir")):
+        with pytest.raises(SystemExit) as stop:
+            run_script(["--resume", run, *given])
+        assert stop.value.code == 2, given
+        error = one_line(capsys.readouterr().err)
+        assert words in error, given
+        if given[0] != "--run-dir":  # the message says what may change on resume
+            assert "--eval-seed" in error and "--out" in error and "--force" in error and "--workers" in error
+    # equal values are fine
+    assert run_script(["--resume", run, "--seed", "0", "--labels", "executed", "--eval-seed", "1"]) == 0
+    capsys.readouterr()
+    # evaluation choices may change on resume, and the output says so: --eval-seed 0 means the final seeds
+    assert run_script(["--resume", run, "--eval-seed", "0"]) == 1  # untrained: below the bar on the final seeds
+    out = capsys.readouterr().out
+    assert "success on the final evaluation seeds (eval seed 0" in out
+    assert "--eval-seed 0" in out and "the run's 1" in out
+    # --force: refused when there is no --out at all, accepted when the run has its --out
+    with pytest.raises(SystemExit) as stop:
+        run_script(["--resume", run, "--force"])
+    assert stop.value.code == 2 and "--force needs --out" in capsys.readouterr().err
+    assert run_script(["--resume", kept, "--force"]) == 0
+    assert load_saved(tmp_path / "kept.pt")[1]["forced"] is True
+
+
+def test_an_unreadable_latest_snapshot_is_named_and_the_run_goes_on_from_the_one_before(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
+    argv = ["--head", "flow", "--steps", "6", "--snapshot-every", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1",
+            *TINY]
+    stopped, straight, real = stopped_and_straight(script, run_script, monkeypatch, tmp_path, argv)
+    hopeless = tmp_path / "hopeless"
+    shutil.copytree(stopped, hopeless)
+    latest = stopped / "snapshot-0000003.pt"
+    latest.write_bytes(latest.read_bytes()[:latest.stat().st_size // 2])  # truncated, as by a full disk
+    capsys.readouterr()
+    assert run_script(["--resume", stopped]) == 0
+    out = capsys.readouterr().out
+    named = [line for line in out.splitlines() if "snapshot-0000003.pt" in line and "cannot be read" in line]
+    assert len(named) == 1 and "snapshot-0000002.pt" in named[0]
+    assert out.index("cannot be read") < out.index("demonstrations,")  # checked before the data are loaded
+    assert "resuming from step 2 of 6" in out
+    assert same_weights(stopped, straight) and load_saved(stopped / "model.pt")[1]["resumed_at"] == [2]
+    assert (stopped / "snapshot-0000003.pt.unreadable").exists()  # kept aside for a look, never taken again
+
+    # none readable: one clear error, before any data are loaded
+    for path in hopeless.glob("snapshot-*.pt"):
+        path.write_bytes(b"not a snapshot")
+    monkeypatch.setattr(script, "load_data", lambda *a, **k: pytest.fail("the data were loaded"))
+    assert run_script(["--resume", hopeless]) == 1
+    out = one_line(capsys.readouterr().out)
+    assert "snapshot-0000002.pt" in out and "snapshot-0000003.pt" in out and "none of" in out
+    assert not (hopeless / "model.pt").exists()
+
+
+def test_a_snapshot_is_checked_for_everything_a_resume_needs(script, tmp_path):
+    path = tmp_path / "snapshot-0000003.pt"
+    torch.save({"step": 3, "model": {}}, path)  # loads, but is not a whole snapshot
+    with pytest.raises(ValueError, match="optimiser"):
+        script.read_snapshot(str(path))
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match="snapshot-0000003.pt"):
+        script.read_snapshot(str(path))
+
+
+def finished_child_pid():
+    """The PID of a process of ours that has ended."""
+    child = subprocess.Popen([sys.executable, "-c", "pass"])
+    child.wait()
+    return child.pid
+
+
+def test_stale_temporary_cache_files_are_removed_when_the_cache_is_used(script, tiny_cache, capsys):
+    directory, data = tiny_cache
+    name = script.cache_name(4, 0, 32, script.NOISE, script.TRAIN_TASKS)
+    dead = finished_child_pid()
+    stale = directory / f"{name}.tmp-{dead}"  # left by a render that was killed: gigabytes, in real life
+    live = directory / f"{name}.tmp-{os.getpid()}"  # a process that still runs may still be writing it
+    other = directory / f"notes.txt.tmp-{dead}"  # not a file of the cache
+    for path in (stale, live, other):
+        path.write_bytes(b"half a cache")
+    loaded = script.build_dataset(4, 0, image_size=32, workers=1, cache_dir=str(directory))
+    assert np.array_equal(loaded["image"], data["image"])
+    assert not stale.exists() and live.exists() and other.exists()
+    removed = [line for line in capsys.readouterr().out.splitlines() if "removed" in line]
+    assert len(removed) == 1 and str(stale) in removed[0] and str(dead) in removed[0]
+
+
+def test_one_process_at_a_time_in_a_run_directory(script, tiny_cache, run_script, tmp_path, capsys):
+    run = tmp_path / "run"
+    argv = ["--head", "flow", "--steps", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1", *TINY]
+    assert run_script([*argv, "--run-dir", run]) == 0
+    dead = finished_child_pid()
+    stale, live = run / f"snapshot-0000004.pt.tmp-{dead}", run / f"snapshot-0000004.pt.tmp-{os.getpid()}"
+    held = script.lock_run_dir(str(run))  # another holder: flock refuses a second open file, even in this process
     try:
-        for workers, expected in ((2, [2]), (16, [6]), (1, [])):
-            pools.clear()
-            result = script.evaluate_parallel(model, 1, TASKS, 1, torch.device("cpu"), workers=workers, max_steps=2)
-            assert pools == expected and len(result["episodes"]) == len(TASKS)
+        stale.write_bytes(b"half a snapshot")
+        capsys.readouterr()
+        for refused in (["--resume", run], [*argv, "--run-dir", run]):
+            with pytest.raises(SystemExit) as stop:
+                run_script(refused)
+            assert stop.value.code == 2
+            error = one_line(capsys.readouterr().err)
+            assert str(run) in error and f"PID {os.getpid()}" in error and "in use" in error
+        assert stale.exists()  # nothing is removed without the lock
     finally:
-        torch.set_num_threads(threads)
-        script.set_determinism(False)
+        script.unlock_run_dir(held)
+    live.write_bytes(b"being written")
+    assert run_script(["--resume", run]) == 0
+    assert not stale.exists() and live.exists()  # only what a process that no longer exists left behind
+    out = capsys.readouterr().out
+    assert any(str(stale) in line and "removed" in line for line in out.splitlines())
+
+
+def test_evaluating_an_older_checkpoint_writes_its_own_evaluation_keys_afresh(
+        script, run_script, tmp_path, monkeypatch):
+    torch.manual_seed(0)
+    model = TinyVLA(head="flow", **SMALL)
+    older = {"steps": 24000, "seed": 0, "train_seconds": 41000.5, "final_loss": 0.25, "labels": "expert",
+             "success": 0.9, "held_out_success": 0.4, "per_task": {"put the red cube in the yellow zone": 0.9},
+             "attention": {"named": 0.3}, "attention_differs": 0.8, "inference_seconds": {"cpu": 0.01},
+             "eval_threads": 8, "episodes_per_task": 20, "forced": True}
+    save_vla(model, tmp_path / "older.pt", older)
+    monkeypatch.setattr(script, "THRESHOLD", 0.0)
+    assert run_script(["--evaluate", tmp_path / "older.pt", "--eval-seed", "1", "--out", tmp_path / "again.pt",
+                       *TINY]) == 0
+    _, metrics = load_saved(tmp_path / "again.pt")
+    for key in ("attention", "attention_differs", "inference_seconds", "eval_threads"):
+        assert key not in metrics, key  # keys of an earlier evaluation are dropped
+    assert metrics["episodes_per_task"] == 1 and metrics["forced"] is False and "attention_on_image" in metrics
+    assert metrics["success"] == 0.0 and set(metrics["per_task"]) == {instruction(t) for t in TASKS}
+    for key in ("steps", "seed", "train_seconds", "final_loss", "labels"):
+        assert metrics[key] == older[key], key  # the training metrics as they were
+
+
+def test_the_thread_condition_of_an_exact_resume_is_stated_wherever_it_is_claimed(script):
+    helps = {action.dest: one_line(action.help) for action in script.build_parser()._actions if action.help}
+    assert "thread" in helps["resume"] and "bit" in helps["resume"]
+    assert "--resume" in helps["threads"] and "bit" in helps["threads"]
+    assert "bit" in helps["allow_thread_change"]
+    usage = [line for line in script.__doc__.splitlines() if "nb5_vla.py --resume" in line]
+    assert usage and all("[--threads T]" not in line for line in usage)
+    for doc in (script.__doc__, vla_train.__doc__):
+        sentences = one_line(doc).split(". ")
+        claims = [s for s in sentences if "bit-identical" in s or "bit for bit" in s]
+        assert claims and all("thread" in s for s in claims), claims
 
 
 @pytest.mark.slow  # three runs of the script in their own processes: about a minute

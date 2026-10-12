@@ -441,8 +441,9 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
     Long runs: checkpoint(step, state) is called after every step, and state() gives a snapshot of everything the
     run needs to go on (model, optimiser, schedule, the random generators, the settings and the log so far; it holds
     the live tensors, so save it at once). If checkpoint returns True, training stops after that step. resume=a saved
-    snapshot continues the run: on the CPU the result is bit-identical to a run that never stopped, and
-    log["resumed_at"] lists the steps it was resumed from.
+    snapshot continues the run, and log["resumed_at"] lists the steps it was resumed from. On the CPU with the same
+    number of threads (torch.get_num_threads()) as the run before the stop, the result is bit-identical to a run that
+    never stopped; with another thread count the sums inside a step add up in another order and the last bits differ.
     """
     if labels not in ("expert", "executed"):
         raise ValueError(f"unknown labels {labels!r}; choose 'expert' (clean) or 'executed' (with the noise)")
