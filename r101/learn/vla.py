@@ -1,0 +1,509 @@
+"""A small vision-language-action model: image patches, instruction words and the hand's state in, action chunks out.
+
+TinyVLA has the anatomy of the large systems at a size that trains from scratch on one task family:
+  camera image -> convolutional stem -> patch tokens          (their pretrained vision encoder)
+  instruction  -> word-level tokenizer -> word tokens         (their language model's tokenizer and embeddings)
+  hand state   -> one linear layer -> one state token         (their proprioception projector)
+  all tokens   -> one transformer                             (their language-model backbone)
+  actions      <- head "tokens": discrete action tokens decoded one at a time, as in RT-2 and OpenVLA
+               <- head "flow": a flow-matching action expert that turns noise into a chunk, as in pi-0
+Images are (B, 3, S, S) float32 in [0, 1] (see image_tensor), instructions are (B, max_text) int64 from tokenize,
+the hand state is the first four numbers of PickPlace's state, and actions are chunks (B, horizon, 4) in [-1, 1].
+"""
+import os
+import time
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from r101.core import pick_device, seed_everything
+from r101.envs.tabletop import CUBE_COLOURS, PROPRIO, ZONE_COLOURS, PickPlace, instruction
+
+__all__ = ["VOCAB", "tokenize", "ActionTokenizer", "dct_matrix", "compress_chunk", "render_episodes", "image_tensor",
+           "random_shift", "time_embedding", "grid_position", "Block", "TinyVLA", "make_chunk_index", "vla_train",
+           "evaluate_vla", "save_vla", "load_vla"]
+
+VOCAB = ["<pad>", "put", "the", "cube", "in", "zone", *CUBE_COLOURS, *ZONE_COLOURS]  # word-level: 11 entries
+EVAL_SEED_BASE = 2 ** 31  # evaluation layouts use seeds from here up; collect_pick_demos draws its seeds below it
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Language tokens and action tokens
+# ---------------------------------------------------------------------------------------------------------------
+
+def tokenize(text, max_len=8):
+    """Word indices (max_len,) int64 of a lower-cased sentence, padded with 0; ValueError on an unknown word."""
+    words = text.lower().split()
+    if len(words) > max_len:
+        raise ValueError(f"an instruction has at most {max_len} words; this one has {len(words)}")
+    tokens = np.zeros(max_len, dtype=np.int64)
+    for i, w in enumerate(words):
+        if w not in VOCAB[1:]:
+            raise ValueError(f"unknown word {w!r}; the vocabulary is {', '.join(VOCAB[1:])}")
+        tokens[i] = VOCAB.index(w)
+    return tokens
+
+
+class ActionTokenizer:
+    """Uniform bins over [low, high]: a number becomes the index of its bin, an index becomes its bin's centre."""
+
+    def __init__(self, n_bins=64, low=-1.0, high=1.0):
+        self.n_bins, self.low, self.high = n_bins, low, high
+        self.width = (high - low) / n_bins
+
+    def encode(self, actions):
+        """Bin indices (int64, same shape) of an array or tensor of actions; values outside the range are clipped."""
+        if isinstance(actions, torch.Tensor):
+            return ((actions - self.low) / self.width).floor().clamp(0, self.n_bins - 1).long()
+        return np.clip(np.floor((np.asarray(actions) - self.low) / self.width), 0, self.n_bins - 1).astype(np.int64)
+
+    def decode(self, tokens):
+        """Bin centres (float32, same shape) of an array or tensor of bin indices."""
+        if isinstance(tokens, torch.Tensor):
+            return self.low + (tokens.float() + 0.5) * self.width
+        return (self.low + (np.asarray(tokens) + 0.5) * self.width).astype(np.float32)
+
+
+def dct_matrix(n):
+    """Orthonormal DCT-II matrix (n, n): row k is a cosine with k half-waves over the n samples."""
+    k, i = np.arange(n)[:, None], np.arange(n)[None, :]
+    D = np.sqrt(2.0 / n) * np.cos(np.pi * k * (i + 0.5) / n)
+    D[0] /= np.sqrt(2.0)
+    return D
+
+
+def compress_chunk(chunk, keep):
+    """Keep the `keep` lowest frequencies of a chunk (H, a) along time: (coefficients (keep, a), reconstruction)."""
+    D = dct_matrix(len(chunk))
+    coefficients = (D @ np.asarray(chunk, dtype=float))[:keep]  # frequency space: smooth motion lives in few rows
+    return coefficients, D[:keep].T @ coefficients
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Data: demonstrations store states and actions, never images; images come from replaying them
+# ---------------------------------------------------------------------------------------------------------------
+
+def render_episodes(demos, indices, image_size=96):
+    """Replay the listed episodes of a demonstration set in PickPlace and render the agent camera at every step.
+
+    Returns a dict of arrays over the M replayed steps: "image" (M, S, S, 3) uint8, "proprio" (M, 4) the hand
+    position and gripper opening, "action" (M, 4), "episode" (M,) the episode's index in demos, and "task" (M, 2)
+    the cube and zone indices. Each image is what the camera saw just before the action of the same row.
+    """
+    env = PickPlace(image_size=image_size)
+    out = {key: [] for key in ("image", "proprio", "action", "episode", "task")}
+    for e in indices:
+        cube, zone = demos["task"][e]
+        task = (CUBE_COLOURS[cube], ZONE_COLOURS[zone])
+        obs = env.reset(seed=int(demos["seed"][e]), task=task, layout=demos["layout"][e])
+        for action in demos["action"][demos["episode"] == e]:
+            out["image"].append(obs["image"])
+            out["proprio"].append(obs["state"][PROPRIO])
+            out["action"].append(action)
+            out["episode"].append(e)
+            out["task"].append([cube, zone])
+            obs, _, _, _ = env.step(action)
+    return {"image": np.array(out["image"], dtype=np.uint8).reshape(-1, image_size, image_size, 3),
+            "proprio": np.array(out["proprio"], dtype=np.float32).reshape(-1, 4),
+            "action": np.array(out["action"], dtype=np.float32).reshape(-1, 4),
+            "episode": np.array(out["episode"], dtype=np.int64),
+            "task": np.array(out["task"], dtype=np.int64).reshape(-1, 2)}
+
+
+def image_tensor(image, device=None):
+    """Camera images (S, S, 3) or (B, S, S, 3) uint8, array or tensor, as (B, 3, S, S) float32 in [0, 1]."""
+    image = torch.as_tensor(image, device=device)
+    if image.ndim == 3:
+        image = image[None]
+    return image.permute(0, 3, 1, 2).float() / 255.0
+
+
+def random_shift(image, max_shift, generator):
+    """Shift each image (B, S, S, 3) by its own whole number of pixels up to max_shift each way, repeating the edge."""
+    B, S = image.shape[:2]
+    shift = torch.randint(-max_shift, max_shift + 1, (B, 2), generator=generator).to(image.device)
+    grid = torch.arange(S, device=image.device)
+    rows = (grid[None] + shift[:, :1]).clamp(0, S - 1)  # (B, S): which source row each output row copies
+    cols = (grid[None] + shift[:, 1:]).clamp(0, S - 1)
+    return image[torch.arange(B, device=image.device)[:, None, None], rows[:, :, None], cols[:, None, :]]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The model
+# ---------------------------------------------------------------------------------------------------------------
+
+def time_embedding(t, dim):
+    """Sinusoidal features (B, dim) of times t (B,) in [0, 1]. Mirrors r101.learn.diffusion.time_embedding (Part 18)."""
+    freqs = torch.exp(torch.linspace(0.0, np.log(1000.0), dim // 2, device=t.device))
+    angles = t[:, None].float() * freqs[None]
+    return torch.cat([angles.sin(), angles.cos()], dim=1)
+
+
+def grid_position(grid, dim):
+    """Fixed 2-D sinusoidal position features (grid * grid, dim): half the numbers encode the row, half the column."""
+    freqs = torch.exp(torch.linspace(0.0, np.log(grid / 2.0), dim // 4))  # wavelengths from the whole grid to 2 cells
+    angles = np.pi * (torch.arange(grid)[:, None] + 0.5) / grid * freqs[None]  # (grid, dim / 4)
+    along = torch.cat([angles.sin(), angles.cos()], dim=1)  # (grid, dim / 2)
+    rows, cols = along[:, None].expand(grid, grid, -1), along[None, :].expand(grid, grid, -1)
+    return torch.cat([rows, cols], dim=2).reshape(grid * grid, dim)
+
+
+class Block(nn.Module):
+    """One transformer layer (pre-norm self-attention, then an MLP) that keeps its attention weights for reading."""
+
+    def __init__(self, d_model, n_heads):
+        super().__init__()
+        self.n_heads = n_heads
+        self.norm1, self.norm2 = nn.LayerNorm(d_model), nn.LayerNorm(d_model)
+        self.qkv, self.proj = nn.Linear(d_model, 3 * d_model), nn.Linear(d_model, d_model)
+        self.mlp = nn.Sequential(nn.Linear(d_model, 4 * d_model), nn.GELU(), nn.Linear(4 * d_model, d_model))
+        self.attention = None  # (B, heads, T, T) from the latest forward pass
+
+    def forward(self, x, blocked=None, cache=None):
+        """x (B, T, d) -> (B, T, d). blocked (T, T) bool: True where token i (row) may not read token j (column).
+
+        With a cache (a dict, empty at first) x holds only new tokens: they also read the keys and values of every
+        token passed in earlier calls, which is all a token decoded later ever needs from the earlier ones.
+        """
+        B, T, d = x.shape
+        q, k, v = self.qkv(self.norm1(x)).view(B, T, 3, self.n_heads, d // self.n_heads).permute(2, 0, 3, 1, 4)
+        if cache is not None:
+            k = cache["k"] = torch.cat([cache["k"], k], dim=2) if "k" in cache else k
+            v = cache["v"] = torch.cat([cache["v"], v], dim=2) if "v" in cache else v
+        scores = q @ k.transpose(-1, -2) / (d // self.n_heads) ** 0.5  # (B, heads, T, T)
+        if blocked is not None:
+            scores = scores.masked_fill(blocked, float("-inf"))
+        self.attention = scores.softmax(dim=-1)  # row i: how much token i reads from every token; sums to 1
+        x = x + self.proj((self.attention @ v).transpose(1, 2).reshape(B, T, d))
+        return x + self.mlp(self.norm2(x))
+
+
+class TinyVLA(nn.Module):
+    """A vision-language-action model in one page: stem, tokens, transformer backbone, and one of two action heads.
+
+    The prefix is the token sequence [G * G image patches, max_text words, 1 hand state, 1 read-out], where
+    G = image_size // patch. Inside the prefix every token attends to every token. The read-out token is a learned
+    query whose output is the model's summary of "what to do now": both heads start from it.
+    head="tokens": the chunk's horizon * act_dim numbers become discrete tokens appended after the prefix. An action
+        token attends to the whole prefix and to the action tokens before it, never to a later one, and the prefix
+        never attends to action tokens. Training is next-token cross-entropy; act decodes one token at a time.
+    head="flow": a velocity network reads the noisy chunk, the time and the read-out token's output, is trained by
+        flow matching, and act integrates it from noise with a few Euler steps.
+    """
+
+    def __init__(self, image_size=96, patch=8, d_model=192, n_layers=4, n_heads=4, horizon=8, act_dim=4,
+                 proprio_dim=4, head="flow", n_bins=64, max_text=8):
+        super().__init__()
+        if head not in ("flow", "tokens"):
+            raise ValueError(f"unknown head {head!r}; choose 'flow' or 'tokens'")
+        if patch not in (2, 4, 8, 16) or image_size % patch or d_model % (4 * n_heads):
+            raise ValueError(f"patch must be 2, 4, 8 or 16 and divide image_size ({patch}, {image_size}), and d_model "
+                             f"must be a multiple of 4 * n_heads ({d_model}, {n_heads})")
+        self.config = dict(image_size=image_size, patch=patch, d_model=d_model, n_layers=n_layers, n_heads=n_heads,
+                           horizon=horizon, act_dim=act_dim, proprio_dim=proprio_dim, head=head, n_bins=n_bins,
+                           max_text=max_text)
+        self.image_size, self.grid, self.head = image_size, image_size // patch, head
+        self.horizon, self.act_dim, self.n_actions = horizon, act_dim, horizon * act_dim
+        self.n_prefix = self.grid ** 2 + max_text + 2
+
+        # Vision encoder. Stride-2 convolutions halve the image until one output pixel covers one patch, and a linear
+        # projector turns each into a token; a full-scale model puts a pretrained vision transformer (SigLIP, DINOv2)
+        # and its projector here.
+        widths = [3, *[32 * 2 ** i for i in range(int(np.log2(patch)))]]  # patch 8: 3 -> 32 -> 64 -> 128 channels
+        stem = []
+        for c_in, c_out in zip(widths[:-1], widths[1:]):
+            stem += [nn.Conv2d(c_in, c_out, kernel_size=3, stride=2, padding=1), nn.GELU()]
+        self.stem = nn.Sequential(*stem, nn.Conv2d(widths[-1], widths[-1], kernel_size=3, padding=1), nn.GELU())
+        self.projector = nn.Linear(widths[-1], d_model)
+        # Language tokens, the state projector, and the read-out query.
+        self.words = nn.Embedding(len(VOCAB), d_model)
+        self.state = nn.Linear(proprio_dim, d_model)
+        self.readout = nn.Parameter(torch.zeros(1, 1, d_model))
+        self.register_buffer("proprio_mean", torch.zeros(proprio_dim))  # set from the training data by vla_train
+        self.register_buffer("proprio_std", torch.ones(proprio_dim))
+        # Where a token is (position) and what it is (kind: 0 patch, 1 word, 2 state, 3 read-out, 4 action).
+        # Patches get fixed sinusoidal features of their row and column; the other prefix tokens learn theirs.
+        self.register_buffer("patch_position", grid_position(self.grid, d_model), persistent=False)
+        self.position = nn.Parameter(0.02 * torch.randn(1, max_text + 2, d_model))
+        self.kind = nn.Embedding(5, d_model)
+        kinds = [0] * self.grid ** 2 + [1] * max_text + [2, 3]
+        self.register_buffer("prefix_kinds", torch.tensor(kinds), persistent=False)
+        # Backbone: the transformer every token passes through (a pretrained language model at full scale).
+        self.blocks = nn.ModuleList([Block(d_model, n_heads) for _ in range(n_layers)])
+        self.norm = nn.LayerNorm(d_model)
+
+        if head == "tokens":  # action tokens: extra entries in the vocabulary, as in RT-2 and OpenVLA
+            self.tokenizer = ActionTokenizer(n_bins)
+            self.action_words = nn.Embedding(n_bins, d_model)
+            self.action_position = nn.Parameter(0.02 * torch.randn(1, self.n_actions, d_model))
+            self.to_logits = nn.Linear(d_model, n_bins)
+        else:  # action expert: a separate network that denoises a chunk, as in pi-0 (there a second transformer)
+            self.time_dim = 64
+            self.velocity = nn.Sequential(nn.Linear(self.n_actions + self.time_dim + d_model, 512), nn.GELU(),
+                                          nn.Linear(512, 512), nn.GELU(), nn.Linear(512, self.n_actions))
+
+    # ---- tokens ----
+
+    def embed(self, image, text, proprio):
+        """The prefix before the transformer, (B, P, d): patch tokens, word tokens, the state token, the read-out."""
+        B = image.shape[0]
+        patches = self.projector(self.stem(image).flatten(2).transpose(1, 2))  # (B, G * G, d), image rows top to bottom
+        words = self.words(text)  # (B, max_text, d)
+        state = self.state((proprio - self.proprio_mean) / self.proprio_std)[:, None]  # (B, 1, d)
+        rest = torch.cat([words, state, self.readout.expand(B, -1, -1)], dim=1) + self.position
+        return torch.cat([patches + self.patch_position, rest], dim=1) + self.kind(self.prefix_kinds)
+
+    def backbone(self, tokens, caches=None):
+        """Run the transformer over a prefix, or a prefix followed by action tokens: (B, T, d) -> (B, T, d).
+
+        With caches (one dict per layer) tokens are only the new ones: the whole prefix first, then one action token
+        per call. That gives the same numbers as a full pass, without recomputing the earlier tokens.
+        """
+        T, P = tokens.shape[1], self.n_prefix
+        blocked = None
+        if T > P:  # nobody reads an action token that comes after them; the prefix columns stay open to all
+            j = torch.arange(T, device=tokens.device)
+            blocked = (j[None, :] > j[:, None]) & (j[None, :] >= P)  # (T, T): row = reader, column = token read
+        for i, block in enumerate(self.blocks):
+            tokens = block(tokens, blocked, None if caches is None else caches[i])
+        return self.norm(tokens)
+
+    def prefix(self, image, text, proprio):
+        """What the backbone makes of image, instruction and hand state: (B, P, d), the read-out token last."""
+        return self.backbone(self.embed(image, text, proprio))
+
+    def attention_to_patches(self, image, text, proprio):
+        """(B, G, G): the share of the read-out token's last-layer attention on each image patch, mean over heads."""
+        with torch.no_grad():
+            self.prefix(image, text, proprio)
+        row = self.blocks[-1].attention[:, :, self.n_prefix - 1, :self.grid ** 2].mean(dim=1)  # (B, G * G)
+        return (row / row.sum(dim=1, keepdim=True)).view(-1, self.grid, self.grid)
+
+    # ---- head "tokens": decode discrete action tokens one at a time ----
+
+    def token_logits(self, image, text, proprio, tokens):
+        """Teacher forcing: logits (B, N, n_bins); entry i predicts action token i from the prefix and tokens < i."""
+        n = tokens.shape[1] - 1  # the last token is only ever a target
+        earlier = self.action_words(tokens[:, :n]) + self.action_position[:, :n] + self.kind.weight[4]
+        out = self.backbone(torch.cat([self.embed(image, text, proprio), earlier], dim=1))
+        return self.to_logits(out[:, self.n_prefix - 1:])  # the read-out predicts token 0, token i predicts token i + 1
+
+    def token_loss(self, image, text, proprio, chunk, pad_mask):
+        """Cross-entropy of the next action token, averaged over the tokens of steps that are not padding."""
+        tokens = self.tokenizer.encode(chunk).flatten(1)  # (B, H * a): step 0's four numbers, then step 1's, ...
+        logits = self.token_logits(image, text, proprio, tokens)
+        ce = F.cross_entropy(logits.flatten(0, 1), tokens.flatten(), reduction="none").view(chunk.shape)
+        keep = (~pad_mask)[:, :, None].float()
+        return (ce * keep).sum() / (keep.sum() * self.act_dim).clamp(min=1)
+
+    @torch.no_grad()
+    def token_act(self, image, text, proprio, generator=None):
+        """Decode H * a tokens one at a time: the most likely one, or a sample when a generator is given.
+
+        A step whose logits are not all finite gives the action 0 (stand still, fingers open) for that number.
+        """
+        B = image.shape[0]
+        caches = [{} for _ in self.blocks]  # per layer: keys and values of the prefix and of the tokens decoded so far
+        new = self.embed(image, text, proprio)  # first the whole prefix; its last output (the read-out) gives token 0
+        tokens, broken = [], []
+        for i in range(self.n_actions):
+            logits = self.to_logits(self.backbone(new, caches)[:, -1])
+            bad = ~torch.isfinite(logits).all(dim=1)
+            logits = torch.where(bad[:, None], torch.zeros_like(logits), logits)
+            if generator is None:
+                choice = logits.argmax(dim=1)
+            else:  # drawn on the CPU so that one generator gives the same tokens on every device
+                choice = torch.multinomial(logits.softmax(dim=1).cpu(), 1, generator=generator)[:, 0].to(image.device)
+            tokens.append(choice)
+            broken.append(bad)
+            new = self.action_words(choice)[:, None] + self.action_position[:, i:i + 1] + self.kind.weight[4]
+        actions = self.tokenizer.decode(torch.stack(tokens, dim=1)).masked_fill(torch.stack(broken, dim=1), 0.0)
+        return actions.view(B, self.horizon, self.act_dim)
+
+    # ---- head "flow": an action expert that moves noise to a chunk ----
+
+    def flow_velocity(self, noisy, t, summary):
+        """Velocity (B, H * a) at the noisy chunk (B, H * a) and time t (B,), given the read-out's output (B, d)."""
+        return self.velocity(torch.cat([noisy, time_embedding(t, self.time_dim), summary], dim=1))
+
+    def flow_loss(self, image, text, proprio, chunk, pad_mask):
+        """Flow matching as in Part 18: on the straight path from noise (t = 0) to data (t = 1) predict data - noise.
+
+        One change from Part 18, taken from pi-0: times are not uniform but lean towards the noisy end,
+        t = 0.999 (1 - u) with u ~ Beta(1.5, 1). Near t = 1 the input already shows the answer, so the loss there
+        rewards reading the noise off the input and teaches the backbone nothing about the image.
+        """
+        summary = self.prefix(image, text, proprio)[:, -1]
+        data = chunk.flatten(1)
+        noise = torch.randn_like(data)
+        t = 0.999 * (1 - torch.rand(len(data), device=data.device) ** (2 / 3))  # rand ** (2 / 3) is Beta(1.5, 1)
+        noisy = (1 - t[:, None]) * noise + t[:, None] * data
+        error = (self.flow_velocity(noisy, t, summary) - (data - noise)) ** 2
+        keep = (~pad_mask)[:, :, None].expand_as(chunk).flatten(1).float()
+        return (error * keep).sum() / keep.sum().clamp(min=1)
+
+    @torch.no_grad()
+    def flow_act(self, image, text, proprio, generator=None, steps=10):
+        """Euler integration of the velocity from noise to a chunk, as flow_sample in Part 18; the prefix runs once.
+
+        Values that are not finite at the end become 0 (stand still, fingers open); the rest are clipped to [-1, 1].
+        """
+        summary = self.prefix(image, text, proprio)[:, -1]
+        B = image.shape[0]
+        x = torch.randn(B, self.n_actions, generator=generator).to(image.device)  # CPU noise: same on every device
+        for i in range(steps):
+            t = torch.full((B,), i / steps, device=image.device)
+            x = x + self.flow_velocity(x, t, summary) / steps
+        x = torch.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0).clamp(-1.0, 1.0)
+        return x.view(B, self.horizon, self.act_dim)
+
+    # ---- the two heads behind one interface ----
+
+    def loss(self, image, text, proprio, chunk, pad_mask):
+        """Training loss (scalar) for a batch; pad_mask (B, H) is True for chunk steps past the episode's end."""
+        head_loss = self.token_loss if self.head == "tokens" else self.flow_loss
+        return head_loss(image, text, proprio, chunk, pad_mask)
+
+    def act(self, image, text, proprio, generator=None, steps=10):
+        """An action chunk (B, H, a), always finite and inside [-1, 1]. steps is the flow head's Euler step count."""
+        if self.head == "tokens":
+            return self.token_act(image, text, proprio, generator)
+        return self.flow_act(image, text, proprio, generator, steps)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Training and evaluation
+# ---------------------------------------------------------------------------------------------------------------
+
+def make_chunk_index(episode, horizon):
+    """For every row the rows of its chunk, (M, H), and the padding mask (M, H): True past the episode's end.
+
+    Rows of one episode must be contiguous. Padded entries point at the episode's last row. Mirrors make_chunks of
+    Part 17.
+    """
+    episode = np.asarray(episode)
+    last = np.flatnonzero(np.append(episode[1:] != episode[:-1], True))  # last row of each run
+    last_of_row = last[np.searchsorted(last, np.arange(len(episode)))]
+    wanted = np.arange(len(episode))[:, None] + np.arange(horizon)[None]
+    return np.minimum(wanted, last_of_row[:, None]), wanted > last_of_row[:, None]
+
+
+def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=True, device=None, seed=0,
+              weight_decay=1e-4, progress=0, **model_kwargs):
+    """Train a TinyVLA on rendered demonstrations (render_episodes' dict): (model in eval mode, log).
+
+    tasks restricts training to the listed (cube colour, zone colour) pairs. augment shifts each image by up to 4
+    pixels. The learning rate warms up, then follows a cosine to zero. log holds "loss" (one number per step),
+    "seconds", "samples" and "steps"; progress=n prints the loss every n steps.
+    """
+    seed_everything(seed)
+    device = pick_device(device)
+    task_names = [(CUBE_COLOURS[c], ZONE_COLOURS[z]) for c, z in data["task"]]
+    allowed = np.ones(len(task_names), dtype=bool) if tasks is None else \
+        np.array([name in [tuple(t) for t in tasks] for name in task_names])
+    if not allowed.any():
+        raise ValueError(f"no training samples: the data hold none of the tasks {tasks}")
+    model_kwargs.setdefault("image_size", data["image"].shape[1])
+    model = TinyVLA(head=head, **model_kwargs).to(device)
+    with torch.no_grad():
+        model.proprio_mean.copy_(torch.from_numpy(data["proprio"][allowed].mean(0)))
+        model.proprio_std.copy_(torch.from_numpy(data["proprio"][allowed].std(0) + 1e-6))
+
+    # The whole dataset lives on the device: images as uint8 (45,000 frames of 96 x 96 are 1.2 GB).
+    chunk_rows, chunk_pad = make_chunk_index(data["episode"], model.horizon)
+    image = torch.from_numpy(data["image"]).to(device)
+    proprio = torch.from_numpy(data["proprio"]).to(device)
+    action = torch.from_numpy(data["action"]).to(device)
+    text = torch.from_numpy(np.stack([tokenize(instruction(name), model.config["max_text"])
+                                      for name in task_names])).to(device)
+    chunk_rows, chunk_pad = torch.from_numpy(chunk_rows).to(device), torch.from_numpy(chunk_pad).to(device)
+    rows = torch.from_numpy(np.flatnonzero(allowed))
+
+    optimiser = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    warmup = max(1, min(500, steps // 10))
+    schedule = torch.optim.lr_scheduler.LambdaLR(
+        optimiser, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + np.cos(np.pi * s / steps)))
+    generator = torch.Generator().manual_seed(seed)  # on the CPU: batches and shifts are the same on every device
+    log = {"loss": [], "samples": int(allowed.sum()), "steps": steps}
+    start = time.time()
+    model.train()
+    for step in range(steps):
+        i = rows[torch.randint(len(rows), (batch_size,), generator=generator)].to(device)
+        frames = random_shift(image[i], 4, generator) if augment else image[i]
+        with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):  # half the time on CUDA
+            loss = model.loss(image_tensor(frames), text[i], proprio[i], action[chunk_rows[i]], chunk_pad[i])
+        optimiser.zero_grad()
+        loss.backward()
+        nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        optimiser.step()
+        schedule.step()
+        log["loss"].append(loss.item())
+        if progress and (step + 1) % progress == 0:
+            print(f"  step {step + 1:6d}  loss {np.mean(log['loss'][-progress:]):.4f}  {time.time() - start:6.0f} s",
+                  flush=True)
+    log["seconds"] = time.time() - start
+    return model.eval(), log
+
+
+def evaluate_vla(model, episodes_per_task, tasks, seed=0, device=None, execute=4, record=False, max_steps=None):
+    """Run the model in PickPlace on fresh layouts: a dict with "success", "per_task" and "episodes".
+
+    Every task gets the same episodes_per_task layouts, from seeds no demonstration set uses. The model plans a
+    chunk, the first `execute` actions run, and it plans again (receding horizon, as ChunkExecutor in Part 17).
+    "per_task" maps (cube, zone) to its success rate; "episodes" lists task, instruction, seed, success, reason and
+    steps of each episode; record=True adds "frames", per episode the (T, S, S, 3) uint8 images the model saw.
+    device=None leaves the model where it is.
+    """
+    if device is not None:
+        model = model.to(pick_device(device))
+    device = next(model.parameters()).device
+    model.eval()
+    env = PickPlace(image_size=model.image_size, **({} if max_steps is None else {"max_steps": max_steps}))
+    result = {"per_task": {}, "episodes": []}
+    if record:
+        result["frames"] = []
+    for task in tasks:
+        task = tuple(task)
+        text = torch.from_numpy(tokenize(instruction(task), model.config["max_text"]))[None].to(device)
+        wins = 0
+        for k in range(episodes_per_task):
+            episode_seed = EVAL_SEED_BASE + 1000 * seed + k
+            # The flow head starts from noise, drawn reproducibly; the token head takes the most likely token.
+            generator = torch.Generator().manual_seed(episode_seed) if model.head == "flow" else None
+            obs, done, frames = env.reset(seed=episode_seed, task=task), False, []
+            while not done:
+                proprio = torch.from_numpy(obs["state"][PROPRIO])[None].to(device)
+                image = image_tensor(obs["image"], device)
+                chunk = model.act(image, text, proprio, generator=generator)[0].cpu().numpy()
+                for action in chunk[:execute]:
+                    frames.append(obs["image"])
+                    obs, _, done, info = env.step(action)
+                    if done:
+                        break
+            wins += info["success"]
+            result["episodes"].append({"task": task, "instruction": instruction(task), "seed": episode_seed,
+                                       "success": bool(info["success"]), "reason": info["reason"], "steps": env.steps})
+            if record:
+                result["frames"].append(np.array(frames + [obs["image"]], dtype=np.uint8))
+        result["per_task"][task] = wins / episodes_per_task
+    result["success"] = float(np.mean(list(result["per_task"].values())))
+    return result
+
+
+def save_vla(model, path, metrics=None):
+    """Write the model to path in the course's checkpoint format: state_dict, config and metrics."""
+    state = {name: value.detach().cpu() for name, value in model.state_dict().items()}
+    torch.save({"state_dict": state, "config": dict(model.config), "metrics": dict(metrics or {})}, path)
+
+
+def load_vla(path, device=None):
+    """(model in eval mode, metrics) from a checkpoint written by save_vla; device=None means the CPU."""
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"the checkpoint {path} is missing; rebuild it with "
+                                f"`python tools/train/nb5_vla.py --head flow` (or `--head tokens`)")
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    model = TinyVLA(**saved["config"])
+    model.load_state_dict(saved["state_dict"])
+    return model.to(pick_device(device or "cpu")).eval(), saved["metrics"]
