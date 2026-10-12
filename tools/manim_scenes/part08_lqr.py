@@ -170,8 +170,7 @@ class Part08(R101Scene):
         end_act(self)
         with self.say("State the cost, and the controller is computed: exactly when the model is linear, and by "
                       "repeated linearisation when it is not.") as tr:
-            takeaway(self, "State the cost. The controller is computed.", keep=[self.header],
-                     hold=max(2.0, tr.duration - 1.2))
+            self.takeaway_over_recap(tr)
         with self.say("LQR and iLQR turn a model and a cost into a plan and a controller. Next, we re-plan at every "
                       "step, and the plan becomes feedback."):
             loop_outro(self, 8)
@@ -519,3 +518,21 @@ class Part08(R101Scene):
             self.play(FadeIn(then), run_time=0.3)
             play_rollout(self, cp, X_CATCH, U_CATCH, o, s, run_time=3.0, drop=0.68)
         self.wait(0.8)
+
+    # ------------------------------------------------------------------------------------- takeaway
+    def takeaway_over_recap(self, tr):
+        """The takeaway line above the two controllers of this Part at work again: LQR catching the lean of fifteen
+        degrees ("exactly when the model is linear"), then the iLQR swing-up ("by repeated linearisation when it
+        is not").  Timed like `takeaway`: in for 1 s, out for 1 s, gone 0.8 s after the narration ends."""
+        o, s, drop = np.array([0.0, -0.75, 0]), 2.2, 0.68
+        text = fit(T("State the cost. The controller is computed.", size=36, color=LIT_C)).move_to([0, 1.9, 0])
+        track = rail(o, s, half=1.3)
+        cp = cartpole(X_OK[0], 0.0, o, s, drop)
+        hang = cartpole(X_SWING[0], 0.0, o, s, drop)
+        self.play(FadeIn(text, shift=0.2 * UP), FadeIn(track), FadeIn(cp), run_time=1.0)
+        self.wait(0.2)
+        play_rollout(self, cp, X_OK, U_OK, o, s, run_time=3.4, drop=drop)
+        self.wait(max(0.1, tr.get_remaining_duration() - 3.4))
+        self.play(FadeOut(cp), FadeIn(hang), run_time=0.6)
+        play_rollout(self, hang, X_SWING, U_SWING, o, s, run_time=2.6, drop=drop)
+        self.play(FadeOut(text), FadeOut(track), FadeOut(hang), run_time=1.0)

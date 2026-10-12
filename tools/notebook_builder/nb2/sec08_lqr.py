@@ -823,9 +823,10 @@ a bowl whose bottom is not at $\delta x = 0$. The bracket (cost of this step plu
 quadratic function of $\delta x$ and $\delta u$ together. The literature calls it $Q(\delta x, \delta u)$, and it
 is a local quadratic model of the Q-function of RL: the value of taking $\delta u$ now and acting optimally
 afterwards, as the linearised model sees it. In LQR it is exact; here it is good only near the nominal
-trajectory. In RL terms the backward pass is one step of approximate policy iteration: evaluate a local Q
-around the current plan, then improve greedily. Its derivatives, with $V_x$ and $V_{xx}$ taken at step
-$t + 1$, are
+trajectory. In RL terms, one whole iteration of iLQR (this backward pass, then the forward pass below) is one
+step of approximate policy iteration: the backward pass models Q locally around the current plan, and the
+forward pass acts greedily with respect to that model, which gives the next plan. The derivatives of Q,
+with $V_x$ and $V_{xx}$ taken at step $t + 1$, are
 
 $$\begin{aligned}
 Q_x &= Q\,e_t + A_t^\top V_x, & Q_u &= R\,\bar u_t + B_t^\top V_x,\\
@@ -935,7 +936,7 @@ print("cost after iterations", shown, ":", costs[shown].round(1))
 """))
 
 CELLS.append(code(r"""
-show_video(cartpole_clip(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed", view=(-1.5, 1.5),
+show_video(cartpole_clip(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed\n(red bar: the force)", view=(-1.5, 1.5),
                          every=2 if not FAST else 12), fps=12, width=480)
 """))
 
