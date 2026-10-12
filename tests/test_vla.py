@@ -456,9 +456,11 @@ def test_an_uninterrupted_run_gives_the_numbers_recorded_before_snapshots_existe
     model, log = vla_train(fake_data(64), head, steps=6, batch_size=8, device="cpu", seed=4, **SMALL)
     state = model.state_dict().values()
     expected = BEFORE_SNAPSHOTS[head]
-    assert log["loss"] == pytest.approx(expected["loss"], rel=1e-6)  # bit-identical on the machine they came from
-    assert float(sum(v.double().sum() for v in state)) == pytest.approx(expected["weight_sum"], rel=1e-7)
-    assert float(sum(v.double().abs().sum() for v in state)) == pytest.approx(expected["weight_abs_sum"], rel=1e-7)
+    # Equal to the last bit on the machine the numbers came from; another processor's arithmetic differs from the
+    # seventh digit on (measured on Apple silicon: 3e-7), and a change to the training would move the first digits.
+    assert log["loss"] == pytest.approx(expected["loss"], rel=1e-5)
+    assert float(sum(v.double().sum() for v in state)) == pytest.approx(expected["weight_sum"], rel=1e-5)
+    assert float(sum(v.double().abs().sum() for v in state)) == pytest.approx(expected["weight_abs_sum"], rel=1e-5)
     assert log["resumed_at"] == []
 
 
@@ -1310,6 +1312,12 @@ def let_go(child):
     child.stdout.close()
 
 
+# Which process has a file open can be read from /proc (Linux); elsewhere the script says that it could not check
+# (the test "... degrades to one line without proc" below covers that path on every system).
+needs_proc = pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="needs /proc/<pid>/fd (Linux)")
+
+
+@needs_proc
 def test_resume_refuses_while_another_process_holds_the_runs_log_open(
         script, stopped_run, run_script, tmp_path, capsys):
     capsys.readouterr()
@@ -1356,6 +1364,7 @@ def test_the_check_for_a_writer_that_takes_no_lock_degrades_to_one_line_without_
     assert len(said) == 1 and "train.log" in said[0] and "cannot be read" in said[0], out
 
 
+@needs_proc
 def test_the_check_for_a_writer_never_signals_or_changes_anything(script, stopped_run):
     child = holder("log = open(sys.argv[1], 'a')", stopped_run / "train.log")
     try:

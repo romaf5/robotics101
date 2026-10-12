@@ -22,7 +22,11 @@ def _model(size=".2"):
 
 
 def test_gl_backend_rules(monkeypatch):
-    monkeypatch.delenv("MUJOCO_GL", raising=False)
+    # setenv first: it records how the variable stood, so that the value setup_mujoco_gl() writes below is undone
+    # afterwards (delenv on an unset variable records nothing, and "egl" would then leak into later tests, which is
+    # an invalid value on macOS)
+    monkeypatch.setenv("MUJOCO_GL", "recorded")
+    monkeypatch.delenv("MUJOCO_GL")
     monkeypatch.setattr(viz.sys, "platform", "linux")
     assert viz.setup_mujoco_gl() == "egl"
     monkeypatch.setenv("MUJOCO_GL", "osmesa")
