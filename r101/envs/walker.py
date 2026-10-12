@@ -65,10 +65,10 @@ class VecWalker:
     knee, ankle (rad)], then all nine velocities [ẋ, ż, pitch rate, six joint rates] clipped to ±10 (m/s, rad/s);
     plus N(0, obs_noise²) noise per entry; then the gait clock, sin and cos of 2π · phase, where the phase runs
     from 0 to 1 once per gait_period (0.8 s): a metronome the policy can step in time with, and the reward's
-    "clock" term asks it to (right foot down in the first half of each cycle, left in the second). Without it every
-    policy trained here settled into a hop on one leg or a lunge with one leg always in front: nothing in a
-    speed-and-effort reward tells the two legs to take turns. Each episode starts at a random phase; the clock gets
-    no noise. gait_period=None removes the clock (17 numbers; the clock weight must then be 0).
+    "clock" term asks it to (right foot down in the first half of each cycle, left in the second). Without it the
+    policies trained here hopped on one leg: nothing in a speed-and-effort reward tells the two legs to take turns.
+    Each episode starts at a random phase; the clock gets no noise. gait_period=None removes the clock (17 numbers;
+    the clock weight must then be 0).
     Action (N, 6) in [-1, 1] (larger values are clipped, NaN means 0), for [right hip, knee, ankle, left ...]:
       action_mode="torque": the motor torque as a fraction of its limit, TORQUE_LIMIT · motor_scale, held for the
         control step;
