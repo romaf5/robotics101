@@ -14,7 +14,8 @@
 # TorchEnv turns the arrays into float32 tensors on a device for ppo_train.
 #
 # record_gait and gait_measures turn a policy's episodes into numbers about its gait: speed, the share of time
-# in flight and on each foot, step length, torso pitch, cost of transport, falls.
+# in flight and on each foot, each foot's step length, how far each foot reaches ahead of the hip, how closely
+# each leg repeats the other half a gait cycle later, torso pitch, cost of transport, falls.
 #
 # Pasting into a notebook: WalkerParams, VecWalker, TorchEnv, record_gait and gait_measures need only np, torch,
 # mujoco, dataclass and field from the setup cell, viz_render (the setup cell's render from r101.viz, under a name
@@ -390,11 +391,12 @@ def make_walker(config, n_envs, seed=0, params=None):
 def record_gait(env, policy, steps=1000):
     """Run policy (observations (N, obs_dim) -> actions (N, 6)) for one episode of at most `steps` control steps in
     each of the N walkers of env (a VecWalker), and record after every step, as arrays (steps, N, ...):
-    alive (the episode is still running), contact ([right, left] foot on the floor), x, pitch and hip_height of the
-    torso (m, rad), foot_x and foot_z (each foot's centre x and lowest point's height, m), power (Σ|τ q̇| over the
-    joints, W), torque (τ / TORQUE_LIMIT), action and reward; plus fell (N,), dt (s) and mass (N,) (kg)."""
-    names = ("alive", "contact", "x", "pitch", "hip_height", "foot_x", "foot_z", "power", "torque", "action",
-             "reward")
+    alive (the episode is still running), contact ([right, left] foot on the floor), x and pitch of the torso (m,
+    rad), hip_x and hip_height (the hip joint's position, m), foot_x and foot_z (each foot's centre x and lowest
+    point's height, m), joints (the six joint angles, right hip, knee, ankle, then left, rad), power (Σ|τ q̇| over
+    the joints, W), torque (τ / TORQUE_LIMIT), action and reward; plus fell (N,), dt (s) and mass (N,) (kg)."""
+    names = ("alive", "contact", "x", "pitch", "hip_x", "hip_height", "foot_x", "foot_z", "joints", "power",
+             "torque", "action", "reward")
     rec = {k: [] for k in names}
     m = env.models[0]
     hip, feet = m.body("right_thigh").id, [m.geom(g).id for g in ("right_foot", "left_foot")]
@@ -414,9 +416,11 @@ def record_gait(env, policy, steps=1000):
         rec["contact"].append(env.foot_contacts())
         rec["x"].append(q[:, 0])
         rec["pitch"].append(q[:, 2])
+        rec["hip_x"].append(np.array([d.xpos[hip, 0] for d in env.datas]))
         rec["hip_height"].append(np.array([d.xpos[hip, 2] for d in env.datas]))
         rec["foot_x"].append(np.array([d.geom_xpos[feet, 0] for d in env.datas]))
         rec["foot_z"].append(np.array([d.geom_xpos[feet, 2] for d in env.datas]) - half * np.abs(axis_z) - radius)
+        rec["joints"].append(q[:, 3:])
         rec["power"].append(np.abs(tau * qd[:, 3:]).sum(1))
         rec["torque"].append(tau / env.TORQUE_LIMIT)
         rec["action"].append(action)
@@ -426,53 +430,85 @@ def record_gait(env, policy, steps=1000):
 
 def gait_measures(rec, skip=125, min_air=8):
     """Numbers about a gait from record_gait's record, over the steps after the first `skip` (125: one second) of
-    each episode until it ended. Shares of time: flight (no foot down), single_right, single_left, double (both
-    down); lr_ratio = single_left / single_right. Means: speed (m/s), pitch_abs (|pitch|, rad), hip_height (m;
-    1.0 standing), effort (Σ (τ / limit)²), action_change and torque_change (Σ of squared changes from one step to
-    the next, torque as a fraction of its limit). Steps: a foot lands when it touches down after at least min_air
-    steps in the air; step_length (m) is the distance from one foot's landing point to the other foot's next one,
-    period (s) the time between two landings of the same foot, clearance (m) the highest the lowest point of a foot
-    rises in a swing. cot: mechanical energy Σ|τ q̇| dt over m g times the distance (dimensionless). no_fall: the
-    share of episodes that did not fall; return: the mean episode return (all steps)."""
-    mean = lambda v: float(np.mean(v)) if len(v) else float("nan")  # noqa: E731  (NaN when nothing was measured)
+    each episode until it ended.
+    Time: the shares of flight (no foot down), single_right, single_left and double (both down);
+    lr_ratio = single_left / single_right.
+    Means: speed (m/s), pitch_abs (|pitch|, rad), hip_height (m; 1.0 standing), effort (Σ (τ / limit)²),
+    action_change and torque_change (Σ of squared changes from one step to the next, torque as a fraction of its
+    limit). cot: mechanical energy Σ|τ q̇| dt over m g times the distance (dimensionless).
+    Steps: a foot stands on the floor in its contacts once gaps shorter than min_air steps are filled (a bounce) and
+    touches shorter than min_air are removed (a brush of the floor as it swings); it lands at the first step of
+    each stance. step_length_right and
+    step_length_left (m): how far a landing foot is ahead of the other foot at touchdown, the mean over that foot's
+    landings; step_length is the mean of the two, and step_ratio the shorter over the longer (1: equal steps;
+    negative when a foot is put down behind the other). period (s): the median time between two landings of the
+    same foot; clearance (m): the highest the lowest point of a foot rises in a swing; reach_right and reach_left
+    (m): the farthest a foot gets ahead of the hip in an episode, the mean over episodes (negative: it never passes
+    the hip).
+    Symmetry in space: mirror_hip, mirror_knee and mirror_ankle (rad): the mean |right joint angle at time t − left
+    joint angle at t + period / 2|; zero when the left leg does what the right leg did half a gait cycle before.
+    no_fall: the share of episodes that did not fall; return: the mean episode return (all steps)."""
+    def mean(v):  # NaN when nothing was measured
+        return float(np.mean(v)) if len(v) else float("nan")
+
     ok = rec["alive"].copy()
     ok[:skip] = False  # (T, N): the steps measured
     pair = ok[1:] & ok[:-1]  # consecutive measured steps, for speeds and changes
     c = rec["contact"]
     right, left = c[..., 0] & ok, c[..., 1] & ok
-    n = ok.sum() or np.nan
+    n = ok.sum()
     dt, dx = rec["dt"], np.diff(rec["x"], axis=0)
-    out = {"flight": (~c.any(-1) & ok).sum() / n, "single_right": (right & ~c[..., 1]).sum() / n,
-           "single_left": (left & ~c[..., 0]).sum() / n, "double": (right & left).sum() / n}
+    out = {"flight": ~c.any(-1) & ok, "single_right": right & ~c[..., 1], "single_left": left & ~c[..., 0],
+           "double": right & left}
+    out = {k: v.sum() / n if n else float("nan") for k, v in out.items()}
     out["lr_ratio"] = out["single_left"] / out["single_right"] if out["single_right"] else float("inf")
-    out["speed"] = dx[pair].sum() / ((pair.sum() or np.nan) * dt)
+    out["speed"] = dx[pair].sum() / (pair.sum() * dt) if pair.any() else float("nan")
     out["pitch_abs"], out["hip_height"] = mean(np.abs(rec["pitch"][ok])), mean(rec["hip_height"][ok])
     out["effort"] = mean((rec["torque"][ok] ** 2).sum(-1))
     out["action_change"] = mean((np.diff(rec["action"], axis=0)[pair] ** 2).sum(-1))
     out["torque_change"] = mean((np.diff(rec["torque"], axis=0)[pair] ** 2).sum(-1))
     distance = (dx * pair * rec["mass"]).sum()  # Σ m · Δx over the measured steps
     out["cot"] = (rec["power"][1:] * pair).sum() * dt / (9.81 * distance) if distance > 0 else float("inf")
-    # landings, steps and swings, one episode and one foot at a time
-    steps, periods, clearances = [], [], []
+    def stance(down):  # (T,) bool: down with its gaps shorter than min_air filled (a foot that bounces), then its
+        down = down.copy()  # touches shorter than min_air removed (a foot that brushes the floor as it swings)
+        for brief in (False, True):
+            start = 0
+            for t in range(1, len(down) + 1):
+                if t == len(down) or down[t] != down[start]:
+                    if down[start] == brief and t - start < min_air:
+                        down[start:t] = not brief
+                    start = t
+        return down
+
+    # landings (the first step of each stance), steps, swings and reach, one episode and one foot at a time
+    steps, reach, periods, clearances = ([], []), ([], []), [], []
     for i in range(ok.shape[1]):
-        landings = []  # (time step, foot)
+        measured = np.flatnonzero(ok[:, i])  # the episode's measured steps, one after the other
+        if len(measured) == 0:
+            continue
+        first = measured[0]
         for j in (0, 1):
-            air, top = 0, 0.0
-            for t in np.flatnonzero(ok[:, i]):
-                if c[t, i, j]:
-                    if air >= min_air:
-                        landings.append((t, j))
-                        clearances.append(top)
-                    air, top = 0, 0.0
-                else:
-                    air, top = air + 1, max(top, rec["foot_z"][t, i, j])
-            times = [t for t, foot in landings if foot == j]
-            periods += list(np.diff(times) * dt)
-        landings.sort()
-        for (t0, j0), (t1, j1) in zip(landings[:-1], landings[1:]):
-            if j0 != j1:  # one foot, then the other: a step
-                steps.append(rec["foot_x"][t1, i, j1] - rec["foot_x"][t0, i, j0])
-    out.update(step_length=mean(steps), period=mean(periods), clearance=mean(clearances))
+            down = stance(c[measured, i, j])
+            landings = first + np.flatnonzero(down[1:] & ~down[:-1]) + 1
+            for t in landings:  # foot j lands at t: how far ahead of the other foot, and how high did it swing?
+                steps[j].append(rec["foot_x"][t, i, j] - rec["foot_x"][t, i, 1 - j])
+                stood = np.flatnonzero(down[:t - first])  # the steps it stood on before this swing
+                lifted = first + (stood[-1] + 1 if len(stood) else 0)
+                clearances.append(rec["foot_z"][lifted:t, i, j].max())
+            periods += list(np.diff(landings) * dt)
+            reach[j].append((rec["foot_x"][measured, i, j] - rec["hip_x"][measured, i]).max())
+    out["step_length_right"], out["step_length_left"] = mean(steps[0]), mean(steps[1])
+    out["step_length"] = (out["step_length_right"] + out["step_length_left"]) / 2
+    shorter, longer = sorted((out["step_length_right"], out["step_length_left"]))
+    out["step_ratio"] = shorter / longer if longer > 0 else float("nan")
+    out["reach_right"], out["reach_left"] = mean(reach[0]), mean(reach[1])
+    out["period"], out["clearance"] = float(np.median(periods)) if periods else float("nan"), mean(clearances)
+    # mirror error: each right-leg joint against the same left-leg joint half a period later
+    T, q = len(ok), rec["joints"]
+    half = int(round(out["period"] / 2 / dt)) if periods else T  # control steps (no landings: nothing to compare)
+    both = ok[:T - half] & ok[half:]  # t and t + half both measured
+    for k, joint in enumerate(("hip", "knee", "ankle")):
+        out[f"mirror_{joint}"] = mean(np.abs(q[:T - half, :, k] - q[half:, :, 3 + k])[both])
     out["no_fall"] = 1.0 - rec["fell"].mean()
     out["return"] = rec["reward"].sum(0).mean()
     return {k: float(v) for k, v in out.items()}

@@ -7,7 +7,7 @@ into the registry tools/train/nb4.py.
 
 <name> is one of walker_nominal, walker_velocity_only, walker_pd, walker_dr. Each entry trains with explicit PPO
 settings on the CPU (deterministic for a seed), measures the deterministic policy's gait (r101.envs.walker's
-record_gait and gait_measures) over 20 episodes of 1,000 control steps in the nominal environment with an
+record_gait and gait_measures) over 100 episodes of 1,000 control steps in the nominal environment with an
 evaluation seed no training run uses, prints the measures, and writes checkpoints/<name>.pt only when the entry's
 acceptance is met (or with --force). The gait acceptance (walker_nominal, walker_pd, walker_dr) needs the cost of
 transport of checkpoints/walker_velocity_only.pt, and walker_dr continues from checkpoints/walker_nominal.pt: build
@@ -30,7 +30,7 @@ from r101.envs.walker import (DEFAULT_RANGES, TorchEnv, VecWalker, WalkerParams,
 from r101.learn.ppo import load_policy, ppo_train, save_policy  # noqa: E402
 
 EVAL_SEED = 777_777  # evaluation environments' seed; training seeds are small integers
-EVAL_EPISODES = 20
+EVAL_EPISODES = 100
 N_ENVS = 64
 INIT_STD = 0.3  # exploration noise (std of each action) a policy restarts with when training continues from it
 REDRAW_EVERY = 1000  # control steps between two draws of the randomised parameters (each env takes its draw at its
@@ -64,6 +64,12 @@ GAIT_BARS = {
     "flight": ("<=", 0.05),      # some foot on the ground at least 95 % of the time
     "speed": ("in", (1.0, 1.4)),  # m/s, at the commanded 1.2
     "lr_ratio": ("in", (0.8, 1.25)),  # left and right single support about equal
+    "step_ratio": (">=", 0.8),   # and the two feet's steps: the shorter at least 80 % of the longer
+    "mirror_hip": ("<", 0.25),   # rad: each leg does what the other did half a gait cycle before
+    "mirror_knee": ("<", 0.25),
+    "mirror_ankle": ("<", 0.25),
+    "reach_right": (">", 0.0),   # m: each foot gets ahead of the hip (no straight prop trailing behind)
+    "reach_left": (">", 0.0),
     "no_fall": (">=", 0.9),      # no fall in at least 90 % of the episodes
     "pitch_abs": ("<", 0.2),     # rad: the torso nearly upright
     "hip_height": (">=", 0.9),   # m: no crouch (1.0 standing)
@@ -146,7 +152,10 @@ def check(metrics, accept):
     for key, (op, bar) in GAIT_BARS.items():
         bar = velocity_only_cot() if bar == "velocity_only" else bar
         v = metrics[key]
-        met = {"<=": v <= bar, ">=": v >= bar, "<": v < bar}.get(op) if op != "in" else bar[0] <= v <= bar[1]
+        if op == "in":
+            met = bar[0] <= v <= bar[1]
+        else:
+            met = {"<=": v <= bar, ">=": v >= bar, "<": v < bar, ">": v > bar}[op]
         out[f"{key} {op} {bar if not isinstance(bar, float) else round(bar, 3)}"] = (v, bool(met))
     return out
 

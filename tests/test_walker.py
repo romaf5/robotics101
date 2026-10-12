@@ -307,24 +307,32 @@ def test_a_gait_clock_adds_its_phase_to_the_observation():
         VecWalker(1, gait_period=None)  # the default reward rewards stepping with the clock: it needs one
 
 
-def _hand_made_walk(cycles=4, period=100, dt=0.01):
-    """A walk drawn by hand: in each period, right foot alone 40 steps, both 10, left alone 40, both 10; the body
-    moves at 1 m/s, each foot lands 0.5 m ahead of the other's landing point and rises 5 cm while it swings."""
+def _hand_made_walk(cycles=4, period=100, dt=0.01, right_step=0.5, left_step=0.5, limp=0.0):
+    """A walk drawn by hand: in each period of 100 steps of 10 ms, right foot alone 40 steps, both 10, left alone
+    40, both 10. The left foot lands left_step ahead of the right foot, the right foot right_step ahead of the left
+    (0.5 m each: 0.25 m ahead of the hip, which moves at a steady (right_step + left_step) m/s); a swinging foot is
+    under the hip and 5 cm up. The joints swing as sines, the left leg as the right one half a period later, plus
+    `limp` rad."""
     T = cycles * period
     t = np.arange(T) % period
-    right = (t < 50) | (t >= 90)
-    left = (t >= 40)
-    x = np.arange(T) * dt * 1.0
+    right, left = (t < 50) | (t >= 90), (t >= 40)
+    x = np.arange(T) * dt * (right_step + left_step) / (period * dt)
     foot_x, foot_z = np.zeros((T, 2)), np.zeros((T, 2))
-    for j, on in enumerate((right, left)):
-        land = 0.0
-        for k in range(T):
-            if on[k] and (k == 0 or not on[k - 1]):
-                land = x[k] + 0.25
-            foot_x[k, j] = land if on[k] else x[k]
+    stance = {0: 0.15, 1: 0.15 + left_step}  # where each foot stands; the right foot has just landed at t = 0
+    for k in range(T):
+        if k and right[k] and not right[k - 1]:
+            stance[0] = stance[1] + right_step
+        if k and left[k] and not left[k - 1]:
+            stance[1] = stance[0] + left_step
+        for j, on in enumerate((right, left)):
+            foot_x[k, j] = stance[j] if on[k] else x[k]
             foot_z[k, j] = 0.0 if on[k] else 0.05
-    return {"contact": np.stack([right, left], 1)[:, None], "x": x[:, None], "pitch": np.full((T, 1), 0.1),
-            "hip_height": np.full((T, 1), 0.95), "foot_x": foot_x[:, None], "foot_z": foot_z[:, None],
+    swing = 2 * np.pi * np.arange(T) / period
+    joints = np.stack([0.4 * np.sin(swing), 0.5 + 0.3 * np.cos(swing), 0.1 * np.sin(2 * swing)], 1)  # right leg
+    later = np.roll(joints, period // 2, axis=0)  # the left leg is the right leg half a period later
+    return {"contact": np.stack([right, left], 1)[:, None], "x": x[:, None], "hip_x": x[:, None],
+            "pitch": np.full((T, 1), 0.1), "hip_height": np.full((T, 1), 0.95), "foot_x": foot_x[:, None],
+            "foot_z": foot_z[:, None], "joints": np.concatenate([joints, later + limp], 1)[:, None],
             "power": np.full((T, 1), 46.0), "torque": np.full((T, 1, 6), 0.2), "action": np.zeros((T, 1, 6)),
             "reward": np.ones((T, 1)), "alive": np.ones((T, 1), bool), "fell": np.array([False]), "dt": dt,
             "mass": np.array([23.0])}
@@ -340,6 +348,43 @@ def test_gait_measures_on_a_hand_made_walk():
     assert g["clearance"] == pytest.approx(0.05)
     assert g["cot"] == pytest.approx(46.0 / (23.0 * 9.81 * 1.0), rel=0.02) and g["effort"] == pytest.approx(0.24)
     assert g["action_change"] == 0.0 and g["return"] == pytest.approx(400.0)
+    # both legs alike: equal steps, each foot reaching 0.25 m ahead of the hip, and no mirror error
+    assert g["step_length_right"] == pytest.approx(0.5) and g["step_length_left"] == pytest.approx(0.5)
+    assert g["step_length"] == pytest.approx(0.5) and g["step_ratio"] == pytest.approx(1.0)
+    assert g["reach_right"] == pytest.approx(0.25) and g["reach_left"] == pytest.approx(0.25)
+    for joint in ("hip", "knee", "ankle"):
+        assert g[f"mirror_{joint}"] == pytest.approx(0.0, abs=1e-12)
+
+
+def test_gait_measures_see_a_step_to_gait_that_single_support_times_cannot():
+    # the right foot steps up 0.1 m past the left, the left 0.9 m past the right: equal in time, not in space
+    rec = _hand_made_walk(cycles=5, right_step=0.1, left_step=0.9, limp=0.3)
+    rec["contact"][220:223, 0, 0] = False  # a 3-step scuff in the right foot's stance: not a landing
+    g = gait_measures(rec, skip=0)
+    assert g["lr_ratio"] == pytest.approx(1.0, abs=0.02) and g["speed"] == pytest.approx(1.0)
+    assert g["step_length_right"] == pytest.approx(0.1) and g["step_length_left"] == pytest.approx(0.9)
+    assert g["step_ratio"] == pytest.approx(0.1 / 0.9) and g["step_length"] == pytest.approx(0.5)
+    assert g["double"] == pytest.approx(0.2) and g["period"] == pytest.approx(1.0)
+    assert g["reach_right"] == pytest.approx(0.25) and g["reach_left"] == pytest.approx(0.65)
+    for joint in ("hip", "knee", "ankle"):  # the left leg is the right one half a period later, plus 0.3 rad
+        assert g[f"mirror_{joint}"] == pytest.approx(0.3)
+    # a swinging foot that brushes the floor for one step half-way through its swing has not landed: one landing per
+    # swing, the period and the steps unchanged
+    rec = _hand_made_walk(cycles=5)
+    for k in range(0, 500, 100):
+        rec["contact"][k + 70, 0, 0] = True  # the right foot swings from step 50 to 89
+    g = gait_measures(rec, skip=0)
+    assert g["period"] == pytest.approx(1.0) and g["step_length_right"] == pytest.approx(0.5)
+    assert g["mirror_hip"] == pytest.approx(0.0, abs=1e-12)
+    # a foot that never gets ahead of the hip: its farthest forward point is behind it
+    rec = _hand_made_walk()
+    rec["foot_x"][:, :, 0] -= 0.3
+    g = gait_measures(rec, skip=0)
+    assert g["reach_right"] == pytest.approx(-0.05) and g["reach_left"] == pytest.approx(0.25)
+    # a foot put down behind the other: a negative step, and a negative ratio
+    rec = _hand_made_walk(right_step=-0.2, left_step=1.2)
+    g = gait_measures(rec, skip=0)
+    assert g["step_length_right"] == pytest.approx(-0.2) and g["step_ratio"] < 0
 
 
 def test_gait_measures_on_a_hand_made_run_and_a_limp():
@@ -373,6 +418,9 @@ def test_record_gait_runs_a_policy_and_records_what_the_measures_need():
     env = VecWalker(2, episode_steps=60, seed=3)
     rec = record_gait(env, lambda obs: np.zeros((len(obs), 6)), steps=60)
     assert rec["contact"].shape == (60, 2, 2) and rec["foot_z"].shape == (60, 2, 2) and rec["x"].shape == (60, 2)
+    assert rec["joints"].shape == (60, 2, 6) and rec["hip_x"].shape == (60, 2)
+    assert np.allclose(rec["joints"][-1], np.array([d.qpos[3:] for d in env.datas]))
+    assert np.abs(rec["hip_x"] - rec["x"]).max() < 0.05  # the hip is under the (upright) torso
     assert rec["contact"][5:10].all() and np.abs(rec["foot_z"][5:10]).max() < 0.01  # standing: feet flat, down
     assert np.allclose(rec["hip_height"][0], 1.0, atol=0.02) and rec["mass"].tolist() == pytest.approx([23, 23])
     g = gait_measures(rec, skip=0)
