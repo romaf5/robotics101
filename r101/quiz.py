@@ -17,8 +17,19 @@ def register_quiz(qid, question, options, answer_hash, explanation_b64):
     _QUIZ[qid] = dict(q=question, opts=options, h=answer_hash, e=explanation_b64, solved=False)
 
 
+def _missing(qid, table, kind):
+    """True, after saying what to do, if `qid` was never registered (its cell has not run in this kernel)."""
+    if qid in table:
+        return False
+    print(f"Run the {kind} cell above first: {kind} {qid!r} is not known yet in this session "
+          f"(a kernel restart forgets every cell that ran before it).")
+    return True
+
+
 def quiz(qid):
     """Print a question and its lettered options."""
+    if _missing(qid, _QUIZ, "question"):
+        return
     q = _QUIZ[qid]
     print(f"QUIZ {qid}: {q['q']}\n")
     for letter, opt in zip("ABCD", q["opts"]):
@@ -28,6 +39,8 @@ def quiz(qid):
 
 def answer(qid, choice):
     """Check a letter choice; loose input (case, spaces) is fine and bad input never raises."""
+    if _missing(qid, _QUIZ, "question"):
+        return
     q = _QUIZ[qid]
     choice = str(choice).strip().upper() if isinstance(choice, str) else ""
     if choice == "?":                                       # the answer cell as built, not answered yet
@@ -75,4 +88,6 @@ def check(eid, fn, tests):
 
 def solution(eid):
     """Print the reference solution."""
+    if _missing(eid, _EX, "exercise"):
+        return
     print(_dec(_EX[eid]["sol"]))

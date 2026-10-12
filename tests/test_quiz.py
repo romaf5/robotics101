@@ -23,6 +23,21 @@ def test_the_unanswered_placeholder_asks_for_an_answer(choice, capsys):
     assert capsys.readouterr().out.strip() == "Your turn: replace ? with A, B, C or D, then run this cell."
     assert Q._SCORE["attempted"] == 0
 
+def test_a_wrong_letter_says_not_quite_and_counts_an_attempt(capsys):
+    Q.answer("q1", "c")
+    out = capsys.readouterr().out
+    assert out.startswith("Not quite (C).") and "because" not in out
+    assert Q._SCORE == {"correct": 0, "attempted": 1} and not Q._QUIZ["q1"]["solved"]
+
+@pytest.mark.parametrize("call", [lambda: Q.answer("9.9", "A"), lambda: Q.quiz("9.9"), lambda: Q.solution("9.9")],
+                         ids=["answer", "quiz", "solution"])
+def test_an_id_whose_cell_was_not_run_asks_for_that_cell(call, capsys):
+    # After a kernel restart the answer cell can run before its question cell: say so, do not raise a KeyError.
+    call()
+    out = capsys.readouterr().out
+    assert "'9.9'" in out and "Run the" in out and "cell above first" in out
+    assert Q._SCORE["attempted"] == 0
+
 def test_score_counts_a_question_once():
     Q.answer("q1", "B"); Q.answer("q1", "B"); assert Q._SCORE["correct"] == 1
 
