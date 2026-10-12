@@ -439,9 +439,9 @@ class Part01(R101Scene):
 
         sq = self.square()
         dot = Dot(in_square(q0), radius=0.11, color=Q_C)
-        drops = always_redraw(lambda: VGroup(
+        drops = VGroup(                                           # the dot is two numbers: read them off the axes
             DashedLine(dot.get_center(), [dot.get_x(), SQ[1] - SIDE / 2, 0], color=Q_C, stroke_width=2, dash_length=0.08),
-            DashedLine(dot.get_center(), [SQ[0] - SIDE / 2, dot.get_y(), 0], color=Q_C, stroke_width=2, dash_length=0.08)))
+            DashedLine(dot.get_center(), [SQ[0] - SIDE / 2, dot.get_y(), 0], color=Q_C, stroke_width=2, dash_length=0.08))
         stage = VGroup(marks, arm)                                # the trail and the dot join it once the square is there
         self.remove(marks, arm)
         self.add(stage)
@@ -471,12 +471,12 @@ class Part01(R101Scene):
             self.play(TransformFromCopy(numbers[0], dot), TransformFromCopy(numbers[1], dot.copy().set_opacity(0)),
                       run_time=1.4)
             stage.add(trail([q0]), dot)
-            self.add(drops)
-            self.wait(max(0.1, tr.get_remaining_duration() - 8.6))
-            self.remove(drops)
-            self.play(*move(stops[0], stops[1]), run_time=2.4)
-            self.play(*move(stops[1], stops[2]), run_time=2.4)
-            self.play(*move(stops[2], stops[3]), run_time=1.6)
+            self.play(Create(drops), run_time=0.4)
+            self.wait(max(0.1, tr.get_remaining_duration() - 7.3))   # 7.3: fade 0.3, moves 5.4, "configuration space" 1.6
+            self.play(FadeOut(drops), run_time=0.3)
+            self.play(*move(stops[0], stops[1]), run_time=2.0)
+            self.play(*move(stops[1], stops[2]), run_time=2.0)
+            self.play(*move(stops[2], stops[3]), run_time=1.4)
             name = T("configuration space", size=32, color=Q_C).next_to(sq.frame, UP, buff=0.25)
             self.play(Write(name), run_time=max(1.0, tr.get_remaining_duration()))
 
