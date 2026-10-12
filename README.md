@@ -9,11 +9,10 @@ the repository.
 
 ## What is finished
 
-**Notebooks 1 (Parts 1 to 4) and 3 (Parts 10 to 13) are complete**: `01_geometry.ipynb` and
-`03_planning_and_estimation.ipynb` are committed with their outputs, and every Part of them has its narrated video.
-Notebooks 2, 4 and 5 are being written. A Part marked *written* has its notebook section and
-its video in the repository; a Part marked *coming* does not exist yet. This table is regenerated as notebooks
-land.
+**Notebooks 1 to 3 (Parts 1 to 13) are complete**: `01_geometry.ipynb`, `02_physics_and_control.ipynb` and
+`03_planning_and_estimation.ipynb` are committed with their outputs, and every Part of them has its narrated
+video. Notebooks 4 and 5 are being written. A Part marked *written* has its notebook section and its video in
+the repository; a Part marked *coming* does not exist yet. This table is regenerated as notebooks land.
 
 | Notebook | Part | Topic | State |
 |---|---|---|---|
@@ -21,11 +20,11 @@ land.
 | | 2 | Rotations and rigid transforms | complete |
 | | 3 | Forward kinematics | complete |
 | | 4 | Jacobians and inverse kinematics | complete |
-| `02_physics_and_control.ipynb` | 5 | Dynamics and simulation | written |
-| | 6 | Feedback control: PID, gravity compensation, computed torque | written |
-| | 7 | Task-space and impedance control | written |
-| | 8 | Optimal control: LQR and iLQR | written |
-| | 9 | MPC and MPPI | coming |
+| `02_physics_and_control.ipynb` | 5 | Dynamics and simulation | complete |
+| | 6 | Feedback control: PID, gravity compensation, computed torque | complete |
+| | 7 | Task-space and impedance control | complete |
+| | 8 | Optimal control: LQR and iLQR | complete |
+| | 9 | MPC and MPPI | complete |
 | `03_planning_and_estimation.ipynb` | 10 | Motion planning: A*, PRM, RRT, RRT* | complete |
 | | 11 | State estimation: Bayes, Kalman, EKF, particle filters | complete |
 | | 12 | SLAM | complete |
@@ -40,8 +39,8 @@ land.
 | | 21 | Humanoids and whole-body control | coming |
 | | 22 | The map: comparison, decision guide, reading list, final quiz | coming |
 
-Notebooks 1 and 3 are committed as notebooks. To read the Parts of notebook 2 that are written so far, build the
-notebook yourself (see "Regenerating notebooks and videos"); it contains the written Parts only.
+Notebooks 1 to 3 are committed as notebooks. To read the Parts of notebooks 4 and 5 that are written so far,
+build the notebook yourself (see "Regenerating notebooks and videos"); it contains the written Parts only.
 
 ## Setup
 
@@ -172,10 +171,12 @@ python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fa
 ```
 
 **`assemble.py 1` replaces `01_geometry.ipynb`**, which is also your working copy: your answers and your own
-cells in it are lost. To keep a build apart from it, give `--out` another name, still in the repository folder so that
-the relative video paths of the lesson cells work. `assemble.py 3` replaces `03_planning_and_estimation.ipynb` in
-the same way. `assemble.py 2` builds notebook 2 with the Parts written so far (it prints the sections it skips).
-`run_nb.py` prints the number of cells that raised an error and exits with status 1 if there were any.
+cells in it are lost; `assemble.py 2` and `assemble.py 3` replace `02_physics_and_control.ipynb` and
+`03_planning_and_estimation.ipynb` in the same way. To keep a build apart from your copy, give `--out` another
+name, still in the repository folder so that the relative video paths of the lesson cells work.
+`assemble.py 4` and `assemble.py 5` build notebooks 4 and 5 with the Parts written so far (they print the
+sections they skip). `run_nb.py` prints the number of cells that raised an error and exits with status 1 if
+there were any.
 
 The videos are Manim scenes in `tools/manim_scenes/` with a local text-to-speech voice. Rendering them needs the
 development packages (`pip install -r requirements-dev.txt`), LaTeX and a few system libraries; it has been set
@@ -217,7 +218,8 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 ## Layout
 
 ```
-01_geometry.ipynb                  notebook 1, executed (notebooks 2, 4 and 5 will sit beside it)
+01_geometry.ipynb                  notebook 1, executed (notebooks 4 and 5 will sit beside these three)
+02_physics_and_control.ipynb       notebook 2, executed
 03_planning_and_estimation.ipynb   notebook 3, executed
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
 assets/                            robot models (MJCF) with their licences
