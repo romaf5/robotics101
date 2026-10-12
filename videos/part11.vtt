@@ -1,19 +1,19 @@
 WEBVTT
 
 1
-00:00:03.100 --> 00:00:06.598
-So far, apart from a simple average in part one, every
+00:00:03.100 --> 00:00:06.496
+So far, apart from a simple average in Part 1, every
 
 2
-00:00:06.698 --> 00:00:10.730
+00:00:06.596 --> 00:00:10.665
 controller in this course was told exactly where the robot is.
 
 3
-00:00:10.830 --> 00:00:14.062
+00:00:10.765 --> 00:00:14.027
 A real robot is told nothing. It can count its own
 
 4
-00:00:14.162 --> 00:00:17.928
+00:00:14.127 --> 00:00:17.928
 wheel turns, but wheels slip, and the small errors add up.
 
 5
