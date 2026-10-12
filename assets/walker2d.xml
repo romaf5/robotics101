@@ -1,0 +1,107 @@
+<!--
+  A planar biped written for Robotics 101 (notebook 4, Parts 14 and 15). SI units: metres, kilograms, seconds,
+  newton-metres; joint ranges below are in degrees (MJCF's default), joint positions in qpos are in radians.
+
+  The walker moves in the x-z plane (x forward, z up); every hinge turns about +y, so a positive angle swings a
+  link pointing down (-z) towards -x (backwards) and turns a foot's toe (+x) down.
+
+  Bodies (all geoms are capsules; masses set explicitly; total 23 kg):
+    torso        8.0 kg   a vertical capsule from z = 1.0 to 1.4 at the start, radius 0.05
+    thigh (x2)   4.0 kg   0.45 m from the hip down to the knee, radius 0.05
+    shin (x2)    2.5 kg   0.50 m from the knee down to the ankle, radius 0.04
+    foot (x2)    1.0 kg   along x from 0.05 m behind the ankle to 0.15 m in front of it, radius 0.05
+  The right leg (orange, y = -0.06, nearer the camera) and the left leg (blue, y = +0.06) are side by side only for
+  the picture: y never enters the planar dynamics.
+
+  Joints (9 degrees of freedom; qpos = [x, z, pitch, right hip, knee, ankle, left hip, knee, ankle]):
+    rootx  slide along x (m)      the torso's forward position
+    rootz  slide along z (m)      the torso centre's height; ref 1.2, so qpos holds the height itself (1.2 standing)
+    rooty  hinge about y (rad)    the torso's pitch, positive leaning back
+    hip    hinge, range -100..30 deg   negative swings the thigh forward (flexion)
+    knee   hinge, range   -5..150 deg  positive bends the shin back (flexion)
+    ankle  hinge, range  -45..45 deg   positive turns the toe down
+  The six leg joints have armature 0.01 kg m^2 and damping 0.1 N m s/rad.
+
+  Actuators: six torque motors, control in [-1, 1] times the gear: hips 100 N m, knees 100 N m, ankles 50 N m.
+
+  Contacts: the robot's geoms touch the floor only (not each other). Floor and robot share one sliding friction
+  coefficient (1.0 here; VecWalker sets both, since MuJoCo uses the larger of the two).
+  Gravity 9.81 m/s^2 along -z; timestep 0.002 s (500 Hz physics). Camera "track" follows the walker's centre of
+  mass from the side (-y), 2.8 m away and 0.7 m above the floor at the start.
+-->
+<mujoco model="walker2d">
+  <compiler angle="degree" inertiafromgeom="true"/>
+  <option timestep="0.002" gravity="0 0 -9.81" integrator="implicitfast"/>
+
+  <visual>
+    <global offwidth="640" offheight="480"/>
+    <headlight ambient="0.35 0.35 0.35" diffuse="0.5 0.5 0.5" specular="0 0 0"/>
+  </visual>
+
+  <asset>
+    <texture name="sky" type="skybox" builtin="gradient" rgb1="0.92 0.94 0.97" rgb2="0.75 0.80 0.88" width="64"
+             height="64"/>
+    <texture name="grid" type="2d" builtin="checker" rgb1="0.86 0.85 0.82" rgb2="0.72 0.71 0.68" width="64"
+             height="64"/>
+    <material name="floor" texture="grid" texrepeat="1 1" texuniform="true" reflectance="0"/>
+    <material name="torso" rgba="0.35 0.35 0.40 1"/>
+    <material name="right" rgba="0.90 0.50 0.15 1"/>
+    <material name="left" rgba="0.20 0.45 0.80 1"/>
+  </asset>
+
+  <default>
+    <geom contype="1" conaffinity="0" condim="3" friction="1.0 0.1 0.1"/>
+    <joint armature="0.01" damping="0.1" limited="true"/>
+    <motor ctrllimited="true" ctrlrange="-1 1"/>
+  </default>
+
+  <worldbody>
+    <light pos="0 -2 4" dir="0 0.4 -1" diffuse="0.6 0.6 0.6" castshadow="false"/>
+    <geom name="floor" type="plane" size="0 0 0.1" material="floor" contype="1" conaffinity="1"/>
+
+    <body name="torso" pos="0 0 1.2">
+      <camera name="track" mode="trackcom" pos="0 -2.8 -0.5" xyaxes="1 0 0 0 0 1"/>
+      <joint name="rootx" type="slide" axis="1 0 0" limited="false" armature="0" damping="0"/>
+      <joint name="rootz" type="slide" axis="0 0 1" ref="1.2" limited="false" armature="0" damping="0"/>
+      <joint name="rooty" type="hinge" axis="0 1 0" limited="false" armature="0" damping="0"/>
+      <geom name="torso" type="capsule" fromto="0 0 -0.2 0 0 0.2" size="0.05" mass="8.0" material="torso"/>
+
+      <body name="right_thigh" pos="0 -0.06 -0.2">
+        <joint name="right_hip" type="hinge" axis="0 1 0" range="-100 30"/>
+        <geom name="right_thigh" type="capsule" fromto="0 0 0 0 0 -0.45" size="0.05" mass="4.0" material="right"/>
+        <body name="right_shin" pos="0 0 -0.45">
+          <joint name="right_knee" type="hinge" axis="0 1 0" range="-5 150"/>
+          <geom name="right_shin" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.04" mass="2.5" material="right"/>
+          <body name="right_foot" pos="0 0 -0.5">
+            <joint name="right_ankle" type="hinge" axis="0 1 0" range="-45 45"/>
+            <geom name="right_foot" type="capsule" fromto="-0.05 0 0 0.15 0 0" size="0.05" mass="1.0"
+                  material="right"/>
+          </body>
+        </body>
+      </body>
+
+      <body name="left_thigh" pos="0 0.06 -0.2">
+        <joint name="left_hip" type="hinge" axis="0 1 0" range="-100 30"/>
+        <geom name="left_thigh" type="capsule" fromto="0 0 0 0 0 -0.45" size="0.05" mass="4.0" material="left"/>
+        <body name="left_shin" pos="0 0 -0.45">
+          <joint name="left_knee" type="hinge" axis="0 1 0" range="-5 150"/>
+          <geom name="left_shin" type="capsule" fromto="0 0 0 0 0 -0.5" size="0.04" mass="2.5" material="left"/>
+          <body name="left_foot" pos="0 0 -0.5">
+            <joint name="left_ankle" type="hinge" axis="0 1 0" range="-45 45"/>
+            <geom name="left_foot" type="capsule" fromto="-0.05 0 0 0.15 0 0" size="0.05" mass="1.0"
+                  material="left"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+
+  <actuator>
+    <motor name="right_hip" joint="right_hip" gear="100"/>
+    <motor name="right_knee" joint="right_knee" gear="100"/>
+    <motor name="right_ankle" joint="right_ankle" gear="50"/>
+    <motor name="left_hip" joint="left_hip" gear="100"/>
+    <motor name="left_knee" joint="left_knee" gear="100"/>
+    <motor name="left_ankle" joint="left_ankle" gear="50"/>
+  </actuator>
+</mujoco>
