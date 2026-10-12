@@ -609,18 +609,33 @@ def _tests(fn):
     big = 1e6 + np.array([0.0, 0.002, 0.004, 1.0])
     w_big = call(big, 1e-3)
     want_big = np.exp(-(big - big.min()) / 1e-3); want_big /= want_big.sum()
+    if not np.all(np.isfinite(w_big)):                # an overflow, not an underflow, if [0, 1000] already breaks it
+        assert np.all(np.isfinite(call([0.0, 1000.0], 1.0))), (
+            "with costs near 1e6 and lam = 0.001 the weights are not finite, and the costs [0, 1000] with lam = 1 break "
+            "them too: the exponentials overflowed. Subtracting the largest cost gives the cheapest rollout "
+            "exp(+1000) = inf, and inf / inf is NaN. Subtract the smallest cost, not the largest: then every exponent "
+            "is at most 0")
     assert np.all(np.isfinite(w_big)), (
         "with costs near 1e6 and lam = 0.001 the weights are not finite: every exp(-J / lam) underflowed to 0, and "
         "0 / 0 is NaN. Adding a constant to all costs does not change the weights, so subtract the smallest cost first")
     assert np.isclose(w_big.sum(), 1.0) and np.allclose(w_big, want_big, atol=1e-9), (
         f"large costs: expected {want_big.round(4)}, got {w_big.round(4)}")
 
+    later = np.array([1000.0, 0.0, 0.0, 0.0, 0.0])    # the cheapest rollouts are not the first one
+    w_later = call(later, 1.0)
+    assert np.all(np.isfinite(w_later)), (
+        "costs [1000, 0, 0, 0, 0], lam = 1: the weights are not finite. The cheap rollouts got exp(+1000), which "
+        "overflows: this is what subtracting the first cost does when the first rollout is not the cheapest. "
+        "Subtract the smallest cost, wherever it is in the array")
+    assert np.allclose(w_later, [0.0, 0.25, 0.25, 0.25, 0.25]), (
+        f"costs [1000, 0, 0, 0, 0], lam = 1: expected [0, 0.25, 0.25, 0.25, 0.25], got {w_later.round(4)}")
+
     spread = np.array([0.0, 2000.0, 2000.0])
     w_spread = call(spread, 1.0)
     assert np.all(np.isfinite(w_spread)), (
         "costs [0, 2000, 2000], lam = 1: the weights are not finite. Some exp(...) overflowed to infinity, which happens "
-        "when a shifted cost is far below zero, as with subtracting the mean (the cheapest rollout gets exp(+1333)). "
-        "Subtract the smallest cost: then every exponent is at most 0")
+        "when a shifted cost is far below zero, as with subtracting the mean or the median (the cheapest rollout gets "
+        "exp(+1333) or exp(+2000)). Subtract the smallest cost: then every exponent is at most 0")
     assert np.allclose(w_spread, [1.0, 0.0, 0.0]), f"costs [0, 2000, 2000], lam = 1: expected [1, 0, 0], got {w_spread.round(4)}"
 
     w_hot = call(costs, 1e9)
@@ -751,8 +766,8 @@ CELLS.append(md(r"""
   every step and handed on, shifted, as the next warm start; random shooting's is the first entry of a fresh
   random guess.
 * The two runs also differ in their noise: random shooting drew forces with $\sigma = 8$ N, MPPI with
-  $\sigma = 4$ N. The third line runs random shooting with MPPI's 4 N: the pole comes near upright only at the
-  very end of the run, and is nowhere near balanced while the other two hold it. Every plan of random shooting
+  $\sigma = 4$ N. The third line runs random shooting with MPPI's 4 N: the pole comes near upright only after
+  3.34 s, and is nowhere near balanced while the other two hold it. Every plan of random shooting
   is a fresh guess of the size of its noise; MPPI's plan builds up over many updates, so its noise only has to
   explore around it. The noise scale is not what puts MPPI ahead.
 * The fourth line and the plot show the push. It is a hard one for a balancing pole: read how far the pole was
@@ -955,18 +970,43 @@ print(f"   total cost:        {J_start:4.0f} -> {J_end:4.0f}")
 print(f"   collision term:    {0:4.0f} -> {J_hit:4.0f}   ({int(collides(X_gd).sum())} of {len(X_gd)} steps in collision)")
 print(f"   tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target; the arm's closest approach to the obstacle: {clearance:.4f} m")
 print(f"   largest entry of the collision term's gradient, at each plan visited: {', '.join(f'{s:.0f}' for s in hit_slopes)}")
+
+# the plan where it stopped: where the last gradient leads, and where the slope of the distance alone would lead
+alphas = 0.01 * 0.5 ** np.arange(30)                                              # the line search's step sizes
+dist_cost = lambda X, U: reach_cost(X, U) - hit_cost(X, U)                        # the cost without its collision term
+J_dist = lambda U: dist_cost(rollout(arm_step, Q_START, U), U)
+g_last = plan_gradient(reach_cost, U_gd)
+spiked = np.abs(g_last) > 1000
+rises = [J_dist(np.clip(U_gd - a * g_last, -QD_MAX, QD_MAX)) - J_dist(U_gd) for a in alphas]
+X_out = rollout(arm_step, Q_START, U_gd - 1e-8 * g_last)
+out = min(distance_to_segment(np.zeros(2), arm_points(X_out)[0], OBSTACLE).min(),
+          distance_to_segment(*arm_points(X_out), OBSTACLE).min()) - RADIUS
+print(f"at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to {g_last[spiked].max():.0f} "
+      f"(the spike, plus the slope of the rest of the cost),")
+print(f"   and the largest of the other {(~spiked).sum()} is {np.abs(g_last[~spiked]).max():.1f}")
+print(f"   along minus this gradient: a step of size 1e-8 moves the arm out to {out:.4f} m from the obstacle,")
+print(f"   and every step size the line search tried raises the cost without its collision term (by {min(rises):.4f} or more)")
+g_dist = plan_gradient(dist_cost, U_gd)                                           # the slope of the distance alone
+for a in alphas:                                                                  # from the largest step size down
+    if not collides(rollout(arm_step, Q_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
+        break
+print(f"   along minus the slope of the distance alone: every step size tried from {2 * a:.1e} up enters the obstacle;")
+print(f"   the largest that stays out lowers the cost by {J_plan(U_gd) - J_plan(np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX)):.4f}")
 """))
 
 CELLS.append(md(r"""
 The line search does its job: the cost falls at every step taken, and the arm never touches the obstacle. Then
 the method stops, after a handful of steps, with the tip far from the target and the arm against the edge of
-the obstacle: read its closest approach. The last line says why. At every plan but the last, the gradient of the
-collision term is exactly zero: the obstacle gives no warning as the arm comes near. At the last plan the arm
-touches the edge, and finite differences see the jump of 100 between two perturbations $2\varepsilon$ apart,
-which gives an entry of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says "not
-this way", and points back out of the obstacle. Every step towards the target now touches the obstacle and costs 100,
-every step back raises the distance term, and nothing in the derivative points *round*. A careful gradient
-method stalls in front of the obstacle. iLQR would do no better: it too sees the cost only through its
+the obstacle: read its closest approach. The lines after it say why. At every plan but the last, the gradient of
+the collision term is exactly zero: the obstacle gives no warning as the arm comes near. At the last plan the
+arm has reached the edge of the obstacle, so closely that the finite differences straddle it: of two perturbed
+plans $2\varepsilon$ apart, one puts the arm in contact and the other does not. The jump of 100 between them
+gives entries of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says "not this way",
+and the step it calls for points back out of the obstacle. These entries dwarf the rest of the gradient, so they
+turn the search direction backwards: along it, every step size the line search tries raises the distance part
+of the cost, and none is accepted. Following the slope of the distance alone is no better: any step towards the
+target large enough to matter enters the obstacle and costs 100 (the last two lines). Nothing in the derivative
+points *round*. A careful gradient method stalls in front of the obstacle. iLQR would do no better: it too sees the cost only through its
 derivatives, and its forward pass refuses a step that raises the cost.
 
 MPPI does not differentiate the cost. It *evaluates* it, on plans different enough from each other that some
@@ -998,11 +1038,13 @@ for ax, (name, X) in zip(axes, [("Gradient descent with a line search", X_gd), (
                 alpha=0.15 + 0.85 * i / max(1, len(shown) - 1))
     ax.plot(*tip.T, color=PALETTE[0], lw=1.5, label="path of the tip")
     hits = collides(X)
-    ax.plot(*tip[hits].T, "x", color=PALETTE[7], ms=6, label="in collision")
+    if hits.any():                                                                # mark collisions only where there are some
+        ax.plot(*tip[hits].T, "x", color=PALETTE[7], ms=6, label="in collision")
     ax.plot(*TARGET, "*", color=PALETTE[3], ms=15, label="target")
     ax.set(xlim=(-0.6, 2.2), ylim=(-0.9, 2.0), aspect="equal")
     finish(ax, name, "x (m)", "y (m)", legend=False)
-axes[0].legend(loc="lower left")
+drawn = {lab: h for ax in axes for h, lab in zip(*ax.get_legend_handles_labels())}    # one legend for what is drawn
+axes[0].legend(drawn.values(), drawn.keys(), loc="lower left")
 plt.tight_layout(); plt.show()
 """))
 

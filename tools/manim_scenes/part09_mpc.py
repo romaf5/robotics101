@@ -74,8 +74,11 @@ assert PRED[PUSH_AT - 1].max() < 0.2                            # "the plan befo
 assert ANG[PUSH_AT:].max() > 1.5                                # "the world did something else"
 assert ANG[-10:].max() < 0.25                                   # "swing up again"
 assert np.array_equal(U_BEFORE[T_WARM + 1][:-1], U_AFTER[T_WARM][1:])   # "shifted by one step, it is the starting guess"
+assert np.array_equal(U_BEFORE[T_WARM + 1][-1], U_AFTER[T_WARM][-1])    # the far end: the last force, repeated
 BACK_UP = PUSH_AT + PUSH_LEN + int(np.argmax(ANG[PUSH_AT + PUSH_LEN:] < 0.2))   # the step the pole is near upright again
 assert ANG[PUSH_AT + PUSH_LEN:BACK_UP].max() > 1.5              # it gets there by a second swing-up
+FALLING = PUSH_AT + PUSH_LEN + int(np.argmax(ANG[PUSH_AT + PUSH_LEN:] > 2.0))   # the fall, shown up to 2 rad under "something else"
+assert np.all(np.diff(ANG[PUSH_AT + PUSH_LEN:FALLING + 1]) > 0) and FALLING < BACK_UP   # still falling there
 
 # ---- act 2: one MPPI update at one state of that run
 X_NOW, U_NOM = X_RUN[T_FAN], U_BEFORE[T_FAN]
@@ -166,7 +169,7 @@ HITS_GD, HITS_MPPI = np.cumsum(collides(Q_GD)), np.cumsum(collides(Q_MPPI))
 _miss = lambda Q: np.linalg.norm(arm_points(Q[-1])[1] - TARGET)
 GD_MISS = _miss(Q_GD)
 assert GD_STALLED and GD_STEPS < 20                             # "and there it stops"
-assert HITS_GD[-1] == 0 and _clearance(Q_GD) < 1e-3             # "until the arm touches the obstacle" (and never enters it)
+assert HITS_GD[-1] == 0 and _clearance(Q_GD) < 1e-3             # "until the arm reaches the edge of the obstacle" (and never enters it)
 assert GD_MISS > 1.0                                            # "far from the star"
 assert HITS_MPPI[-1] == 0 and _miss(Q_MPPI) < 0.1               # "slips past, and reaches the star"
 
@@ -176,17 +179,21 @@ def polyline(points, color=INK, stroke_width=4, opacity=1.0):
     return VMobject(color=color, stroke_width=stroke_width, stroke_opacity=opacity).set_points_as_corners(points)
 
 
-def cartpole(x, origin, s, push=False, pull=False):
+NUDGE_ARROW = (np.array([-0.6, 0.42, 0.0]), np.array([0.25, 0.42, 0.0]))      # the hook's nudge: just above the cart
+
+
+def cartpole(x, origin, s, push=False, above=False):
     """The cart-pole at state x: cart, pole, bob and (visible only with `push`) an arrow shoving the cart to the
-    right, drawn on its left; with `pull` the arrow starts at the cart's right side instead (away from a bob that
-    hangs to the left)."""
+    right, drawn on its left; with `above` the arrow is a short one just above the cart (clear of a bob that hangs
+    to the left and of whatever lies ahead of the cart)."""
     c = origin + s * x[0] * RIGHT
     tip = c + s * POLE * np.array([-np.sin(x[1]), np.cos(x[1]), 0.0])
     cart = RoundedRectangle(corner_radius=0.06, width=0.7, height=0.36).set_fill(FAINT, 1).set_stroke(LINK_C, 3).move_to(c)
     pole = Line(c, tip, color=Q_C, stroke_width=7)
     bob = Dot(tip, radius=0.13, color=Q_C)
-    ends = (c + 0.4 * RIGHT, c + 1.6 * RIGHT) if pull else (c + 1.6 * LEFT, c + 0.4 * LEFT)
-    shove = Arrow(*ends, buff=0, color=F_C, stroke_width=7, tip_length=0.25)
+    ends = (c + NUDGE_ARROW[0], c + NUDGE_ARROW[1]) if above else (c + 1.6 * LEFT, c + 0.4 * LEFT)
+    shove = Arrow(*ends, buff=0, color=F_C, stroke_width=7, tip_length=0.25, max_tip_length_to_length_ratio=0.3,
+                  max_stroke_width_to_length_ratio=6.0 / np.linalg.norm(ends[1] - ends[0]))    # 6 wide, long or short
     shove.set_opacity(1.0 if push else 0.0)
     return VGroup(shove, pole, cart, bob)
 
@@ -256,7 +263,7 @@ class Part09(R101Scene):
         cursor = Line([bar_x(0), base - 0.75, 0], [bar_x(0), base + 0.75, 0], color=INK, stroke_width=3)
 
         def play_back(X, steps, run_time, nudge=False):
-            return [rebuild(pole, lambda al: cartpole(X[int(round(al * steps))], origin, s, pull=True,
+            return [rebuild(pole, lambda al: cartpole(X[int(round(al * steps))], origin, s, above=True,
                                                       push=nudge and NUDGE_AT <= int(round(al * steps)) < NUDGE_AT + PUSH_LEN),
                             rate_func=linear, run_time=run_time),
                     UpdateFromAlphaFunc(cursor, lambda m, al: m.set_x(bar_x(min(al * steps, N_PLAN - 1))), rate_func=linear,
@@ -272,7 +279,7 @@ class Part09(R101Scene):
         goal[0].set_opacity(0)
         goal_tag = label("where the plan ends", size=26).next_to(goal[3], UP, buff=0.2)
         nudge_tag = label(f"a nudge of {NUDGE:.0f} N", size=28, color=F_C)
-        nudge_tag.move_to(origin + s * X_OPEN[NUDGE_AT + 5, 0] * RIGHT + np.array([2.9, 0.45, 0]))     # right of the arrow and of the ghost's pole: the bob is on the left
+        nudge_tag.next_to(origin + s * X_OPEN[NUDGE_AT, 0] * RIGHT + NUDGE_ARROW[0], LEFT, buff=0.3)   # left of the arrow's tail, above the bob's path
         with self.say("Now play it again, and this time give the cart a small nudge on the way. The plan cannot "
                       "notice. It keeps pushing as if nothing had happened, and the pole misses.") as tr:
             self.add(goal)
@@ -284,7 +291,7 @@ class Part09(R101Scene):
             self.play(*play_back(X_OPEN[:NUDGE_AT + 1], NUDGE_AT, first))
             self.add(nudge_tag)
             rest = X_OPEN[NUDGE_AT:]
-            self.play(rebuild(pole, lambda al: cartpole(rest[int(round(al * (N_OPEN - NUDGE_AT)))], origin, s, pull=True,
+            self.play(rebuild(pole, lambda al: cartpole(rest[int(round(al * (N_OPEN - NUDGE_AT)))], origin, s, above=True,
                                                         push=int(round(al * (N_OPEN - NUDGE_AT))) < PUSH_LEN),
                               rate_func=linear),
                       UpdateFromAlphaFunc(cursor, lambda m, al: m.set_x(bar_x(min(NUDGE_AT + al * (N_OPEN - NUDGE_AT), N_PLAN - 1))),
@@ -327,29 +334,51 @@ class Part09(R101Scene):
                 self.wait(0.5)
             self.play(FadeIn(steps[3]), slide(3, T_WARM), run_time=max(2.0, tr.get_remaining_duration()))
 
-        # the warm start: the plan just made, as one force per step; its first force is used, the rest move up one
-        strip_left, strip_w, strip_y, dx = 2.1, 4.2, -2.3, 4.2 / H
-        bars = lambda U: VGroup(*[Line([strip_left + dx * (j + 0.5), strip_y, 0],
-                                       [strip_left + dx * (j + 0.5), strip_y + 0.4 * U[j, 0] / U_MAX, 0],
-                                       color=F_C, stroke_width=3) for j in range(H)])
-        old = bars(U_AFTER[T_WARM])
-        strip = VGroup(Line([strip_left, strip_y, 0], [strip_left + strip_w, strip_y, 0], color=MUTED, stroke_width=2),
-                       label("the plan: one force per step", size=26).move_to([strip_left + strip_w / 2, strip_y + 0.75, 0]))
-        warm_end = bars(U_BEFORE[T_WARM + 1])[-1]                 # the far end of the warm start: the last force, repeated
-        used_tag = label("applied", size=26).move_to([strip_left + 0.45, strip_y - 0.7, 0])
-        end_tag = label("repeated", size=26).move_to([strip_left + strip_w - 0.5, strip_y - 0.7, 0])
+        # the warm start: the plan just made, as one force per step; its first force is used, the rest move up one.
+        # Only its first HEAD and last TAIL steps are drawn, with the middle elided, so that the bars are wide enough
+        # for the shift by one step to be seen.
+        HEAD, TAIL, GAP = 14, 4, 1.6                              # bars at each end, and the gap between them, in slots
+        strip_left, strip_right = 1.8, 6.5
+        dx = (strip_right - strip_left) / (HEAD + GAP + TAIL)     # one step of the plan
+        slot_x = lambda i: strip_left + dx * (i + 0.5 + (GAP if i >= HEAD else 0))     # slots 0..HEAD-1, then the tail's
+        U_old, U_warm = U_AFTER[T_WARM][:, 0], U_BEFORE[T_WARM + 1][:, 0]
+        shown = np.r_[U_old[:HEAD + 1], U_old[H - TAIL:]]
+        gain = 1.1 / U_MAX                                        # a force of 20 N is a bar 1.1 tall
+        strip_label = label("the plan: one force per step", size=26).move_to([(strip_left + strip_right) / 2, -1.5, 0])
+        strip_y = strip_label.get_bottom()[1] - 0.2 - gain * max(0.0, shown.max())     # the bars' zero line
+        bottom = strip_y - gain * max(0.0, -shown.min())
+
+        def bar(u, i):
+            return Rectangle(width=0.62 * dx, height=max(gain * abs(u), 1e-3), stroke_width=0).set_fill(F_C, 1).move_to(
+                [slot_x(i), strip_y + gain * u / 2, 0])
+
+        head = VGroup(*[bar(U_old[j], j) for j in range(HEAD)])                      # steps 0 .. HEAD-1
+        tail = VGroup(*[bar(U_old[H - TAIL + i], HEAD + i) for i in range(TAIL)])    # steps H-TAIL .. H-1
+        incoming = bar(U_old[HEAD], HEAD - 1)                     # step HEAD, out of the elided middle into the last head slot
+        warm_end = bar(U_warm[-1], HEAD + TAIL - 1)               # the far end of the warm start: the last force, repeated
+        strip = VGroup(Line([strip_left, strip_y, 0], [strip_left + dx * HEAD, strip_y, 0], color=MUTED, stroke_width=2),
+                       Line([strip_left + dx * (HEAD + GAP), strip_y, 0], [strip_right, strip_y, 0], color=MUTED, stroke_width=2),
+                       VGroup(*[Dot([strip_left + dx * (HEAD + GAP / 2) + 0.14 * d, strip_y, 0], radius=0.035, color=MUTED)
+                                for d in (-1, 0, 1)]),
+                       strip_label)
+        used_tag = label("applied", size=26).next_to([strip_left, bottom, 0], DOWN, buff=0.15, aligned_edge=LEFT)
+        end_tag = label("repeated", size=26).next_to([strip_right, bottom, 0], DOWN, buff=0.15, aligned_edge=RIGHT)
+        assert used_tag.get_bottom()[1] > -3.5 and strip_label.get_top()[1] < steps.get_bottom()[1] - 0.25   # safe area, air
         with self.say("And the old plan is not wasted: shifted by one step, it is the starting guess for the next "
                       "one.") as tr:
-            self.play(FadeIn(strip), FadeIn(old), run_time=0.8)
-            self.play(old[0].animate.set_stroke(INK, 6), FadeIn(used_tag), run_time=0.5)  # the force that is applied
-            self.play(FadeOut(old[0], shift=0.3 * DOWN), *[b.animate.shift(dx * LEFT) for b in old[1:]], run_time=1.2)
+            self.play(FadeIn(strip), FadeIn(head), FadeIn(tail), run_time=0.8)
+            self.play(head[0].animate.set_fill(INK), FadeIn(used_tag), run_time=0.5)     # the force that is applied
+            self.play(FadeOut(head[0], shift=0.3 * DOWN), *[b.animate.shift(dx * LEFT) for b in head[1:]],
+                      FadeIn(incoming, shift=dx * LEFT), FadeOut(tail[0], shift=dx * LEFT),
+                      *[b.animate.shift(dx * LEFT) for b in tail[1:]], run_time=1.2)
             self.play(FadeIn(warm_end, shift=0.3 * DOWN), FadeIn(end_tag), run_time=0.8)
             self.play(slide(T_WARM, 40), run_time=max(1.5, tr.get_remaining_duration()))
+        old = VGroup(*head[1:], incoming, *tail[1:])              # what is left on the strip: the warm start but its end
         name = T("model-predictive control (MPC)", size=38, color=EMPH).move_to([0.6, -3.15, 0])
         with self.say("The window slides forward with time. Each plan on its own is open loop. But every plan "
                       "starts from a fresh measurement, and that makes the whole thing feedback. This is model "
                       "predictive control, MPC for short.") as tr:
-            self.play(FadeOut(strip), *[FadeOut(b) for b in old[1:]], FadeOut(warm_end), FadeOut(used_tag),
+            self.play(FadeOut(strip), *[FadeOut(b) for b in old], FadeOut(warm_end), FadeOut(used_tag),
                       FadeOut(end_tag), run_time=0.6)
             self.play(slide(40, 100), run_time=max(4.0, tr.get_remaining_duration() - 3.6))
             self.play(Indicate(steps[0], color=EMPH, scale_factor=1.08), run_time=1.4)
@@ -463,10 +492,10 @@ class Part09(R101Scene):
             self.play(FadeIn(band), FadeIn(band_tag), run_time=0.5)
             run(PUSH_AT - 1, PUSH_AT + PUSH_LEN, 1.4)
             self.play(FadeIn(ghost), FadeIn(ghost_tag), run_time=0.8)
-            run(PUSH_AT + PUSH_LEN, PUSH_AT + PUSH_LEN + 2, max(0.5, tr.get_remaining_duration()))
+            run(PUSH_AT + PUSH_LEN, FALLING, max(0.5, tr.get_remaining_duration()))            # the first steps of the fall
         with self.say("There is no recovery mode. The next plan simply starts from where the pole really is. And "
                       "from there, the best thing to do is to swing up again.") as tr:
-            run(PUSH_AT + PUSH_LEN + 2, BACK_UP, max(5.0, tr.get_remaining_duration() - 1.5))   # the fall and the swing-up
+            run(FALLING, BACK_UP, max(5.0, tr.get_remaining_duration() - 1.5))                 # the rest of the fall, the swing-up
             run(BACK_UP, N_RUN, 1.5)                                                           # then it holds again
         self.wait(1.0)
         end_act(self)
@@ -535,8 +564,8 @@ class Part09(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
             self.play(FadeIn(jump), run_time=1.0)                                      # "touching or not touching"
             self.wait(max(0.1, tr.get_remaining_duration()))
-        with self.say("A gradient method feels only slopes. It follows the distance to the star until the arm touches "
-                      "the obstacle. Any step closer would cost a hundred, and no slope points round, so there it "
+        with self.say("A gradient method feels only slopes. It follows the distance to the star until the arm reaches "
+                      "the edge of the obstacle. Any step closer would cost a hundred, and no slope points round, so there it "
                       "stops.") as tr:
             self.play(FadeOut(jump), run_time=0.6)
             self.play(FadeIn(titles[0]), FadeIn(counters[0]), run_time=0.8)
