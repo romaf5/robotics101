@@ -13,182 +13,186 @@ one motor that pushes the cart left or right. Let go,
 and the pole falls over in about a second.
 
 4
-00:00:13.033 --> 00:00:17.357
+00:00:13.033 --> 00:00:17.434
 To keep it up, the motor must react to four numbers: where the cart
 
 5
-00:00:17.457 --> 00:00:21.913
+00:00:17.534 --> 00:00:22.069
 is, how far the pole leans, and how fast each is changing. That takes
 
 6
-00:00:22.013 --> 00:00:25.941
-four gains. Last time we tuned two by hand. Who chooses four?
+00:00:22.169 --> 00:00:26.301
+four gains. In part six we tuned two by hand. Who chooses four?
 
 7
-00:00:27.433 --> 00:00:30.942
+00:00:27.800 --> 00:00:31.308
 Change the question. Do not say how to react. Say what you
 
 8
-00:00:31.042 --> 00:00:34.053
+00:00:31.408 --> 00:00:34.420
 want, as a cost: at every step, add up how far the
 
 9
-00:00:34.153 --> 00:00:37.413
+00:00:34.520 --> 00:00:37.780
 state is from the goal, and how hard the motor pushes.
 
 10
-00:00:38.800 --> 00:00:42.696
+00:00:39.166 --> 00:00:43.063
 The controller that makes this total as small as possible is
 
 11
-00:00:42.796 --> 00:00:46.359
+00:00:43.163 --> 00:00:46.726
 called LQR. Make force cheap, and it pushes hard and is
 
 12
-00:00:46.459 --> 00:00:50.489
+00:00:46.826 --> 00:00:50.856
 done quickly. Make force expensive, and it is gentle and slow.
 
 13
-00:00:50.589 --> 00:00:53.820
+00:00:50.956 --> 00:00:54.186
 Either way the four gains are computed, not tuned.
 
 14
-00:00:55.300 --> 00:00:59.997
+00:00:55.666 --> 00:01:00.364
 Computed how? With an idea you know from reinforcement learning: a value
 
 15
-00:01:00.097 --> 00:01:03.796
+00:01:00.464 --> 00:01:04.162
 function. Here it is the cost to go: the total cost still
 
 16
-00:01:03.896 --> 00:01:07.128
+00:01:04.262 --> 00:01:07.494
 ahead, if you act as well as possible from now on.
 
 17
-00:01:08.800 --> 00:01:12.613
+00:01:09.166 --> 00:01:12.980
 At the last step it is simply the final cost: a bowl over the
 
 18
-00:01:12.713 --> 00:01:17.746
+00:01:13.080 --> 00:01:18.113
 state. One step earlier, Bellman's equation: pay for this step, land in the bowl
 
 19
-00:01:17.846 --> 00:01:21.660
+00:01:18.213 --> 00:01:22.026
 of the next, and choose the push that makes the sum smallest.
 
 20
-00:01:21.733 --> 00:01:25.950
+00:01:22.100 --> 00:01:26.317
 When the dynamics are linear and the cost is quadratic, the result
 
 21
-00:01:26.050 --> 00:01:29.548
+00:01:26.417 --> 00:01:29.915
 is again a bowl, a little steeper. And the best push is
 
 22
-00:01:29.648 --> 00:01:33.408
+00:01:30.015 --> 00:01:33.774
 a gain times the state. So step back again, and again. Soon
 
 23
-00:01:33.508 --> 00:01:36.417
+00:01:33.874 --> 00:01:36.784
 the bowl stops changing, and so does the gain.
 
 24
-00:01:37.900 --> 00:01:42.457
-The cart-pole works the same way, with a four dimensional bowl. Near
+00:01:38.266 --> 00:01:42.010
+The cart-pole works the same way, with a four dimensional
 
 25
-00:01:42.557 --> 00:01:47.525
-upright its dynamics are almost linear, and the recursion returns all four
+00:01:42.110 --> 00:01:45.921
+bowl. Near upright its dynamics are almost linear, and the
 
 26
-00:01:47.625 --> 00:01:51.840
-gains. No samples and no training: the value function is exact.
+00:01:46.021 --> 00:01:50.034
+recursion returns all four gains. No samples and no training:
 
 27
-00:01:53.533 --> 00:01:57.117
-Put those gains on the real cart-pole. From a lean of fifteen
+00:01:50.134 --> 00:01:53.406
+for the linear model, the value function is exact.
 
 28
-00:01:57.217 --> 00:02:00.681
-degrees, the cart drives under the pole and brings it back.
+00:01:55.100 --> 00:01:58.684
+Put those gains on the real cart-pole. From a lean of fifteen
 
 29
-00:02:00.766 --> 00:02:03.794
-But the gains came from a linear model, which is
+00:01:58.784 --> 00:02:02.248
+degrees, the cart drives under the pole and brings it back.
 
 30
-00:02:03.894 --> 00:02:07.118
-only right near upright, and the motor has a limit.
+00:02:02.333 --> 00:02:05.361
+But the gains came from a linear model, which is
 
 31
-00:02:07.218 --> 00:02:10.050
-Start at sixty degrees, and the pole is lost.
+00:02:05.461 --> 00:02:08.684
+only right near upright, and the motor has a limit.
 
 32
-00:02:10.733 --> 00:02:14.435
-Try every starting lean and every starting spin. Inside
+00:02:08.784 --> 00:02:11.617
+Start at sixty degrees, and the pole is lost.
 
 33
-00:02:14.535 --> 00:02:18.031
-this band the controller wins; outside it loses. And
+00:02:12.300 --> 00:02:16.002
+Try every starting lean and every starting spin. Inside
 
 34
-00:02:18.131 --> 00:02:21.073
-a pole hanging straight down is far outside.
+00:02:16.102 --> 00:02:19.597
+this band the controller wins; outside it loses. And
 
 35
-00:02:22.966 --> 00:02:26.409
-To swing up from there, plan a whole trajectory. Start
+00:02:19.697 --> 00:02:22.640
+a pole hanging straight down is far outside.
 
 36
-00:02:26.509 --> 00:02:30.541
-with any plan, even doing nothing. Linearise the dynamics along
+00:02:24.533 --> 00:02:27.975
+To swing up from there, plan a whole trajectory. Start
 
 37
-00:02:30.641 --> 00:02:34.084
-it, step by step, run the same backward recursion, and
+00:02:28.075 --> 00:02:32.108
+with any plan, even doing nothing. Linearise the dynamics along
 
 38
-00:02:34.184 --> 00:02:36.642
-roll the result out on the real system.
+00:02:32.208 --> 00:02:35.650
+it, step by step, run the same backward recursion, and
 
 39
-00:02:36.733 --> 00:02:41.024
-That gives a better plan. Repeat. This is iterative LQR, or
+00:02:35.750 --> 00:02:38.209
+roll the result out on the real system.
 
 40
-00:02:41.124 --> 00:02:45.564
-iLQR: each pass bends the trajectory a little more, until the
+00:02:38.300 --> 00:02:42.447
+That gives a better plan. Repeat. This is iterative LQR,
 
 41
-00:02:45.664 --> 00:02:49.137
-pole arrives upright with the time it was given.
+00:02:42.547 --> 00:02:46.847
+or iLQR: each pass bends the trajectory further, until the
 
 42
-00:02:51.033 --> 00:02:55.049
-Here is the plan it found. Drive away, brake hard, and let
+00:02:46.947 --> 00:02:50.488
+pole arrives upright with the time it was given.
 
 43
-00:02:55.149 --> 00:02:58.881
-the pole swing up over the top. Nobody told it to wind
+00:02:52.366 --> 00:02:56.382
+Here is the plan it found. Drive away, brake hard, and let
 
 44
-00:02:58.981 --> 00:03:02.501
-up first. And at the top, LQR takes over and holds.
+00:02:56.482 --> 00:03:00.215
+the pole swing up over the top. Nobody told it to wind
 
 45
-00:03:04.300 --> 00:03:08.430
-State the cost, and the controller is computed: exactly when the
+00:03:00.315 --> 00:03:03.834
+up first. And at the top, LQR takes over and holds.
 
 46
-00:03:08.530 --> 00:03:12.528
-model is linear, and by repeated linearisation when it is not.
+00:03:05.733 --> 00:03:09.863
+State the cost, and the controller is computed: exactly when the
 
 47
-00:03:13.400 --> 00:03:17.375
-LQR and iLQR turn a model and a cost into a plan and
+00:03:09.963 --> 00:03:13.961
+model is linear, and by repeated linearisation when it is not.
 
 48
-00:03:17.475 --> 00:03:23.332
+00:03:14.861 --> 00:03:18.836
+LQR and iLQR turn a model and a cost into a plan and
+
+49
+00:03:18.936 --> 00:03:24.793
 a controller. Next, we re-plan at every step, and the plan becomes feedback.
 
