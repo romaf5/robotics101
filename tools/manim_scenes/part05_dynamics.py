@@ -140,9 +140,11 @@ class Part05(R101Scene):
                       "gravity for a moment, and let the shoulder motor push with exactly the same torque in both.") as tr:
             self.play(FadeIn(arms[0]), FadeIn(names[0]), run_time=1.2)
             self.play(FadeIn(arms[1]), FadeIn(names[1]), run_time=1.2)
+            self.wait(1.5)                                              # "Hold the elbow stiff" starts 4.2 s into the line
+            self.play(FadeIn(note), *[Indicate(a.rings[1], color=EMPH, scale_factor=1.7) for a in arms], run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
-            self.play(FadeIn(note), run_time=0.8)
             self.play(*[Create(a) for a in arcs], *[FadeIn(t) for t in tags], run_time=1.5)
+            self.play(*[Indicate(a, color=F_C, scale_factor=1.15) for a in arcs], run_time=1.2)
         question = fit(T("Same torque. Same acceleration?", size=42, color=LIT_C), 8.0).move_to([0.6, 2.9, 0])
 
         def run(k):
@@ -250,7 +252,7 @@ class Part05(R101Scene):
 
         last = len(FALL) - 1
         with self.say("And once the joints are turning, the links fling each other around, with forces that depend "
-                      "on the velocities. Let go, and all three terms act at once.") as tr:
+                      "on the velocities. Let go, and as it falls, all three terms act together.") as tr:
             self.play(FadeOut(pulls), FadeIn(full[3:5]), FadeIn(braces[1]), FadeIn(tags[1]), run_time=1.2)
             self.play(Indicate(full[4], color=EMPH), run_time=1.2)
             self.play(rebuild(arm, lambda al: arm_pic(FALL[int(round(al * last)), :2], base, scale), rate_func=linear),
@@ -300,8 +302,10 @@ class Part05(R101Scene):
             self.play(Create(pic[1]), FadeIn(pic[2]), run_time=1.2)
             self.play(Indicate(M.entries[0][0], color=EMPH, scale_factor=1.25), run_time=1.5)
 
-        gain = VGroup(T("same torque:", size=32, color=MUTED), T(f"{RATIO:.1f} × the acceleration", size=36, color=EMPH))
-        fit(gain.arrange(RIGHT, buff=0.3), 6.0).move_to([3.3, -1.2, 0])
+        gain = VGroup(T("same torque, elbow held stiff:", size=30, color=MUTED),
+                      T(f"{RATIO:.1f} × the acceleration", size=38, color=EMPH))
+        gain.arrange(DOWN, buff=0.25).move_to([3.5, -1.4, 0])
+        assert gain.get_right()[0] < 6.3
         with self.say("Now fold the elbow. The far link comes in close, and the number drops to less than a third. "
                       "So the same torque gives more than three times the acceleration.") as tr:
             self.play(*fold(0.0, FOLD), run_time=4.5)
@@ -310,14 +314,15 @@ class Part05(R101Scene):
             self.play(FadeIn(gain, shift=0.2 * UP), run_time=1.0)
         with self.say("That answers the opening question. The mass of an arm is not one number: it changes with "
                       "the pose.") as tr:
-            self.play(*fold(FOLD, 0.0), run_time=max(2.0, tr.duration / 2))
+            self.play(FadeOut(gain), run_time=0.5)             # the number belongs to the folded pose only
+            self.play(*fold(FOLD, 0.0), run_time=max(2.0, tr.duration / 2 - 0.5))
             self.play(*fold(0.0, np.pi / 2), run_time=max(1.5, tr.get_remaining_duration()))
 
         off = VGroup(M.block([0], [1], color=EMPH, stroke_width=3), M.block([1], [0], color=EMPH, stroke_width=3))
         tag_off = label("the joints are coupled", size=28, color=EMPH).next_to(M, DOWN, buff=0.35)
         with self.say("And the entries off the diagonal tie the joints together: speeding up the elbow takes "
                       "torque at the shoulder too.") as tr:
-            self.play(FadeOut(box11), FadeOut(tag11), FadeOut(gain), FadeOut(pic[1]), FadeOut(pic[2]), run_time=0.8)
+            self.play(FadeOut(box11), FadeOut(tag11), FadeOut(pic[1]), FadeOut(pic[2]), run_time=0.8)
             self.play(Create(off), FadeIn(tag_off), run_time=1.2)
             joints = arm_pic([q1, np.pi / 2], base, scale).joints
             arcs = [torque_arc(joints[1], radius=0.55, color=Q_C), torque_arc(joints[0], radius=0.6)]
@@ -396,8 +401,8 @@ class Part05(R101Scene):
                     p = self.at([th, om])
                     field.add(Arrow(p, p + 0.42 * np.append(d / np.linalg.norm(d), 0), buff=0, color=Q_C, stroke_width=3,
                                     tip_length=0.12, max_tip_length_to_length_ratio=0.5).set_opacity(0.7))
-        with self.say("The equation of motion gives only the direction of travel at each point. A simulator has to "
-                      "follow those directions in small steps.") as tr:
+        with self.say("The equation of motion gives only an arrow at each point: where the state is heading. A "
+                      "simulator has to follow those arrows in small steps.") as tr:
             self.play(LaggedStart(*[GrowArrow(a) for a in field], lag_ratio=0.02), run_time=2.5)
             self.wait(max(0.1, tr.get_remaining_duration()))
 
@@ -436,13 +441,15 @@ class Part05(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 4: one step
     def pipeline(self):
-        stages = ["kinematics", "mass matrix, gravity, velocities", "contact forces", "solve for the accelerations",
+        stages = ["kinematics", "mass matrix, gravity, velocity terms", "contact forces", "solve for the accelerations",
                   "integrate one step"]
         boxes = VGroup()
         for k, name in enumerate(stages):
             rect = RoundedRectangle(corner_radius=0.15, width=6.9, height=0.85).set_fill(FAINT, 0.25).set_stroke(MUTED, 2)
             number = T(str(k + 1), size=28, color=MUTED).move_to(rect.get_left() + 0.45 * RIGHT)
-            text = T(name, size=28).move_to(rect.get_left() + 0.9 * RIGHT, aligned_edge=LEFT)
+            text = T(name, size=28)
+            assert text.width * 26 / 28 <= 5.75                         # fitting it never takes it below size 26
+            text = fit(text, 5.75).move_to(rect.get_left() + 0.9 * RIGHT, aligned_edge=LEFT)
             assert text.get_right()[0] < rect.get_right()[0] - 0.2
             boxes.add(VGroup(rect, number, text).shift([-2.6, 2.3 - 1.2 * k, 0]))
         arrows = VGroup(*[Arrow(a.get_bottom(), b.get_top(), buff=0.05, color=MUTED, stroke_width=3, tip_length=0.16,
@@ -492,15 +499,16 @@ class Part05(R101Scene):
         rate = label(f"{STEPS_PER_SECOND} steps per simulated second", size=26, color=EMPH).next_to(counter, UP, buff=0.3)
         assert rate.get_right()[0] < 6.6 and rate.get_left()[0] > boxes.get_right()[0] + 0.2
 
-        def tick(m, al):
-            k = int(round(al * last))
-            m.move_to(boxes[(k // 12) % 5][0])                   # the highlight cycles through the five stages
+        column = VGroup(*[glow.copy().move_to(b[0]) for b in boxes])     # all five stages lit: every step runs them all
+
+        def pulse(m, al):
+            m.set_fill(EMPH, 0.2 + 0.15 * np.cos(2 * np.pi * 10 * al) ** 2)
 
         with self.say("Then it starts again. MuJoCo, the engine used in this course, repeats this loop five "
                       "hundred times per simulated second.") as tr:
-            self.play(Create(back), GrowArrow(back_tip), FadeIn(rate), run_time=1.0)
+            self.play(Create(back), GrowArrow(back_tip), FadeIn(rate), FadeOut(glow), FadeIn(column), run_time=1.0)
             self.play(rebuild(arm, lambda al: arm_pic(FALL[int(round(al * last)), :2], base, scale), rate_func=linear),
-                      UpdateFromAlphaFunc(glow, tick, rate_func=linear),
+                      UpdateFromAlphaFunc(column, pulse, rate_func=linear),
                       UpdateFromAlphaFunc(counter[1], lambda m, al: m.set_value(1 + int(round(al * (last - 1))))
                                           .next_to(counter[0], RIGHT, buff=0.3), rate_func=linear),
                       run_time=max(4.0, tr.get_remaining_duration()))

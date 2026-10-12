@@ -14,7 +14,7 @@ In notebook 1 a joint angle was something you could simply set: choose $q$, and 
 the hand is. A real arm does not work like that. Its motors produce **torques**, the links have **mass**, and
 what a torque gives you is not a position but an *acceleration*; the position follows later, after the
 acceleration has been summed up twice over time. Command the same shoulder torque with the arm stretched out
-and with the arm folded, and it speeds up at very different rates. Switch the motors off and the arm falls.
+and with the arm folded (the elbow held still), and it speeds up at very different rates. Switch the motors off and the arm falls.
 
 **Dynamics** is the rule that connects forces to motion. It is the model inside every simulator, and for someone
 coming from reinforcement learning it is the part of the environment that `env.step` hides: the transition
@@ -210,6 +210,9 @@ def _tests(fn):
         "the four slopes are right, but they are averaged with equal weights: the weights are 1, 2, 2, 1, divided by 6")
     assert not np.allclose(got, 2 + 0.5 / 6 * (2 + 2 * 3 + 2 * 3.5 + 3.75)), (
         "k2 and k3 are evaluated a full step ahead: the two middle stages use dt / 2")
+    assert not np.allclose(got, 2 + 0.5 / 6 * 2), (
+        "only k1 saw the input: pass u to f in every one of the four evaluations (here f(x, u) = u x, and k2, k3 "
+        "and k4 came out as zero)")
     assert np.allclose(got, 3.296875), f"x_dot = x from x = 2 with dt = 0.5: expected 3.296875, got {got[0]:.6f}"
     assert np.allclose(fn(growth, x0.copy(), -3.0, 0.1), 2 * (1 - 0.3 + 0.045 - 0.0045 + 0.0003375)), (
         "the result is wrong when u changes: pass u to f in every one of the four evaluations")
@@ -339,7 +342,7 @@ CELLS.append(md(r"""
 
 So why does MuJoCo use semi-implicit Euler by default? Because robots touch things. A contact switches forces
 on and off within one step, which breaks the smoothness that RK4's accuracy relies on, and it forces small steps
-anyway (5.6). With small steps, a cheap method that cannot gain energy is the right trade. For smooth systems
+anyway (5.6). With small steps, a cheap method whose energy does not drift is the right trade. For smooth systems
 without contact (the arm and the cart-pole of this Part, the models used for planning in Parts 8 and 9) RK4 is
 the usual choice.
 """))
@@ -437,6 +440,12 @@ plt.show()
 
 q2_zero = np.rad2deg(elbow[np.argmin(np.abs(Ms[:, 0, 1]))])
 print(f"M11 stretched / M11 folded = {Ms[0, 0, 0] / Ms[-1, 0, 0]:.1f}      M12 crosses zero at q2 = {q2_zero:.0f}°")
+
+print("\nshoulder acceleration (rad/s²) from 1 N·m at the shoulder:")
+for name, q2 in [("stretched out", 0.0), ("folded back ", np.pi)]:
+    M = arm2_mass_matrix([0.0, q2], arm)
+    print(f"  {name}   elbow held stiff, 1 / M11: {1 / M[0, 0]:.3f}      elbow free, first entry of M⁻¹ [1, 0]: "
+          f"{np.linalg.solve(M, [1.0, 0.0])[0]:.3f}")
 """))
 
 CELLS.append(md(r"""
@@ -446,8 +455,12 @@ CELLS.append(md(r"""
   whole arm about the shoulder. Stretched out, the mass of link 2 is far from the shoulder; folded back, it is
   close. The printed ratio says that, with the elbow held stiff, the same torque accelerates the shoulder four
   times faster when the arm is folded. A controller with fixed gains is tuned for one of these arms and has to
-  drive both (Part 6). (With the elbow left free to swing, the shoulder's acceleration is the first entry of
-  $M^{-1}\tau$, not $\tau_1 / M_{11}$: the coupling takes part. That is the next bullet but one, and the quiz.)
+  drive both (Part 6).
+* **"Held stiff" matters.** The last two printed lines compare two cases. With the elbow held (by a brake, or
+  by a motor that keeps $\ddot q_2 = 0$) the shoulder's acceleration is $\tau_1 / M_{11}$, and it differs four-fold
+  between the poses. With the elbow left free to swing, the acceleration is the first entry of $M^{-1}\tau$, the
+  coupling takes part, and for this arm the two poses give the *same* number: the free forearm swings the other
+  way and takes up the difference. A single entry of $M$ tells you about one joint only when the others are held.
 * **$M_{22}$ is constant**: seen from the elbow, link 2 is the same rod whatever the pose.
 * **$M_{12}$ is the coupling.** Read the first row of $M\ddot q = \tau$: the shoulder torque is
   $M_{11}\ddot q_1 + M_{12}\ddot q_2$, so *accelerating the elbow demands torque at the shoulder* even when the
@@ -913,39 +926,42 @@ world = mujoco.MjModel.from_xml_string(f'''
   <visual><global offwidth="480" offheight="270"/></visual>
   <worldbody>
     <light pos="1 -2 4" dir="0 0.4 -1"/>
-    <camera name="side" pos="1.0 -2.6 1.6" xyaxes="1 0 0 0 0.52 0.85"/>
+    <camera name="side" pos="1.0 -2.6 1.0" xyaxes="1 0 0 0 0.359 0.933" fovy="40"/>
     <geom name="floor" type="plane" size="20 20 0.1" friction="0.01" rgba="0.88 0.88 0.88 1"/>{boxes_xml}
   </worldbody>
 </mujoco>''')                                                        # a contact uses the larger friction of its two geoms: the box's
 state = mujoco.MjData(world)                                         # qpos = [x, z] of box 0, then of box 1, then of box 2
 
-def normal_force(i):
-    '''Total normal force (N) the floor exerts on box i.'''
-    total, wrench = 0.0, np.zeros(6)
+def contact_force(i):
+    '''(normal, tangential) force in newtons that the floor exerts on box i, summed over its contact points.'''
+    total, wrench = np.zeros(3), np.zeros(6)
     for c in range(state.ncon):
-        if world.geom(state.contact[c].geom2).name == f"box{i}" or world.geom(state.contact[c].geom1).name == f"box{i}":
-            mujoco.mj_contactForce(world, state, c, wrench)          # in the contact's own frame: wrench[0] is along the normal
-            total += wrench[0]
-    return total
+        if f"box{i}" in (world.geom(state.contact[c].geom1).name, world.geom(state.contact[c].geom2).name):
+            mujoco.mj_contactForce(world, state, c, wrench)          # in the contact's own frame: [0] along the normal,
+            total += wrench[:3]                                      # [1] and [2] along the floor
+    return total[0], np.hypot(total[1], total[2])
 
 drop_t, drop_force, drop_height, frames = [], [], [], []
 for k in range(400):                                                 # 0.8 s: fall, land, settle
     mujoco.mj_step(world, state)
-    drop_t.append(state.time); drop_force.append(normal_force(0)); drop_height.append(0.10 + state.qpos[1])
+    drop_t.append(state.time); drop_force.append(contact_force(0)[0]); drop_height.append(0.10 + state.qpos[1])
     if k % 40 == 0:
         frames.append(render(world, state, camera="side", width=480, height=270))
 
 for i in range(3):
     state.qvel[2 * i] = 2.0                                          # the shove: 2 m/s along x
 shove_time = state.time
-slide_t, slide_speed, hop = [], [], np.zeros(3)
+slide_t, slide_speed, slide_force, hop = [], [], [], np.zeros(3)
 for k in range(1200):                                                # 2.4 s of sliding
     mujoco.mj_step(world, state)
     slide_t.append(state.time - shove_time); slide_speed.append(state.qvel[0::2].copy())
+    slide_force.append(contact_force(2))                             # the box with μ = 0.6, for the friction cone below
     hop = np.maximum(hop, 0.10 + state.qpos[1::2])                   # the largest gap between each box and the floor
+    if k == 0:
+        first_step = (*contact_force(2), state.qvel[4], state.qvel[5])     # forces, then its speed along x and along z
     if k % 40 == 0:
         frames.append(render(world, state, camera="side", width=480, height=270))
-slide_t, slide_speed = np.array(slide_t), np.array(slide_speed)
+slide_t, slide_speed, slide_force = np.array(slide_t), np.array(slide_speed), np.array(slide_force)
 show_video(frames, fps=12, width=480)
 """))
 
@@ -971,6 +987,9 @@ for i, mu in enumerate(FRICTIONS):
     travelled = state.qpos[2 * i]
     print(f"μ = {mu}: deceleration {decel:.2f} m/s² (μ g = {mu * 9.81:.2f}), slid {travelled:.2f} m "
           f"(v² / 2 μ g = {2.0**2 / (2 * mu * 9.81):.2f} m), largest hop off the floor {1000 * hop[i]:.2f} mm")
+fn, ft, vx, vz = first_step
+print(f"the first step after the shove, μ = 0.6: normal force {fn:.0f} N, friction {ft:.0f} N = {ft / fn:.2f} × normal; "
+      f"after it the box moves at {vx:.2f} m/s along the floor and {vz:.2f} m/s upwards")
 """))
 
 CELLS.append(md(r"""
@@ -988,9 +1007,14 @@ CELLS.append(md(r"""
   decelerations and distances match $\mu g$ and $v^2 / 2\mu g$.
 * **Look closely at the two steeper curves: they are staircases.** The sliding boxes chatter, more so with more
   friction. They hop off the floor by a millimetre or so (the printed hops), fly for a number of steps with no
-  friction at all, land and brake hard. On average the result is Coulomb's law; step by step it is an artefact of soft contacts and
-  a finite time step, strongest when sliding fast with high friction. A real box on a real floor can chatter too,
-  but not like this.
+  friction at all, land and brake hard. On average the result is Coulomb's law; step by step it is an artefact
+  of soft contacts and a finite time step, strongest when sliding fast with high friction. A real box on a real
+  floor can chatter too, but not like this.
+* **The first step shows how it starts** (last printed line). At the instant of the shove the contact suddenly
+  has to resist a slip of 2 m/s. In that one step the solver answers with a normal force of about ten times the
+  box's weight, and with it ten times the friction, still exactly $\mu$ times the normal force. The box loses a
+  visible slice of its speed in 2 ms, which is why the steep curves start below the dotted line, and it is
+  thrown upwards: the first hop.
 
 The other half of Coulomb's law is sticking. Push a resting box sideways with a constant force and see whether
 it moves.
@@ -1000,16 +1024,20 @@ CELLS.append(code(r"""
 mu, box = FRICTIONS[2], 2                                            # the box with μ = 0.6
 limit = mu * 1.0 * 9.81                                              # the largest friction force available: μ m g
 pushes = np.linspace(0, 2, 21) * limit
-speeds = []
+speeds, push_force = [], []
 for push in pushes:
     mujoco.mj_resetData(world, state)
     state.qpos[1::2] = -0.10                                         # all boxes lowered onto the floor
     for _ in range(100):
         mujoco.mj_step(world, state)                                 # let the contact settle
     state.xfrc_applied[world.body(f"box{box}").id, 0] = push         # a horizontal force at the box's centre
+    forces = []
     for _ in range(500):                                             # 1 second
         mujoco.mj_step(world, state)
+        forces.append(contact_force(box))
     speeds.append(state.qvel[2 * box])
+    push_force.append(np.mean(forces[-100:], axis=0))                # contact force, averaged over the last 0.2 s
+push_force = np.array(push_force)
 state.xfrc_applied[:] = 0
 
 fig, ax = plt.subplots(figsize=(7, 3.8))
@@ -1028,9 +1056,55 @@ is, and the contact force lies inside the cone. Above the limit friction is stuc
 accelerates the box, and the speed follows the dotted line. The corner at 1 is the surface of the friction cone.
 
 Look closely at the printed speeds below the limit, though: they are small but not zero. The box creeps at a
-few millimetres per second. This is the softness of MuJoCo's contact model again. It is harmless for a
-sliding box, and it is one of the reasons a grasp that holds in simulation can slip on a real robot, or the
-reverse (Part 15).
+few millimetres per second. This is the softness of MuJoCo's contact model again: friction is a soft
+constraint too, so a steady push buys a small steady slip. It is harmless for a sliding box, and it is one of
+the reasons a grasp that holds on a real robot can slowly slip in simulation, or the reverse (Part 15). MuJoCo's
+knob for it is the option `noslip_iterations`, an extra solver pass that removes the creep at some cost in time.
+
+Both experiments recorded the contact force itself, so the friction cone can be drawn from measurements. Each
+point below is one contact force on the $\mu = 0.6$ box, split into its part along the floor (across) and its
+part along the normal (up). The shaded wedge is the cone: every force with tangential part at most $\mu$ times
+its normal part.
+"""))
+
+CELLS.append(code(r"""
+touching = slide_force[:, 0] > 0                                     # steps of the slide in which the box was on the floor
+stuck, pushed = pushes < limit, pushes >= limit
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4))
+for ax, top in [(left, 14.0), (right, 1.1 * slide_force[:, 0].max())]:
+    ax.fill_betweenx([0, top], [0, 0], [0, mu * top], color=PALETTE[2], alpha=0.12, lw=0)
+    ax.plot([0, mu * top], [0, top], color=PALETTE[2], label=f"the cone's surface: tangential = {mu} × normal")
+    ax.set(xlim=(0, 0.75 * top), ylim=(0, top))
+left.plot(push_force[stuck, 1], push_force[stuck, 0], "o", color=PALETTE[0], label="pushed with less than μ m g: sticking")
+left.plot(push_force[pushed, 1], push_force[pushed, 0], "s", color=PALETTE[1], label="pushed with more: sliding")
+right.plot(slide_force[touching, 1], slide_force[touching, 0], ".", color=PALETTE[1], label="after the shove: every step on the floor")
+finish(left, "Pushed from rest (average over 0.2 s)", "tangential force (N)", "normal force (N)")
+finish(right, "Sliding after the shove (single steps)", "tangential force (N)", "normal force (N)")
+plt.tight_layout(); plt.show()
+
+ratio = slide_force[touching, 1] / slide_force[touching, 0]
+moving = touching & (slide_speed[:, 2] > 0.05)
+print(f"sliding after the shove: {touching.sum()} steps in contact; tangential / normal while moving between "
+      f"{ratio[moving[touching]].min():.3f} and {ratio[moving[touching]].max():.3f}")
+print("pushed from rest, tangential / normal:", (push_force[:, 1] / push_force[:, 0]).round(2))
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* **Left, sticking (blue).** Every blue point has the same normal force, the box's weight, and a tangential force
+  that grows with the push: friction takes whatever value holds the box. All of them are inside the wedge, and the
+  printed ratios climb from 0 towards 0.6.
+* **Left, sliding (orange).** Push harder than $\mu m g$ and the points sit on the surface of the cone: the
+  printed ratio is 0.6 for every one of them. They are spread along the surface instead of piling up at one
+  point because a sliding box chatters, so its normal force averaged over 0.2 s is not exactly its weight.
+* **Right, single steps of the slide.** While the box moves, the ratio is 0.600 at every step (printed), although
+  the normal force ranges from almost nothing to ten times the weight. The chatter moves the contact force up
+  and down the surface of the cone and never off it. The points near a normal force of 10 N with little
+  tangential force are the box after it has stopped: back inside the cone.
+* So MuJoCo's contacts are soft in the normal direction and in the creep seen above, but the cone itself is
+  respected exactly: friction never exceeds $\mu$ times the normal force.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 5.7
@@ -1052,7 +1126,7 @@ the cart under it, like a broom balanced on a hand. One input, two degrees of fr
 > makes the goal the state $x = 0$. Parts 8, 9, 14 and 20 all use this state layout.
 
 Lagrange's recipe with the two coordinates $p$ and $\theta$ gives two coupled equations (the derivation is at
-the top of `r101/dynamics.py`, in the same four steps as for the arm):
+the top of `r101/dynamics.py`, by the same recipe as for the arm):
 
 $$(m_c + m_p)\,\ddot p - m_p l\cos\theta\;\ddot\theta + m_p l \sin\theta\;\dot\theta^2 = u, \qquad
 m_p l^2\,\ddot\theta - m_p l \cos\theta\;\ddot p - m_p g\,l\sin\theta = 0 .$$
