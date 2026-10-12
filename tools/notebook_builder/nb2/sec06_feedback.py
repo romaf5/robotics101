@@ -637,13 +637,14 @@ def hold_pd_gravity(model, data, t):
     return hold_pd(model, data, t) + mj_bias(model, data)[:7]
 
 fps = scaled(15, 5)
-holding = panda_run(hold_pd_gravity, 2.0, record_fps=fps, width=240, height=240)
-sagging = panda_run(hold_pd, 2.0, record_fps=fps, width=240, height=240)
+T_HOLD = scaled(2.0, 0.5)                            # seconds simulated (shorter in fast mode)
+holding = panda_run(hold_pd_gravity, T_HOLD, record_fps=fps, width=240, height=240)
+sagging = panda_run(hold_pd, T_HOLD, record_fps=fps, width=240, height=240)
 
 mujoco.mj_forward(PANDA, PANDA_DATA)                 # PANDA_DATA is at the end of the second run: the sagged pose
 gravity_rest = mj_bias(PANDA, PANDA_DATA)[:7]
-print("PD + gravity, error after 2 s (degrees):    ", np.rad2deg(PANDA_HOME - holding["q"][-1]).round(1) + 0.0)
-print("PD only, error after 2 s (degrees):         ", np.rad2deg(PANDA_HOME - sagging["q"][-1]).round(1) + 0.0)
+print(f"PD + gravity, error after {T_HOLD:g} s (degrees):    ", np.rad2deg(PANDA_HOME - holding["q"][-1]).round(1) + 0.0)
+print(f"PD only, error after {T_HOLD:g} s (degrees):         ", np.rad2deg(PANDA_HOME - sagging["q"][-1]).round(1) + 0.0)
 print("gravity torque at the sagged pose (N m):    ", gravity_rest.round(1) + 0.0)
 print("predicted sag, that torque / kp (degrees):  ", np.rad2deg(gravity_rest / KP).round(1) + 0.0)
 show_video([np.hstack(pair) for pair in zip(holding["frames"], sagging["frames"])], fps=fps, width=480)
@@ -679,17 +680,18 @@ error stays small the whole way.
 
 CELLS.append(code(r"""
 Q_B = np.array([0.9, 0.3, -0.3, -1.3, 0.2, 1.8, 0.3])                    # a pose reaching forward and to the left
+T_GLIDE = scaled(2.0, 0.5)                                                # seconds the glide takes (fast mode: less)
 
 def jump(model, data, t):
     return mj_bias(model, data)[:7] + pd_torque(data.qpos[:7], data.qvel[:7], Q_B, ZERO7, KP, KD)
 
 def glide(model, data, t):
-    q_des, qd_des, _ = min_jerk(PANDA_HOME, Q_B, 2.0, t)
+    q_des, qd_des, _ = min_jerk(PANDA_HOME, Q_B, T_GLIDE, t)
     return mj_bias(model, data)[:7] + pd_torque(data.qpos[:7], data.qvel[:7], q_des, qd_des, KP, KD)
 
-jumped = panda_run(jump, 3.0)
-glided = panda_run(glide, 3.0, record_fps=fps)
-for name, log in [("target jumps", jumped), ("target glides for 2 s", glided)]:
+jumped = panda_run(jump, 1.5 * T_GLIDE)
+glided = panda_run(glide, 1.5 * T_GLIDE, record_fps=fps)
+for name, log in [("target jumps", jumped), (f"target glides for {T_GLIDE:g} s", glided)]:
     at_limit = (np.abs(log["tau"]) >= PANDA_TORQUE_LIMITS - 1e-9).any(axis=1).sum()
     print(f"{name:22s}: final error = {np.rad2deg(np.abs(Q_B - log['q'][-1]).max()):.2f}°,  top joint speed = {np.abs(log['qd']).max():.1f} rad/s,  "
           f"largest torque = {np.abs(log['tau']).max():.0f} N m,  steps with a motor at its limit: {at_limit}")

@@ -154,7 +154,7 @@ because one number per time step describes it completely. The cell below runs th
 """))
 
 CELLS.append(code(r"""
-a, b, q, r = 1.05, 0.1, 1.0, 0.1                       # the system and the cost of 8.1
+a, b, q, r = 1.05, 0.1, 1.0, 0.1                       # the numbers of 8.1: change them there, change them here
 N = 40
 p, k = np.zeros(N + 1), np.zeros(N)
 p[N] = q                                               # at the end only the final cost is left: V_N(x) = ½ q x²
@@ -406,7 +406,7 @@ CELLS.append(code(r"""
 TIME_STEP = 0.02                                       # 50 control steps per second
 FORCE_LIMIT = 20.0                                     # the largest force the motor can produce, in newtons
 cartpole_F = discretize(cartpole_dynamics, TIME_STEP)
-cartpole = lambda x, u: cartpole_F(x, u[..., 0])       # controls have shape (1,); the dynamics take the force as a scalar
+cartpole = lambda x, u: cartpole_F(x, u[..., 0])       # controls have shape (1,); the dynamics take a scalar force
 
 A_up, B_up = linearize(cartpole, np.zeros(4), np.zeros(1))
 print("A =\n", A_up.round(3) + 0.0)
@@ -534,7 +534,8 @@ def cartpole_frames(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2
     plt.close(fig)
     return frames
 
-show_video(cartpole_frames(X_bal[:151], U_bal, "LQR catches a lean of 0.25 rad (red bar: the force)"), fps=17, width=480)
+show_video(cartpole_frames(X_bal[:151], U_bal, "LQR catches a lean of 0.25 rad (red bar: the force)"),
+           fps=17, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -708,7 +709,8 @@ def _tests(fn):
         assert got <= thetas.max() + 1e-9, f"the answer must be one of the angles in thetas, got {got:.3f}"
         assert not np.isclose(got, thetas.max()), (
             "every start counted as recovered. A pole that fell ends with a large p or θ: test the final state. "
-            "Or you simulated the linear model A x + B u, which never falls: use the nonlinear cartpole")
+            "Or you simulated the linear model A x + B u, which never falls: "
+            "use the nonlinear step function `cartpole`")
         assert not np.isclose(got, np.deg2rad(60)), (
             "60° is the edge when the force is unlimited. Clip the force to ±FORCE_LIMIT (run_lqr does it by default)")
         assert not np.isclose(got, np.deg2rad(55)), "55° is the first angle that fails; return the last one that recovers"
@@ -745,11 +747,12 @@ TH, TH_DOT = np.meshgrid(angles, rates)
 starts = np.stack([0 * TH, TH, 0 * TH, TH_DOT], axis=-1).reshape(-1, 4)
 X_grid, U_grid = run_lqr(K_lqr, starts, steps=500)
 recovered = (np.abs(X_grid[:, -1]).max(axis=1) < 0.05).reshape(TH.shape)
-saturated = (np.abs(U_grid[:, :, 0]).max(axis=1) >= FORCE_LIMIT).reshape(TH.shape)  # the force hit its limit at some point
+saturated = (np.abs(U_grid[:, :, 0]).max(axis=1) >= FORCE_LIMIT).reshape(TH.shape)  # the force hit its limit
 
 fig, ax = plt.subplots(figsize=(7.5, 4.6))
 ax.contourf(np.rad2deg(TH), TH_DOT, recovered.astype(float), levels=[-0.5, 0.5, 1.5], colors=["#f3d9d2", "#cfe3f7"])
-ax.contour(np.rad2deg(TH), TH_DOT, (recovered & ~saturated).astype(float), levels=[0.5], colors=[PALETTE[0]], linewidths=1.5)
+ax.contour(np.rad2deg(TH), TH_DOT, (recovered & ~saturated).astype(float), levels=[0.5], colors=[PALETTE[0]],
+           linewidths=1.5)
 for lean_deg in [20, 45, 60]:
     ax.plot(lean_deg, 0, "o", color=INK2)
 ax.plot([], [], "s", color="#cfe3f7", markeredgecolor=MUTED, label="recovers")
@@ -915,7 +918,8 @@ print(f"{len(costs) - 1} accepted iterations in {time.time() - t0:.1f} s,  conve
 print(f"cost: {costs[0]:.1f} -> {costs[-1]:.2f},   never increased: {bool(np.all(np.diff(costs) <= 0))}")
 print("final state [p, θ, p_dot, θ_dot]: [" + ", ".join(f"{v:.3f}" for v in X_swing[-1]) + "]")
 print(f"final angle error after wrapping: {np.rad2deg(state_error(X_swing[-1], x_goal, (1,))[1]):.2f}°")
-print(f"largest |force|: {np.abs(U_swing).max():.1f} N of {FORCE_LIMIT:.0f} allowed,   the cart stays within |p| <= {np.abs(X_swing[:, 0]).max():.2f} m")
+print(f"largest |force|: {np.abs(U_swing).max():.1f} N of {FORCE_LIMIT:.0f} allowed,   "
+      f"the cart stays within |p| <= {np.abs(X_swing[:, 0]).max():.2f} m")
 """))
 
 CELLS.append(code(r"""
@@ -937,8 +941,9 @@ print("cost after iterations", shown, ":", costs[shown].round(1))
 """))
 
 CELLS.append(code(r"""
-show_video(cartpole_frames(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed\n(red bar: the force)", view=(-1.5, 1.5),
-                         every=2 if not FAST else 12), fps=12, width=480)
+show_video(cartpole_frames(X_swing, U_swing,
+                           "The iLQR plan: swing up in 2 s, shown at half speed\n(red bar: the force)",
+                           view=(-1.5, 1.5), every=2 if not FAST else 12), fps=12, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -1024,8 +1029,9 @@ print(f"with LQR it stays within {lean(X_caught)[N_SWING:].max():.1f}° of uprig
 
 CELLS.append(code(r"""
 first = N_SWING - 40                                   # from 0.8 s before the plan ends to 2.6 s after it
-show_video(cartpole_frames(X_caught[first:first + 171], U_caught[first:], "iLQR's plan (until t = 2 s)", t_start=first * TIME_STEP,
-                         then=(40, "LQR has taken over (from t = 2 s)")), fps=17, width=480)
+show_video(cartpole_frames(X_caught[first:first + 171], U_caught[first:], "iLQR's plan (until t = 2 s)",
+                           t_start=first * TIME_STEP, then=(40, "LQR has taken over (from t = 2 s)")),
+           fps=17, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -1047,7 +1053,7 @@ the plan** (they are in `info["K"]`), and they cost nothing extra. Use them: $u_
 """))
 
 CELLS.append(code(r"""
-heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), TIME_STEP)  # the pole weighs 10 % more
+heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), TIME_STEP)  # pole 10 % heavier
 heavy_step = lambda x, u: heavy_F(x, u[..., 0])
 
 for name, feedback in [("plan alone (open loop), then LQR      ", False),

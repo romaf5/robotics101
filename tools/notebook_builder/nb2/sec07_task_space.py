@@ -141,7 +141,7 @@ print("joint torques equivalent to the push, from MuJoCo:", tau_from_push.round(
 print("J.T @ F:                                          ", (J.T @ F).round(3))
 
 arm2_data.qfrc_applied[:] = tau_from_push                          # the push acts on the arm ...
-arm2_data.ctrl[:] = arm2_gravity(q_arm2, arm2) - J.T @ F          # ... and the motors hold against gravity and against it
+arm2_data.ctrl[:] = arm2_gravity(q_arm2, arm2) - J.T @ F          # ... and the motors hold against gravity and it
 mujoco.mj_forward(arm2_model, arm2_data)
 print("joint accelerations with the motors holding:      ", arm2_data.qacc.round(9) + 0.0)
 """))
@@ -370,7 +370,8 @@ for ax, elbow_deg in zip(axes, [30, 90, 150]):
     mobility = J2 @ np.linalg.solve(M2, J2.T)                      # J M⁻¹ Jᵀ: tip acceleration per unit force
     ax.plot(*points.T, "-o", color=INK2, lw=4, ms=8, mfc="white", mew=2)
     ax.plot(*(points[-1][:, None] + scale * unit_forces), color=MUTED, lw=1.2, label="force, 1 N in every direction")
-    ax.plot(*(points[-1][:, None] + scale * mobility @ unit_forces), color=PALETTE[3], lw=2.2, label="the tip's acceleration")
+    ax.plot(*(points[-1][:, None] + scale * mobility @ unit_forces), color=PALETTE[3], lw=2.2,
+            label="the tip's acceleration")
     push = np.array([0.0, 1.0])                                    # one example: push straight up
     for vec, color in [(push, MUTED), (mobility @ push, PALETTE[3])]:
         ax.annotate("", xy=points[-1] + scale * vec, xytext=points[-1], arrowprops=dict(arrowstyle="-|>", color=color, lw=2))
@@ -507,10 +508,11 @@ def operational_space_full(kp, kd, T_goal):
     return controller
 
 model, data = load_panda(torque_control=True)
-log_full = simulate(model, data, operational_space_full(omega**2, 2 * omega, T_goal), 5.0)
+T_FULL = scaled(5.0, 1.0)                                                      # seconds simulated (fast mode: less)
+log_full = simulate(model, data, operational_space_full(omega**2, 2 * omega, T_goal), T_FULL)
 path_full = hand_path(log_full)
 print(f"with both terms, the hand leaves the straight line by up to {1000 * bend(path_full, T_home[:3, 3], T_goal[:3, 3]):.2f} mm")
-for t_check in [2.5, 5.0]:
+for t_check in [T_FULL / 2, T_FULL]:
     k = np.searchsorted(log_full["t"], t_check - 1e-9, side="right") - 1
     print(f"joint speed |q̇| at t = {log_full['t'][k]:.1f} s: {np.linalg.norm(log_full['qd'][k]):.4f} rad/s")
 plot_paths({"spring at the hand (J.T)": path_pd, "operational-space control": path_osc,
@@ -600,14 +602,15 @@ def free_camera(lookat, distance, azimuth, elevation):
     return camera
 
 model, data = load_panda(torque_control=True)
-log_null = simulate(model, data, hold_hand_swing_elbow(project=True), 3.0, record_fps=CLIP_FPS,
+T_NULL = scaled(3.0, 0.75)                                                      # seconds simulated (fast mode: less)
+log_null = simulate(model, data, hold_hand_swing_elbow(project=True), T_NULL, record_fps=CLIP_FPS,
                     camera=free_camera([0.2, 0.0, 0.45], 1.25, 160, -12))
 show_video(log_null["frames"], fps=CLIP_FPS, width=480)
 """))
 
 CELLS.append(code(r"""
 model, data = load_panda(torque_control=True)
-log_added = simulate(model, data, hold_hand_swing_elbow(project=False), 3.0)
+log_added = simulate(model, data, hold_hand_swing_elbow(project=False), T_NULL)
 
 fig, ax = plt.subplots(figsize=(8, 3.4))
 for k, (name, log) in enumerate([("posture torque projected through N", log_null), ("posture torque simply added", log_added)]):
@@ -686,7 +689,7 @@ hand feels (7.3 printed the real values, which depend on the direction).
 
 CELLS.append(code(r"""
 K_axes = np.array([1500.0, 400.0, 150.0, 40.0, 40.0, 40.0])        # stiff along x, soft along z
-D_axes = 2 * np.sqrt(K_axes * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))  # critical damping for 4 kg (0.1 kg·m² in rotation)
+D_axes = 2 * np.sqrt(K_axes * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))  # critical damping: 4 kg, 0.1 kg·m² in rotation
 push = np.array([6.0, 6.0, 6.0])                                   # newtons, along world x, y and z
 
 def impedance_hold(K, D, push, T_goal=T_home, t_push=0.5):
@@ -699,7 +702,7 @@ def impedance_hold(K, D, push, T_goal=T_home, t_push=0.5):
     return controller
 
 model, data = load_panda(torque_control=True)
-log_push = simulate(model, data, impedance_hold(K_axes, D_axes, push), 3.0)
+log_push = simulate(model, data, impedance_hold(K_axes, D_axes, push), scaled(3.0, 1.5))
 moved = hand_path(log_push, every=5) - T_home[:3, 3]
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
@@ -977,12 +980,13 @@ def wipe(model, data, t):
     tau = impedance_torque(J, pose_error(fk(chain, q)[1], target), J @ qd, K, D, mj_bias(model, data)[:7])
     return tau + J.T @ np.array([0.0, 0.0, -F_PRESS, 0.0, 0.0, 0.0])              # press down with F_PRESS
 
-log_wipe, force_wipe = run_at_table(wipe, 4.0, record_fps=CLIP_FPS, camera=table_camera)
+T_WIPE = scaled(4.0, 2.0)                                          # seconds simulated (shorter in fast mode)
+log_wipe, force_wipe = run_at_table(wipe, T_WIPE, record_fps=CLIP_FPS, camera=table_camera)
 show_video(log_wipe["frames"], fps=CLIP_FPS, width=480)
 """))
 
 CELLS.append(code(r"""
-log_low, force_low = run_at_table(wipe, 4.0, top=TOP - 0.02)       # the same controller, the table 2 cm lower
+log_low, force_low = run_at_table(wipe, T_WIPE, top=TOP - 0.02)       # the same controller, the table 2 cm lower
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
 ax.plot(log_wipe["t"], force_wipe, color=PALETTE[0], label=f"table top at {TOP:.2f} m")

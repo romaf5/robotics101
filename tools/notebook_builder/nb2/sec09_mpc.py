@@ -59,6 +59,8 @@ CELLS.append(code(r"""
 from r101.dynamics import CartPoleParams, cartpole_dynamics
 from r101.optimal import discretize, linearize, lqr_infinite, rollout, quadratic_cost, state_error, ilqr
 
+# Part 8's TIME_STEP and FORCE_LIMIT under the shorter names that this Part's formulas use (`cartpole_step` below is
+# Part 8's `cartpole`)
 DT, U_MAX = 0.02, 20.0                               # time step (s) and the largest force the motor can apply (N)
 _rk4 = discretize(cartpole_dynamics, DT)             # one RK4 step of the cart-pole (Part 5)
 
@@ -893,7 +895,7 @@ defined: nudging a plan that collides gives a plan that still collides, at the s
 """))
 
 CELLS.append(code(r"""
-ARM_L, ARM_DT, QD_MAX = np.array([1.0, 1.0]), 0.05, 2.0          # link lengths (m), time step (s), joint speed limit (rad/s)
+ARM_L, ARM_DT, QD_MAX = np.array([1.0, 1.0]), 0.05, 2.0          # link lengths (m), time step (s), speed limit (rad/s)
 OBSTACLE, RADIUS = np.array([1.25, 0.75]), 0.3                   # centre (m) and radius (m) of the obstacle
 TARGET, ARM_START = np.array([0.3, 1.6]), np.array([-0.3, 0.5])  # target for the tip (m); starting joint angles (rad)
 
@@ -924,7 +926,8 @@ def reach_cost(X, U):
     d2 = np.sum((arm_points(X)[1] - TARGET) ** 2, axis=-1)                        # squared tip-to-target distance
     return d2[..., :-1].sum(-1) + 10 * d2[..., -1] + 100.0 * collides(X).sum(-1) + 0.01 * np.sum(U**2, axis=(-2, -1))
 
-print("tip at the start:", arm_points(ARM_START)[1].round(2), "  target:", TARGET, "  start collides:", bool(collides(ARM_START)))
+print("tip at the start:", arm_points(ARM_START)[1].round(2), "  target:", TARGET,
+      "  start collides:", bool(collides(ARM_START)))
 """))
 
 CELLS.append(md(r"""
