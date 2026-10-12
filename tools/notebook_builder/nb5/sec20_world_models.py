@@ -35,19 +35,19 @@ Part 9. The two ideas to watch are what that trade buys (far fewer real interact
 **Notation.** As in every Part since 5: the state is $x = [p, \theta, \dot p, \dot\theta]$, cart position (m),
 pole angle (rad, $\theta = 0$ upright, positive counter-clockwise, so $\theta > 0$ leans the pole to the left),
 and their speeds; $u$ is the force on the cart in newtons, at most 20 N either way; one step is $\Delta t = 0.02$ s.
-`cartpole_step` below is the system's true dynamics. In this Part it plays **the real robot**: each call is one
+`wm_cartpole_step` below is the system's true dynamics. In this Part it plays **the real robot**: each call is one
 real interaction (20 ms of the robot's life), and nothing learned is allowed to look inside it.
 """))
 
 CELLS.append(video(20))
 
 CELLS.append(code(r"""
-THREADS = torch.get_num_threads()                       # restored at the end of this Part
-DT, U_MAX = 0.02, 20.0                                  # 50 control steps per second; the motor's largest force (N)
-cartpole_F = discretize(cartpole_dynamics, DT)          # Part 5's equations, integrated with RK4
-cartpole_step = lambda x, u: cartpole_F(x, u[..., 0])   # "the real robot": one call = one real interaction
-X_DOWN = np.array([0.0, np.pi, 0.0, 0.0])               # hanging straight down, at rest, at the centre
-print("one real step from hanging, pushed right with 20 N:", cartpole_step(X_DOWN, np.array([20.0])).round(4))
+WM_THREADS = torch.get_num_threads()                    # restored at the end of this Part
+WM_DT, WM_U_MAX = 0.02, 20.0                            # 50 control steps per second; the motor's largest force (N)
+wm_cartpole_F = discretize(cartpole_dynamics, WM_DT)    # Part 5's equations, integrated with RK4
+wm_cartpole_step = lambda x, u: wm_cartpole_F(x, u[..., 0])   # "the real robot": one call = one real interaction
+WM_X_DOWN = np.array([0.0, np.pi, 0.0, 0.0])            # hanging straight down, at rest, at the centre
+print("one real step from hanging, pushed right with 20 N:", wm_cartpole_step(WM_X_DOWN, np.array([20.0])).round(4))
 """))
 
 # ------------------------------------------------------------------------------------------------------ 20.1
@@ -88,34 +88,34 @@ be teleported into arbitrary states; 20.3 collects data the honest way, by actin
 """))
 
 CELLS.append(code(r"""
-BOX_LOW, BOX_HIGH = np.array([-2.4, -np.pi, -3.0, -8.0]), np.array([2.4, np.pi, 3.0, 8.0])
+WM_BOX_LOW, WM_BOX_HIGH = np.array([-2.4, -np.pi, -3.0, -8.0]), np.array([2.4, np.pi, 3.0, 8.0])
 
-def box_transitions(n, seed):
+def wm_box_transitions(n, seed):
     '''n transitions (x, u, x_next) from states drawn uniformly in the box, each with a random force.'''
     r = np.random.default_rng(seed)
-    x, u = r.uniform(BOX_LOW, BOX_HIGH, size=(n, 4)), r.uniform(-U_MAX, U_MAX, size=(n, 1))
-    return {"x": x, "u": u, "x_next": cartpole_step(x, u)}
+    x, u = r.uniform(WM_BOX_LOW, WM_BOX_HIGH, size=(n, 4)), r.uniform(-WM_U_MAX, WM_U_MAX, size=(n, 1))
+    return {"x": x, "u": u, "x_next": wm_cartpole_step(x, u)}
 
-def fit(data, grad_steps, seed=0):
+def wm_fit(data, grad_steps, seed=0):
     '''A fresh five-member ensemble trained for about grad_steps Adam updates (batches of 256) on data, on the CPU.'''
     torch.manual_seed(seed)
     model = DynamicsEnsemble()
     epochs = int(np.ceil(grad_steps * 256 / len(data["x"])))   # the same number of updates whatever the data size
     return model, train_ensemble(model, data, epochs, seed=seed, device="cpu")
 
-torch.set_num_threads(min(4, THREADS))                 # small networks: a few threads are as fast as many
-GRAD_STEPS = scaled(3200, 40)
-print("training 5 members on 20,000 transitions for", GRAD_STEPS, "updates: about 10 to 20 s on a laptop CPU")
+torch.set_num_threads(min(4, WM_THREADS))              # small networks: a few threads are as fast as many
+WM_GRAD_STEPS = scaled(3200, 40)
+print("training 5 members on 20,000 transitions for", WM_GRAD_STEPS, "updates: about 10 to 20 s on a laptop CPU")
 start = time.time()
-box_data = box_transitions(scaled(20_000, 2000), seed=0)
-ensemble, log = fit(box_data, GRAD_STEPS)
+wm_box_data = wm_box_transitions(scaled(20_000, 2000), seed=0)
+wm_ensemble, log = wm_fit(wm_box_data, WM_GRAD_STEPS)
 print(f"done in {time.time() - start:.1f} s; loss (normalised units) from {log['loss'][0]:.4f} to {log['loss'][-1]:.6f}")
 """))
 
 CELLS.append(code(r"""
-test = box_transitions(2000, seed=1)                    # held out: states the members never trained on
+test = wm_box_transitions(2000, seed=1)                 # held out: states the members never trained on
 with torch.no_grad():
-    mean, _ = ensemble.predict(to_device(test["x"], "cpu"), to_device(test["u"], "cpu"))
+    mean, _ = wm_ensemble.predict(to_device(test["x"], "cpu"), to_device(test["u"], "cpu"))
 pred_change, true_change = mean.double().numpy() - test["x"], test["x_next"] - test["x"]
 names = ["p (m)", "θ (rad)", "ṗ (m/s)", "θ̇ (rad/s)"]
 
@@ -231,19 +231,19 @@ CELLS.append(src("learn.worldmodel", "model_step_fn", "open_loop_error"))
 
 CELLS.append(code(r"""
 x0 = np.array([0.0, 0.2, 0.0, 0.0])                                            # leaning 0.2 rad from upright, at rest
-U = np.random.default_rng(2).uniform(-U_MAX, U_MAX, size=(100, 1))              # two seconds of random pushes
-real = rollout(cartpole_step, x0, U)
-members = np.stack([rollout(model_step_fn(ensemble, member=e), x0, U) for e in range(ensemble.n_models)])
-t = DT * np.arange(len(U) + 1)
+U = np.random.default_rng(2).uniform(-WM_U_MAX, WM_U_MAX, size=(100, 1))        # two seconds of random pushes
+real = rollout(wm_cartpole_step, x0, U)
+members = np.stack([rollout(model_step_fn(wm_ensemble, member=e), x0, U) for e in range(wm_ensemble.n_models)])
+t = WM_DT * np.arange(len(U) + 1)
 
 fig, ax = plt.subplots(figsize=(8, 3.4))
-for e in range(ensemble.n_models):
+for e in range(wm_ensemble.n_models):
     ax.plot(t, np.rad2deg(members[e, :, 1]), color=PALETTE[6], lw=1, alpha=0.7, label="imagined, one per member" if e == 0 else None)
 ax.plot(t, np.rad2deg(real[:, 1]), color=INK, lw=2, ls="--", label="real")
 finish(ax, "Two seconds of random pushes from a pole leaning 0.2 rad", "time (s)", "pole angle θ (degrees)")
 plt.show()
 try:
-    print("the same as your rollout_members from Exercise 20.1:", np.allclose(members, rollout_members(ensemble, x0, U), atol=1e-4))
+    print("the same as your rollout_members from Exercise 20.1:", np.allclose(members, rollout_members(wm_ensemble, x0, U), atol=1e-4))
 except NotImplementedError:
     print("(solve Exercise 20.1 to compare it with these rollouts)")
 for k in (25, 50, 100):
@@ -264,29 +264,29 @@ system started from a state that is off by as much as the model's one-step error
 """))
 
 CELLS.append(code(r"""
-def rollouts(step, X0, U):
+def wm_rollouts(step, X0, U):
     '''States (K, H + 1, 4) of K rollouts of a batched step, each from its own start X0[k] under its own forces U[k].'''
     X = [np.asarray(X0, dtype=float)]
     for t in range(U.shape[1]):
         X.append(step(X[-1], U[:, t]))
     return np.stack(X, axis=1)
 
-def distance(A, B):
+def wm_distance(A, B):
     '''hypot(Δp, wrapped Δθ) at steps 1..H of two batches of rollouts.'''
     d = A[:, 1:] - B[:, 1:]
     return np.hypot(d[..., 0], wrap_angle(d[..., 1]))
 
 r = np.random.default_rng(0)
-X0, U50 = r.uniform(BOX_LOW / 2, BOX_HIGH / 2, size=(100, 4)), r.uniform(-U_MAX, U_MAX, size=(100, 50, 1))
-real = rollouts(cartpole_step, X0, U50)
-model_err = distance(rollouts(model_step_fn(ensemble), X0, U50), real)
-one_step = np.median(model_err[:, 0])
-nudged_err = distance(rollouts(cartpole_step, X0 + [0, one_step, 0, 0], U50), real)   # the true system, started off
+wm_X0, wm_U50 = r.uniform(WM_BOX_LOW / 2, WM_BOX_HIGH / 2, size=(100, 4)), r.uniform(-WM_U_MAX, WM_U_MAX, size=(100, 50, 1))
+wm_real = wm_rollouts(wm_cartpole_step, wm_X0, wm_U50)
+wm_model_err = wm_distance(wm_rollouts(model_step_fn(wm_ensemble), wm_X0, wm_U50), wm_real)
+one_step = np.median(wm_model_err[:, 0])
+nudged_err = wm_distance(wm_rollouts(wm_cartpole_step, wm_X0 + [0, one_step, 0, 0], wm_U50), wm_real)   # the true system, started off
 steps = np.arange(1, 51)
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
-ax.plot(steps, np.median(model_err, 0), label="learned model, fed its own predictions (median of 100)")
-ax.fill_between(steps, *np.quantile(model_err, [0.25, 0.75], axis=0), alpha=0.15, lw=0)
+ax.plot(steps, np.median(wm_model_err, 0), label="learned model, fed its own predictions (median of 100)")
+ax.fill_between(steps, *np.quantile(wm_model_err, [0.25, 0.75], axis=0), alpha=0.15, lw=0)
 ax.plot(steps, np.median(nudged_err, 0), label="real system started off by the one-step error")
 ax.plot(steps, one_step * steps, ":", color=MUTED, label="grows like t")
 ax.plot(steps, one_step * steps ** 2, "--", color=MUTED, label="grows like t²")
@@ -295,7 +295,7 @@ finish(ax, "How far an imagined rollout drifts from the real one", "steps ahead 
 ax.legend(loc="upper left")
 plt.show()
 for k in (1, 10, 25, 50):
-    print(f"step {k:2d}: median distance {np.median(model_err[:, k - 1]):.5f}   ({np.median(model_err[:, k - 1]) / one_step:5.0f} × step 1)")
+    print(f"step {k:2d}: median distance {np.median(wm_model_err[:, k - 1]):.5f}   ({np.median(wm_model_err[:, k - 1]) / one_step:5.0f} × step 1)")
 """))
 
 CELLS.append(md(r"""
@@ -319,9 +319,9 @@ CELLS.append(code(r"""
 print("training two more ensembles (1,000 and 5,000 transitions): about 20 to 40 s")
 start, drift = time.time(), {}
 for n in (1000, 5000):
-    small, _ = fit(box_transitions(scaled(n, n // 10), seed=0), GRAD_STEPS)
-    drift[n] = distance(rollouts(model_step_fn(small), X0, U50), real)
-drift[20000] = model_err
+    small, _ = wm_fit(wm_box_transitions(scaled(n, n // 10), seed=0), WM_GRAD_STEPS)
+    drift[n] = wm_distance(wm_rollouts(model_step_fn(small), wm_X0, wm_U50), wm_real)
+drift[20000] = wm_model_err
 print(f"done in {time.time() - start:.1f} s\n")
 print("transitions   one-step median   50-step median   50-step middle half")
 for n, e in drift.items():
@@ -376,11 +376,11 @@ of the training data's spread (the largest over the four state components), is `
 """))
 
 CELLS.append(code(r"""
-torch.set_num_threads(min(4, THREADS))
-scarce_data = collect(cartpole_step, lambda x, r: r.uniform(-U_MAX, U_MAX, size=1), X_DOWN, 200, np.random.default_rng(0))
-scarce, _ = fit(scarce_data, 400)                       # 400 updates, as the learning loop of 20.6 does after each episode
-print(f"one episode: {len(scarce_data['x'])} real steps; the cart wandered from p = {scarce_data['x'][:, 0].min():.1f} "
-      f"to {scarce_data['x'][:, 0].max():.1f} m; θ̇ stayed within {np.abs(scarce_data['x'][:, 3]).max():.1f} rad/s")
+torch.set_num_threads(min(4, WM_THREADS))
+wm_scarce_data = collect(wm_cartpole_step, lambda x, r: r.uniform(-WM_U_MAX, WM_U_MAX, size=1), WM_X_DOWN, 200, np.random.default_rng(0))
+wm_scarce, _ = wm_fit(wm_scarce_data, 400)              # 400 updates, as the learning loop of 20.6 does after each episode
+print(f"one episode: {len(wm_scarce_data['x'])} real steps; the cart wandered from p = {wm_scarce_data['x'][:, 0].min():.1f} "
+      f"to {wm_scarce_data['x'][:, 0].max():.1f} m; θ̇ stayed within {np.abs(wm_scarce_data['x'][:, 3]).max():.1f} rad/s")
 
 angles, rates = np.linspace(-np.pi, np.pi, 121), np.linspace(-15, 15, 121)
 A, Rt = np.meshgrid(angles, rates)
@@ -390,8 +390,8 @@ def disagreement_map(model):
     with torch.no_grad():
         return model.predict(to_device(grid, "cpu"), torch.zeros(len(grid), 1))[1].numpy().reshape(A.shape)
 
-maps = {"20,000 transitions from the box (20.1)": (disagreement_map(ensemble), None),
-        "200 real steps from hanging (this cell)": (disagreement_map(scarce), scarce_data)}
+maps = {"20,000 transitions from the box (20.1)": (disagreement_map(wm_ensemble), None),
+        "200 real steps from hanging (this cell)": (disagreement_map(wm_scarce), wm_scarce_data)}
 fig, axes = plt.subplots(1, 2, figsize=(12, 3.8), sharey=True)
 for ax, (title, (d, data)) in zip(axes, maps.items()):
     im = ax.pcolormesh(np.rad2deg(angles), rates, np.log10(d), vmin=-2.5, vmax=0.5, cmap="viridis", shading="auto")
@@ -428,25 +428,25 @@ cart-pole whose pole is 50 % longer than the one the data came from.
 """))
 
 CELLS.append(code(r"""
-def disagreement_and_error(model, x, u, true_step=cartpole_step):
+def disagreement_and_error(model, x, u, true_step=wm_cartpole_step):
     '''Median disagreement and median actual one-step error (same units: the data's spread, largest component).'''
     with torch.no_grad():
         mean, d = model.predict(to_device(x, "cpu"), to_device(u, "cpu"))
     error = (np.abs(mean.double().numpy() - true_step(x, u)) / model.out_std.double().numpy()).max(-1)
     return np.median(d.numpy()), np.median(error)
 
-long_pole_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(l=0.75)), DT)   # 0.5 m -> 0.75 m
+long_pole_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(l=0.75)), WM_DT)   # 0.5 m -> 0.75 m
 long_pole_step = lambda x, u: long_pole_F(x, u[..., 0])
-x, u = scarce_data["x"], scarce_data["u"]
-cases = {"the episode's own states": (x, u, cartpole_step),
-         "cart moved 3 m further": (x + [3, 0, 0, 0], u, cartpole_step),
-         "forces three times larger": (x, 3 * u, cartpole_step),
-         "pole 5 rad/s faster": (x + [0, 0, 0, 5], u, cartpole_step),
-         "cart 5 m/s faster": (x + [0, 0, 5, 0], u, cartpole_step),
+x, u = wm_scarce_data["x"], wm_scarce_data["u"]
+cases = {"the episode's own states": (x, u, wm_cartpole_step),
+         "cart moved 3 m further": (x + [3, 0, 0, 0], u, wm_cartpole_step),
+         "forces three times larger": (x, 3 * u, wm_cartpole_step),
+         "pole 5 rad/s faster": (x + [0, 0, 0, 5], u, wm_cartpole_step),
+         "cart 5 m/s faster": (x + [0, 0, 5, 0], u, wm_cartpole_step),
          "same states, pole 50 % longer": (x, u, long_pole_step)}
 print(f"{'':32s} disagreement   actual error")
 for name, (xs, us, step) in cases.items():
-    d, e = disagreement_and_error(scarce, xs, us, step)
+    d, e = disagreement_and_error(wm_scarce, xs, us, step)
     print(f"{name:32s} {d:12.3f}   {e:12.3f}")
 """))
 
@@ -507,27 +507,27 @@ def mpc_run(step_fn, steps, seed=0, horizon=30, record_at=None):
     '''Receding-horizon MPPI on the real cart-pole from hanging, planning through step_fn. Returns the real states
     (steps + 1, 4), the forces (steps, 1), the seconds per decision, and the planner's info at step record_at.'''
     rng, plan = np.random.default_rng(seed), np.zeros((horizon, 1))
-    X, U, info_at = [X_DOWN.copy()], [], None
+    X, U, info_at = [WM_X_DOWN.copy()], [], None
     start = time.time()
     for k in range(steps):
-        plan, info = mppi(step_fn, swingup_cost, X[-1], plan, n_samples=256, sigma=4.0, lam=1.0, rng=rng, u_limit=U_MAX)
+        plan, info = mppi(step_fn, swingup_cost, X[-1], plan, n_samples=256, sigma=4.0, lam=1.0, rng=rng, u_limit=WM_U_MAX)
         if k == record_at:
             info_at = dict(info, plan=plan.copy(), x=X[-1].copy())
         U.append(plan[0].copy())
         plan = np.vstack([plan[1:], plan[-1:]])             # shift: the rest of this plan starts the next one
-        X.append(cartpole_step(X[-1], U[-1]))               # one real interaction
+        X.append(wm_cartpole_step(X[-1], U[-1]))            # one real interaction
     return np.array(X), np.array(U), (time.time() - start) / steps, info_at
 
 def summary(X):
     up = np.abs(wrap_angle(X[1:, 1])) < 0.3                 # within 0.3 rad (17°) of upright
     held = len(up) if up.all() else int(np.argmin(up[::-1]))
-    return f"first upright after {DT * np.argmax(up):.2f} s, upright for the last {DT * held:.2f} s, cart ends at p = {X[-1, 0]:+.2f} m"
+    return f"first upright after {WM_DT * np.argmax(up):.2f} s, upright for the last {WM_DT * held:.2f} s, cart ends at p = {X[-1, 0]:+.2f} m"
 
 torch.set_num_threads(1)                                    # tiny forward passes: one thread is fastest (see 20.6)
-MPC_STEPS = scaled(150, 8)
-X_model, U_model, per_decision_model, fan = mpc_run(model_step_fn(ensemble, "cpu"), MPC_STEPS, record_at=min(20, MPC_STEPS - 1))
-X_true, U_true, per_decision_true, _ = mpc_run(cartpole_step, MPC_STEPS)
-print(f"through the learned model:  {summary(X_model)};  {1000 * per_decision_model:5.1f} ms per decision")
+WM_MPC_STEPS = scaled(150, 8)
+wm_X_model, wm_U_model, wm_per_decision_model, wm_fan = mpc_run(model_step_fn(wm_ensemble, "cpu"), WM_MPC_STEPS, record_at=min(20, WM_MPC_STEPS - 1))
+X_true, U_true, per_decision_true, _ = mpc_run(wm_cartpole_step, WM_MPC_STEPS)
+print(f"through the learned model:  {summary(wm_X_model)};  {1000 * wm_per_decision_model:5.1f} ms per decision")
 print(f"through the true dynamics:  {summary(X_true)};  {1000 * per_decision_true:5.1f} ms per decision")
 """))
 
@@ -552,12 +552,12 @@ def cartpole_clip(X, U, title, every=3, view=(-2.0, 2.0)):
         pole.set_data([p, p - l * np.sin(th)], [0, l * np.cos(th)])          # θ > 0 leans the pole to the left
         u = U[min(t, len(U) - 1), 0]
         force.set_data([p, p + u / 25], [-0.6, -0.6])
-        clock.set_text(f"t = {t * DT:.1f} s")
+        clock.set_text(f"t = {t * WM_DT:.1f} s")
         frames.append(fig_to_frame(fig))
     plt.close(fig)
     return frames
 
-show_video(cartpole_clip(X_model, U_model, "MPPI through the learned model"), fps=17, width=480)
+show_video(cartpole_clip(wm_X_model, wm_U_model, "MPPI through the learned model"), fps=17, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -567,21 +567,21 @@ they average into, as the model imagines it and as the real system then carries 
 """))
 
 CELLS.append(code(r"""
-if fan is not None:
-    tt = DT * np.arange(fan["X"].shape[1])
+if wm_fan is not None:
+    tt = WM_DT * np.arange(wm_fan["X"].shape[1])
     off_upright = lambda X: np.abs(np.rad2deg(wrap_angle(X[..., 1])))     # 0 = upright, 180 = hanging
     fig, ax = plt.subplots(figsize=(8, 3.4))
-    w = fan["weights"] / fan["weights"].max()
+    w = wm_fan["weights"] / wm_fan["weights"].max()
     for k in np.argsort(w):                                               # heaviest drawn last, on top
-        ax.plot(tt, off_upright(fan["X"][k]), color=PALETTE[6], lw=0.8, alpha=0.05 + 0.6 * w[k])
-    ax.plot(tt, off_upright(rollout(model_step_fn(ensemble, "cpu"), fan["x"], fan["plan"])), color=PALETTE[6], lw=2.5,
+        ax.plot(tt, off_upright(wm_fan["X"][k]), color=PALETTE[6], lw=0.8, alpha=0.05 + 0.6 * w[k])
+    ax.plot(tt, off_upright(rollout(model_step_fn(wm_ensemble, "cpu"), wm_fan["x"], wm_fan["plan"])), color=PALETTE[6], lw=2.5,
             label="the averaged plan, imagined")
-    ax.plot(tt, off_upright(rollout(cartpole_step, fan["x"], fan["plan"])), "--", color=INK, lw=2,
+    ax.plot(tt, off_upright(rollout(wm_cartpole_step, wm_fan["x"], wm_fan["plan"])), "--", color=INK, lw=2,
             label="the same plan on the real system")
     ax.set_ylim(0, 185)
-    finish(ax, f"256 imagined futures at t = {DT * min(20, MPC_STEPS - 1):.2f} s (darker: larger MPPI weight)", "seconds ahead", "angle from upright (degrees)")
+    finish(ax, f"256 imagined futures at t = {WM_DT * min(20, WM_MPC_STEPS - 1):.2f} s (darker: larger MPPI weight)", "seconds ahead", "angle from upright (degrees)")
     plt.show()
-    print(f"effective number of samples, 1 / Σ w²: {1 / np.sum(fan['weights'] ** 2):.1f} of 256")
+    print(f"effective number of samples, 1 / Σ w²: {1 / np.sum(wm_fan['weights'] ** 2):.1f} of 256")
 """))
 
 CELLS.append(md(r"""
@@ -683,12 +683,12 @@ def plan_and_compare(model, weight, seed, steps):
         seen.clear()                                   # mppi rolls every sample out, then calls cost once
         return c
 
-    x, plan, gaps, X = X_DOWN.copy(), np.zeros((30, 1)), [], [X_DOWN.copy()]
+    x, plan, gaps, X = WM_X_DOWN.copy(), np.zeros((30, 1)), [], [WM_X_DOWN.copy()]
     for _ in range(steps):
-        plan, _ = mppi(F_model, cost, x, plan, n_samples=256, sigma=4.0, lam=1.0, rng=rng, u_limit=U_MAX)
-        imagined, real_run = rollout(mean_step, x, plan), rollout(cartpole_step, x, plan)
+        plan, _ = mppi(F_model, cost, x, plan, n_samples=256, sigma=4.0, lam=1.0, rng=rng, u_limit=WM_U_MAX)
+        imagined, real_run = rollout(mean_step, x, plan), rollout(wm_cartpole_step, x, plan)
         gaps.append(np.abs(wrap_angle(imagined[:, 1] - real_run[:, 1])).max())
-        x = cartpole_step(x, plan[0]); plan = np.vstack([plan[1:], plan[-1:]])
+        x = wm_cartpole_step(x, plan[0]); plan = np.vstack([plan[1:], plan[-1:]])
         X.append(x)
     return np.array(gaps), np.array(X)
 
@@ -698,14 +698,14 @@ print("6 runs of", GAP_STEPS, "planned steps: about 30 to 40 s")
 start, gaps = time.time(), {}
 for weight in (0.0, 10.0, 100.0):
     for seed in (0, 1):
-        gaps[weight, seed], X_run = plan_and_compare(scarce, weight, seed, GAP_STEPS)
+        gaps[weight, seed], X_run = plan_and_compare(wm_scarce, weight, seed, GAP_STEPS)
         print(f"w = {weight:5.0f}, seed {seed}: mean gap {gaps[weight, seed].mean():.2f} rad, largest {gaps[weight, seed].max():.2f} rad; "
               f"real pole within 0.3 rad of upright for {np.sum(np.abs(wrap_angle(X_run[:, 1])) < 0.3)} of {GAP_STEPS} steps")
 print(f"({time.time() - start:.0f} s)")
 
 fig, ax = plt.subplots(figsize=(8, 3.2))
 for i, weight in enumerate((0.0, 10.0, 100.0)):
-    ax.plot(DT * np.arange(GAP_STEPS), gaps[weight, 0], color=PALETTE[i], label=f"w = {weight:.0f}")
+    ax.plot(WM_DT * np.arange(GAP_STEPS), gaps[weight, 0], color=PALETTE[i], label=f"w = {weight:.0f}")
 finish(ax, "What the plan expects against what it does (seed 0)", "time of the decision (s)", "largest angle gap (rad)")
 plt.show()
 """))
@@ -755,7 +755,7 @@ CELLS.append(code(r"""
 torch.set_num_threads(1)
 print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 30 s")
 start = time.time()
-mb_model, mb_log = mbrl_swingup(cartpole_step, scaled(15, 2), steps_per_episode=scaled(200, 20), seed=0,
+mb_model, mb_log = mbrl_swingup(wm_cartpole_step, scaled(15, 2), steps_per_episode=scaled(200, 20), seed=0,
                                 stop_when_upright=50 if not FAST else None, verbose=True)
 mb_seconds = time.time() - start
 planned_steps = mb_log["real_steps"][-1] - mb_log["real_steps"][0]          # episode 0 is random: no planning
@@ -777,7 +777,7 @@ reproduces the first row). Set `TRAIN = True` to recompute them.
 """))
 
 CELLS.append(code(r"""
-MEASURED = {   # weight: per seed (real steps until held, final cart position of every episode in metres)
+WM_MEASURED = {   # weight: per seed (real steps until held, final cart position of every episode in metres)
     0.0:  [(600, [9.39, -6.18, 0.13]), (800, [4.08, 79.0, 17.78, 2.16]), (600, [-0.88, -10.64, -4.03]),
            (600, [0.96, -58.55, -23.4]), (600, [14.0, -0.83, 2.33])],
     10.0: [(400, [9.39, 8.82]), (600, [4.08, 73.33, 9.49]), (600, [-0.88, 1.37, -9.39]),
@@ -786,10 +786,10 @@ MEASURED = {   # weight: per seed (real steps until held, final cart position of
 if TRAIN and not FAST:
     torch.set_num_threads(1)
     print("running 5 seeds × 2 weights: about 5 minutes")
-    MEASURED = {w: [(log["real_steps"][-1], [round(p, 2) for p in log["final_p"]])
-                    for log in (mbrl_swingup(cartpole_step, 15, seed=s, stop_when_upright=50, uncertainty_weight=w)[1]
-                                for s in range(5))] for w in (0.0, 10.0)}
-for w, runs in MEASURED.items():
+    WM_MEASURED = {w: [(log["real_steps"][-1], [round(p, 2) for p in log["final_p"]])
+                       for log in (mbrl_swingup(wm_cartpole_step, 15, seed=s, stop_when_upright=50, uncertainty_weight=w)[1]
+                                   for s in range(5))] for w in (0.0, 10.0)}
+for w, runs in WM_MEASURED.items():
     print(f"w = {w:4.0f}: real steps until held, seeds 0-4: {[s for s, _ in runs]}   (mean {np.mean([s for s, _ in runs]):.0f})")
     for seed, (s, ps) in enumerate(runs):
         print(f"          seed {seed}: cart position at the end of each episode {ps} m")
@@ -817,7 +817,7 @@ at most 250; hanging still earns about 10) after these numbers of real steps.
 
 CELLS.append(code(r"""
 PPO_STEPS_TO_RETURN_180 = [0.98e6, 0.82e6, 0.82e6, 1.06e6, 0.74e6]   # Part 14's PPO, seeds 0-4 (measured when built)
-mb_steps = [s for s, _ in MEASURED[0.0]]
+mb_steps = [s for s, _ in WM_MEASURED[0.0]]
 
 fig, ax = plt.subplots(figsize=(8, 2.8))
 ax.plot(mb_steps, np.arange(5) * 0.08 + 1, "o", color=PALETTE[6], label="model-based (this Part): held swing-up")
@@ -836,7 +836,7 @@ with torch.no_grad():
 policy_ms = (time.time() - start)                   # 1000 calls: seconds per 1000 = milliseconds per call
 print(f"real steps: model-based {min(mb_steps)}-{max(mb_steps)}, PPO {min(PPO_STEPS_TO_RETURN_180):,.0f}-"
       f"{max(PPO_STEPS_TO_RETURN_180):,.0f}: about {np.median(PPO_STEPS_TO_RETURN_180) / np.median(mb_steps):,.0f} times fewer")
-print(f"computation per decision on the robot: MPPI through the learned model {1000 * per_decision_model:.0f} ms "
+print(f"computation per decision on the robot: MPPI through the learned model {1000 * wm_per_decision_model:.0f} ms "
       f"(20.4), PPO's policy network {policy_ms:.3f} ms")
 """))
 
@@ -921,20 +921,20 @@ from r101.learn.worldmodel import (render_trajectories, estimate_angle, imagine,
 if TRAIN:
     print("training the latent model, 3,000 updates: about 6 minutes on a GPU; on a laptop CPU an estimated 10 "
           "minutes or more (not measured)")
-    torch.set_num_threads(THREADS)
-    latent_data = trajectories(cartpole_step, 400, 20, np.random.default_rng(0))     # as tools/train/nb5_worldmodel.py
+    torch.set_num_threads(WM_THREADS)
+    latent_data = trajectories(wm_cartpole_step, 400, 20, np.random.default_rng(0))  # as tools/train/nb5_worldmodel.py
     torch.manual_seed(0)
-    latent = LatentModel()
-    latent_train(latent, latent_data, steps=scaled(3000, 20), horizon=5, seed=0)
-    latent = latent.cpu()
+    wm_latent = LatentModel()
+    latent_train(wm_latent, latent_data, steps=scaled(3000, 20), horizon=5, seed=0)
+    wm_latent = wm_latent.cpu()
 else:
-    latent = load_worldmodel("checkpoints/latent_cartpole.pt")
-    m = latent.metrics
+    wm_latent = load_worldmodel("checkpoints/latent_cartpole.pt")
+    m = wm_latent.metrics
     print(f"loaded: trained {m['steps']} updates on {m['device']} in {m['wall_seconds'] / 60:.1f} minutes; on its held-out "
           f"set the pole angle read off the frame imagined 5 latent steps ahead was off by {m['angle_error_model']:.3f} rad "
           f"on average ({m['angle_sequences']} sequences), against {m['angle_error_start']:.3f} rad for 'the angle stays put'")
-latent.eval()
-print("parameters:", sum(p.numel() for p in latent.parameters()), "| latent state:", latent.config["latent"], "numbers")
+wm_latent.eval()
+print("parameters:", sum(p.numel() for p in wm_latent.parameters()), "| latent state:", wm_latent.config["latent"], "numbers")
 """))
 
 CELLS.append(md(r"""
@@ -949,25 +949,25 @@ imagine 20 latent steps (1.6 s) ahead with no further frames, and shows four of 
 """))
 
 CELLS.append(code(r"""
-torch.set_num_threads(min(4, THREADS))
+torch.set_num_threads(min(4, WM_THREADS))
 N_SEQ = scaled(100, 12)
-held_out = trajectories(cartpole_step, N_SEQ, 21, np.random.default_rng(7))          # 22 frames each
-imagined = torch.stack([imagine(latent, render_cartpole(torch.tensor(held_out["x"][i, :2])), held_out["u"][i, 1:21])
-                        for i in range(N_SEQ)])                                    # (N, 20, 64, 64): steps 1..20
-theta_hat, p_hat = (a.reshape(N_SEQ, 20) for a in estimate_angle(imagined.reshape(-1, 64, 64)))
+wm_held_out = trajectories(wm_cartpole_step, N_SEQ, 21, np.random.default_rng(7))    # 22 frames each
+wm_imagined = torch.stack([imagine(wm_latent, render_cartpole(torch.tensor(wm_held_out["x"][i, :2])), wm_held_out["u"][i, 1:21])
+                           for i in range(N_SEQ)])                                 # (N, 20, 64, 64): steps 1..20
+wm_theta_hat, wm_p_hat = (a.reshape(N_SEQ, 20) for a in estimate_angle(wm_imagined.reshape(-1, 64, 64)))
 
 SHOW_K, SHOW_SEQ = [1, 5, 10, 20], [0, 1, 2, 3]
 fig, axes = plt.subplots(2 * len(SHOW_SEQ), len(SHOW_K) + 1, figsize=(7.5, 12))
 for row, i in enumerate(SHOW_SEQ):
-    x = held_out["x"][i]
+    x = wm_held_out["x"][i]
     axes[2 * row, 0].imshow(render_cartpole(torch.tensor(x[1])), cmap="gray", vmin=0, vmax=1)
     axes[2 * row, 0].set_title("last frame given", fontsize=8)
     axes[2 * row + 1, 0].set_visible(False)
     for col, k in enumerate(SHOW_K, start=1):
         axes[2 * row, col].imshow(render_cartpole(torch.tensor(x[1 + k])), cmap="gray", vmin=0, vmax=1)
         axes[2 * row, col].set_title(f"step {k}, true: {wrap_angle(x[1 + k, 1]):+.2f}", fontsize=8)
-        axes[2 * row + 1, col].imshow(imagined[i, k - 1], cmap="gray", vmin=0, vmax=1)
-        axes[2 * row + 1, col].set_title(f"imagined: {theta_hat[i, k - 1]:+.2f}", fontsize=8, color=PALETTE[6])
+        axes[2 * row + 1, col].imshow(wm_imagined[i, k - 1], cmap="gray", vmin=0, vmax=1)
+        axes[2 * row + 1, col].set_title(f"imagined: {wm_theta_hat[i, k - 1]:+.2f}", fontsize=8, color=PALETTE[6])
 for ax in axes.flat:
     ax.set_xticks([]); ax.set_yticks([])
 plt.tight_layout(); plt.show()
@@ -977,7 +977,7 @@ CELLS.append(code(r"""
 print("steps ahead   imagined   'stays put'   'hangs'   sequences that turned > 0.5 rad")
 rows = {}
 for k in range(2, 21):
-    rows[k] = angle_errors(theta_hat[:, k - 1], held_out, steps=k)
+    rows[k] = angle_errors(wm_theta_hat[:, k - 1], wm_held_out, steps=k)
     if k in (2, 5, 10, 15, 20):
         print(f"{k:5d} ({0.08 * k:.2f} s)   {rows[k][0]:.3f}       {rows[k][1]:.3f}       {rows[k][2]:.3f}    {rows[k][3]}")
 ks = np.array(list(rows))
@@ -989,11 +989,11 @@ finish(ax, "Mean angle error of the imagined pole (rad)", "seconds imagined ahea
 ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
 plt.show()
 
-true_frames = render_trajectories(held_out["x"][:, 2:22], "cpu")                 # true frames of steps 1..20
+true_frames = render_trajectories(wm_held_out["x"][:, 2:22], "cpu")              # true frames of steps 1..20
 bright = lambda f: (f > 0.5).float().sum((-1, -2)).mean().item()
-print(f"pixels brighter than 0.5 per frame, step 10: imagined {bright(imagined[:, 9]):.0f}, true {bright(true_frames[:, 9]):.0f}")
+print(f"pixels brighter than 0.5 per frame, step 10: imagined {bright(wm_imagined[:, 9]):.0f}, true {bright(true_frames[:, 9]):.0f}")
 print("cart position read off the imagined frames, mean error at steps 1, 8, 20:",
-      [round(float(np.abs(p_hat[:, k - 1] - held_out["x"][:, 1 + k, 0]).mean()), 2) for k in (1, 8, 20)], "m")
+      [round(float(np.abs(wm_p_hat[:, k - 1] - wm_held_out["x"][:, 1 + k, 0]).mean()), 2) for k in (1, 8, 20)], "m")
 """))
 
 CELLS.append(md(r"""
@@ -1038,57 +1038,57 @@ CELLS.append(code(r"""
 def latent_step(Z, U):
     '''The latent dynamics as a NumPy step for mppi: Z (K, 32), U (K, 1) -> next Z (K, 32).'''
     with torch.no_grad():
-        return latent.step(torch.tensor(Z, dtype=torch.float32), torch.tensor(U, dtype=torch.float32)).double().numpy()
+        return wm_latent.step(torch.tensor(Z, dtype=torch.float32), torch.tensor(U, dtype=torch.float32)).double().numpy()
 
 def latent_cost(Z, U):
     '''Minus the reward head's cos θ, summed over the imagined latent steps of each sample.'''
     with torch.no_grad():
-        r = latent.reward(torch.tensor(Z[:, 1:], dtype=torch.float32).reshape(-1, Z.shape[-1]))
+        r = wm_latent.reward(torch.tensor(Z[:, 1:], dtype=torch.float32).reshape(-1, Z.shape[-1]))
     return -r.reshape(len(Z), -1).double().numpy().sum(1)
 
 def act_in_imagination(seed, decisions, skip=4):
     '''Latent MPPI on the real cart-pole from hanging. Returns the real states (every simulator step), the reward
     head's cos θ at each decision, and the camera frame and decoded frame at each decision.'''
     rng, plan = np.random.default_rng(seed), np.zeros((10, 1))
-    x_prev = x = X_DOWN.copy()
+    x_prev = x = WM_X_DOWN.copy()
     X, reward_head, seen, drawn = [x], [], [], []
     for _ in range(decisions):
         frames = render_cartpole(torch.tensor(np.stack([x_prev, x])))           # what the camera saw, 0.08 s apart
         with torch.no_grad():
-            z = latent.encode(frames[None])
-            reward_head.append(latent.reward(z).item()); drawn.append(latent.decode(z)[0, 0])
+            z = wm_latent.encode(frames[None])
+            reward_head.append(wm_latent.reward(z).item()); drawn.append(wm_latent.decode(z)[0, 0])
         seen.append(frames[1])
         plan, _ = mppi(latent_step, latent_cost, z[0].double().numpy(), plan, n_samples=256, sigma=4.0, lam=1.0,
-                       rng=rng, u_limit=U_MAX)
+                       rng=rng, u_limit=WM_U_MAX)
         u = plan[0].copy(); plan = np.vstack([plan[1:], plan[-1:]])
         x_prev = x
         for _ in range(skip):                                                   # one latent step = 4 real steps
-            x = cartpole_step(x, u); X.append(x)
+            x = wm_cartpole_step(x, u); X.append(x)
     return np.array(X), np.array(reward_head), seen, drawn
 
 torch.set_num_threads(1)
 DECISIONS = scaled(75, 6)                                                       # 75 × 0.08 s = 6 s
-runs = {}
+wm_latent_runs = {}
 for seed in range(3):
     start = time.time()
-    runs[seed] = act_in_imagination(seed, DECISIONS)
-    X = runs[seed][0]
+    wm_latent_runs[seed] = act_in_imagination(seed, DECISIONS)
+    X = wm_latent_runs[seed][0]
     up = np.abs(wrap_angle(X[:, 1])) < 0.3
     left = np.argmax(np.abs(X[:, 0]) > 3.0) if (np.abs(X[:, 0]) > 3.0).any() else None
     print(f"seed {seed}: {time.time() - start:.1f} s of computation; pole "
-          + (f"first upright at {DT * np.argmax(up):.2f} s" if up.any() else "never upright")
+          + (f"first upright at {WM_DT * np.argmax(up):.2f} s" if up.any() else "never upright")
           + f", upright for {100 * up[-100:].mean():.0f} % of the last 2 s; cart leaves the picture (|p| > 3 m) at "
-          + (f"{DT * left:.2f} s" if left is not None else "never") + f", ends at p = {X[-1, 0]:+.1f} m")
+          + (f"{WM_DT * left:.2f} s" if left is not None else "never") + f", ends at p = {X[-1, 0]:+.1f} m")
 """))
 
 CELLS.append(code(r"""
-X, reward_head, seen, drawn = runs[0]
+X, reward_head, seen, drawn = wm_latent_runs[0]
 t_dec = 0.08 * np.arange(len(reward_head))
 fig, ax = plt.subplots(figsize=(8, 3.2))
-ax.plot(DT * np.arange(len(X)), np.cos(X[:, 1]), color=INK, lw=1.5, label="true cos θ")
+ax.plot(WM_DT * np.arange(len(X)), np.cos(X[:, 1]), color=INK, lw=1.5, label="true cos θ")
 ax.plot(t_dec, reward_head, "o-", ms=3, color=PALETTE[6], label="reward head: cos θ as the model reads it")
 outside = np.abs(X[:, 0]) > 3.0
-ax.fill_between(DT * np.arange(len(X)), -1.1, 1.1, where=outside, color=PALETTE[7], alpha=0.12, lw=0,
+ax.fill_between(WM_DT * np.arange(len(X)), -1.1, 1.1, where=outside, color=PALETTE[7], alpha=0.12, lw=0,
                 label="cart outside the picture")
 ax.set_ylim(-1.1, 1.1)
 finish(ax, "Acting in imagination, seed 0 (1 = upright, -1 = hanging)", "time (s)", None, legend=False)
@@ -1110,7 +1110,7 @@ def side_by_side(seen, drawn):
     return frames
 
 show_video(side_by_side(seen, drawn), fps=12, width=480)
-torch.set_num_threads(THREADS)                                                  # this Part's last cell: as before
+torch.set_num_threads(WM_THREADS)                                               # this Part's last cell: as before
 """))
 
 CELLS.append(md(r"""
@@ -1168,7 +1168,7 @@ CELLS.append(md(r"""
 > actions, a constraint in the planner's cost, a supervisor that stops the episode, and the uncertainty penalty of
 > 20.5 to keep early plans where the model has data.
 >
-> **The state is not measured.** Here `cartpole_step` returned the exact state. A real robot measures some of it
+> **The state is not measured.** Here `wm_cartpole_step` returned the exact state. A real robot measures some of it
 > with noise and delay (Part 11's estimators), and a learned model then has to predict from a history of
 > observations, which is what the latent model of 20.7 does with its two frames.
 >
