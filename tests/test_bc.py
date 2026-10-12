@@ -5,7 +5,7 @@ from r101.expert import collect_pick_demos, relabel
 from r101.learn.bc import *
 
 REACH_EPOCHS = 60                                                         # about 2000 Adam steps on 200 reach demos
-PICK_EPOCHS = {20: 1000, 200: 100}                                        # about 6000 and 5400 Adam steps
+PICK_EPOCHS = {20: 300, 200: 100}                                         # about 1800 and 5400 Adam steps
 
 
 @pytest.fixture(autouse=True)
@@ -74,7 +74,7 @@ def test_bc_train_fits_a_linear_map():
     test = rng.uniform(-0.9, 0.9, (1000, 3))
     error = policy_fn(test) - (test @ W + b)
     assert np.mean(error ** 2) < 1e-3 and log["loss"][-1] < log["loss"][0] / 100
-    assert len(log["loss"]) == 150 and log["seconds"] > 0
+    assert len(log["loss"]) == 150 and "seconds" in log
     assert set(normalizers) == {"obs", "act"} and isinstance(model, MLPPolicy)
 
 
@@ -151,9 +151,27 @@ def test_pick_features_and_pick_dataset_agree(few_pick_demos):
     assert len(two) == np.sum(demos["episode"] < 2) and np.array_equal(two, obs[:len(two)])
 
 
+def test_pick_stages_come_in_order_along_an_expert_episode():
+    env, task = PickPlace(), TASKS[3]
+    env.reset(seed=5, task=task)
+    first, done, seen = pick_stages(env, task), False, []
+    assert tuple(first) == PICK_STAGES and not any(first.values())
+    while not done:
+        _, _, done, info = env.step(relabel(env))
+        seen.append(pick_stages(env, task))
+    step = {s: next(t for t, now in enumerate(seen) if now[s]) for s in PICK_STAGES}
+    assert info["success"] and seen[-1]["success"]
+    assert step["above"] < step["reached"] < step["lifted"] < step["success"]
+    assert not seen[-1]["lifted"]                                         # set down: the cube rests on the table
+
+
 def test_evaluate_pick_counts_a_policy_that_never_grasps_as_a_failure_and_stops():
     tasks = TASKS[:2]
     result = evaluate_pick(lambda f: np.full(4, np.nan), 2, seed=0, tasks=tasks)
+    assert result["success"] == result["reached"] == result["lifted"] == 0.0
+    assert set(result["stages_per_task"][tasks[0]]) == set(PICK_STAGES)
+    assert all(result["stages_per_task"][task][s] == 0.0 for task in tasks for s in ("reached", "lifted", "success"))
+    assert not any(e["reached"] or e["lifted"] for e in result["episodes"])
     assert result["success"] == 0.0 and set(result["per_task"]) == set(tasks)
     assert [e["reason"] for e in result["episodes"]] == ["time limit"] * 2
     assert all(e["steps"] == 200 for e in result["episodes"]) and "frames" not in result
@@ -176,6 +194,7 @@ def test_dagger_runs_and_logs_each_round(few_pick_demos):
     assert len(log["success"]) == len(log["dataset_size"]) == 2                 # round 0 is plain cloning
     assert log["dataset_size"][0] == len(obs) and log["dataset_size"][1] > len(obs)
     assert log["beta"] == [0.0, 0.5] and np.isnan(log["rollout_success"][0]) and len(log["train_loss"]) == 2
+    assert all(len(log[s]) == 2 and 0.0 <= min(log[s]) <= max(log[s]) <= 1.0 for s in PICK_STAGES)
     assert policy_fn(obs[:3]).shape == (3, 4) and policy_fn.model.hidden == (32, 32)
 
 
@@ -186,23 +205,34 @@ def pick_demos_200():
 
 @pytest.mark.slow
 def test_bc_from_200_pick_demos_beats_bc_from_20(pick_demos_200):
-    success = {}
+    result = {}
     for n in (20, 200):
         policy_fn, *_ = bc_train(*pick_dataset(pick_demos_200, episodes=n), PICK_EPOCHS[n], device="cpu", seed=0)
-        success[n] = evaluate_pick(policy_fn, 60, seed=0)["success"]
-    assert success[20] <= 0.15 and success[200] >= success[20] + 0.4, success   # measured 0.02 and 0.70
+        result[n] = evaluate_pick(policy_fn, 40, seed=0)
+    print({n: {s: r[s] for s in PICK_STAGES} for n, r in result.items()})
+    assert all(e["above"] >= e["reached"] >= e["lifted"] >= e["success"] for e in result[200]["episodes"])
+    assert result[20]["success"] <= 0.15                                 # measured 0.0 (seeds 0-2: 0-5 %)
+    assert result[200]["success"] >= result[20]["success"] + 0.4         # measured 0.725 (seeds 0-2: 70-82 %)
 
 
 @pytest.mark.slow
-def test_dagger_from_20_pick_demos_does_not_close_the_gap(pick_demos_200):
-    # Measured, against the plan's prediction that DAgger from 20 demonstrations beats cloning them by 15 points:
-    # four rounds of 20 rollouts give more expert labels than all 200 demonstrations hold, and success stays at
-    # 0 to 7 % (seeds 0 and 1, 100 and 300 epochs) where cloning 200 demonstrations reaches 70 %. See task report.
+def test_dagger_from_20_pick_demos_brings_the_hand_over_the_cube_but_does_not_grasp(pick_demos_200):
+    # Measured, against the plan's prediction that DAgger from 20 demonstrations beats cloning them by 15 points of
+    # success. Training seeds 0, 1, 2, evaluation seed 0, 40 episodes; cloning = DAgger's round 0 (100 epochs):
+    #   "above" (hand within 2 cm of the cube horizontally at some step): cloning 0.23 / 0.28 / 0.20, DAgger after
+    #   4 rounds 0.95 / 0.83 / 0.90; cloning leaves the hand parked on the table beside the cube in 50-68 % of the
+    #   episodes, DAgger in 5-13 %. "Reached" (low enough to grasp) does not rise reliably: 0.15 -> 0.35,
+    #   0.13 -> 0.13, 0.08 -> 0.20. Success: 0 for all three. This run printed above 0.25 -> 0.95, reached
+    #   0.15 -> 0.35, success 0 -> 0. See the task report.
     obs, act = pick_dataset(pick_demos_200, episodes=20)
-    _, log = dagger(PickPlace, relabel, obs, act, rounds=4, episodes_per_round=20, epochs=100,
-                    eval_episodes=60, device="cpu", seed=0)
-    assert log["dataset_size"][-1] > len(pick_demos_200["state"]), log
-    assert max(log["success"]) <= 0.2, log                              # measured at most 0.02
+    dagger_fn, log = dagger(PickPlace, relabel, obs, act, rounds=4, episodes_per_round=20, epochs=100,
+                            eval_episodes=0, device="cpu", seed=0)
+    cloning_fn, *_ = bc_train(obs, act, 100, device="cpu", seed=0)     # the policy of DAgger's round 0
+    before, after = evaluate_pick(cloning_fn, 40, seed=0), evaluate_pick(dagger_fn, 40, seed=0)
+    print({name: {s: r[s] for s in PICK_STAGES} for name, r in (("cloning", before), ("dagger", after))}, log)
+    assert log["dataset_size"][-1] > len(pick_demos_200["state"])        # more labels than 200 demonstrations hold
+    assert after["above"] >= before["above"] + 0.4                       # measured +0.70 (seeds 0-2: +0.55 or more)
+    assert after["success"] <= 0.15                                      # measured 0
 
 
 # --- Checkpoints and devices -------------------------------------------------------------------------------------

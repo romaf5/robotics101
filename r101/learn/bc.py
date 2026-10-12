@@ -20,12 +20,23 @@ import torch.nn.functional as F
 
 from r101.core import pick_device, seed_everything
 from r101.envs.reach2d import rollout
-from r101.envs.tabletop import CUBE_COLOURS, TASKS, ZONE_COLOURS, PickPlace
+from r101.envs.tabletop import CUBE_COLOURS, CUBE_SIZE, TASKS, ZONE_COLOURS, PickPlace
+from r101.expert import GRASP_HEIGHT
 
-__all__ = ["EVAL_SEED_BASE", "Normalizer", "MLPPolicy", "make_policy_fn", "bc_train", "evaluate_reach",
-           "pick_features", "pick_dataset", "evaluate_pick", "dagger_episode", "dagger", "save_bc", "load_bc"]
+__all__ = ["EVAL_SEED_BASE", "REACH_RADIUS", "REACH_HEIGHT", "LIFT_HEIGHT", "PICK_STAGES", "Normalizer", "MLPPolicy",
+           "make_policy_fn", "bc_train", "evaluate_reach", "pick_features", "pick_dataset", "pick_stages",
+           "evaluate_pick", "dagger_episode", "dagger", "save_bc", "load_bc"]
 
 EVAL_SEED_BASE = 2**31  # evaluation episodes use seeds from here up; demonstrations and DAgger rollouts stay below
+# Stages of a pick-and-place episode. "Above": the hand point within REACH_RADIUS of the target cube's centre
+# horizontally, at any height. "Reached" is the expert's own test that the target cube is between the fingers:
+# the hand point within REACH_RADIUS of the cube's centre horizontally and within REACH_HEIGHT of it vertically (for a
+# cube on the table, a hand no higher than 4 cm, the cube's top: closing the fingers there catches it). "Lifted": the
+# cube's centre at least LIFT_HEIGHT above its resting height CUBE_SIZE / 2.
+REACH_RADIUS = 0.02
+REACH_HEIGHT = GRASP_HEIGHT  # 2 cm: half the cube
+LIFT_HEIGHT = 0.02
+PICK_STAGES = ("above", "reached", "lifted", "success")  # in the order an episode passes them
 
 
 class Normalizer:
@@ -151,12 +162,23 @@ def pick_dataset(demos, episodes=None):
     return obs.astype(np.float32), demos["action"][keep].astype(np.float32)
 
 
+def pick_stages(env, task):
+    """Which stages hold at this step, from the simulator's true state: {"above", "reached", "lifted", "success"}."""
+    hand, cube = env.hand_position(), env.cube_position(task[0])
+    above = np.linalg.norm(hand[:2] - cube[:2]) < REACH_RADIUS
+    return {"above": bool(above), "reached": bool(above and abs(hand[2] - cube[2]) < REACH_HEIGHT),
+            "lifted": bool(cube[2] >= CUBE_SIZE / 2 + LIFT_HEIGHT), "success": env.is_success()}
+
+
 def evaluate_pick(policy_fn, episodes, seed=0, tasks=TASKS, record=False):
     """Run policy_fn(pick_features(obs)) -> action on fresh layouts, cycling through tasks; rates and per-episode facts.
 
-    Returns "success" (the rate), "per_task" {task: rate} and "episodes", a list of {"task", "seed", "success",
-    "reason", "steps", "states" (T + 1, 15)}; with record=True also "frames", per episode the "front" camera at
-    320 x 240 for every step (uint8; use a few episodes). A policy that never succeeds runs to the step limit.
+    An episode counts as having reached a stage if pick_stages said so at some step, or said so of a later stage
+    (so success implies lifted, reached and above). Returns the rates of PICK_STAGES ("above", "reached", "lifted",
+    "success"); "per_task" {task: success rate}; "stages_per_task" {task: {stage: rate}}; and "episodes", a list
+    of {"task", "seed", the four stages, "reason", "steps", "states" (T + 1, 15)}. With record=True also "frames", per
+    episode the "front" camera at 320 x 240 for every step (uint8; use a few episodes). A policy that never
+    succeeds runs to the step limit.
     """
     env, tasks = PickPlace(), [tuple(task) for task in tasks]
     seeds = EVAL_SEED_BASE + np.random.default_rng(seed).integers(2**31 - 1, size=episodes)
@@ -167,18 +189,27 @@ def evaluate_pick(policy_fn, episodes, seed=0, tasks=TASKS, record=False):
         if hasattr(policy_fn, "reset"):
             policy_fn.reset()
         states, frames = [obs["state"]], [env.render("front", 320, 240)] if record else []
-        # 2. Act until success, a cube leaves the table, or the step limit
+        stages = pick_stages(env, env.task)
+        # 2. Act until success, a cube leaves the table, or the step limit; remember every stage reached
         while not done:
             obs, _, done, info = env.step(policy_fn(pick_features(obs)))
             states.append(obs["state"])
             frames += [env.render("front", 320, 240)] if record else []
-        out["episodes"].append({"task": env.task, "seed": int(episode_seed), "success": info["success"],
-                                "reason": info["reason"], "steps": env.steps, "states": np.array(states)})
+            now = pick_stages(env, env.task)
+            stages = {stage: stages[stage] or now[stage] for stage in stages}
+        stages["success"] = info["success"]
+        for earlier, later in zip(PICK_STAGES[-2::-1], PICK_STAGES[:0:-1]):  # lifted <- success, ..., above <- reached
+            stages[earlier] = stages[earlier] or stages[later]
+        out["episodes"].append({"task": env.task, "seed": int(episode_seed), **stages, "reason": info["reason"],
+                                "steps": env.steps, "states": np.array(states)})
         out["frames"].append(np.array(frames))
     # 3. Rates overall and per task
-    won = lambda task: [e["success"] for e in out["episodes"] if task in (None, e["task"])]
-    out["success"] = float(np.mean(won(None))) if episodes else float("nan")
-    out["per_task"] = {task: float(np.mean(won(task))) for task in tasks if won(task)}
+    rate = lambda stage, task=None: float(np.mean([e[stage] for e in out["episodes"] if task in (None, e["task"])]))
+    played = [task for task in tasks if any(e["task"] == task for e in out["episodes"])]
+    for stage in PICK_STAGES:
+        out[stage] = rate(stage) if episodes else float("nan")
+    out["per_task"] = {task: rate("success", task) for task in played}
+    out["stages_per_task"] = {task: {stage: rate(stage, task) for stage in PICK_STAGES} for task in played}
     if not record:
         del out["frames"]
     return out
@@ -208,10 +239,11 @@ def dagger(env_fn, expert, obs, act, rounds, episodes_per_round, epochs, beta=0.
     After every round the policy is evaluated by evaluate_pick on eval_episodes layouts (seed=seed; 0 skips it).
     Caveat: the expert assumes the target cube stands on the table, so labels from states where the learner has
     stacked it on another cube are wrong; they are kept like any other. Returns (policy_fn, log) with lists, one
-    entry per round: "success", "dataset_size", "beta", "rollout_success" (nan in round 0), "train_loss".
+    entry per round: the evaluation's rates of PICK_STAGES (nan when not evaluated),
+    "dataset_size", "beta", "rollout_success" (nan in round 0) and "train_loss".
     """
     rng = np.random.default_rng([seed, 1])  # rollout layouts and coin flips, a stream of their own
-    log = {"success": [], "dataset_size": [], "beta": [], "rollout_success": [], "train_loss": []}
+    log = {key: [] for key in (*PICK_STAGES, "dataset_size", "beta", "rollout_success", "train_loss")}
     for r in range(rounds + 1):
         beta_r = 0.0 if r == 0 else beta * (rounds - r) / (rounds - 1) if rounds > 1 else beta
         won = np.nan
@@ -226,8 +258,11 @@ def dagger(env_fn, expert, obs, act, rounds, episodes_per_round, epochs, beta=0.
             won = float(np.mean([s for _, _, s in runs]))
         # 3. Retrain from scratch on the aggregate, and measure
         policy_fn, _, _, fit = bc_train(obs, act, epochs, seed=seed, **bc_kwargs)
-        success = evaluate_pick(policy_fn, eval_episodes, seed=seed)["success"] if eval_episodes else np.nan
-        for key, value in zip(log, (success, len(obs), beta_r, won, fit["loss"][-1])):
+        rates = evaluate_pick(policy_fn, eval_episodes, seed=seed) if eval_episodes else {}
+        for stage in PICK_STAGES:
+            log[stage].append(rates.get(stage, np.nan))
+        for key, value in zip(("dataset_size", "beta", "rollout_success", "train_loss"),
+                              (len(obs), beta_r, won, fit["loss"][-1])):
             log[key].append(value)
     return policy_fn, log
 
