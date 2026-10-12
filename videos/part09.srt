@@ -155,42 +155,46 @@ the cost adds a large penalty for every moment it touches the
 obstacle. Touching or not touching: there is no slope in between.
 
 40
-00:02:36,100 --> 00:02:40,696
-A gradient method feels only slopes. It follows the distance to the star
+00:02:36,100 --> 00:02:39,953
+A gradient method feels only slopes. It follows the distance
 
 41
-00:02:40,796 --> 00:02:45,197
-until the arm reaches the edge of the obstacle. Any step closer would
+00:02:40,053 --> 00:02:42,917
+to the star until the arm reaches the edge of
 
 42
-00:02:45,297 --> 00:02:49,176
-cost a hundred, and no slope points round, so there it stops.
+00:02:43,017 --> 00:02:46,739
+the obstacle. Any useful step closer would cost a hundred,
 
 43
-00:02:49,266 --> 00:02:52,912
-MPPI does not need a slope. Some of its samples collide
+00:02:46,839 --> 00:02:49,704
+and no slope points round, so there it stops.
 
 44
-00:02:53,012 --> 00:02:55,976
-and some do not, and the ones that do not are
+00:02:49,800 --> 00:02:53,445
+MPPI does not need a slope. Some of its samples collide
 
 45
-00:02:56,076 --> 00:03:00,062
-cheaper. So the arm folds, slips past, and reaches the star.
+00:02:53,545 --> 00:02:56,510
+and some do not, and the ones that do not are
 
 46
-00:03:01,933 --> 00:03:05,043
-Plan a short way ahead, act on the first step, and
+00:02:56,610 --> 00:03:00,596
+cheaper. So the arm folds, slips past, and reaches the star.
 
 47
-00:03:05,143 --> 00:03:09,345
-look again: re-planning turns even rough guesses into a controller.
+00:03:02,466 --> 00:03:05,576
+Plan a short way ahead, act on the first step, and
 
 48
-00:03:10,233 --> 00:03:13,732
-That fills in planning and control in the loop, and it
+00:03:05,676 --> 00:03:09,878
+look again: re-planning turns even rough guesses into a controller.
 
 49
-00:03:13,832 --> 00:03:18,197
+00:03:10,800 --> 00:03:14,298
+That fills in planning and control in the loop, and it
+
+50
+00:03:14,398 --> 00:03:18,764
 closes notebook two. Next, we plan paths through a cluttered world.
 
