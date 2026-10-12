@@ -823,7 +823,8 @@ for sigma in [0.0005, 0.001, 0.002]:                          # standard deviati
         errors += pose_errors(found_noisy); n_found.append(len(found_noisy))
     horizontal, height_error, yaw_error = np.array(errors).T
     print(f"noise {1000 * sigma:3.1f} mm: cubes found {n_found}  horizontal error: median {np.median(horizontal):4.2f}, worst {horizontal.max():5.2f} mm"
-          f"   height: {height_error.mean():+5.2f} mm on average ({height_error.mean() / (1000 * sigma):+.1f} sigma)"
+          f"   height: {height_error.mean():+5.2f} mm on average ({height_error.mean() / (1000 * sigma):+.1f} sigma),"
+          f" too high in {(height_error > 0).sum()} of {len(height_error)}"
           f"   yaw error: median {np.median(yaw_error):4.1f}°, worst {yaw_error.max():4.1f}°")
 """))
 
@@ -831,11 +832,13 @@ CELLS.append(md(r"""
 **What to notice.** The plane fit and the clustering survive every level: three cubes are found in every image.
 The poses do not survive as well, and their height and their outline fail in different ways.
 
-* **Height: a bias.** The top face always reads too *high*: by a fraction of a millimetre at the lowest noise
-  level, by about 1.7 σ at one millimetre, and by more than two σ at two millimetres (the height column). The
-  sign never changes, so this is not scatter. `box_pose_from_points` takes "the points within 2 mm of the
-  highest one" and averages their heights. With noise, those are the points whose noise happened to push them
-  up: the mean of the upper tail of the noise, which lies above the true surface.
+* **Height: a bias.** On average the top face reads too *high*: by a fraction of a millimetre at the lowest
+  noise level, by about 1.7 σ at one millimetre, and by more than two σ at two millimetres (the height column).
+  The count after it says how many of the twelve poses read high: all twelve, at every level of this run, so
+  this is not scatter. (The claim is about the average, not about every single pose.) `box_pose_from_points`
+  takes "the points within 2 mm of the highest one" and averages their heights. With noise, those are the
+  points whose noise happened to push them up: the mean of the upper tail of the noise, which lies above the
+  true surface.
 * **Outline: usually fine, occasionally far off.** The horizontal position and the yaw come from the smallest
   rectangle around those same points. At one millimetre of noise the *median* horizontal error is still a
   fraction of a millimetre and the median yaw error is zero, but the worst of the twelve poses is a centimetre
@@ -945,14 +948,16 @@ the joint angles for them), *control* (joint servos tracking a ramp), *act*. At 
 the cube was.
 
 Keep this plan in mind (hover, descend, close, lift), because you will meet it again. The scripted expert that
-generates the demonstrations in notebook 4 follows the same waypoints, turned into joint commands by the same
-`ik_dls`, and carries on to a zone (carry, lower, open). It differs in one respect: it skips the camera and
-reads the cubes' positions from the simulator. The policies trained on its demonstrations cannot do that. They
-have to get what they need to know from their inputs: a low-dimensional state throughout notebook 4, and
-camera images from Part 19 on.
+generates the demonstrations in notebook 4 follows hand-written waypoints of the same kind, turned into joint
+commands by the same inverse kinematics of Part 4 (`ik_dls`), and carries on to a zone (carry, lower, open). It
+differs from the pipeline here in two respects. It reads the cubes' true positions from the simulator instead of
+estimating them from a camera image: it uses no camera and no perception (and no motion planner either). And it
+reads them again at every control step, instead of once before it moves. The policies trained on its
+demonstrations cannot read the simulator. They have to get what they need to know from their inputs: a
+low-dimensional state throughout notebook 4, and camera images from Part 19 on.
 
-One thing it did not do is look again. The camera took one picture, and the arm then moved with its eyes shut
-("look, then move"). And look at what the overhead camera sees now:
+One thing the reach above did not do is look again. The camera took one picture, and the arm then moved with
+its eyes shut ("look, then move"). And look at what the overhead camera sees now:
 """))
 
 CELLS.append(code(r"""

@@ -357,8 +357,12 @@ class Part13(R101Scene):
         with self.say("A depth camera keeps that missing number. Bring the camera close, forty centimetres above "
                       "three cubes, and take one row of pixels from its image. Each pixel is a ray leaving the "
                       "camera.") as tr:
-            self.play(FadeIn(hole), FadeIn(cam_tag), run_time=1.0)
+            self.play(FadeIn(hole), run_time=1.0)
             self.play(FadeIn(inset), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration() - 9.7))
+            self.play(FadeIn(cam_tag, shift=0.15 * DOWN), run_time=1.2)               # "bring the camera close"
+            self.wait(max(0.1, tr.get_remaining_duration() - 8.1))
+            self.play(Indicate(cam_tag, color=EMPH, scale_factor=1.15), run_time=1.4)  # "forty centimetres above"
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             self.play(Create(row_line), FadeIn(inset_tag), run_time=1.0)
             self.play(TransformFromCopy(row_line, strip), run_time=1.8)
@@ -399,7 +403,9 @@ class Part13(R101Scene):
             self.play(Create(guides), GrowFromCenter(ruler), FadeIn(ruler_tag), run_time=1.4)
             self.play(LaggedStart(*[FadeIn(t, scale=2) for t in ticks], lag_ratio=0.08), run_time=2.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.5))
-            self.play(rebuild(cloud, dots), run_time=3.5)
+            # The ticks fade as the points arrive on them, so that none is left drawn over a point.
+            self.play(rebuild(cloud, dots), FadeOut(ticks, rate_func=lambda t: smooth(max(0.0, (t - 0.6) / 0.4))),
+                      run_time=3.5)
             self.play(FadeIn(readings[0]), run_time=0.8)
             self.play(FadeIn(readings[1]), run_time=0.8)
             self.play(LaggedStart(*[Indicate(VGroup(*[cloud[k] for k in _cubes[c]]), color=INK, scale_factor=1.25)
