@@ -403,7 +403,9 @@ def test_no_cell_reads_a_name_that_a_later_part_rebinds(n):
                        + _describe(cells, found))
 
 
-_STRICT = [2]   # notebooks held to hazards() as well: their integration task removed every one
+# Notebooks held to hazards() as well: their integration task removed every one. Notebook 1 is not listed: it has six
+# rebindings to equal values, to be removed in the whole-course pass. Notebook 3 joins with its own integration.
+_STRICT = [2]
 
 
 @pytest.mark.parametrize("n", _STRICT)

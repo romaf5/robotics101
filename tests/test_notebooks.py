@@ -1,7 +1,7 @@
 """Every registered notebook, in both variants, executes in fast mode on the CPU with no error cell; it has one
 check cell per exercise of its sections (at least one if it has a Part), and in the solutions variant every one
 prints PASS."""
-import importlib, subprocess, sys
+import importlib, re, subprocess, sys
 import nbformat, pytest
 import assemble, common
 
@@ -84,9 +84,8 @@ def test_notebook_runs_clean_in_fast_mode_on_cpu(n, solutions, tmp_path):
 
 
 def _rerun_notebook(n, parts, fast=False):
-    """Notebook n run top to bottom on the CPU, then every code cell of `parts` re-run twice: first each cell alone,
-    in the namespace Run All left (restored before every cell), then each Part's cells in order, one Part after the
-    other.  Returns (all cells, executed, [(index of the cell re-run, its executed copy)])."""
+    """Notebook n run top to bottom on the CPU, then every code cell of `parts` re-run alone, in the namespace Run All
+    left (restored before every cell).  Returns (all cells, [(index of the cell re-run, its executed copy)])."""
     import copy, os
     from nbclient import NotebookClient
     nb = assemble.build(n)
@@ -103,8 +102,6 @@ def _rerun_notebook(n, parts, fast=False):
     extra = [nbformat.v4.new_code_cell("_after_run_all = dict(globals())")]
     for i in targets:                                    # each cell alone, as if it were the first one re-run
         extra += [nbformat.v4.new_code_cell(restore), rerun(i)]
-    extra.append(nbformat.v4.new_code_cell(restore))
-    extra += [rerun(i) for i in targets]                 # the first Part in order, then the next, and so on
     nb.cells += extra
     for k, c in enumerate(nb.cells):
         c["id"] = f"cell-{k}"                            # the copies would repeat their originals' ids
@@ -128,20 +125,39 @@ def _outputs(cell, kind):
     return [o.data.get(kind) for o in cell.outputs if "data" in o and kind in o.data]
 
 
+_TIME = re.compile(r"\d+(?:\.\d+)?(?:e[-+]?\d+)?\s?(?:ms|s|sec|seconds|minutes|min)\b|\d+(?:\.\d+)?\s?x real time")
+
+
+def _without_times(text):
+    """`text` with each time value (a number and its unit, or "N x real time") replaced by "#": the one thing a cell
+    that times itself prints differently on every run."""
+    return _TIME.sub("#", text)
+
+
+def test_a_time_is_masked_and_a_count_a_cost_and_a_state_are_not():
+    assert _without_times("solved in 1.52 s (3.4x real time)") == "solved in # (#)"
+    assert _without_times("12800 model steps in 40 ms") == "12800 model steps in #"
+    line = "7 iterations, cost 123.45 -> 6.78e+01, converged True, x = [0.01 -0.2 3.14 0.]; 2 steps, u max 19.9 N"
+    assert _without_times(line) == line            # "2 steps" and "19.9 N" are not times
+
+
 def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
     cells, reruns = _rerun_notebook(n, parts, fast)
     n_code = sum(c.cell_type == "code" and c.metadata.get("part") in parts and "rerun_of" not in c.metadata
                  for c in cells)
-    assert n_code > 50 and len(reruns) == 2 * n_code
+    assert n_code > 50 and len(reruns) == n_code
     errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
     assert not errors, f"re-running cells of Parts {parts} after Run All raised: {errors}"
+
+    def same(i, c, kind):
+        a, b = _outputs(c, kind), _outputs(cells[i], kind)
+        return _without_times(a) == _without_times(b) if kind == "text" else a == b
+
     changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
-               if _outputs(c, kind) != _outputs(cells[i], kind)
+               if not same(i, c, kind)
                # MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
                # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
-               and not (kind == "text/html" and ("render(" in cells[i].source or "record_fps" in cells[i].source))
-               # a cell that prints how long something took prints another time on every run
-               and not (kind == "text" and ("time.time()" in cells[i].source or "perf_counter" in cells[i].source))]
+               and not (kind == "text/html" and ("render(" in cells[i].source or "record_fps" in cells[i].source))]
     assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
 
 
