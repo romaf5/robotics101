@@ -5,13 +5,19 @@ weakness is compounding error: small mistakes carry the learner into states the 
 where it has no data. DAgger fixes the data, not the model: it runs the learner, asks the expert what it would have
 done in every state the learner visited, adds those labels to the dataset and retrains.
 
+What this looks like on pick-and-place (measured; the numbers are in tests/test_bc.py): cloned from 20
+demonstrations, the hand mostly drifts and ends parked on the table beside the cube. DAgger from those 20 parks it
+far less often and brings it over the cube, but rarely grasps. Cloned from 200 demonstrations, most failures stall,
+the hand still and the gripper open, close to the cube. evaluate_pick's expert and expert_dims arguments separate
+the causes: letting the expert decide the grip does not raise success, letting it move the hand does (to 98-100 %).
+
 Conventions: data arrive as NumPy arrays; Normalizer works on NumPy; the network runs in float32 on any device
 (cuda, mps, cpu); a policy_fn takes and returns NumPy arrays (one observation or a batch) and clips actions to
 [-1, 1]. Pick-and-place policies see pick_features(obs): the 15-number state followed by a one-hot of the task.
-Evaluation layouts come from seeds at or above EVAL_SEED_BASE; collect_pick_demos and dagger draw theirs below it.
+Evaluation layouts come from seeds at or above 2**31 (eval_seeds); collect_pick_demos and dagger draw theirs below.
 """
+import pathlib
 import time
-from pathlib import Path
 
 import numpy as np
 import torch
@@ -20,23 +26,18 @@ import torch.nn.functional as F
 
 from r101.core import pick_device, seed_everything
 from r101.envs.reach2d import rollout
-from r101.envs.tabletop import CUBE_COLOURS, CUBE_SIZE, TASKS, ZONE_COLOURS, PickPlace
-from r101.expert import GRASP_HEIGHT
+from r101.envs.tabletop import CUBE_COLOURS, TASKS, ZONE_COLOURS, PickPlace
 
-__all__ = ["EVAL_SEED_BASE", "REACH_RADIUS", "REACH_HEIGHT", "LIFT_HEIGHT", "PICK_STAGES", "Normalizer", "MLPPolicy",
-           "make_policy_fn", "bc_train", "evaluate_reach", "pick_features", "pick_dataset", "pick_stages",
-           "evaluate_pick", "dagger_episode", "dagger", "save_bc", "load_bc"]
+# The notebook pastes the source of every name in __all__ into its cells; module-level constants are not pasted, so
+# no shown function uses one (thresholds are literals with a comment). Besides this module's own __all__ and the
+# notebook's setup (np, torch, nn, F, time, pathlib, pick_device, seed_everything), the shown code uses only these
+# names, which the notebook imports before these cells:
+#   from r101.envs.reach2d import rollout
+#   from r101.envs.tabletop import PickPlace, TASKS, CUBE_COLOURS, ZONE_COLOURS
 
-EVAL_SEED_BASE = 2**31  # evaluation episodes use seeds from here up; demonstrations and DAgger rollouts stay below
-# Stages of a pick-and-place episode. "Above": the hand point within REACH_RADIUS of the target cube's centre
-# horizontally, at any height. "Reached" is the expert's own test that the target cube is between the fingers:
-# the hand point within REACH_RADIUS of the cube's centre horizontally and within REACH_HEIGHT of it vertically (for a
-# cube on the table, a hand no higher than 4 cm, the cube's top: closing the fingers there catches it). "Lifted": the
-# cube's centre at least LIFT_HEIGHT above its resting height CUBE_SIZE / 2.
-REACH_RADIUS = 0.02
-REACH_HEIGHT = GRASP_HEIGHT  # 2 cm: half the cube
-LIFT_HEIGHT = 0.02
-PICK_STAGES = ("above", "reached", "lifted", "success")  # in the order an episode passes them
+__all__ = ["Normalizer", "MLPPolicy", "make_policy_fn", "bc_train", "evaluate_reach", "pick_features", "pick_dataset",
+           "eval_seeds", "pick_stages", "pick_episode", "evaluate_pick", "dagger_episode", "dagger_log", "dagger",
+           "save_bc", "load_bc"]
 
 
 class Normalizer:
@@ -162,56 +163,69 @@ def pick_dataset(demos, episodes=None):
     return obs.astype(np.float32), demos["action"][keep].astype(np.float32)
 
 
+def eval_seeds(episodes, seed=0):
+    """Layout seeds for evaluation, at or above 2**31: collect_pick_demos and dagger draw theirs below it."""
+    return 2**31 + np.random.default_rng(seed).integers(2**31 - 1, size=episodes)
+
+
 def pick_stages(env, task):
     """Which stages hold at this step, from the simulator's true state: {"above", "reached", "lifted", "success"}."""
     hand, cube = env.hand_position(), env.cube_position(task[0])
-    above = np.linalg.norm(hand[:2] - cube[:2]) < REACH_RADIUS
-    return {"above": bool(above), "reached": bool(above and abs(hand[2] - cube[2]) < REACH_HEIGHT),
-            "lifted": bool(cube[2] >= CUBE_SIZE / 2 + LIFT_HEIGHT), "success": env.is_success()}
+    above = np.linalg.norm(hand[:2] - cube[:2]) < 0.02  # the hand point within 2 cm of the cube's centre horizontally
+    # reached: also within 2 cm of it vertically, the expert's own test that the cube is between the fingers;
+    # lifted: the cube's centre at least 4 cm high, 2 cm above where it rests (half the 4 cm cube)
+    return {"above": bool(above), "reached": bool(above and abs(hand[2] - cube[2]) < 0.02),
+            "lifted": bool(cube[2] >= 0.04), "success": env.is_success()}
 
 
-def evaluate_pick(policy_fn, episodes, seed=0, tasks=TASKS, record=False):
-    """Run policy_fn(pick_features(obs)) -> action on fresh layouts, cycling through tasks; rates and per-episode facts.
+def pick_episode(env, policy_fn, seed, task, record=False, expert=None, expert_dims=()):
+    """One evaluation episode: the stages it reached, where the hand ended, its states and optionally its frames."""
+    obs, done, dims = env.reset(seed=seed, task=task), False, list(expert_dims)
+    if hasattr(policy_fn, "reset"):  # a stateful policy (a chunk executor) starts afresh
+        policy_fn.reset()
+    states, frames, raw = [obs["state"]], [env.render("front", 320, 240)] if record else [], pick_stages(env, env.task)
+    while not done:  # until success, a cube leaves the table, or the step limit
+        action = policy_fn(pick_features(obs))
+        if expert is not None:  # the hybrid: the expert's action components in expert_dims replace the policy's
+            action = np.array(action, dtype=float)
+            action[dims] = np.asarray(expert(env), dtype=float)[dims]
+        obs, _, done, info = env.step(action)
+        states.append(obs["state"])
+        frames += [env.render("front", 320, 240)] if record else []
+        raw = {stage: raw[stage] or now for stage, now in pick_stages(env, env.task).items()}  # held at any step
+    raw["success"] = info["success"]
+    # A stage counts when a later one did (success implies lifted, reached, above); "raw" keeps the measured flags
+    stages = dict(raw)
+    for earlier, later in (("lifted", "success"), ("reached", "lifted"), ("above", "reached")):
+        stages[earlier] = stages[earlier] or stages[later]
+    hand, cube = env.hand_position(), env.cube_position(env.task[0])
+    distance = float(np.linalg.norm(hand[:2] - cube[:2]))  # at the last step, horizontally, hand point to cube centre
+    # parked: the hand point at the workspace floor (z = 1.2 cm; so below 1.5 cm) and more than 2 cm from the cube
+    return {"task": env.task, "seed": seed, **stages, "raw": raw, "fill_ins": sum(stages[s] != raw[s] for s in raw),
+            "reason": info["reason"], "steps": env.steps, "states": np.array(states), "frames": np.array(frames),
+            "final_distance": distance, "ended_above": distance < 0.02,
+            "parked": bool(hand[2] < 0.015 and distance > 0.02)}
 
-    An episode counts as having reached a stage if pick_stages said so at some step, or said so of a later stage
-    (so success implies lifted, reached and above). Returns the rates of PICK_STAGES ("above", "reached", "lifted",
-    "success"); "per_task" {task: success rate}; "stages_per_task" {task: {stage: rate}}; and "episodes", a list
-    of {"task", "seed", the four stages, "reason", "steps", "states" (T + 1, 15)}. With record=True also "frames", per
-    episode the "front" camera at 320 x 240 for every step (uint8; use a few episodes). A policy that never
-    succeeds runs to the step limit.
-    """
-    env, tasks = PickPlace(), [tuple(task) for task in tasks]
-    seeds = EVAL_SEED_BASE + np.random.default_rng(seed).integers(2**31 - 1, size=episodes)
-    out = {"episodes": [], "frames": []}
-    for e, episode_seed in enumerate(seeds):
-        # 1. A fresh layout no demonstration used; a stateful policy (a chunk executor) starts afresh
-        obs, done = env.reset(seed=int(episode_seed), task=tasks[e % len(tasks)]), False
-        if hasattr(policy_fn, "reset"):
-            policy_fn.reset()
-        states, frames = [obs["state"]], [env.render("front", 320, 240)] if record else []
-        stages = pick_stages(env, env.task)
-        # 2. Act until success, a cube leaves the table, or the step limit; remember every stage reached
-        while not done:
-            obs, _, done, info = env.step(policy_fn(pick_features(obs)))
-            states.append(obs["state"])
-            frames += [env.render("front", 320, 240)] if record else []
-            now = pick_stages(env, env.task)
-            stages = {stage: stages[stage] or now[stage] for stage in stages}
-        stages["success"] = info["success"]
-        for earlier, later in zip(PICK_STAGES[-2::-1], PICK_STAGES[:0:-1]):  # lifted <- success, ..., above <- reached
-            stages[earlier] = stages[earlier] or stages[later]
-        out["episodes"].append({"task": env.task, "seed": int(episode_seed), **stages, "reason": info["reason"],
-                                "steps": env.steps, "states": np.array(states)})
-        out["frames"].append(np.array(frames))
-    # 3. Rates overall and per task
-    rate = lambda stage, task=None: float(np.mean([e[stage] for e in out["episodes"] if task in (None, e["task"])]))
-    played = [task for task in tasks if any(e["task"] == task for e in out["episodes"])]
-    for stage in PICK_STAGES:
-        out[stage] = rate(stage) if episodes else float("nan")
+
+def evaluate_pick(policy_fn, episodes, seed=0, tasks=None, record=False, expert=None, expert_dims=()):
+    """Run policy_fn(pick_features(obs)) -> action on fresh layouts, cycling through tasks: rates, episode records."""
+    # tasks=None means all of TASKS. With expert(env) -> action given, the action components listed in expert_dims
+    # come from the expert at every step, the rest from the policy: (3,) lets the expert grip, (0, 1, 2) move the hand
+    env, tasks = PickPlace(), [tuple(task) for task in (TASKS if tasks is None else tasks)]
+    runs = [pick_episode(env, policy_fn, int(s), tasks[e % len(tasks)], record, expert, expert_dims)
+            for e, s in enumerate(eval_seeds(episodes, seed))]
+    frames = [run.pop("frames") for run in runs]
+    rate = lambda key, task=None: float(np.mean([r[key] for r in runs if task in (None, r["task"])]))
+    stages = ("above", "reached", "lifted", "success")
+    out = {key: rate(key) if runs else float("nan") for key in (*stages, "ended_above", "parked")}
+    out["median_final_distance"] = float(np.median([r["final_distance"] for r in runs])) if runs else float("nan")
+    out["fill_ins"] = sum(r["fill_ins"] for r in runs)
+    played = [task for task in tasks if any(r["task"] == task for r in runs)]
     out["per_task"] = {task: rate("success", task) for task in played}
-    out["stages_per_task"] = {task: {stage: rate(stage, task) for stage in PICK_STAGES} for task in played}
-    if not record:
-        del out["frames"]
+    out["stages_per_task"] = {task: {stage: rate(stage, task) for stage in stages} for task in played}
+    out["episodes"] = runs
+    if record:  # per episode the "front" camera at 320 x 240 for every step (uint8; use a few episodes)
+        out["frames"] = frames
     return out
 
 
@@ -228,66 +242,65 @@ def dagger_episode(env, expert, policy_fn, beta, rng, seed, task):
     return np.array(features), np.array(labels), info["success"]
 
 
+def dagger_log(log, rates, **entries):
+    """Append one round to dagger's log: the evaluation's rates (nan when it was skipped), then the other entries."""
+    for key in ("above", "reached", "lifted", "success", "ended_above", "parked", "median_final_distance"):
+        log.setdefault(key, []).append(rates.get(key, np.nan))
+    for key, value in entries.items():
+        log.setdefault(key, []).append(value)
+    return log
+
+
 def dagger(env_fn, expert, obs, act, rounds, episodes_per_round, epochs, beta=0.5, seed=0, eval_episodes=50,
            **bc_kwargs):
-    """DAgger on pick-and-place: roll out, label every visited state with expert(env), aggregate, retrain from scratch.
-
-    Round 0 is plain behaviour cloning on (obs, act). Round r = 1..rounds runs episodes_per_round episodes in a
-    fresh env_fn() (layouts from seeds below EVAL_SEED_BASE, tasks cycling through TASKS), each step executing the
-    expert's action with probability beta_r = beta * (rounds - r) / (rounds - 1) (beta in round 1, falling linearly
-    to 0 in the last; beta when rounds = 1) and the learner's otherwise; episodes end at the environment's done.
-    After every round the policy is evaluated by evaluate_pick on eval_episodes layouts (seed=seed; 0 skips it).
-    Caveat: the expert assumes the target cube stands on the table, so labels from states where the learner has
-    stacked it on another cube are wrong; they are kept like any other. Returns (policy_fn, log) with lists, one
-    entry per round: the evaluation's rates of PICK_STAGES (nan when not evaluated),
-    "dataset_size", "beta", "rollout_success" (nan in round 0) and "train_loss".
-    """
-    rng = np.random.default_rng([seed, 1])  # rollout layouts and coin flips, a stream of their own
-    log = {key: [] for key in (*PICK_STAGES, "dataset_size", "beta", "rollout_success", "train_loss")}
-    for r in range(rounds + 1):
+    """DAgger: roll out learner and expert mixed, label every visited state with the expert, aggregate, retrain."""
+    rng, log = np.random.default_rng([seed, 1]), {}  # rollout layouts and coin flips, a stream of their own
+    for r in range(rounds + 1):  # round 0 is plain behaviour cloning on (obs, act)
+        # The expert acts with probability beta_r: beta in round 1, falling linearly to 0 in the last (beta if rounds=1)
         beta_r = 0.0 if r == 0 else beta * (rounds - r) / (rounds - 1) if rounds > 1 else beta
         won = np.nan
         if r > 0:
-            # 1. Roll out the mixture and label every visited state with the expert
+            # 1. Roll out in a fresh env_fn(), layouts from seeds below 2**31, tasks cycling; label with expert(env).
+            #    With expert=relabel the labels (and the expert's executed actions) come from the clean expert, while
+            #    collect_pick_demos stored the noisy expert's actions with per-episode heights, offsets and speeds:
+            #    the aggregate mixes two labelling conventions. The expert assumes the target cube stands on the
+            #    table, so labels where the learner has stacked it on another cube are wrong; they are kept.
             env = env_fn()
-            runs = [dagger_episode(env, expert, policy_fn, beta_r, rng, int(rng.integers(EVAL_SEED_BASE - 1)),
+            runs = [dagger_episode(env, expert, policy_fn, beta_r, rng, int(rng.integers(2**31 - 1)),
                                    TASKS[e % len(TASKS)]) for e in range(episodes_per_round)]
             # 2. Aggregate with everything so far
             obs = np.concatenate([obs, *[f for f, _, _ in runs]]).astype(np.float32)
             act = np.concatenate([act, *[a for _, a, _ in runs]]).astype(np.float32)
             won = float(np.mean([s for _, _, s in runs]))
-        # 3. Retrain from scratch on the aggregate, and measure
+        # 3. Retrain from scratch on the aggregate, and evaluate on eval_episodes layouts (0 skips it)
         policy_fn, _, _, fit = bc_train(obs, act, epochs, seed=seed, **bc_kwargs)
         rates = evaluate_pick(policy_fn, eval_episodes, seed=seed) if eval_episodes else {}
-        for stage in PICK_STAGES:
-            log[stage].append(rates.get(stage, np.nan))
-        for key, value in zip(("dataset_size", "beta", "rollout_success", "train_loss"),
-                              (len(obs), beta_r, won, fit["loss"][-1])):
-            log[key].append(value)
+        dagger_log(log, rates, dataset_size=len(obs), beta=beta_r, rollout_success=won, train_loss=fit["loss"][-1])
     return policy_fn, log
-
-
-def _plain(x):
-    """x with NumPy scalars and arrays as Python numbers and lists, which torch.load(weights_only=True) accepts."""
-    if isinstance(x, dict):
-        return {k: _plain(v) for k, v in x.items()}
-    if isinstance(x, (list, tuple)):
-        return type(x)(_plain(v) for v in x)
-    return x.tolist() if isinstance(x, (np.ndarray, np.generic)) else x
 
 
 def save_bc(path, model, normalizers, config, metrics):
     """Write a checkpoint {"state_dict", "config", "metrics"}: weights, normaliser statistics, the network's shape."""
+    def plain(x):  # NumPy scalars and arrays as Python numbers and lists, which torch.load(weights_only=True) accepts
+        if isinstance(x, dict):
+            return {k: plain(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return type(x)(plain(v) for v in x)
+        return x.tolist() if isinstance(x, (np.ndarray, np.generic)) else x
+
+    shape = {"obs_dim": model.obs_dim, "act_dim": model.act_dim, "hidden": list(model.hidden)}
+    given = config.get("model", shape)  # the network's shape goes into config["model"]; a different one is an error
+    if not (isinstance(given, dict) and {**given, "hidden": list(given.get("hidden", ()))} == shape):
+        raise ValueError(f"config['model'] is {given!r}, but the network's shape is {shape}")
     state = {"model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
              "normalizers": {name: n.state_dict() for name, n in normalizers.items()}}
-    shape = {"obs_dim": model.obs_dim, "act_dim": model.act_dim, "hidden": list(model.hidden)}
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": state, "config": _plain({**config, "model": shape}), "metrics": _plain(metrics)}, path)
+    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"state_dict": state, "config": plain({**config, "model": shape}), "metrics": plain(metrics)}, path)
 
 
 def load_bc(path, device=None):
     """Read a save_bc checkpoint: (policy_fn, model, normalizers, config, metrics), the network on device."""
-    path = Path(path)
+    path = pathlib.Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"checkpoint {path} not found; create it with: python tools/train/nb4.py {path.stem}")
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)

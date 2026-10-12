@@ -6,11 +6,13 @@ from r101.learn.bc import *
 
 REACH_EPOCHS = 60                                                         # about 2000 Adam steps on 200 reach demos
 PICK_EPOCHS = {20: 300, 200: 100}                                         # about 1800 and 5400 Adam steps
+STAGES = ("above", "reached", "lifted", "success")                        # in the order an episode passes them
 
 
 @pytest.fixture(autouse=True)
 def few_threads():
-    """Networks this small train fastest on one thread (and do not stall a busy machine); restore afterwards."""
+    """One torch thread: small networks train fastest so, and CPU results depend on the thread count (every number
+    in this file's comments was measured with one); restore afterwards."""
     threads = torch.get_num_threads(); torch.set_num_threads(1)
     yield
     torch.set_num_threads(threads)
@@ -118,7 +120,9 @@ def test_bc_on_one_sided_reach_demos_succeeds():
 def test_single_step_bc_on_two_sided_reach_demos_also_succeeds(two_sided):
     _, policy_fn = two_sided
     result = evaluate_reach(policy_fn, 50, seed=100)
-    assert result["success"] >= 0.9
+    # Measured on one thread, 50 episodes, evaluation seed 100: 0.96 for training seed 0 (this test); 0.85 leaves
+    # 11 points.
+    assert result["success"] >= 0.85
     assert {-1, 1} <= set(result["sides"].tolist())                      # and it uses both sides
 
 
@@ -155,11 +159,11 @@ def test_pick_stages_come_in_order_along_an_expert_episode():
     env, task = PickPlace(), TASKS[3]
     env.reset(seed=5, task=task)
     first, done, seen = pick_stages(env, task), False, []
-    assert tuple(first) == PICK_STAGES and not any(first.values())
+    assert tuple(first) == STAGES and not any(first.values())
     while not done:
         _, _, done, info = env.step(relabel(env))
         seen.append(pick_stages(env, task))
-    step = {s: next(t for t, now in enumerate(seen) if now[s]) for s in PICK_STAGES}
+    step = {s: next(t for t, now in enumerate(seen) if now[s]) for s in STAGES}
     assert info["success"] and seen[-1]["success"]
     assert step["above"] < step["reached"] < step["lifted"] < step["success"]
     assert not seen[-1]["lifted"]                                         # set down: the cube rests on the table
@@ -169,12 +173,40 @@ def test_evaluate_pick_counts_a_policy_that_never_grasps_as_a_failure_and_stops(
     tasks = TASKS[:2]
     result = evaluate_pick(lambda f: np.full(4, np.nan), 2, seed=0, tasks=tasks)
     assert result["success"] == result["reached"] == result["lifted"] == 0.0
-    assert set(result["stages_per_task"][tasks[0]]) == set(PICK_STAGES)
+    assert set(result["stages_per_task"][tasks[0]]) == set(STAGES)
     assert all(result["stages_per_task"][task][s] == 0.0 for task in tasks for s in ("reached", "lifted", "success"))
     assert not any(e["reached"] or e["lifted"] for e in result["episodes"])
     assert result["success"] == 0.0 and set(result["per_task"]) == set(tasks)
     assert [e["reason"] for e in result["episodes"]] == ["time limit"] * 2
     assert all(e["steps"] == 200 for e in result["episodes"]) and "frames" not in result
+    assert result["ended_above"] == result["parked"] == 0.0 and result["fill_ins"] == 0     # still at its start
+    assert all(e["final_distance"] > 0.02 and e["raw"] == {s: e[s] for s in STAGES} for e in result["episodes"])
+
+
+def test_evaluate_pick_reports_where_the_hand_ended():
+    down = lambda f: np.array([0.0, 0.0, -1.0, -1.0])                  # straight down onto the table beside the cubes
+    result = evaluate_pick(down, 2, seed=0, tasks=TASKS[:2])
+    for e in result["episodes"]:
+        hand, cube = e["states"][-1, :3], e["states"][-1, 4:7]
+        assert e["final_distance"] == pytest.approx(np.linalg.norm(hand[:2] - cube[:2]), abs=1e-6)
+        assert hand[2] < 0.015 and e["parked"] and not e["ended_above"]
+    assert result["parked"] == 1.0 and result["ended_above"] == 0.0
+    distances = [e["final_distance"] for e in result["episodes"]]
+    assert result["median_final_distance"] == pytest.approx(np.median(distances))
+
+
+def test_evaluate_pick_can_take_some_action_components_from_an_expert():
+    closing = lambda f: np.array([0.0, 0.0, 0.0, 1.0])                 # stands still and closes the gripper
+    full = evaluate_pick(closing, 1, seed=0, tasks=TASKS[3:4], expert=relabel, expert_dims=(0, 1, 2, 3))
+    e = full["episodes"][0]
+    assert full["success"] == 1.0 and e["ended_above"] and not e["parked"] and e["final_distance"] < 0.02
+    assert e["raw"] == {s: e[s] for s in STAGES} and e["fill_ins"] == full["fill_ins"] == 0
+    grip = evaluate_pick(closing, 1, seed=0, tasks=TASKS[3:4], expert=relabel, expert_dims=(3,))
+    states = grip["episodes"][0]["states"]
+    assert grip["success"] == 0.0 and np.allclose(states[:, :3], states[0, :3], atol=0.01)   # the policy's motion
+    assert states[-1, 3] > 0.07                                          # the expert's grip: open, not closed
+    alone = evaluate_pick(closing, 1, seed=0, tasks=TASKS[3:4])
+    assert alone["episodes"][0]["states"][-1, 3] < 0.01                   # without the expert the gripper closes
 
 
 def test_evaluate_pick_layouts_are_disjoint_from_demonstrations_and_can_record(few_pick_demos):
@@ -194,7 +226,9 @@ def test_dagger_runs_and_logs_each_round(few_pick_demos):
     assert len(log["success"]) == len(log["dataset_size"]) == 2                 # round 0 is plain cloning
     assert log["dataset_size"][0] == len(obs) and log["dataset_size"][1] > len(obs)
     assert log["beta"] == [0.0, 0.5] and np.isnan(log["rollout_success"][0]) and len(log["train_loss"]) == 2
-    assert all(len(log[s]) == 2 and 0.0 <= min(log[s]) <= max(log[s]) <= 1.0 for s in PICK_STAGES)
+    rates = (*STAGES, "ended_above", "parked")
+    assert all(len(log[s]) == 2 and 0.0 <= min(log[s]) <= max(log[s]) <= 1.0 for s in rates)
+    assert len(log["median_final_distance"]) == 2 and min(log["median_final_distance"]) >= 0.0
     assert policy_fn(obs[:3]).shape == (3, 4) and policy_fn.model.hidden == (32, 32)
 
 
@@ -203,36 +237,66 @@ def pick_demos_200():
     return collect_pick_demos(200, seed=0)                               # about a minute; its first 20 = seed 0's 20
 
 
+@pytest.fixture(scope="module")
+def bc_200(pick_demos_200):
+    threads = torch.get_num_threads(); torch.set_num_threads(1)           # module fixtures run outside few_threads
+    try:
+        policy_fn, *_ = bc_train(*pick_dataset(pick_demos_200), PICK_EPOCHS[200], device="cpu", seed=0)
+    finally:
+        torch.set_num_threads(threads)
+    return policy_fn
+
+
+END = (*STAGES, "ended_above", "parked", "median_final_distance")       # what the slow tests print
+
+
 @pytest.mark.slow
-def test_bc_from_200_pick_demos_beats_bc_from_20(pick_demos_200):
-    result = {}
-    for n in (20, 200):
-        policy_fn, *_ = bc_train(*pick_dataset(pick_demos_200, episodes=n), PICK_EPOCHS[n], device="cpu", seed=0)
-        result[n] = evaluate_pick(policy_fn, 40, seed=0)
-    print({n: {s: r[s] for s in PICK_STAGES} for n, r in result.items()})
-    assert all(e["above"] >= e["reached"] >= e["lifted"] >= e["success"] for e in result[200]["episodes"])
+def test_bc_from_200_pick_demos_beats_bc_from_20(pick_demos_200, bc_200):
+    policy_fn, *_ = bc_train(*pick_dataset(pick_demos_200, episodes=20), PICK_EPOCHS[20], device="cpu", seed=0)
+    result = {20: evaluate_pick(policy_fn, 40, seed=0), 200: evaluate_pick(bc_200, 40, seed=0)}
+    print({n: {s: r[s] for s in (*END, "fill_ins")} for n, r in result.items()})
+    # The raw flags (not filled in from later stages) come in order: 0 of 150 episodes broke it (seeds 0-2, 50 each)
+    assert all(e["raw"]["reached"] >= e["raw"]["lifted"] >= e["raw"]["success"] for e in result[200]["episodes"])
     assert result[20]["success"] <= 0.15                                 # measured 0.0 (seeds 0-2: 0-5 %)
     assert result[200]["success"] >= result[20]["success"] + 0.4         # measured 0.725 (seeds 0-2: 70-82 %)
 
 
 @pytest.mark.slow
-def test_dagger_from_20_pick_demos_brings_the_hand_over_the_cube_but_does_not_grasp(pick_demos_200):
-    # Measured, against the plan's prediction that DAgger from 20 demonstrations beats cloning them by 15 points of
-    # success. Training seeds 0, 1, 2, evaluation seed 0, 40 episodes; cloning = DAgger's round 0 (100 epochs):
-    #   "above" (hand within 2 cm of the cube horizontally at some step): cloning 0.23 / 0.28 / 0.20, DAgger after
-    #   4 rounds 0.95 / 0.83 / 0.90; cloning leaves the hand parked on the table beside the cube in 50-68 % of the
-    #   episodes, DAgger in 5-13 %. "Reached" (low enough to grasp) does not rise reliably: 0.15 -> 0.35,
-    #   0.13 -> 0.13, 0.08 -> 0.20. Success: 0 for all three. This run printed above 0.25 -> 0.95, reached
-    #   0.15 -> 0.35, success 0 -> 0. See the task report.
+def test_cloning_stalls_by_how_it_moves_not_by_how_it_grips(bc_200):
+    # Cloning from 200 demonstrations, 50 episodes, one thread. Success, training seed = evaluation seed 0 / 1 / 2:
+    #   plain 0.70 / 0.80 / 0.56; the expert decides the grip 0.70 / 0.74 / 0.46; the expert moves the hand
+    #   0.98 / 1.00 / 1.00. So the grip decision is not what fails: the learner's motion stalls near the cube.
+    success = {name: evaluate_pick(bc_200, 50, seed=0, expert=relabel, expert_dims=dims)["success"]
+               for name, dims in (("plain", ()), ("expert grip", (3,)), ("expert motion", (0, 1, 2)))}
+    print(success)
+    assert success["expert motion"] >= success["plain"] + 0.1            # measured +0.28 (seeds 0-2: +0.20 or more)
+    assert success["expert motion"] >= 0.85                              # measured 0.98 (seeds 0-2: 0.98-1.00)
+    assert success["expert grip"] <= success["plain"] + 0.1              # measured +0.00 (seeds 0-2: -0.10 to 0)
+
+
+@pytest.mark.slow
+def test_dagger_from_20_pick_demos_stops_parking_the_hand_but_does_not_grasp(pick_demos_200):
+    # Measured against the plan's prediction that DAgger from 20 demonstrations beats cloning them by 15 points of
+    # success. Training seed = evaluation seed 0 / 1 / 2, 50 episodes, one thread. Cloning is trained for as many
+    # Adam steps as DAgger's final network (about 1100 epochs, 6600 steps): that matters, since cloning for only 100
+    # epochs (DAgger's round 0) parks more (0.60 / 0.56 / 0.44) and ends farther away (7.4 / 5.2 / 5.5 cm).
+    #   parked on the table:     cloning 0.44 / 0.28 / 0.32, DAgger 0.12 / 0.08 / 0.14
+    #   above at some step:      cloning 0.28 / 0.46 / 0.40, DAgger 0.94 / 0.76 / 0.80
+    #   ended above the cube:    cloning 0.10 / 0.30 / 0.24, DAgger 0.42 / 0.28 / 0.32 (not reliably higher)
+    #   median final distance:   cloning 5.3 / 3.3 / 4.1 cm, DAgger 2.5 / 3.1 / 2.6 cm (not reliably lower)
+    #   success:                 cloning 0 / 0.02 / 0, DAgger 0 / 0.02 / 0
     obs, act = pick_dataset(pick_demos_200, episodes=20)
     dagger_fn, log = dagger(PickPlace, relabel, obs, act, rounds=4, episodes_per_round=20, epochs=100,
                             eval_episodes=0, device="cpu", seed=0)
-    cloning_fn, *_ = bc_train(obs, act, 100, device="cpu", seed=0)     # the policy of DAgger's round 0
-    before, after = evaluate_pick(cloning_fn, 40, seed=0), evaluate_pick(dagger_fn, 40, seed=0)
-    print({name: {s: r[s] for s in PICK_STAGES} for name, r in (("cloning", before), ("dagger", after))}, log)
+    steps = 100 * -(-log["dataset_size"][-1] // 256)                     # DAgger's final network: 100 epochs
+    cloning_fn, *_ = bc_train(obs, act, round(steps / -(-len(obs) // 256)), device="cpu", seed=0)
+    before, after = evaluate_pick(cloning_fn, 50, seed=0), evaluate_pick(dagger_fn, 50, seed=0)
+    print({name: {s: r[s] for s in END} for name, r in (("cloning", before), ("dagger", after))}, log["dataset_size"])
     assert log["dataset_size"][-1] > len(pick_demos_200["state"])        # more labels than 200 demonstrations hold
-    assert after["above"] >= before["above"] + 0.4                       # measured +0.70 (seeds 0-2: +0.55 or more)
-    assert after["success"] <= 0.15                                      # measured 0
+    assert after["parked"] <= before["parked"] - 0.08                    # measured -0.32 (seeds 0-2: -0.18 or more)
+    assert after["parked"] <= 0.25                                       # measured 0.12 (seeds 0-2: 0.08-0.14)
+    assert after["above"] >= before["above"] + 0.2                       # measured +0.66 (seeds 0-2: +0.30 or more)
+    assert after["success"] <= 0.15                                      # measured 0 (seeds 0-2: 0-0.02)
 
 
 # --- Checkpoints and devices -------------------------------------------------------------------------------------
@@ -240,18 +304,83 @@ def test_checkpoint_round_trip(tmp_path):
     x = np.random.default_rng(0).normal(size=(200, 3)); y = np.tanh(x[:, :2])
     policy_fn, model, normalizers, _ = bc_train(x, y, epochs=3, device="cpu", hidden=(16, 8))
     path = tmp_path / "sub" / "bc_test.pt"
-    save_bc(path, model, normalizers, {"epochs": 3, "demos": np.int64(20)}, {"success": np.float64(0.5)})
+    config = {"epochs": 3, "demos": np.int64(20)}
+    save_bc(path, model, normalizers, config, {"success": np.float64(0.5)})
+    assert config == {"epochs": 3, "demos": 20} and "model" not in config      # the caller's config is untouched
     raw = torch.load(path, map_location="cpu", weights_only=True)
     assert set(raw) == {"state_dict", "config", "metrics"}
     loaded_fn, loaded, loaded_norms, config, metrics = load_bc(path, device="cpu")
     assert np.array_equal(loaded_fn(x), policy_fn(x)) and loaded.hidden == (16, 8)
     assert config["epochs"] == 3 and config["demos"] == 20 and metrics == {"success": 0.5}
     assert np.array_equal(loaded_norms["obs"].mean, normalizers["obs"].mean)
+    save_bc(tmp_path / "again.pt", loaded, loaded_norms, config, metrics)       # a loaded config saves again
+    with pytest.raises(ValueError, match="model"):                              # a different "model" is not replaced
+        save_bc(tmp_path / "other.pt", model, normalizers, {"model": {"obs_dim": 3, "act_dim": 2, "hidden": [64]}}, {})
     with pytest.raises(FileNotFoundError, match=r"bc_missing\.pt.*python tools/train/nb4\.py bc_missing"):
         load_bc(tmp_path / "bc_missing.pt")
 
 
-DEVICES = ["cpu"] + ["cuda"] * torch.cuda.is_available() + ["mps"] * torch.backends.mps.is_available()
+# --- The notebook pastes these sources ---------------------------------------------------------------------------
+def notebook_namespace():
+    """What a pasted cell sees: the notebook's setup names, and the imports listed in bc.py's comment block."""
+    import inspect, pathlib, time
+    from dataclasses import dataclass, field
+    import torch.nn as nn, torch.nn.functional as F
+    import r101.learn.bc as bc
+    from r101.core import pick_device, seed_everything
+    namespace = {"np": np, "torch": torch, "nn": nn, "F": F, "dataclass": dataclass, "field": field, "time": time,
+                 "pathlib": pathlib, "pick_device": pick_device, "seed_everything": seed_everything}
+    imports = [line[1:].strip() for line in inspect.getsource(bc).splitlines() if line.startswith("#   from r101.")]
+    assert imports, "bc.py lists the names the notebook imports before its cells"
+    for line in imports:
+        exec(line, namespace)
+    return namespace
+
+
+def test_shown_sources_use_no_constant_of_their_module_and_stay_short():
+    import ast, inspect
+    import r101.learn.bc as bc
+    allowed = set(notebook_namespace()) | set(bc.__all__)
+    for name in bc.__all__:
+        obj = getattr(bc, name)
+        used = {n.id for n in ast.walk(ast.parse(inspect.getsource(obj))) if isinstance(n, ast.Name)}
+        foreign = {u for u in used if u in vars(bc) and u not in allowed}
+        assert not foreign, f"{name} uses {sorted(foreign)}, which a pasted cell does not have"
+        assert "\n" not in obj.__doc__.strip(), f"{name}: a one-line docstring"
+    for name in ("pick_episode", "evaluate_pick", "dagger"):
+        assert len(inspect.getsource(getattr(bc, name)).splitlines()) <= 27, name
+
+
+def test_pasted_sources_run_in_the_notebook_namespace(few_pick_demos, tmp_path):
+    import inspect
+    import r101.learn.bc as bc
+    namespace = notebook_namespace()
+    for name in bc.__all__:
+        exec(inspect.getsource(getattr(bc, name)), namespace)
+    # Through the pasted names: fit a linear map, evaluate on both tasks, run one tiny DAgger round, save and load
+    rng = np.random.default_rng(0)
+    x = rng.uniform(-1.0, 1.0, (1000, 3)); y = x @ rng.normal(0.0, 0.3, (3, 2)) + 0.1
+    pasted = namespace["bc_train"](x, y, 20, device="cpu", seed=0)
+    imported = bc_train(x, y, 20, device="cpu", seed=0)
+    assert pasted[3]["loss"] == imported[3]["loss"] and pasted[3]["loss"][-1] < pasted[3]["loss"][0] / 10
+    assert np.array_equal(pasted[0](x), imported[0](x))
+    still = lambda o: np.zeros(2)
+    reach = namespace["evaluate_reach"](still, 3, seed=100)
+    assert reach["success"] == evaluate_reach(still, 3, seed=100)["success"] and len(reach["paths"]) == 3
+    zero = lambda f: np.zeros(4)
+    pick = namespace["evaluate_pick"](zero, 2, seed=0)
+    assert [e["seed"] for e in pick["episodes"]] == [e["seed"] for e in evaluate_pick(zero, 2, seed=0)["episodes"]]
+    assert pick["success"] == 0.0 and len(pick["per_task"]) == 2
+    obs, act = namespace["pick_dataset"](few_pick_demos)
+    policy_fn, log = namespace["dagger"](PickPlace, relabel, obs, act, rounds=1, episodes_per_round=1, epochs=2,
+                                         eval_episodes=1, device="cpu", hidden=(32, 32))
+    assert log["dataset_size"][1] > len(obs) and policy_fn(obs[:2]).shape == (2, 4)
+    namespace["save_bc"](tmp_path / "p.pt", policy_fn.model, policy_fn.normalizers, {}, {})
+    loaded_fn, *_ = namespace["load_bc"](tmp_path / "p.pt", device="cpu")
+    assert np.array_equal(loaded_fn(obs[:5]), policy_fn(obs[:5]))
+
+
+DEVICES = ["cpu"] +["cuda"] * torch.cuda.is_available() + ["mps"] * torch.backends.mps.is_available()
 
 
 @pytest.mark.parametrize("device", DEVICES)
