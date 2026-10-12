@@ -64,9 +64,11 @@ SAG = LEVEL - Q_SAG[-1]
 assert SAG > np.deg2rad(5) and np.isclose(KP * SAG, WEIGHT * np.sin(Q_SAG[-1]), rtol=1e-3)   # stretch carries the weight
 T_INT, Q_INT, I_INT, _ = joint_run(PID(kp=KP, ki=40.0, kd=KD["critical"]), LINK, LEVEL, 3.0, x0=X_REST)
 assert abs(LEVEL - Q_INT[-1]) < np.deg2rad(0.1) and np.isclose(I_INT[-1], WEIGHT, rtol=0.01)   # the integral carries it
-T_GC, Q_GC, _, _ = joint_run(PID(kp=KP, kd=KD["critical"]), LINK, LEVEL, 1.5,
-                             feedforward=lambda q: WEIGHT * np.sin(q))
+T_GC, Q_GC, _, _ = joint_run(PID(kp=KP, kd=KD["critical"]), LINK, LEVEL, T_SAG[-1] + T_INT[-1] + 2e-3,
+                             feedforward=lambda q: WEIGHT * np.sin(q))   # as long as the sag and integral runs together
+assert np.isclose(T_GC[-1], T_SAG[-1] + 0.001 + T_INT[-1])             # so its curve runs to the end of the time axis
 assert abs(LEVEL - Q_GC[-1]) < np.deg2rad(0.1)         # "the spring is left with nothing to carry"
+assert np.abs(LEVEL - Q_GC[len(T_SAG):]).max() < np.deg2rad(0.5)      # level from the end of the rise on
 
 # ---------------------------------------------------------------------------------------------- the two-link arm
 ARM = Arm2Params()
@@ -361,11 +363,13 @@ class Part06(R101Scene):
                       "spring against the inertia, says how fast. The damping ratio, set by the damper against the "
                       "spring and the inertia, says what shape.") as tr:
             self.play(FadeIn(axes), FadeIn(level), FadeIn(level_tag), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
-            self.play(FadeIn(rows[0]), Create(slow), run_time=1.8)
-            self.play(Create(fast), FadeIn(fast_tag), run_time=1.8)
+            self.play(FadeIn(rows[0][0]), run_time=0.8)               # "two numbers": their names, in turn
+            self.play(FadeIn(rows[1][0]), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration() - 10.5))
+            self.play(FadeIn(rows[0][1]), Create(slow), run_time=3.3)
+            self.play(Create(fast), FadeIn(fast_tag), FadeIn(rows[0][2]), run_time=1.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.6))
-            self.play(FadeIn(rows[1]), run_time=1.2)
+            self.play(FadeIn(rows[1][1:]), run_time=1.2)
 
         styles = [("under", Q_C, "rings"), ("over", MUTED, "creeps"), ("critical", EMPH, "critical damping")]
         curves = [curve(ax, T_J, RESP[k] * DEG, color=c, width=6 if k == "critical" else 4) for k, c, _ in styles]
@@ -456,7 +460,7 @@ class Part06(R101Scene):
         gc_law[0].set_color(F_C)
         gc_law[2].set_color(EMPH)
         model_tag = label("from the model", size=28, color=EMPH).move_to(helper_tag)
-        k = len(T_GC)
+        k, k_rise = len(T_GC), len(T_SAG)                     # the rise takes as long as the sag run; then it holds
         direct = curve(ax, T_GC, Q_GC * DEG, 1, color=EMPH)
         with self.say("The second fix uses the model. We know the torque gravity demands at every angle, so the "
                       "motor simply adds it. The spring is left with nothing to carry. This is gravity "
@@ -467,9 +471,13 @@ class Part06(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 7.6))
             self.add(direct)
             self.play(FadeIn(model_tag), Indicate(gc_law[2], color=EMPH, scale_factor=1.3), run_time=1.0)
-            self.play(rebuild(moving, lambda al: stage(Q_GC[at(al, k)], np.sin(Q_GC[at(al, k)])), rate_func=linear),
-                      rebuild(direct, lambda al: curve(ax, T_GC, Q_GC * DEG, at(al, k), color=EMPH), rate_func=linear),
+            self.play(rebuild(moving, lambda al: stage(Q_GC[at(al, k_rise)], np.sin(Q_GC[at(al, k_rise)])), rate_func=linear),
+                      rebuild(direct, lambda al: curve(ax, T_GC, Q_GC * DEG, at(al, k_rise), color=EMPH), rate_func=linear),
                       run_time=3.6)
+            held = lambda al: k_rise - 1 + at(al, k - k_rise + 1)     # the rest of the run: the link holds level
+            self.play(rebuild(moving, lambda al: stage(Q_GC[held(al)], np.sin(Q_GC[held(al)])), rate_func=linear),
+                      rebuild(direct, lambda al: curve(ax, T_GC, Q_GC * DEG, held(al), color=EMPH), rate_func=linear),
+                      run_time=max(1.5, tr.get_remaining_duration()))
         self.wait(1.0)
         end_act(self)
 
