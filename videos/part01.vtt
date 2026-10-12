@@ -89,150 +89,150 @@ arm the same knock as before. The error shows up in the very
 next readings, and the loop steers the hand back to the plan.
 
 23
-00:01:23.378 --> 00:01:28.004
+00:01:23.366 --> 00:01:27.992
 In the middle sits what every box relies on: a model of the robot. Its
 
 24
-00:01:28.104 --> 00:01:32.662
+00:01:28.092 --> 00:01:32.650
 first job is to say how the joint angles relate to where the hand is.
 
 25
-00:01:34.129 --> 00:01:37.857
+00:01:34.133 --> 00:01:37.861
 How many numbers does it take to describe this arm's pose?
 
 26
-00:01:37.957 --> 00:01:41.553
+00:01:37.961 --> 00:01:41.557
 Exactly two: the angle of the shoulder, and the angle of
 
 27
-00:01:41.653 --> 00:01:44.589
+00:01:41.657 --> 00:01:44.593
 the elbow. The arm has two degrees of freedom.
 
 28
-00:01:44.662 --> 00:01:48.365
+00:01:44.666 --> 00:01:48.369
 So draw those two angles on two axes. Every pose of the
 
 29
-00:01:48.465 --> 00:01:52.167
+00:01:48.469 --> 00:01:52.171
 arm is now a single point in this square. Move the arm,
 
 30
-00:01:52.267 --> 00:01:56.730
+00:01:52.271 --> 00:01:56.734
 and the point moves. This square is the arm's configuration space.
 
 31
-00:01:56.862 --> 00:02:00.800
+00:01:56.866 --> 00:02:00.804
 Keep turning the shoulder the same way. The arm moves smoothly,
 
 32
-00:02:00.900 --> 00:02:04.133
+00:02:00.904 --> 00:02:04.137
 but the point runs off the right edge and comes back
 
 33
-00:02:04.233 --> 00:02:07.274
+00:02:04.237 --> 00:02:07.278
 in on the left. The two edges are the same place.
 
 34
-00:02:08.662 --> 00:02:12.284
+00:02:08.666 --> 00:02:12.288
 Now put an obstacle on the table: a disc. For the arm, it
 
 35
-00:02:12.384 --> 00:02:15.810
+00:02:12.388 --> 00:02:15.814
 is a round thing in the way. What is it for the point?
 
 36
-00:02:16.310 --> 00:02:20.260
+00:02:16.300 --> 00:02:20.249
 Ask every point of the square one question: with these two angles,
 
 37
-00:02:20.360 --> 00:02:24.003
+00:02:20.349 --> 00:02:23.992
 does the arm touch the disc? Hold the shoulder here and sweep
 
 38
-00:02:24.103 --> 00:02:27.562
+00:02:24.092 --> 00:02:27.552
 the elbow. Where the arm collides, the point is forbidden.
 
 39
-00:02:27.644 --> 00:02:30.519
+00:02:27.633 --> 00:02:30.508
 With the first link lying across the disc, no
 
 40
-00:02:30.619 --> 00:02:34.024
+00:02:30.608 --> 00:02:34.013
 elbow angle helps, and the whole column is forbidden.
 
 41
-00:02:34.090 --> 00:02:38.124
+00:02:34.100 --> 00:02:38.133
 Do this for every column, and the disc turns into this shape: a
 
 42
-00:02:38.224 --> 00:02:43.110
+00:02:38.233 --> 00:02:43.120
 wall with two hooks. It is the same obstacle, seen from configuration space.
 
 43
-00:02:43.210 --> 00:02:47.251
+00:02:43.200 --> 00:02:47.241
 Now moving the arm is a problem about a point. The straight path
 
 44
-00:02:47.351 --> 00:02:51.198
+00:02:47.341 --> 00:02:51.188
 from start to goal runs into the wall: the arm hits the disc.
 
 45
-00:02:51.298 --> 00:02:54.178
+00:02:51.266 --> 00:02:54.146
 But the edges are the same place. So the point can
 
 46
-00:02:54.278 --> 00:02:57.099
+00:02:54.246 --> 00:02:57.067
 leave on the left and come back on the right. The
 
 47
-00:02:57.199 --> 00:03:00.198
+00:02:57.167 --> 00:03:00.166
 arm swings round the other way, and touches nothing.
 
 48
-00:03:01.998 --> 00:03:04.544
+00:03:01.966 --> 00:03:04.512
 This loop is also the map of the course.
 
 49
-00:03:04.644 --> 00:03:07.850
+00:03:04.612 --> 00:03:07.818
 Each part ahead rebuilds one piece of it properly.
 
 50
-00:03:07.950 --> 00:03:11.570
+00:03:07.900 --> 00:03:11.520
 First the model in the middle: geometry, then physics.
 
 51
-00:03:11.650 --> 00:03:14.669
+00:03:11.600 --> 00:03:14.618
 Then control, and planning by optimisation.
 
 52
-00:03:14.769 --> 00:03:18.150
+00:03:14.718 --> 00:03:18.100
 Then motion planning, estimation and perception.
 
 53
-00:03:18.217 --> 00:03:21.370
+00:03:18.200 --> 00:03:21.353
 And in the last two notebooks, neural networks learn
 
 54
-00:03:21.470 --> 00:03:23.685
+00:03:21.453 --> 00:03:23.668
 to do several of these boxes at once.
 
 55
-00:03:25.084 --> 00:03:29.142
+00:03:25.066 --> 00:03:29.125
 A robot is a loop that senses, decides and acts, over and
 
 56
-00:03:29.242 --> 00:03:34.104
+00:03:29.225 --> 00:03:34.086
 over. And in configuration space, the whole robot is a single point.
 
 57
-00:03:35.004 --> 00:03:37.635
+00:03:34.966 --> 00:03:37.598
 Every part from here on fills in one box of
 
 58
-00:03:37.735 --> 00:03:40.874
+00:03:37.698 --> 00:03:40.837
 this loop. Next comes the first piece of the model:
 
 59
-00:03:40.974 --> 00:03:44.432
+00:03:40.937 --> 00:03:44.394
 rotations and frames, the language for where things are.
 
