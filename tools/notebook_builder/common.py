@@ -95,10 +95,15 @@ os.chdir(ROOT); sys.path.insert(0, str(ROOT))
 '''
 
 IMPORT_CELL = '''
-import importlib.util, subprocess
+import importlib.util, sys
 missing = [p for p in ["numpy", "matplotlib", "torch", "mujoco", "imageio", "imageio_ffmpeg"] if importlib.util.find_spec(p) is None]
-if missing:
-    print("installing", missing); subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", "-r", "requirements.txt"])
+if missing:                                  # the wrong kernel: say which one to choose, and install nothing
+    print(f"This kernel cannot import {', '.join(missing)}: it runs {sys.executable},\\n"
+          "probably not the course's environment (.venv).\\n"
+          "JupyterLab: quit it, then start it from the course folder with: source .venv/bin/activate && jupyter lab\\n"
+          "VS Code: Select Kernel (top right) -> Python Environments -> .venv\\n"
+          "Then restart the kernel and run the notebook again. In a terminal, python -m r101.doctor checks the setup.")
+    raise ModuleNotFoundError("the notebook runs on the wrong kernel: choose the .venv kernel (see above)")
 
 import math, time
 import numpy as np

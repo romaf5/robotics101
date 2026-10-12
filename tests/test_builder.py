@@ -43,7 +43,29 @@ def test_import_cell_orders_viz_before_mujoco():
     assert "from dataclasses import dataclass, field" in s
 
 
-MPS_FALLBACK = 'os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")'
+def test_import_cell_never_installs_anything():
+    s = common.IMPORT_CELL
+    assert "pip" not in s and "subprocess" not in s and "check_call" not in s
+
+
+def test_import_cell_on_the_wrong_kernel_says_which_kernel_to_choose(monkeypatch, capsys):
+    # A kernel without the course's packages (VS Code or JupyterLab on another Python): plain instructions, then one
+    # short error that stops Run All, and nothing installed.
+    import importlib.util, subprocess
+    real = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name, *a: None if name in ("torch", "mujoco") else real(name, *a))
+    monkeypatch.setattr(subprocess, "check_call", lambda *a, **k: pytest.fail("the import cell tried to install"))
+    with pytest.raises(ModuleNotFoundError) as error:
+        exec(common.IMPORT_CELL, {})
+    out = capsys.readouterr().out
+    assert "torch, mujoco" in out and sys.executable in out
+    for words in ("kernel", ".venv", "JupyterLab", "VS Code", "python -m r101.doctor"):
+        assert words in out, words
+    assert len(out.strip().splitlines()) <= 6
+    assert "kernel" in str(error.value) and len(str(error.value)) < 120
+
+
+MPS_FALLBACK ='os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")'
 
 
 @pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))

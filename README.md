@@ -44,7 +44,14 @@ build the notebook yourself (see "Regenerating notebooks and videos"); it contai
 
 ## Setup
 
-You need Python 3.12 and git. Clone the repository, then, from inside its folder:
+You need Python 3.12 and git. Clone the repository with its latest version only, since its history holds every
+earlier render of every video (hundreds of megabytes you do not need):
+
+```bash
+git clone --depth 1 https://github.com/romaf5/robotics101.git && cd robotics101
+```
+
+Then, from inside its folder:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && python -m r101.doctor && jupyter lab
@@ -54,6 +61,12 @@ This is the same on a Mac and on Linux. It creates a virtual environment in `.ve
 course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab and its Python kernel),
 runs the environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time,
 only `source .venv/bin/activate && jupyter lab` is needed.
+
+The notebooks never install anything themselves. If a notebook's import cell (its third cell) prints that it
+cannot import a package, the notebook is running on a Python other than the course's `.venv`: in JupyterLab,
+quit and start it again with `source .venv/bin/activate && jupyter lab`; in VS Code, choose the kernel with
+"Select Kernel" (top right), then "Python Environments", then `.venv`. Restart the kernel and run the notebook
+again; `python -m r101.doctor` in a terminal checks the environment.
 
 On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package (`sudo apt install python3-venv`).
 
