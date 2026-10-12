@@ -38,7 +38,7 @@ ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size
 .venv/bin/python -m pytest -q tests -m "not slow"
 ```
 
-The tests marked `slow` run `render.py` end to end on two small scenes that fail on purpose, and run the
+The tests marked `slow` run `render.render` end to end on two small scenes that fail on purpose, and run the
 pick-and-place expert for a hundred episodes; the quick run leaves them out and takes a few minutes. No test
 executes a whole notebook: that is what the two `run_nb.py` commands above are for. Every contact sheet goes to
 `media/previews/`, which git ignores; nothing is written beside the videos, so `git add videos` stages only the
@@ -50,9 +50,9 @@ A frame at full resolution, for checking a detail:
 `render.py` never hangs. If the scene raises, it prints `part P: FAILED (<reason>; see <log>)` with the end of the
 traceback and exits non-zero; `<log>` is the full path of `media/logs/partPP.log`, or of
 `media/logs/partPP_final.log` for a final render. A Part that runs past its time limit (`--timeout
-SECONDS`, default 1800 for a preview and 3600 for a final) is killed and reported the same way. A second render of the same Part at
-the same quality is refused while one is running, so do not start a preview twice; a preview and a final of the
-same Part may run together.
+SECONDS`, default 1800 for a preview and 3600 for a final) is killed and reported the same way. A second render of
+the same Part at the same quality is refused while one is running, so do not start a preview twice; a preview and a
+final of the same Part may run together.
 
 ## Notebook section
 
@@ -122,9 +122,10 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   particular wrong answer and name the mistake, each guarded so that it fires only for that mistake, with a general
   message last. Test data must not be special where a wrong formula would coincide with the right one: in the case
   meant to tell them apart, no identity, symmetric or 180-degree rotations and no zero or equal components. (A
-  simpler first case without rotations, for readable messages, is fine when a later case catches what it cannot,
-  as in Exercise 2.2.) Run the tests against two or three wrong solutions before trusting the messages, among them
-  the transposed, negated and swapped variants of the solution.
+  simpler first case without rotations, for readable messages, is allowed only if none of its named messages can
+  fire for a different mistake: put the named-mistake guards on the case with general data and leave the simple
+  case its general message, as in Exercise 2.2.) Run the tests against two or three wrong solutions before trusting
+  the messages, among them the transposed, negated and swapped variants of the solution.
 - **The video must not give away a quiz answer.**
 
 ## Scene

@@ -718,20 +718,13 @@ def cube_in_camera(T_base_gripper, T_gripper_camera, p_base):
     r"""
 def _tests(fn):
     I = np.eye(3)
-    # Case 1: no rotations anywhere. The camera sits at (1, 2, 3) + (0, 0, 0.1) = (1, 2, 3.1) in the base frame,
-    #   so the cube at (1.1, 2, 3.6) is at (1.1, 2, 3.6) - (1, 2, 3.1) = (0.1, 0, 0.5) from the camera.
-    got = fn(make_T(I, [1, 2, 3]), make_T(I, [0, 0, 0.1]), np.array([1.1, 2.0, 3.6]))
-    assert got is not None, "return the cube's position"
-    assert np.shape(got) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got)}"
-    # Particular mistakes first, each recognised by the answer it produces, then the general check.
-    #   chain run forwards:   (1.1, 2, 3.6) + (1, 2, 3) + (0, 0, 0.1) = (2.1, 4, 6.7)
-    assert not np.allclose(got, [2.1, 4.0, 6.7]), (
-        "that is the chain run forwards (T_base_gripper @ T_gripper_camera applied to the point). The point is "
-        "given in the base frame, so the transform you need is T_camera_base")
-    #   stopped at the gripper:  (1.1, 2, 3.6) - (1, 2, 3) = (0.1, 0, 0.6)
-    assert not np.allclose(got, [0.1, 0.0, 0.6]), (
-        "that is the cube in the gripper frame: only T_base_gripper was undone. One more step takes it to the camera")
-    assert np.allclose(got, [0.1, 0.0, 0.5]), f"case 1 (no rotations): expected [0.1, 0.0, 0.5], got {np.round(got, 3)}"
+    # Case 1: no rotations anywhere, for a readable message. The camera sits at (1, 2, 3) + (0, 0, 0.1) = (1, 2, 3.1)
+    #   in the base frame, so the cube at (1.1, 2, 3.6) is at (1.1, 2, 3.6) - (1, 2, 3.1) = (0.1, 0, 0.5) from it.
+    #   Without rotations, several different mistakes give the same numbers here, so only the general message
+    #   belongs to this case; the named ones are in case 2, where each mistake gives its own answer.
+    got1 = fn(make_T(I, [1, 2, 3]), make_T(I, [0, 0, 0.1]), np.array([1.1, 2.0, 3.6]))
+    assert got1 is not None, "return the cube's position"
+    assert np.shape(got1) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got1)}"
 
     # Case 2, by hand.  Gripper: turned 90° about z, at (1, 0.4, 0.2).  Camera on the gripper: turned 90° about x,
     #   at (0.1, 0.2, 0.4).  Quarter turns, not half turns: a 180° turn (alone, or as the product of two turns) equals
@@ -741,7 +734,11 @@ def _tests(fn):
     #   gripper -> camera:  (0.4, -0.2, 0.9) - (0.1, 0.2, 0.4) = (0.3, -0.4, 0.5);  Rx(-90°) of that = (0.3, 0.5, 0.4)
     T_bg, T_gc = make_T(rotz(np.pi / 2), [1, 0.4, 0.2]), make_T(rotx(np.pi / 2), [0.1, 0.2, 0.4])
     got = np.asarray(fn(T_bg, T_gc, np.array([1.2, 0.8, 1.1])), dtype=float)
-    #   The two inverses in the wrong order pass case 1 (pure shifts commute) and show up here:
+    assert np.shape(got) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got)}"
+
+    # Particular mistakes first, each recognised by the answer it produces here (all different from one another),
+    # then the general checks.
+    #   The two inverses in the wrong order pass case 1 (pure shifts commute):
     #   (1.2, 0.8, 1.1) - (0.1, 0.2, 0.4) = (1.1, 0.6, 0.7); Rx(-90°) -> (1.1, 0.7, -0.6);
     #   - (1, 0.4, 0.2) -> (0.1, 0.3, -0.8); Rz(-90°) -> (0.3, -0.1, -0.8)
     assert not np.allclose(got, [0.3, -0.1, -0.8]), (
@@ -753,6 +750,22 @@ def _tests(fn):
     assert not np.allclose(got, [0.5, 0.4, 0.3]), (
         "the rotation is undone the wrong way: the inverse of a rotation R is its transpose R.T, so T_camera_base "
         "turns by R.T, not by R (inv_T builds it for you)")
+    #   stopped at the gripper: the middle result above, (0.4, -0.2, 0.9)
+    assert not np.allclose(got, [0.4, -0.2, 0.9]), (
+        "that is the cube in the gripper frame: only T_base_gripper was undone. One more step takes it to the camera")
+    #   chain run forwards, T_base_camera applied to the point: Rz(90°) Rx(90°) sends (x, y, z) to (z, x, y), so
+    #   (z, x, y) of (1.2, 0.8, 1.1) = (1.1, 1.2, 0.8); + (0.8, 0.5, 0.6) = (1.9, 1.7, 1.4)
+    assert not np.allclose(got, [1.9, 1.7, 1.4]), (
+        "that is the chain run forwards (T_base_gripper @ T_gripper_camera applied to the point). The point is "
+        "given in the base frame, so the transform you need is T_camera_base")
+    #   right rotation, translation with the wrong sign (R.T p + R.T t instead of R.T p - R.T t), with R as above and
+    #   t = (0.8, 0.5, 0.6) the camera's position: R.T sends (a, b, c) to (b, c, a), so R.T p = (0.8, 1.1, 1.2) and
+    #   R.T t = (0.5, 0.6, 0.8); the right answer is the difference (0.3, 0.5, 0.4), the wrong one the sum (1.3, 1.7, 2.0)
+    assert not np.allclose(got, [1.3, 1.7, 2.0]), (
+        "the rotation is right but the translation has the wrong sign: T_camera_base = inv_T(T_base_camera) is "
+        "[R.T, -R.T t], not [R.T, +R.T t] (inv_T builds it for you)")
+
+    assert np.allclose(got1, [0.1, 0.0, 0.5]), f"case 1 (no rotations): expected [0.1, 0.0, 0.5], got {np.round(got1, 3)}"
     assert np.allclose(got, [0.3, 0.5, 0.4]), f"case 2 (with rotations): expected [0.3, 0.5, 0.4], got {np.round(got, 3)}"
 """,
     r"""
