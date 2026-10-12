@@ -981,14 +981,14 @@ REGISTRY.update({e.name: e for e in [
           "Adam steps: gain in the share of episodes passing over the cube; drop in the share ending parked",
           [("above_gain", ">=", 0.2), ("parked_drop", ">=", -0.03)], _train_pick_dagger, seed=0),
     Entry("pick_act", "pick_act.pt", "ACT on 300 demonstrations, 8 of each 16-step plan executed: " + PICK_WORDS,
-          [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
+          [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05), ("success", ">=", 0.8)],
           _pick_chunk_entry("act"), seed=0),
     Entry("pick_diffusion", "pick_diffusion.pt", "diffusion policy (DDPM-100), 8 of each 16-step plan executed: "
-          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
-          _pick_chunk_entry("ddpm"), seed=0),
+          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
+                         ("success", ">=", 0.8)], _pick_chunk_entry("ddpm"), seed=1),
     Entry("pick_flow", "pick_flow.pt", "flow-matching policy (10 Euler steps), 8 of each 16-step plan executed: "
-          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
-          _pick_chunk_entry("flow"), seed=0),
+          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
+                         ("success", ">=", 0.85)], _pick_chunk_entry("flow"), seed=0),
 ]})
 
 if __name__ == "__main__":
