@@ -48,18 +48,39 @@ _RENDER_XML = """<mujoco><worldbody><light pos="0 0 3" dir="0 0 -1"/>
 <geom type="sphere" size="0.3" pos="0 0 0.3" rgba="1 0 0 1"/></worldbody></mujoco>"""
 
 
+_RENDER_HINTS = {
+    "darwin": "hint (macOS): MuJoCo renders through the system's OpenGL (CGL) with nothing to install; unset "
+              "MUJOCO_GL if you set it, else reinstall mujoco: pip install --force-reinstall --no-deps mujoco",
+    "linux": "hint (Linux): without a display MuJoCo renders through EGL; install it (Debian/Ubuntu: sudo apt "
+             "install libegl1), or try MUJOCO_GL=osmesa with libosmesa6 installed",
+}
+
+
+class CheckFailed(RuntimeError):
+    """A failed check with a one-line hint on how to fix it."""
+
+    def __init__(self, message, hint):
+        super().__init__(message)
+        self.hint = hint
+
+
+def _render_hint():
+    key = "darwin" if sys.platform == "darwin" else "linux" if sys.platform.startswith("linux") else None
+    return _RENDER_HINTS[key] if key else "\n".join(_RENDER_HINTS.values())
+
+
 def check_render():
-    """Render one MuJoCo frame through r101.viz (skipped while that module is missing)."""
+    """Render one MuJoCo frame through r101.viz; fail, with a hint, if r101.viz or a renderer cannot be made."""
     try:
         from r101.viz import render
-    except ImportError:
-        print("render check skipped: r101.viz not available yet")
-        return
-    import mujoco
-    model = mujoco.MjModel.from_xml_string(_RENDER_XML)
-    data = mujoco.MjData(model)
-    mujoco.mj_forward(model, data)
-    img = render(model, data, width=160, height=120)
+        import mujoco
+        model = mujoco.MjModel.from_xml_string(_RENDER_XML)
+        data = mujoco.MjData(model)
+        mujoco.mj_forward(model, data)
+        img = render(model, data, width=160, height=120)
+    except Exception as e:
+        raise CheckFailed(f"could not render a frame through r101.viz ({type(e).__name__}: {e})",
+                          _render_hint()) from e
     if img.shape != (120, 160, 3) or img.dtype != np.uint8:
         raise RuntimeError(f"render returned shape {img.shape} dtype {img.dtype}, expected (120, 160, 3) uint8")
     if not img.std() > 1:
@@ -91,6 +112,8 @@ def main():
             check()
         except Exception as e:
             print(f"FAILED {check.__name__}: {type(e).__name__}: {e}")
+            if getattr(e, "hint", None):
+                print(e.hint)
             return 1
     print("OK")
     return 0
