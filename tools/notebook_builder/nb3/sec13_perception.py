@@ -454,6 +454,16 @@ def _tests(fn):
     got = np.asarray(fn(K, T, np.array([50.0, 140.0]), 2.0), dtype=float)
     assert np.allclose(got, [3, 0, 0]), f"pixel (50, 140) at depth 2: expected (3, 0, 0), got {got.round(3)}"
 
+    # A second camera, at the same place but looking straight up and turned a quarter turn: its rotation matrix is
+    # not symmetric, so a transposed rotation shows.  Camera (xc, yc, zc) is the world point (1 - yc, xc, 2 + zc).
+    # Pixel (150, 90) at depth 1: camera (1, 0.5, 1)  ->  world (0.5, 1, 3).
+    T_up, cam = make_T(rotz(np.pi / 2), [1.0, 0.0, 2.0]), np.array([1.0, 0.5, 1.0])
+    got = np.asarray(fn(K, T_up, np.array([150.0, 90.0]), 1.0), dtype=float)
+    assert not np.allclose(got, T_up[:3, :3].T @ cam + T_up[:3, 3]), (
+        "the rotation was applied transposed (R.T @ p + t). T_world_cam turns camera coordinates into world "
+        "coordinates with R itself: p_world = R p_cam + t")
+    assert np.allclose(got, [0.5, 1, 3]), f"second camera, pixel (150, 90) at depth 1: expected (0.5, 1, 3), got {got.round(3) + 0.0}"
+
     # Pixel (100, 90) at depth 0.5: camera (0.25, 0.25, 0.5)  ->  world (1.25, 0.25, 1.5).
     got = np.asarray(fn(K, T, np.array([100.0, 90.0]), 0.5), dtype=float)
     assert np.allclose(got, [1.25, 0.25, 1.5]), f"pixel (100, 90) at depth 0.5: expected (1.25, 0.25, 1.5), got {got.round(3)}"
@@ -488,7 +498,6 @@ fig = plt.figure(figsize=(7.5, 4.6))
 ax = axes_3d(fig, lim=((0.25, 0.85), (-0.42, 0.42), (0.0, 0.25)), title="The depth image as a point cloud in the world frame")
 ax.view_init(elev=28, azim=-150)
 ax.scatter(*points[keep].T, c=colours[keep], s=2, depthshade=False)
-draw_frame(ax, length=0.12, p=[0.3, -0.38, 0.0])              # the world frame's axes, drawn at a corner of the view
 plt.show()
 """))
 
@@ -589,8 +598,9 @@ print(f"angle between the two normals: {np.rad2deg(np.arccos(min(1.0, normal @ n
 
 CELLS.append(md(r"""
 The same plane from about one point in fifty, and the fit itself now takes almost no time. The thinning is not
-free (its own timing is printed), so for a single plane fit the saving is modest; it pays when several later
-steps reuse the thinned cloud. Its other merit is an even density: a depth camera puts more points on each
+free. Compare the printed timings: the thinning takes about as long as the fit on all the points did (on some
+machines longer), so for this single plane fit little or nothing is gained. It pays when several later steps
+reuse the thinned cloud. Its other merit is an even density: a depth camera puts more points on each
 square centimetre of a near surface than of a far one, and one point per voxel takes that bias out of every
 vote that follows. Where only the vote matters, a random subset of the points is cheaper still, and the
 complete pipeline in 13.5 does that.
@@ -649,17 +659,19 @@ CELLS.append(md(r"""
 
 * In the overhead cloud less than 1 % of the points are cubes, and least squares is wrong by less than half a
   millimetre. Honesty first: *in this scene a plain least-squares fit would have worked.* A table with three
-  small cubes on it is nearly all table.
+  small cubes on it is nearly all table. The size of the error can be predicted: the least-squares plane
+  passes through the centroid of the points, so outliers lift it by about their fraction times their height,
+  here $0.009 \times 40$ mm $\approx 0.4$ mm.
 * In the front camera's cloud the arm and the cubes are only about 3 % of the points, but the arm's points are
   tens of centimetres above the table, and squared distances make far points count for much more than their
-  number. The
-  least-squares plane floats about 2 cm above the table: in the slice it passes through the middle of the
+  number. The same estimate, a fraction of 0.03 times a typical height of half a metre, gives a centimetre or
+  two, and the fit tilts as well. The least-squares plane floats about 2 cm above the table: in the slice it passes through the middle of the
   4 cm cube. A threshold above that plane would cut every cube in half. RANSAC, on the same points, is still
   at zero.
 * The difference is what an outlier costs. In least squares each point pulls with a force that grows with its
   distance. In RANSAC a point is either within the threshold or it is not, and a point far away counts for
   nothing. That is the idea to keep: **when part of the data belongs to a different model, bound what a single
-  point can contribute.** You met the same problem at the end of Part 12, where one wrong loop closure bent a
+  point can contribute.** You met the same problem in 12.4, where one wrong loop closure bent a
   whole map.
 """))
 
@@ -769,6 +781,11 @@ CELLS.append(md(r"""
 An error of a hundredth of a millimetre should make you suspicious, and it should: the simulator's depth is
 exact. A real depth camera at this distance is noisy by a millimetre or more per pixel. To see what that does,
 first collect the whole chain into one function, then feed it depth images with noise added.
+
+The noise model is the simplest one: **Gaussian noise of standard deviation $\sigma$, added independently to
+every depth pixel.** (A real sensor is less kind: its noise grows with $z^2$, see 13.7, and neighbouring
+pixels err together.) Each level is tried on four noisy images, which gives twelve cube poses; the horizontal
+error and the error in height are reported separately, because they behave differently.
 """))
 
 CELLS.append(code(r"""
@@ -787,36 +804,47 @@ def detect_cubes(depth, rgb, K, T_world_cam, rng, threshold=0.004):
     return found
 
 def pose_errors(found):
-    '''Per cube: (position error of the top face in mm, yaw error in degrees), against the simulator's truth.'''
-    errors = {}
+    '''Per cube: (horizontal error in mm, height error in mm with its sign, yaw error in degrees) against the truth.'''
+    errors = []
     for name, T_world_top in found.items():
         T_true = cube_pose(model, data, name)
+        top_true = (T_true @ [0, 0, CUBE_SIZE / 2, 1])[:3]
         yaw, yaw_true = np.arctan2(T_world_top[1, 0], T_world_top[0, 0]), np.arctan2(T_true[1, 0], T_true[0, 0])
-        errors[name] = (1000 * np.linalg.norm(T_world_top[:3, 3] - (T_true @ [0, 0, CUBE_SIZE / 2, 1])[:3]),
-                        abs(np.rad2deg(quarter_turn_difference(yaw, yaw_true))))
+        errors.append((1000 * np.linalg.norm(T_world_top[:2, 3] - top_true[:2]), 1000 * (T_world_top[2, 3] - top_true[2]),
+                       abs(np.rad2deg(quarter_turn_difference(yaw, yaw_true)))))
     return errors
 
 rng = np.random.default_rng(1)
-for sigma in [0.0, 0.0005, 0.001, 0.002]:                     # standard deviation of the depth noise, metres
+for sigma in [0.0005, 0.001, 0.002]:                          # standard deviation of the depth noise, metres
     errors, n_found = [], []
-    for trial in range(3):                                    # three noisy images per level: 9 cube poses
+    for trial in range(4):                                    # four noisy images per level: 12 cube poses
         noisy = depth + rng.normal(0, sigma, depth.shape).astype(np.float32)
         found_noisy = detect_cubes(noisy, rgb, K, T_world_cam, rng, threshold=max(0.004, 3 * sigma))
-        errors += list(pose_errors(found_noisy).values()); n_found.append(len(found_noisy))
-    position, yaw_error = np.array(errors).T
-    print(f"depth noise {1000 * sigma:3.1f} mm:  cubes found {n_found}   position error: mean {position.mean():5.2f} mm, worst {position.max():5.2f} mm"
-          f"   yaw error: mean {yaw_error.mean():4.1f}°, worst {yaw_error.max():4.1f}°")
+        errors += pose_errors(found_noisy); n_found.append(len(found_noisy))
+    horizontal, height_error, yaw_error = np.array(errors).T
+    print(f"noise {1000 * sigma:3.1f} mm: cubes found {n_found}  horizontal error: median {np.median(horizontal):4.2f}, worst {horizontal.max():5.2f} mm"
+          f"   height: {height_error.mean():+5.2f} mm on average ({height_error.mean() / (1000 * sigma):+.1f} sigma)"
+          f"   yaw error: median {np.median(yaw_error):4.1f}°, worst {yaw_error.max():4.1f}°")
 """))
 
 CELLS.append(md(r"""
-**What to notice.** With half a millimetre of noise the poses are still good to a fraction of a millimetre.
-At one millimetre the average error is a few millimetres, and the worst of the nine poses is about a
-centimetre off with a yaw that is wrong by 25° (for a square, 45° is as wrong as a yaw can be). At two
-millimetres the *average* is most of a centimetre. The plane fit and the clustering survive all of this (three
-cubes are found every time); what gives way is the last step. `box_pose_from_points` defines the top
-face as "the points within 2 mm of the highest one", a rule that suits clean data and trusts a single extreme
-point. With noise, the highest point is an outlier, the "top face" shrinks to a ragged subset, and the
-smallest rectangle around it has no reason to line up with the cube.
+**What to notice.** The plane fit and the clustering survive every level: three cubes are found in every image.
+The poses do not survive as well, and their height and their outline fail in different ways.
+
+* **Height: a bias.** The top face always reads too *high*: by a fraction of a millimetre at the lowest noise
+  level, by about 1.7 σ at one millimetre, and by more than two σ at two millimetres (the height column). The
+  sign never changes, so this is not scatter. `box_pose_from_points` takes "the points within 2 mm of the
+  highest one" and averages their heights. With noise, those are the points whose noise happened to push them
+  up: the mean of the upper tail of the noise, which lies above the true surface.
+* **Outline: usually fine, occasionally far off.** The horizontal position and the yaw come from the smallest
+  rectangle around those same points. At one millimetre of noise the *median* horizontal error is still a
+  fraction of a millimetre and the median yaw error is zero, but the worst of the twelve poses is a centimetre
+  off, with a yaw wrong by 25° (for a square, 45° is as wrong as a yaw can be). Now and then only a few points
+  fall within 2 mm of the highest one, and a rectangle around a few points has no reason to line up with the
+  cube. At two millimetres that is no longer the exception: the median errors are several millimetres and
+  several degrees.
+
+
 
 It is the lesson of 13.4 again, one level up: *an estimator built on an extreme value is fragile.* Real
 systems fit the top face robustly (RANSAC once more, on each cluster), average several depth frames, or align a
@@ -884,13 +912,13 @@ def move(q_from, q_to, seconds, gripper_open=True):
         data.ctrl[7] = 255 if gripper_open else 0
         mujoco.mj_step(model, data)
         if k % 25 == 0:                                        # 25 steps of 2 ms: 20 frames a second
-            clip.append(render(model, data, camera="front", width=W, height=H)[60:420, 80:560])
+            clip.append(render(model, data, camera="front", width=W, height=H)[170:410, 140:460])   # the work area
 
 z_before = cube_pose(model, data, "red")[2, 3]
 move(PANDA_ASIDE, q_hover, 1.6)                                # swing over the cube
 move(q_hover, q_grasp, 0.9)                                    # descend
 true_centre = cube_pose(model, data, "red")[:3, 3]
-print("hand point after the descent:", data.site_xpos[tcp].round(4))
+print("hand point after the descent:", data.site_xpos[tcp].round(4), f"  (its target height was {1000 * (T_world_top[2, 3] - 0.012):.0f} mm)")
 print("true centre of the red cube: ", true_centre.round(4))
 print(f"horizontal distance between them: {1000 * np.linalg.norm(data.site_xpos[tcp][:2] - true_centre[:2]):.1f} mm")
 """))
@@ -906,13 +934,22 @@ show_video(clip, fps=20, width=480)
 CELLS.append(md(r"""
 **What to notice.** The hand comes down over the red cube with its fingers on either side, closes, and lifts
 it. The hand point ends within a millimetre or so of the cube's true centre horizontally (the remainder is
-the servo's tracking error, not perception's), and the cube rises about 11 cm with the hand.
+the servo's tracking error, not perception's), and the cube rises about 11 cm with the hand. Vertically the
+hand is less exact: when the descent ends it is still about 6 mm above its target height. The joint servos
+lag behind a moving target, as every proportional controller of Part 6 did, and `move` does not wait for them
+to settle. The fingers are long enough for that not to matter here.
 
 Trace what happened, because **this is the whole loop of Part 1, run with real parts for the first time**:
 *sense* (an RGB-D image), *estimate* (plane, clusters, a pose in the world frame), *plan* (two hand poses and
 the joint angles for them), *control* (joint servos tracking a ramp), *act*. At no point was the arm told where
-the cube was. This chain, with the planner of Part 10 in the middle of it, is the scripted expert that will
-generate demonstrations for the learned policies of notebook 4.
+the cube was.
+
+Keep this plan in mind (hover, descend, close, lift), because you will meet it again. The scripted expert that
+generates the demonstrations in notebook 4 follows the same waypoints, turned into joint commands by the same
+`ik_dls`, and carries on to a zone (carry, lower, open). It differs in one respect: it skips the camera and
+reads the cubes' positions from the simulator. The policies trained on its demonstrations cannot do that. They
+have to get what they need to know from their inputs: a low-dimensional state throughout notebook 4, and
+camera images from Part 19 on.
 
 One thing it did not do is look again. The camera took one picture, and the arm then moved with its eyes shut
 ("look, then move"). And look at what the overhead camera sees now:
@@ -961,11 +998,11 @@ CELLS += quiz_cells("13.3",
     "A camera hangs 2 m above a workbench, looking straight down. Its true orientation differs by 0.5° from the pose "
     "in the calibration file; its position and its depth readings are exact. About how far from the truth does the "
     "pipeline place an object on the bench?",
-    ["about 17 mm", "about 4 mm", "about 0.2 mm", "0 mm: exact depth cancels an orientation error"], "A",
+    ["about 17 mm", "about 4 mm", "about 1 m", "0 mm: exact depth cancels an orientation error"], "A",
     "A rotation error swings every back-projected ray about the camera, so a point at distance z moves sideways by "
     "z tan(angle) = 2000 mm x tan(0.5°), about 17 mm. About 4 mm would be right for a camera only 0.5 m away: the "
-    "error grows with distance, which is why a wrist camera close to the object is so forgiving. 0.2 mm confuses "
-    "degrees with a much smaller angle. And exact depth does not help: depth is measured along the camera's own "
+    "error grows with distance, which is why a wrist camera close to the object is so forgiving. About 1 m comes from "
+    "feeding 0.5 to the tangent as radians (0.5 rad is nearly 29 degrees), the commonest slip with angles. And exact depth does not help: depth is measured along the camera's own "
     "axis, so a camera that is wrong about where that axis points puts a correctly measured point in the wrong place.")
 
 # ------------------------------------------------------------------------------------------------------ 13.7
@@ -1021,7 +1058,8 @@ model_two.cam_pos[cam] = home; mujoco.mj_forward(model_two, data_two)  # put the
 
 CELLS.append(md(r"""
 **What to notice.** Two colour images and no depth sensor give the cube's position to a fraction of a
-millimetre, once the baseline is 5 cm or more. The horizontal error is small for every baseline. The error in
+millimetre, once the baseline is 5 cm or more. (That is far better than a single pixel, 1.4 mm on the cube,
+would suggest: the centre of several hundred pixels of a face is known to a few hundredths of a pixel.) The horizontal error is small for every baseline. The error in
 $z$, the depth, is the one that depends on it: more than two millimetres for the shortest baseline, a tenth of
 that for the others.
 
@@ -1065,9 +1103,12 @@ print("predicted (mm):           ", predicted.round(1))
 CELLS.append(md(r"""
 **What to notice.** The measured points lie on the predicted line: double the baseline, halve the depth error.
 With a 2 cm baseline, half a pixel of noise costs about 6 cm of depth at this distance, more than a cube; with
-40 cm it costs about 3 mm. This is why stereo cameras for long range are wide, why your own depth
-perception (a 6.5 cm baseline) fades beyond a few metres, and why a depth camera, which is a stereo pair with
-a short baseline and a projector, gets noisier with the *square* of the distance.
+40 cm it costs about 3 mm. (The rendered pair above did some twenty times better at 2 cm only because its
+"pixel" was the centre of a whole face, with an error of hundredths of a pixel and not half a pixel. A single
+matched corner or texture patch is good to a fraction of a pixel at best.) This is why stereo cameras for long range are wide, why your own depth
+perception (a 6.5 cm baseline) fades beyond a few metres, and why the common "active stereo" depth cameras,
+which are a stereo pair with a short baseline and a pattern projector, get noisier with the *square* of the
+distance.
 
 What this cell skipped is the hard part of stereo: **correspondence**, deciding which pixel in the second image
 shows the same point as a pixel in the first. A cube of a unique colour made that trivial. In general it is a
@@ -1097,7 +1138,8 @@ handle" is not a colour. Learned models have taken over those parts. A map of wh
 * **Depth from one image.** Monocular depth networks (MiDaS, 2019; Depth Anything, 2024) estimate dense depth
   from a single RGB image, from learned priors about how the world looks. What a single image leaves open in
   13.1 is still open, so the scale of such depth has to be learned or anchored; the newer "metric" versions
-  are good to a few per cent, not to a millimetre.
+  are typically 5 to 20 per cent off on scenes they have not seen, which at one metre is centimetres, not
+  millimetres.
 * **Learned stereo and 3-D reconstruction.** Networks solve the correspondence problem of 13.7 (RAFT-Stereo,
   2021; FoundationStereo, 2025), and models such as DUSt3R (2024) and VGGT (2025) output point clouds *and*
   camera poses directly from a handful of uncalibrated images.
@@ -1105,8 +1147,8 @@ handle" is not a colour. Learned models have taken over those parts. A map of wh
 And then there is the option of not having a perception module at all. **A vision-language-action model (RT-2,
 2023; OpenVLA and π0, 2024) maps camera images and an instruction straight to motor commands**, with no
 explicit point cloud, plane or pose in between. Whatever such a policy needs to know about where things are, it
-has to learn from data and keep in its activations. Notebook 4 builds up to those policies, and Part 19 looks
-inside one. The trade is the one you know from the rest of machine learning: an explicit pipeline is
+has to learn from data and keep in its activations. Notebook 4 builds the policy machinery on low-dimensional
+state, and Part 19 (notebook 5) builds a small model of this kind that takes camera images. The trade is the one you know from the rest of machine learning: an explicit pipeline is
 inspectable and exact where its assumptions hold (you could measure every stage of this one against the
 truth), and fails abruptly where they do not; an end-to-end policy degrades more gracefully and is much harder
 to check. Current systems often mix the two, and whichever they choose, the cameras they look through are still
@@ -1177,6 +1219,7 @@ its surroundings (13): every box of the loop from Part 1 has an explicit, inspec
 of those algorithms needed someone to write down a model first.
 
 **Next: notebook 4, learning to act, starting with Part 14, reinforcement learning for robots.** There the
-models are no longer written down. A policy is trained in thousands of simulated robots at once, and by the end
-of the notebook policies take camera images directly. The loop stays; what fills its boxes changes.
+models are no longer written down. A policy is trained in thousands of simulated robots at once, and later
+policies copy a scripted expert. Throughout notebook 4 they act on a low-dimensional state; later in the
+course (Part 19) policies take camera images directly. The loop stays; what fills its boxes changes.
 """))

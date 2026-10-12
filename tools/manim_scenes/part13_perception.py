@@ -166,7 +166,7 @@ def reach():
             data.ctrl[7] = grip
             mujoco.mj_step(model, data)
             if k % 25 == 0:
-                rgb = viz.render(model, data, camera="front", width=W, height=H)[60:420, 80:560]
+                rgb = viz.render(model, data, camera="front", width=W, height=H)[170:410, 140:460]     # the work area
                 frames.append(np.dstack([rgb, np.full(rgb.shape[:2], 255, dtype=np.uint8)]))
     return frames, cube_pose(model, data, "red")[2, 3] - z0
 
@@ -275,7 +275,7 @@ class Part13(R101Scene):
             self.play(FadeIn(scene_point[2], scale=2), run_time=0.8)
             self.play(Indicate(scene_point[2], color=EMPH, scale_factor=1.6), run_time=1.2)
 
-        big = Polygon(O, S(Z_A, 0), S(Z_A, Y_A), color=Q_C, stroke_width=2).set_fill(Q_C, 0.15)
+        big = Polygon(O, S(Z_A, 0), S(Z_A, Y_A), color=MUTED, stroke_width=2).set_fill(MUTED, 0.18)
         small = Polygon(O, S(F_M, 0), S(F_M, F_M * Y_A / Z_A), color=EMPH, stroke_width=2).set_fill(EMPH, 0.45)
         tags = VGroup(MathTex("z", font_size=40).next_to(Line(O, S(Z_A, 0)).point_from_proportion(0.72), UP, buff=0.15),
                       MathTex("y", font_size=40).next_to(Line(S(Z_A, 0), S(Z_A, Y_A)), RIGHT, buff=0.15),
@@ -346,16 +346,19 @@ class Part13(R101Scene):
         strip = VGroup(*[Rectangle(width=width * 1.05, height=0.16, stroke_width=0).set_fill(pixel_colour(c), 1).move_to(S(p))
                          for p, c in zip(on_strip, ROW_RGB)])
         hole = Dot(cam, radius=0.09, color=INK)
-        cam_tag = label("camera", size=26).next_to(hole, UP, buff=0.15)
+        cam_tag = label(f"camera, {100 * TD[2, 3]:.0f} cm above the table", size=26).next_to(hole, UP, buff=0.15)
+        assert np.isclose(TD[2, 3], 0.40)                      # "forty centimetres above three cubes"
         rays = VGroup(*[Line(cam, S(p * (0.43 / p[2])), color=FAINT, stroke_width=1.5) for p in ROW_CAM[2::5]])
 
         inset = picture(RGB_D, 2.6).move_to([4.5, 1.7, 0])
         row_line = Line(on_picture(inset, (0, ROW)), on_picture(inset, (W, ROW)), color=EMPH, stroke_width=4)
         inset_tag = label("one row of the image", size=28, color=EMPH).next_to(inset, DOWN, buff=0.2)
 
-        with self.say("A depth camera keeps that missing number. Take one row of pixels from the overhead image. "
-                      "Each pixel is a ray leaving the camera.") as tr:
-            self.play(FadeIn(inset), FadeIn(hole), FadeIn(cam_tag), run_time=1.2)
+        with self.say("A depth camera keeps that missing number. Bring the camera close, forty centimetres above "
+                      "three cubes, and take one row of pixels from its image. Each pixel is a ray leaving the "
+                      "camera.") as tr:
+            self.play(FadeIn(hole), FadeIn(cam_tag), run_time=1.0)
+            self.play(FadeIn(inset), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             self.play(Create(row_line), FadeIn(inset_tag), run_time=1.0)
             self.play(TransformFromCopy(row_line, strip), run_time=1.8)
@@ -374,11 +377,27 @@ class Part13(R101Scene):
             reading = T(f"depth {ROW_CAM[i, 2]:.2f} m", size=28)
             readings.add(reading.next_to(S(ROW_CAM[i]), side, buff=0.25))
         readings[0].shift(0.9 * RIGHT)                          # under the table's edge, inside the safe area
+        readings[1].shift(1.45 * RIGHT + 0.1 * UP)              # clear of the camera's axis, which runs through this cube
+        readings[1].add(Line(readings[1].get_corner(DL) + 0.05 * DOWN, S(ROW_CAM[i_cube]) + 0.1 * UP, color=MUTED, stroke_width=2))
         assert np.isclose(ROW_CAM[i_table, 2] - ROW_CAM[i_cube, 2], CUBE_SIZE, atol=1e-3)
+        # Depth is measured along the camera's axis: the axis, a tick on every drawn ray at its measured depth, and a
+        # ruler beside the fan from the camera's level down to the table's depth.
+        z_table = ROW_CAM[i_table, 2]
+        axis = DashedLine(cam, S([0, 0, 0.43]), color=MUTED, stroke_width=3, dash_length=0.1)
+        ticks = VGroup(*[Line(S(p) + 0.09 * LEFT, S(p) + 0.09 * RIGHT, color=EMPH, stroke_width=4) for p in ROW_CAM[2::5]])
+        x_ruler = 0.34                                          # metres to the right of the axis: clear of the fan
+        ruler = DoubleArrow(S([x_ruler, 0, 0]), S([x_ruler, 0, z_table]), buff=0, color=EMPH, stroke_width=3, tip_length=0.2)
+        guides = VGroup(DashedLine(cam, S([x_ruler, 0, 0]), color=FAINT, stroke_width=2, dash_length=0.08),
+                        DashedLine(S(ROW_CAM[np.argmax(ROW_CAM[:, 0])]), S([x_ruler, 0, z_table]), color=FAINT, stroke_width=2, dash_length=0.08))
+        ruler_tag = VGroup(T("depth:", size=28, color=EMPH), T("along the camera's axis", size=28, color=EMPH))
+        ruler_tag.arrange(DOWN, buff=0.12, aligned_edge=LEFT).next_to(ruler, RIGHT, buff=0.25).shift(1.2 * DOWN)
         with self.say("And for each pixel, the depth image says how far out along the camera's axis the surface "
-                      "was. Push every pixel out along its ray by its depth, and the row turns into a profile of "
-                      "the scene: the flat table, and three cubes standing on it.") as tr:
+                      "was. Push every pixel out along its ray until it reaches its depth, and the row turns into "
+                      "a profile of the scene: the flat table, and three cubes standing on it.") as tr:
             self.add(cloud)
+            self.play(Create(axis), run_time=1.0)
+            self.play(Create(guides), GrowFromCenter(ruler), FadeIn(ruler_tag), run_time=1.4)
+            self.play(LaggedStart(*[FadeIn(t, scale=2) for t in ticks], lag_ratio=0.08), run_time=2.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.5))
             self.play(rebuild(cloud, dots), run_time=3.5)
             self.play(FadeIn(readings[0]), run_time=0.8)
@@ -490,15 +509,15 @@ class Part13(R101Scene):
             rest = VGroup(*[dots[k] for k in _cubes])
             self.play(Indicate(rest, color=INK, scale_factor=1.15), run_time=max(1.0, tr.get_remaining_duration()))
 
-        v0, rows = 140, 200                                     # the band of the image that holds the three cubes
+        v0, rows = 170, 140                                     # the band of the image that holds the three cubes
         image = picture(RGB_D[v0:v0 + rows], 2.3).move_to([0, 1.3, 0])
         marks = VGroup()
         for T_world_top in FOUND_D.values():                    # each estimated top-face frame, projected into the image
-            uv, _ = project(KD, TD, transform_points(T_world_top, 0.03 * np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])))
+            uv, _ = project(KD, TD, transform_points(T_world_top, 0.04 * np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]])))
             o, x_tip, y_tip = [on_picture(image, p - [0, v0], (W, rows)) for p in uv]
-            marks.add(VGroup(Arrow(o, x_tip, buff=0, color=AXIS_COLORS[0], stroke_width=5, tip_length=0.14, max_tip_length_to_length_ratio=0.5),
-                             Arrow(o, y_tip, buff=0, color=AXIS_COLORS[1], stroke_width=5, tip_length=0.14, max_tip_length_to_length_ratio=0.5),
-                             Dot(o, radius=0.06, color=INK)))
+            marks.add(VGroup(Arrow(o, x_tip, buff=0, color=AXIS_COLORS[0], stroke_width=7, tip_length=0.2, max_tip_length_to_length_ratio=0.5),
+                             Arrow(o, y_tip, buff=0, color=AXIS_COLORS[1], stroke_width=7, tip_length=0.2, max_tip_length_to_length_ratio=0.5),
+                             Dot(o, radius=0.08, color=INK)))
         boxes = VGroup(*[SurroundingRectangle(VGroup(*[dots[k] for k in _cubes[c]]), color=EST_C, buff=0.12, stroke_width=3)
                          for c in ROW_CLUSTERS])
         with self.say("Remove the table, and what is left falls into separate clusters, one for each cube. Fit a "
@@ -551,8 +570,15 @@ class Part13(R101Scene):
 
         true_box = outline(T_RED_TRUE @ make_T(np.eye(3), [0, 0, CUBE_SIZE / 2]), REF_C)       # the true top face
         wrong_box = outline(FOUND_TILTED["red"], EST_C)                                         # the estimate with the tilted pose
-        true_tag = label("where the cube is", size=28, color=REF_C).next_to(crop, UP, buff=0.2, aligned_edge=LEFT)
-        wrong_tag = label("where the arm would go", size=28, color=EST_C).next_to(crop, DOWN, buff=0.2, aligned_edge=LEFT)
+        # The estimate lands above the cube in this picture, so its label goes above the picture and the cube's below,
+        # each joined to its outline by a thin leader line.
+        wrong_tag = label("where the arm would go", size=28, color=EST_C).next_to(crop, UP, buff=0.25)
+        true_tag = label("where the cube is", size=28, color=REF_C).next_to(crop, DOWN, buff=0.25)
+        assert wrong_box.get_center()[1] > true_box.get_center()[1]
+        wrong_tag.set_x(wrong_box.get_x())
+        true_tag.set_x(true_box.get_x())
+        wrong_lead = Line(wrong_tag.get_bottom() + 0.06 * DOWN, wrong_box.get_top(), color=EST_C, stroke_width=2)
+        true_lead = Line(true_tag.get_top() + 0.06 * UP, true_box.get_bottom(), color=REF_C, stroke_width=2)
         cause = VGroup(T("camera pose wrong by", size=32, color=MUTED), T(f"{TILT_DEG:.0f}°", size=52)).arrange(DOWN, buff=0.2)
         effect = VGroup(T("the cube is misplaced by", size=32, color=MUTED), T(f"{SHIFT_MM:.0f} mm", size=52, color=EMPH)).arrange(DOWN, buff=0.2)
         cause.move_to([3.5, 1.3, 0])
@@ -560,10 +586,11 @@ class Part13(R101Scene):
         with self.say("On a real robot, the weak link is knowing exactly where the camera is. Tilt the camera's "
                       "pose by one degree, and the cube lands two centimetres away from where it really is.") as tr:
             self.play(FadeIn(crop), run_time=1.0)
-            self.play(Create(true_box), FadeIn(true_tag), run_time=1.2)
+            self.play(Create(true_box), FadeIn(true_tag), Create(true_lead), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.2))
             self.play(FadeIn(cause, shift=0.2 * UP), run_time=1.0)
-            self.play(TransformFromCopy(true_box, wrong_box), FadeIn(wrong_tag), run_time=2.0)
+            self.play(TransformFromCopy(true_box, wrong_box), run_time=1.6)
+            self.play(FadeIn(wrong_tag), Create(wrong_lead), run_time=0.8)
             self.play(FadeIn(effect, shift=0.2 * UP), run_time=1.0)
             self.play(Indicate(effect[1], color=EMPH, scale_factor=1.15), run_time=1.2)
         self.wait(1.0)
