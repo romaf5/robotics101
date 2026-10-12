@@ -475,5 +475,521 @@ REGISTRY = {e.name: e for e in [
           [("success", ">=", 1.0)], _train_reach_demos, seed=0),
 ]}
 
+# ---------------------------------------------------------------------------- imitation: Parts 16-18 (stage B)
+# Every policy below is evaluated on the same episodes: reaching starts from rollout(seed=EVAL_SEED) and
+# pick-and-place layouts from eval_seeds(100, EVAL_SEED) (at or above 2**31, so never a demonstration's), cycling
+# through the six tasks. Two entries' numbers therefore compare episode for episode. Chunk policies run under
+# r101.learn.act.ChunkExecutor; "open loop" means each 16-step plan runs to its end before the next is made.
+
+REACH_EPISODES = PICK_EPISODES = 100
+REACH_BC = {"epochs": 60, "batch_size": 256, "lr": 1e-3, "hidden": [256, 256], "loss": "mse"}
+REACH_CHUNK = {"horizon": 16, "epochs": 100, "hidden": [256, 256], "horizons": [1, 2, 4, 8]}
+REACH_ACT = {"horizon": 16, "epochs": 40, "beta": 0.01, "d_model": 32, "collapsed_beta": 10.0}
+REACH_GENERATIVE = {"ddpm": {"horizon": 16, "steps": 3000, "hidden": 256},   # DDIM needs the wider network
+                    "flow": {"horizon": 16, "steps": 2000, "hidden": 128}}   # the recipe the notebook trains live
+SAMPLERS = {"ddpm": [("ddpm", 100), ("ddim", 20), ("ddim", 10)], "flow": [("flow", 10), ("flow", 5), ("flow", 20)]}
+PICK_BC = {"adam_steps": 8000, "batch_size": 256, "lr": 1e-3, "hidden": [256, 256], "loss": "mse"}
+PICK_CURVE = {"sizes": [10, 20, 50, 100, 300], "seeds": 3}
+PICK_DAGGER = {"demos": 20, "rounds": 4, "episodes_per_round": 20, "epochs": 100, "beta": 0.5}
+REACH_EVALUATION = {"episodes": REACH_EPISODES, "rollout_seed": EVAL_SEED}
+PICK_EVALUATION = {"episodes": PICK_EPISODES, "layouts": f"eval_seeds({PICK_EPISODES}, {EVAL_SEED})",
+                   "tasks": "TASKS, cycling"}
+
+
+def _demos(ctx, name):
+    """The arrays of a demonstration set: the one this run wrote into --out, else the shipped one."""
+    with np.load(ctx.find(name), allow_pickle=False) as data:
+        return {k: data[k] for k in data.files if k not in ("config", "metrics")}
+
+
+def _shipped(ctx, name, key, fallback=float("nan")):
+    """metrics[key] of another entry's file (for a relative threshold); in a --fast run a missing file gives nan."""
+    try:
+        return read_file(ctx.find(name))[1][key]
+    except FileNotFoundError:
+        if ctx is not None and ctx.fast:
+            return fallback
+        raise
+
+
+def _executor(chunk_fn, horizon, execute=None):
+    """Receding horizon executing `execute` steps of each plan, or temporal ensembling (execute=None)."""
+    from r101.learn.act import ChunkExecutor
+    if execute is None:
+        return ChunkExecutor(chunk_fn, horizon, mode="ensemble")
+    return ChunkExecutor(chunk_fn, horizon, mode="receding", execute=execute)
+
+
+def _ms_per_chunk(chunk_fns, obs):
+    """{name: median milliseconds to plan one chunk from obs on this CPU} for a dict of chunk functions, timed in
+    turn, one call each per round (after a warm-up call), so that every one meets the same load on a shared machine."""
+    times = {name: [] for name in chunk_fns}
+    for name, fn in chunk_fns.items():
+        fn(obs)
+    for _ in range(core.scaled(30, 2)):
+        for name, fn in chunk_fns.items():
+            start = time.perf_counter()
+            fn(obs)
+            times[name].append(1000 * (time.perf_counter() - start))
+    return {name: float(np.median(t)) for name, t in times.items()}
+
+
+def _reach_rates(policy):
+    """Success, collision and timeout rates on the reaching task, and the share of episodes passing each side."""
+    from r101.learn.bc import evaluate_reach
+    r = evaluate_reach(policy, core.scaled(REACH_EPISODES, 5), seed=EVAL_SEED)
+    sides = np.asarray(r["sides"])
+    left, right = float(np.mean(sides == -1)), float(np.mean(sides == 1))
+    return {"success": float(r["success"]), "collision": float(r["collision"]), "timeout": float(r["timeout"]),
+            "left": left, "right": right, "rarer_side": min(left, right)}
+
+
+class _ActionLog:
+    """A policy wrapper that keeps every action the policy returns, per episode (for the smoothness of the motion)."""
+
+    def __init__(self, policy):
+        self.policy, self.episodes = policy, []
+
+    def reset(self):
+        if hasattr(self.policy, "reset"):
+            self.policy.reset()
+        self.episodes.append([])
+
+    def __call__(self, features):
+        action = np.asarray(self.policy(features), dtype=float)
+        self.episodes[-1].append(action.copy())
+        return action
+
+    def action_change(self):
+        """Mean size of the change of the commanded motion (dx, dy, dz) from one step to the next."""
+        steps = [np.linalg.norm(np.diff(np.array(a)[:, :3], axis=0), axis=1) for a in self.episodes if len(a) > 1]
+        return float(np.concatenate(steps).mean())
+
+
+def _stalled(run):
+    """A stall: a failure at the time limit, the hand within 5 mm of where it ended for the last 20 steps, the
+    gripper open, the target cube on the table and the hand not parked (Task 6's definition)."""
+    s = run["states"]
+    if run["success"] or run["reason"] != "time limit" or run["parked"]:
+        return False
+    still = np.linalg.norm(s[-21:, :3] - s[-1, :3], axis=1).max() < 0.005
+    return bool(still and s[-1, 3] > 0.06 and s[-1, 6] < 0.03)
+
+
+def _pick_rates(policy, expert=None, expert_dims=()):
+    """r101.learn.bc.evaluate_pick on PICK_EPISODES layouts, plus the stall share, where the stalls end, why episodes
+    end, and how much the commanded motion changes per step; plain numbers and lists only."""
+    from r101.learn.bc import evaluate_pick
+    log = _ActionLog(policy)
+    r = evaluate_pick(log, core.scaled(PICK_EPISODES, 2), seed=EVAL_SEED, expert=expert, expert_dims=expert_dims)
+    runs = r["episodes"]
+    stalls = [e for e in runs if _stalled(e)]
+    out = {k: r[k] for k in ("above", "reached", "lifted", "success", "ended_above", "parked",
+                             "median_final_distance", "fill_ins")}
+    out["stalled"] = len(stalls) / len(runs)
+    out["stall_distance"] = float(np.median([e["final_distance"] for e in stalls])) if stalls else None
+    out["stall_height"] = float(np.median([e["states"][-1, 2] - e["states"][-1, 6] for e in stalls])) if stalls else None
+    out["reasons"] = {why: sum(e["reason"] == why for e in runs) / len(runs) for why in sorted({e["reason"] for e in runs})}
+    out["mean_steps"] = float(np.mean([e["steps"] for e in runs]))
+    out["action_change"] = log.action_change()
+    out["per_task"] = {f"{cube} cube, {zone} zone": v for (cube, zone), v in r["per_task"].items()}
+    out["episodes"] = len(runs)
+    return out
+
+
+# --- the reaching task (Parts 16 and 17: cloning, chunks, ACT; Part 18: diffusion and flow) ---------------------
+
+def _train_reach_bc(ctx):
+    """Single-step cloning on the two-sided demonstrations: feedback lets it re-decide at the fork every step."""
+    from r101.learn.bc import bc_train, save_bc
+    d, s = _demos(ctx, "reach_demos.npz"), REACH_BC
+    epochs = core.scaled(s["epochs"], 2)
+    clock = _Clock()
+    policy, model, norms, log = bc_train(d["obs"], d["action"], epochs, s["batch_size"], s["lr"], tuple(s["hidden"]),
+                                         ctx.device, ctx.seed, s["loss"])
+    metrics = {**clock.read(), **_reach_rates(policy), "loss": log["loss"]}
+    config = {"demos": "reach_demos.npz", **s, "epochs": epochs, "evaluation": REACH_EVALUATION}
+    return Built(config, metrics, lambda path, c, m: save_bc(path, model.cpu(), norms, c, m))
+
+
+def _train_reach_chunk(ctx):
+    """Chunk regression (ChunkMLP) on the two-sided demonstrations: the plan made on the stem averages the sides.
+    Also: the same run open loop, re-planning every 8 steps and with temporal ensembling; trained on one side only;
+    and open loop against the chunk's length."""
+    from r101.envs.reach2d import collect_reach_demos
+    from r101.learn.act import act_chunk_fn, act_train, save_act
+    d, s = _demos(ctx, "reach_demos.npz"), REACH_CHUNK
+    H, epochs = s["horizon"], core.scaled(s["epochs"], 2)
+
+    def fit(demos, horizon):
+        return act_train(demos["obs"], demos["action"], demos["episode"], horizon, epochs, use_latent=False,
+                         hidden=tuple(s["hidden"]), device=ctx.device, seed=ctx.seed)[:2]
+
+    clock = _Clock()
+    model, norms = fit(d, H)
+    training = clock.read()
+    plan = act_chunk_fn(model, norms, ctx.device, sample_z=False)
+    metrics = {**training, **_reach_rates(_executor(plan, H, H)), "execute_8": _reach_rates(_executor(plan, H, 8)),
+               "ensemble": _reach_rates(_executor(plan, H))}
+    one_sided = collect_reach_demos(core.scaled(200, 10), seed=0, sides=(-1,))
+    metrics["one_side"] = _reach_rates(_executor(act_chunk_fn(*fit(one_sided, H), ctx.device), H, H))
+    metrics["by_horizon"] = {str(h): _reach_rates(_executor(act_chunk_fn(*fit(d, h), ctx.device), h, h))
+                             for h in s["horizons"]}
+    metrics["by_horizon"][str(H)] = {k: metrics[k] for k in metrics["one_side"]}
+    metrics["one_side_success"] = metrics["one_side"]["success"]
+    config = {"demos": "reach_demos.npz", **s, "epochs": epochs, "execution": "receding, 16 of 16 (open loop)",
+              "one_side_demos": "collect_reach_demos(200, seed=0, sides=(-1,))", "evaluation": REACH_EVALUATION}
+    return Built(config, metrics, lambda path, c, m: save_act(path, model.cpu(), norms, c, m))
+
+
+def _act_posterior(model, norms, d, horizon):
+    """How ACT's posterior separates the sides on the stem (the rows before the fork, which falls at step 9): the
+    posterior means projected on the unit vector u from the left side's mean to the right side's, the share of rows
+    whose sign agrees with their side, the latent dimensions in use; and where the plan decoded from the start with z
+    at each side's mean (and at z = 0) ends when run open loop."""
+    from r101.envs.reach2d import GOAL, START, Reach2D
+    from r101.learn.act import make_chunks
+    first = np.flatnonzero(np.diff(d["episode"], prepend=-1))
+    on_stem = np.arange(len(d["episode"])) - first[d["episode"]] < 9
+    _, chunks, mask = make_chunks(d["obs"], d["action"], d["episode"], horizon)
+    device = next(model.parameters()).device
+    tensor = lambda x: torch.as_tensor(x, device=device)
+    with torch.no_grad():
+        mu, logvar = model.encode(tensor(norms["obs"](d["obs"])), tensor(norms["act"](chunks)), tensor(mask))
+    mu, logvar = mu.cpu().numpy()[on_stem], logvar.cpu().numpy()[on_stem]
+    side = d["side"][d["episode"]][on_stem]
+    left, right = mu[side == -1].mean(0), mu[side == 1].mean(0)
+    u = (right - left) / np.linalg.norm(right - left)
+    kl_per_dim = (0.5 * (mu**2 + np.exp(logvar) - 1.0 - logvar)).mean(0)
+    out = {"agree": float(np.mean(np.sign(mu @ u) == side)), "left": float(left @ u), "right": float(right @ u),
+           "gap": float(right @ u - left @ u), "active_dims": int((kl_per_dim > 0.05).sum()),
+           "stem_rows": int(on_stem.sum())}
+    x = tensor(norms["obs"](np.concatenate([START, GOAL])[None]))
+    for name, z in (("left", left), ("right", right), ("zero", np.zeros_like(left))):
+        with torch.no_grad():
+            plan = model.decode(x, tensor(z[None].astype(np.float32))).cpu().numpy()[0]
+        env = Reach2D()
+        env.reset(start=START)
+        collided = [env.step(a)[3]["collided"] for a in np.clip(norms["act"].inverse(plan), -1, 1)]
+        out[f"decode_{name}"] = {"end_x": float(env.pos[0]), "end_y": float(env.pos[1]), "collided": any(collided)}
+    return out
+
+
+def _train_reach_act(ctx):
+    """ACT with a light KL weight, z sampled for every chunk, plans run to their end; with z = 0, re-planning every
+    8 steps and temporal ensembling; the posterior's separation of the sides; and the collapsed control, the same
+    network trained with a large KL weight."""
+    from r101.learn.act import act_chunk_fn, act_train, save_act
+    d, s = _demos(ctx, "reach_demos.npz"), REACH_ACT
+    H, epochs = s["horizon"], core.scaled(s["epochs"], 2)
+
+    def fit(beta):
+        return act_train(d["obs"], d["action"], d["episode"], H, epochs, beta=beta, d_model=s["d_model"],
+                         device=ctx.device, seed=ctx.seed)
+
+    def evaluate(model, norms):
+        plan = lambda z: act_chunk_fn(model, norms, ctx.device, sample_z=z, seed=EVAL_SEED)
+        return {**_reach_rates(_executor(plan(True), H, H)), "zero_z": _reach_rates(_executor(plan(False), H, H)),
+                "execute_8": _reach_rates(_executor(plan(True), H, 8)), "ensemble": _reach_rates(_executor(plan(True), H)),
+                "posterior": _act_posterior(model, norms, d, H)}
+
+    clock = _Clock()
+    model, norms, log = fit(s["beta"])
+    training = clock.read()
+    metrics = {**training, **evaluate(model, norms), "kl": log["kl"][-1], "recon": log["recon"][-1],
+               "loss": log["loss"]}
+    clock = _Clock()
+    collapsed, collapsed_norms, collapsed_log = fit(s["collapsed_beta"])
+    metrics["collapsed"] = {"beta": s["collapsed_beta"], **clock.read(), **evaluate(collapsed, collapsed_norms),
+                            "kl": collapsed_log["kl"][-1], "recon": collapsed_log["recon"][-1]}
+    metrics["zero_z_success"] = metrics["zero_z"]["success"]
+    metrics["posterior_gap"] = metrics["posterior"]["gap"]
+    metrics["collapsed_collision"] = metrics["collapsed"]["collision"]
+    metrics["collapsed_gap"] = metrics["collapsed"]["posterior"]["gap"]
+    config = {"demos": "reach_demos.npz", **s, "epochs": epochs, "latent_dim": 16, "n_heads": 4, "n_layers": 2,
+              "execution": "receding, 16 of 16; z ~ N(0, I) drawn for every chunk", "evaluation": REACH_EVALUATION}
+    return Built(config, metrics, lambda path, c, m: save_act(path, model.cpu(), norms, c, m))
+
+
+def _reach_generative_entry(kind):
+    """A training function: a diffusion ("ddpm") or flow-matching ("flow") chunk policy on the two-sided
+    demonstrations, evaluated with each sampler and step count Part 18 compares, open loop and re-planning every
+    8 steps, with the time to plan one chunk on this CPU."""
+    def train(ctx):
+        from r101.envs.reach2d import GOAL, START
+        from r101.learn.diffusion import make_chunk_policy, policy_train, save_generative
+        d, s = _demos(ctx, "reach_demos.npz"), REACH_GENERATIVE[kind]
+        H, steps = s["horizon"], core.scaled(s["steps"], 20)
+        clock = _Clock()
+        model, norms, extras, log = policy_train(kind, d["obs"], d["action"], d["episode"], H, steps,
+                                                 hidden=s["hidden"], device=ctx.device, seed=ctx.seed)
+        training = clock.read()
+        start = np.concatenate([START, GOAL])
+        samplers, plans = {}, {}
+        for sampler, n in SAMPLERS[kind]:
+            plan = lambda: make_chunk_policy(sampler, model, norms, extras, n, ctx.device, seed=EVAL_SEED)
+            samplers[f"{sampler}-{n}"] = {**_reach_rates(_executor(plan(), H, H)),
+                                          "execute_8": _reach_rates(_executor(plan(), H, 8))}
+            plans[f"{sampler}-{n}"] = plan()
+        for name, ms in _ms_per_chunk(plans, start).items():
+            samplers[name]["ms_per_chunk"] = ms
+        main = "{}-{}".format(*SAMPLERS[kind][0])
+        metrics = {**training, **{k: v for k, v in samplers[main].items() if k != "execute_8"},
+                   "sampler": main, "samplers": samplers, "inference_threads": torch.get_num_threads(),
+                   "loss": log["loss"]}
+        for name, r in samplers.items():
+            metrics[f"{name.replace('-', '')}_success"] = r["success"]
+        config = {"demos": "reach_demos.npz", **s, "steps": steps, "T": extras["T"],
+                  "execution": "receding, 16 of 16 (open loop)", "evaluation": REACH_EVALUATION}
+        return Built(config, metrics, lambda path, c, m: save_generative(path, model.cpu(), {**c, **extras}, m,
+                                                                        norms))
+    return train
+
+
+# --- pick-and-place (Part 16: cloning and DAgger; Parts 17 and 18: chunk policies) ------------------------------
+
+def _pick_bc_fit(ctx, demos, episodes, seed):
+    """Cloning from the first `episodes` demonstrations for about PICK_BC["adam_steps"] Adam steps, whatever the
+    size: (policy_fn, model, normalizers, sizes)."""
+    from r101.learn.bc import bc_train, pick_dataset
+    s = PICK_BC
+    obs, act = pick_dataset(demos, episodes=episodes)
+    batches = -(-len(obs) // s["batch_size"])
+    epochs = max(1, round(core.scaled(s["adam_steps"], 40) / batches))
+    policy, model, norms, _ = bc_train(obs, act, epochs, s["batch_size"], s["lr"], tuple(s["hidden"]), ctx.device,
+                                       seed, s["loss"])
+    return policy, model, norms, {"demos": episodes, "rows": len(obs), "epochs": epochs, "adam_steps": epochs * batches}
+
+
+def _pick_bc_entry(episodes):
+    """A training function: cloning from the first `episodes` of pick_demos.npz, evaluated plainly and with the
+    expert deciding the grip, or moving the hand."""
+    def train(ctx):
+        from r101.expert import relabel
+        from r101.learn.bc import save_bc
+        demos = _demos(ctx, "pick_demos.npz")
+        clock = _Clock()
+        policy, model, norms, size = _pick_bc_fit(ctx, demos, episodes, ctx.seed)
+        metrics = {**clock.read(), **size, **_pick_rates(policy)}
+        metrics["expert_grip"] = _pick_rates(policy, relabel, (3,))
+        metrics["expert_motion"] = _pick_rates(policy, relabel, (0, 1, 2))
+        metrics["expert_grip_success"] = metrics["expert_grip"]["success"]
+        metrics["expert_motion_success"] = metrics["expert_motion"]["success"]
+        config = {"demos": "pick_demos.npz", "episodes": episodes, **PICK_BC, "epochs": size["epochs"],
+                  "evaluation": PICK_EVALUATION, "hybrid": "expert = r101.expert.relabel; grip (3,), motion (0, 1, 2)"}
+        return Built(config, metrics, lambda path, c, m: save_bc(path, model.cpu(), norms, c, m))
+    return train
+
+
+def _train_pick_bc_curve(ctx):
+    """Part 16's curve: success (and the stages, parked and stalled shares) of cloning against the number of
+    demonstrations, on three training seeds from --seed on. No network is kept: the file holds measurements only."""
+    demos = _demos(ctx, "pick_demos.npz")
+    sizes = PICK_CURVE["sizes"] if not ctx.fast else [10, 300]
+    seeds = [ctx.seed + i for i in range(PICK_CURVE["seeds"] if not ctx.fast else 1)]
+    keys = ("success", "above", "reached", "lifted", "ended_above", "parked", "stalled", "median_final_distance",
+            "action_change")
+    metrics = {"sizes": sizes, "seeds": seeds, "rows": [], "adam_steps": [], "train_cpu_seconds": [],
+               **{k: [] for k in keys}}
+    for n in sizes:
+        rows = {k: [] for k in (*keys, "train_cpu_seconds")}
+        for seed in seeds:
+            clock = _Clock()
+            policy, _, _, size = _pick_bc_fit(ctx, demos, n, seed)
+            rows["train_cpu_seconds"].append(clock.read()["train_cpu_seconds"])
+            r = _pick_rates(policy)
+            for k in keys:
+                rows[k].append(r[k])
+            print(f"   {n:3d} demonstrations, seed {seed}: success {r['success']:.2f}, parked {r['parked']:.2f}, "
+                  f"stalled {r['stalled']:.2f}", flush=True)
+        for k, v in rows.items():
+            metrics[k].append(v)
+        metrics["rows"].append(size["rows"])
+        metrics["adam_steps"].append(size["adam_steps"])
+    metrics["mean_success"] = [float(np.mean(v)) for v in metrics["success"]]
+    first, last = sizes.index(min(sizes, key=lambda n: abs(n - 20))), len(sizes) - 1
+    metrics["gain_300_over_20"] = metrics["mean_success"][last] - metrics["mean_success"][first]
+    config = {"demos": "pick_demos.npz", **PICK_BC, "sizes": sizes, "seeds": seeds, "evaluation": PICK_EVALUATION,
+              "note": "measurements only; each point is pick_bc_<n>'s training function at that seed"}
+    return Built(config, metrics, lambda path, c, m: torch.save({"state_dict": {}, "config": c, "metrics": m}, path))
+
+
+def _train_pick_dagger(ctx):
+    """DAgger from the first 20 demonstrations (r101.learn.bc.dagger, its own evaluation each round), then the final
+    policy and cloning from the same 20 trained for as many Adam steps, both on the common evaluation layouts."""
+    from r101.envs.tabletop import PickPlace
+    from r101.expert import relabel
+    from r101.learn.bc import bc_train, dagger, pick_dataset, save_bc
+    demos, s, b = _demos(ctx, "pick_demos.npz"), PICK_DAGGER, PICK_BC
+    obs, act = pick_dataset(demos, episodes=s["demos"])
+    rounds, per_round, epochs = core.scaled(s["rounds"], 1), core.scaled(s["episodes_per_round"], 2), \
+        core.scaled(s["epochs"], 2)
+    clock = _Clock()
+    policy, log = dagger(PickPlace, relabel, obs, act, rounds, per_round, epochs, beta=s["beta"], seed=ctx.seed,
+                         eval_episodes=core.scaled(PICK_EPISODES, 2), batch_size=b["batch_size"], lr=b["lr"],
+                         hidden=tuple(b["hidden"]), device=ctx.device, loss=b["loss"])
+    training = clock.read()  # includes the evaluation of every round (dagger's own)
+    steps = epochs * -(-log["dataset_size"][-1] // b["batch_size"])  # Adam steps of DAgger's final network
+    batches = -(-len(obs) // b["batch_size"])
+    matched_epochs = max(1, round(steps / batches))
+    clock = _Clock()
+    cloning, *_ = bc_train(obs, act, matched_epochs, b["batch_size"], b["lr"], tuple(b["hidden"]), ctx.device, ctx.seed,
+                           b["loss"])
+    matched_training = clock.read()
+    metrics = {**training, **_pick_rates(policy), "adam_steps": steps, "labels": log["dataset_size"][-1]}
+    metrics["matched"] = {**_pick_rates(cloning), "epochs": matched_epochs, "adam_steps": matched_epochs * batches,
+                          **matched_training}
+    metrics["parked_drop"] = metrics["matched"]["parked"] - metrics["parked"]
+    metrics["above_gain"] = metrics["above"] - metrics["matched"]["above"]
+    metrics["log"] = log
+    metrics["log_evaluation"] = f"eval_seeds({core.scaled(PICK_EPISODES, 2)}, {ctx.seed}): dagger evaluates on " \
+                                "layouts from its training seed"
+    config = {"demos": "pick_demos.npz", **s, "rounds": rounds, "episodes_per_round": per_round, "epochs": epochs,
+              "expert": "r101.expert.relabel", **{k: v for k, v in b.items() if k != "adam_steps"},
+              "evaluation": PICK_EVALUATION}
+    return Built(config, metrics, lambda path, c, m: save_bc(path, policy.model.cpu(), policy.normalizers, c, m))
+
+
+PICK_CHUNK = {  # chosen by measurement on training seeds: see tools/train/README.md
+    "act": {"horizon": 16, "epochs": 30, "beta": 0.01, "d_model": 64, "sample_z": True, "execute": 8},
+    "ddpm": {"horizon": 16, "steps": 5000, "hidden": 256, "sampler": "ddpm", "sample_steps": 100, "execute": 8},
+    "flow": {"horizon": 16, "steps": 5000, "hidden": 256, "sampler": "flow", "sample_steps": 10, "execute": 8},
+}
+PICK_CHUNK_ALTERNATIVES = {  # also measured and stored: (name, sampler or z, sample steps, execute; None = ensemble)
+    "act": [("zero_z", False, None, 8), ("open_loop", True, None, 16), ("zero_z_ensemble", False, None, None),
+            ("replan_every_step", True, None, 1)],
+    "ddpm": [("ddim20", "ddim", 20, 8), ("open_loop", "ddpm", 100, 16)],
+    "flow": [("flow5", "flow", 5, 8), ("open_loop", "flow", 10, 16), ("replan_every_step", "flow", 10, 1)],
+}
+BC_300_KEYS = ("success", "above", "reached", "lifted", "ended_above", "parked", "stalled", "median_final_distance",
+               "action_change", "per_task", "reasons", "episodes", "mean_steps", "stall_distance", "stall_height")
+
+
+def _pick_controls(ctx, kind, obs, act, episode):
+    """The controls that tell the chunk from the sampling: with ACT, chunk regression without a latent (ChunkMLP)
+    executing 8 steps of each plan and re-planning at every step; with the flow policy, the same flow policy with a
+    horizon of one step (sampling one action at a time, no chunk)."""
+    if kind == "act":
+        from r101.learn.act import act_chunk_fn, act_train
+        s = PICK_CONTROLS["chunk_mlp"]
+        clock = _Clock()
+        model, norms, _ = act_train(obs, act, episode, s["horizon"], core.scaled(s["epochs"], 1), use_latent=False,
+                                    device=ctx.device, seed=ctx.seed)
+        out = {**clock.read(), "settings": s}
+        for name, execute in (("execute_8", 8), ("replan_every_step", 1)):
+            out[name] = _pick_rates(_executor(act_chunk_fn(model, norms, ctx.device, sample_z=False), s["horizon"],
+                                              execute))
+        # the paper's KL weight: the latent collapses, so this is a deterministic chunk predictor with ACT's network
+        s = PICK_CONTROLS["collapsed_act"]
+        clock = _Clock()
+        collapsed, collapsed_norms, log = act_train(obs, act, episode, s["horizon"], core.scaled(s["epochs"], 1),
+                                                    beta=s["beta"], d_model=s["d_model"], device=ctx.device,
+                                                    seed=ctx.seed)
+        paper = {**clock.read(), "settings": s, "kl": log["kl"][-1]}
+        plan = lambda z: act_chunk_fn(collapsed, collapsed_norms, ctx.device, sample_z=z, seed=EVAL_SEED)
+        paper.update({"execute_8": _pick_rates(_executor(plan(True), s["horizon"], 8)),
+                      "zero_z_ensemble": _pick_rates(_executor(plan(False), s["horizon"]))})
+        return {"chunk_mlp": out, "collapsed": paper}
+    if kind == "flow":
+        from r101.learn.diffusion import make_chunk_policy, policy_train
+        s = PICK_CONTROLS["single_step_flow"]
+        clock = _Clock()
+        model, norms, extras, _ = policy_train("flow", obs, act, episode, 1, core.scaled(s["steps"], 20),
+                                               hidden=s["hidden"], device=ctx.device, seed=ctx.seed)
+        plan = make_chunk_policy("flow", model, norms, extras, s["sample_steps"], ctx.device, seed=EVAL_SEED)
+        return {"single_step": {**clock.read(), "settings": s, **_pick_rates(_executor(plan, 1, 1))}}
+    return {}
+
+
+PICK_CONTROLS = {"chunk_mlp": {"horizon": 16, "epochs": 100},
+                 "collapsed_act": {"horizon": 16, "epochs": 30, "beta": 10.0, "d_model": 64},
+                 "single_step_flow": {"horizon": 1, "steps": 5000, "hidden": 256, "sample_steps": 10}}
+
+
+def _pick_chunk_entry(kind):
+    """A training function: a chunk policy on all 300 demonstrations (ACT, or a diffusion or flow policy), run with
+    receding horizon, against the shipped pick_bc_300 on the same layouts."""
+    def train(ctx):
+        from r101.learn.bc import pick_dataset
+        demos, s = _demos(ctx, "pick_demos.npz"), PICK_CHUNK[kind]
+        obs, act = pick_dataset(demos)
+        H = s["horizon"]
+        clock = _Clock()
+        if kind == "act":
+            from r101.learn.act import act_chunk_fn, act_train, save_act
+            epochs = core.scaled(s["epochs"], 1)
+            model, norms, log = act_train(obs, act, demos["episode"], H, epochs, beta=s["beta"], d_model=s["d_model"],
+                                          device=ctx.device, seed=ctx.seed)
+            planner = lambda z, _steps: act_chunk_fn(model, norms, ctx.device, sample_z=z, seed=EVAL_SEED)
+            plan, fit = planner(s["sample_z"], None), {"kl": log["kl"][-1], "recon": log["recon"][-1]}
+            config = {**s, "epochs": epochs, "latent_dim": 16, "n_heads": 4, "n_layers": 2}
+            write = lambda path, c, m: save_act(path, model.cpu(), norms, c, m)
+        else:
+            from r101.learn.diffusion import make_chunk_policy, policy_train, save_generative
+            steps = core.scaled(s["steps"], 20)
+            model, norms, extras, log = policy_train(kind, obs, act, demos["episode"], H, steps, hidden=s["hidden"],
+                                                     device=ctx.device, seed=ctx.seed)
+            planner = lambda sampler, n: make_chunk_policy(sampler, model, norms, extras, n, ctx.device,
+                                                           seed=EVAL_SEED)
+            plan, fit = planner(s["sampler"], s["sample_steps"]), {"loss": log["loss"][-1]}
+            config = {**s, "steps": steps, "T": extras["T"]}
+            write = lambda path, c, m: save_generative(path, model.cpu(), {**c, **extras}, m, norms)
+        training = clock.read()
+        metrics = {**training, **fit, **_pick_rates(_executor(plan, H, s["execute"])),
+                   "inference_threads": torch.get_num_threads()}
+        plans = {"main": plan}
+        for name, how, n, execute in PICK_CHUNK_ALTERNATIVES[kind]:
+            metrics[name] = _pick_rates(_executor(planner(how, n), H, execute))
+            plans[name] = planner(how, n)
+        for name, ms in _ms_per_chunk(plans, obs[0]).items():
+            (metrics if name == "main" else metrics[name])["ms_per_chunk"] = ms
+        metrics["ms_per_action"] = metrics["ms_per_chunk"] / s["execute"]
+        metrics.update(_pick_controls(ctx, kind, obs, act, demos["episode"]))
+        metrics["bc_300"] = {k: _shipped(ctx, "pick_bc_300.pt", k) for k in BC_300_KEYS}
+        metrics["vs_bc_300"] = metrics["success"] - metrics["bc_300"]["success"]
+        config = {"demos": "pick_demos.npz", **config, "execution": f"receding, {s['execute']} of {H}",
+                  "evaluation": PICK_EVALUATION}
+        return Built(config, metrics, write)
+    return train
+
+
+REACH_RATE_WORDS = "success share of 100 episodes, plans run to their end; share passing each side"
+PICK_WORDS = "success share of 100 episodes on held-out layouts; stages, parked and stalled shares"
+
+REGISTRY.update({e.name: e for e in [
+    Entry("reach_bc", "reach_bc.pt", "single-step cloning: success share of 100 episodes; share passing each side",
+          [("success", ">=", 0.9)], _train_reach_bc, seed=1),
+    Entry("reach_chunk", "reach_chunk.pt", "chunk regression (ChunkMLP), " + REACH_RATE_WORDS
+          + "; an upper bound: the averaged plan collides",
+          [("success", "<=", 0.4), ("one_side_success", ">=", 0.85)], _train_reach_chunk, seed=0),
+    Entry("reach_act", "reach_act.pt", "ACT (beta 0.01, z sampled for every chunk), " + REACH_RATE_WORDS,
+          [("success", ">=", 0.8), ("rarer_side", ">=", 0.2), ("collapsed_collision", ">=", 0.8)],
+          _train_reach_act, seed=2),
+    Entry("reach_diffusion", "reach_diffusion.pt", "diffusion chunk policy, DDPM-100, " + REACH_RATE_WORDS,
+          [("success", ">=", 0.85), ("rarer_side", ">=", 0.2)], _reach_generative_entry("ddpm"), seed=1),
+    Entry("reach_flow", "reach_flow.pt", "flow-matching chunk policy, 10 Euler steps, " + REACH_RATE_WORDS,
+          [("success", ">=", 0.85), ("rarer_side", ">=", 0.2)], _reach_generative_entry("flow"), seed=0),
+    Entry("pick_bc_20", "pick_bc_20.pt", "cloning from 20 demonstrations: " + PICK_WORDS + "; the hybrid",
+          [("success", "<=", 0.15)], _pick_bc_entry(20), seed=2),
+    Entry("pick_bc_300", "pick_bc_300.pt", "cloning from 300 demonstrations: " + PICK_WORDS + "; the hybrid",
+          [("success", ">=", 0.6), ("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_20.pt", "success") + 0.15),
+           ("expert_motion_success", ">=", 0.85)], _pick_bc_entry(300), seed=2),
+    Entry("pick_bc_curve", "pick_bc_curve.pt", "success of cloning against the number of demonstrations "
+          "(10, 20, 50, 100, 300) on three seeds, 100 episodes each: measurements only",
+          [("gain_300_over_20", ">=", 0.15)], _train_pick_bc_curve, seed=0),
+    Entry("pick_dagger", "pick_dagger.pt", "DAgger from 20 demonstrations against cloning from them with as many "
+          "Adam steps: gain in the share of episodes passing over the cube; drop in the share ending parked",
+          [("above_gain", ">=", 0.2), ("parked_drop", ">=", -0.03)], _train_pick_dagger, seed=0),
+    Entry("pick_act", "pick_act.pt", "ACT on 300 demonstrations, 8 of each 16-step plan executed: " + PICK_WORDS,
+          [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
+          _pick_chunk_entry("act"), seed=0),
+    Entry("pick_diffusion", "pick_diffusion.pt", "diffusion policy (DDPM-100), 8 of each 16-step plan executed: "
+          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
+          _pick_chunk_entry("ddpm"), seed=0),
+    Entry("pick_flow", "pick_flow.pt", "flow-matching policy (10 Euler steps), 8 of each 16-step plan executed: "
+          + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05)],
+          _pick_chunk_entry("flow"), seed=0),
+]})
+
 if __name__ == "__main__":
     sys.exit(main())

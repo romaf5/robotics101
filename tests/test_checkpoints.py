@@ -40,7 +40,9 @@ def test_registry_output_exists_loads_safely_and_meets_its_thresholds(name):
     if path.suffix == ".pt":
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         assert set(checkpoint) == {"state_dict", "config", "metrics"}
-        assert all(isinstance(v, torch.Tensor) and v.device.type == "cpu" for v in checkpoint["state_dict"].values())
+        # save_bc and save_act nest their weights ({"model": ..., "normalizers": ...}): every leaf is a CPU tensor
+        leaves = lambda d: [x for v in d.values() for x in (leaves(v) if isinstance(v, dict) else [v])]
+        assert all(isinstance(v, torch.Tensor) and v.device.type == "cpu" for v in leaves(checkpoint["state_dict"]))
     else:  # every array read in full, with allow_pickle=False: np.load is lazy, so this is what proves it
         arrays, loaded_config, _ = hub.load_demos(entry.output)
         assert loaded_config == config and arrays and all(a.dtype != object for a in arrays.values())
