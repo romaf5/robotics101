@@ -442,10 +442,11 @@ q2_zero = np.rad2deg(elbow[np.argmin(np.abs(Ms[:, 0, 1]))])
 print(f"M11 stretched / M11 folded = {Ms[0, 0, 0] / Ms[-1, 0, 0]:.1f}      M12 crosses zero at q2 = {q2_zero:.0f}°")
 
 print("\nshoulder acceleration (rad/s²) from 1 N·m at the shoulder:")
-for name, q2 in [("stretched out", 0.0), ("folded back ", np.pi)]:
+for name, q2 in [("stretched out", 0.0), ("folded back", np.pi)]:
     M = arm2_mass_matrix([0.0, q2], arm)
-    print(f"  {name}   elbow held stiff, 1 / M11: {1 / M[0, 0]:.3f}      elbow free, first entry of M⁻¹ [1, 0]: "
-          f"{np.linalg.solve(M, [1.0, 0.0])[0]:.3f}")
+    free = np.linalg.solve(M, [1.0, 0.0])
+    print(f"  {name:<13}  elbow held stiff, 1 / M11: {1 / M[0, 0]:.3f}      elbow free, first entry of M⁻¹ [1, 0]: "
+          f"{free[0]:.3f}  (the elbow then accelerates at {free[1]:+.3f})")
 """))
 
 CELLS.append(md(r"""
@@ -459,8 +460,9 @@ CELLS.append(md(r"""
 * **"Held stiff" matters.** The last two printed lines compare two cases. With the elbow held (by a brake, or
   by a motor that keeps $\ddot q_2 = 0$) the shoulder's acceleration is $\tau_1 / M_{11}$, and it differs four-fold
   between the poses. With the elbow left free to swing, the acceleration is the first entry of $M^{-1}\tau$, the
-  coupling takes part, and for this arm the two poses give the *same* number: the free forearm swings the other
-  way and takes up the difference. A single entry of $M$ tells you about one joint only when the others are held.
+  coupling takes part, and for this arm the two poses give the *same* number: the free forearm pivots at the
+  elbow instead of being dragged along, so the shoulder feels less of it (the printed elbow accelerations differ in
+  sign between the poses, so what the forearm does depends on the pose, but what the shoulder feels does not). A single entry of $M$ tells you about one joint only when the others are held.
 * **$M_{22}$ is constant**: seen from the elbow, link 2 is the same rod whatever the pose.
 * **$M_{12}$ is the coupling.** Read the first row of $M\ddot q = \tau$: the shoulder torque is
   $M_{11}\ddot q_1 + M_{12}\ddot q_2$, so *accelerating the elbow demands torque at the shoulder* even when the
@@ -1087,6 +1089,9 @@ ratio = slide_force[touching, 1] / slide_force[touching, 0]
 moving = touching & (slide_speed[:, 2] > 0.05)
 print(f"sliding after the shove: {touching.sum()} steps in contact; tangential / normal while moving between "
       f"{ratio[moving[touching]].min():.3f} and {ratio[moving[touching]].max():.3f}")
+nm = slide_force[moving, 0]
+print(f"while moving: {moving.sum()} of {(slide_speed[:, 2] > 0.05).sum()} steps in contact; "
+      f"normal force then {nm.min():.1f} to {nm.max():.1f} N ({nm.min() / 9.81:.2f} to {nm.max() / 9.81:.1f} times the weight)")
 print("pushed from rest, tangential / normal:", (push_force[:, 1] / push_force[:, 0]).round(2))
 """))
 
@@ -1100,7 +1105,9 @@ CELLS.append(md(r"""
   printed ratio is 0.6 for every one of them. They are spread along the surface instead of piling up at one
   point because a sliding box chatters, so its normal force averaged over 0.2 s is not exactly its weight.
 * **Right, single steps of the slide.** While the box moves, the ratio is 0.600 at every step (printed), although
-  the normal force ranges from almost nothing to ten times the weight. The chatter moves the contact force up
+  the normal force ranges from about the weight to almost eleven times the weight (the last printed line: the
+  box touches the floor in only 39 of the 165 steps it moves, and is in the air, with no force, in the others;
+  those steps are not plotted). The chatter moves the contact force up
   and down the surface of the cone and never off it. The points near a normal force of 10 N with little
   tangential force are the box after it has stopped: back inside the cone.
 * So MuJoCo's contacts are soft in the normal direction and in the creep seen above, but the cone itself is
