@@ -151,13 +151,15 @@ def act_loss(pred, chunk, pad_mask, mu, logvar, beta, recon="l1"):
 def act_train(obs, act, episode, horizon, epochs, batch_size=256, lr=1e-3, beta=0.01, recon="l1", use_latent=True,
               device=None, seed=0, **model_kwargs):
     """Train ACT (or ChunkMLP, with use_latent=False) on demonstrations by act_loss, Adam and a cosine-annealed
-    learning rate. Returns (model, normalizers, log of per-epoch "loss", "recon" and "kl" (nats), and "seconds")."""
+    learning rate. Returns (model, normalizers, log): per-epoch lists "loss", "recon" and "kl" (nats), and "seconds",
+    the whole run's time."""
     device = pick_device(device)
     seed_everything(seed)
     # 1. Chunks of the demonstrations; observations and actions standardised by the data's own statistics
     normalizers = {"obs": Normalizer().fit(obs), "act": Normalizer().fit(act)}
     obs, chunks, pad_mask = make_chunks(obs, act, episode, horizon)
-    X, C = (torch.as_tensor(normalizers[k](v), device=device) for k, v in (("obs", obs), ("act", chunks)))
+    X = torch.as_tensor(normalizers["obs"](obs), device=device)
+    C = torch.as_tensor(normalizers["act"](chunks), device=device)
     P = torch.as_tensor(pad_mask, device=device)
     # 2. The model (initialised on the CPU, so the same on every device), Adam, a cosine-annealed learning rate
     model = (ACT if use_latent else ChunkMLP)(X.shape[1], C.shape[2], horizon, **model_kwargs).to(device).train()
@@ -183,9 +185,11 @@ def act_train(obs, act, episode, horizon, epochs, batch_size=256, lr=1e-3, beta=
     return model.eval(), normalizers, log
 
 
-def act_chunk_fn(model, normalizers, device="cpu", sample_z=False, seed=0):
-    """chunk_fn(obs) -> (H, a) NumPy actions, for ChunkExecutor, with z = 0 or (sample_z=True) a fresh z ~ N(0, I)
-    per chunk from a CPU generator seeded by seed; non-finite actions become 0, and actions are clipped to [-1, 1]."""
+def act_chunk_fn(model, normalizers, device="cpu", sample_z=True, seed=0):
+    """chunk_fn(obs) -> (H, a) NumPy actions, for ChunkExecutor. By default a fresh z ~ N(0, I) is drawn for each chunk
+    from a CPU generator seeded by seed: meant for receding-horizon execution (temporal ensembling averages plans drawn
+    with different z, and fails). sample_z=False uses the prior's mean, z = 0. Non-finite actions become 0 and actions
+    are clipped to [-1, 1]."""
     model.eval()
     generator = torch.Generator().manual_seed(seed)
     latent_dim = getattr(model, "latent_dim", 0)  # ChunkMLP has no latent
@@ -214,7 +218,7 @@ class ChunkExecutor:
     def __init__(self, policy_chunk_fn, horizon, mode="receding", execute=8, ensemble_k=0.01):
         if mode not in ("receding", "ensemble"):
             raise ValueError(f"mode must be 'receding' or 'ensemble', not {mode!r}")
-        if mode == "receding" and not (execute == int(execute) and 1 <= execute <= horizon):
+        if mode == "receding" and execute not in range(1, horizon + 1):
             raise ValueError(f"execute must be an integer from 1 to the horizon {horizon}, not {execute}")
         self.policy_chunk_fn, self.horizon, self.mode = policy_chunk_fn, horizon, mode
         self.execute, self.ensemble_k = execute, ensemble_k

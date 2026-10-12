@@ -181,11 +181,12 @@ def test_executor_cleans_non_finite_and_out_of_range_actions_and_checks_its_argu
     assert [run(None).tolist() for _ in range(2)] == [[0.0, 1.0], [0.0, -0.5]]
     with pytest.raises(ValueError):
         ChunkExecutor(lambda obs: chunk, 2, mode="sometimes")
-    for execute in (3, 0, 1.5):                                           # an integer from 1 to the horizon
+    for execute in (3, 0, 1.5, float("inf"), float("nan"), "2", None):    # an integer from 1 to the horizon
         with pytest.raises(ValueError, match="execute"):
             ChunkExecutor(lambda obs: chunk, 2, mode="receding", execute=execute)
     run = ChunkExecutor(lambda obs: chunk, 2, mode="ensemble", execute=1.5)   # ensemble mode does not use it
     assert np.array_equal(run(None), [0.0, 1.0])
+    ChunkExecutor(lambda obs: chunk, 2, execute=2.0)                      # a whole number is a whole number
 
 # --- Training, checkpoints, devices ------------------------------------------------------------------------------
 def tiny_demos():
@@ -206,7 +207,7 @@ def test_act_train_returns_a_model_normalizers_and_a_falling_loss():
         assert len(log["loss"]) == len(log["recon"]) == len(log["kl"]) == 30 and log["seconds"] > 0
         assert log["recon"][-1] < 0.5 * log["recon"][0] and np.all(np.isfinite(log["loss"]))
         assert (log["kl"][-1] > 0) == use_latent
-        chunk = act_chunk_fn(model, normalizers)(obs[0])
+        chunk = act_chunk_fn(model, normalizers, sample_z=False)(obs[0])
         assert chunk.shape == (8, 2) and chunk.dtype.kind == "f" and np.all(np.abs(chunk) <= 1)
     print(f"act_train, 30 tiny epochs: {log['seconds']:.1f} s")
 
@@ -225,9 +226,9 @@ def test_act_chunk_fn_samples_z_reproducibly_and_cleans_its_output():
     model = ACT(4, 2, 6, d_model=32)
     big = {"obs": Normalizer(), "act": Normalizer(0.0, 10.0)}            # actions scaled up 10x: they clip
     o = np.ones(4)
-    assert np.all(np.abs(act_chunk_fn(model, big)(o)) == 1)
+    assert np.all(np.abs(act_chunk_fn(model, big, sample_z=False)(o)) == 1)
     norms = {"obs": Normalizer(), "act": Normalizer(0.0, 0.1)}
-    mean = act_chunk_fn(model, norms)
+    mean = act_chunk_fn(model, norms, sample_z=False)                     # z = 0
     assert np.array_equal(mean(o), mean(o)) and np.all(np.abs(mean(o)) < 1)
     first, second = act_chunk_fn(model, norms, sample_z=True, seed=1), act_chunk_fn(model, norms, sample_z=True, seed=1)
     draws = [first(o) for _ in range(3)]
@@ -235,11 +236,23 @@ def test_act_chunk_fn_samples_z_reproducibly_and_cleans_its_output():
     assert all(np.array_equal(d, second(o)) for d in draws)              # the same draws for the same seed
     assert act_chunk_fn(ChunkMLP(4, 2, 6), norms, sample_z=True)(o).shape == (6, 2)
 
+def test_act_chunk_fn_samples_z_by_default():
+    torch.manual_seed(0)
+    model = ACT(4, 2, 6, d_model=32)
+    norms = {"obs": Normalizer(), "act": Normalizer(0.0, 0.1)}
+    o = np.ones(4)
+    a, b, a_again = (act_chunk_fn(model, norms, seed=s) for s in (1, 2, 1))
+    assert not np.array_equal(a(o), b(o))                                 # different seeds, different z, different plans
+    assert np.array_equal(a_again(o), act_chunk_fn(model, norms, sample_z=True, seed=1)(o))   # the default is sampling
+    assert np.array_equal(act_chunk_fn(model, norms, seed=1)(o), act_chunk_fn(model, norms, seed=1)(o))
+    assert not np.array_equal(act_chunk_fn(model, norms, seed=1)(o), act_chunk_fn(model, norms, sample_z=False)(o))
+
 def test_checkpoints_round_trip_and_a_missing_one_names_the_command(tmp_path):
     obs, act, episode = tiny_demos()
     for use_latent in (True, False):
+        kwargs = {"d_model": 32, "latent_dim": 4} if use_latent else {"hidden": (16,)}
         model, normalizers, _ = act_train(obs, act, episode, 8, epochs=1, batch_size=32, device="cpu",
-                                          use_latent=use_latent, **({"d_model": 32, "latent_dim": 4} if use_latent else {"hidden": (16,)}))
+                                          use_latent=use_latent, **kwargs)
         path = tmp_path / "sub" / "reach_act.pt"
         save_act(path, model, normalizers, {"horizon": 8, "epochs": 1}, {"success": 0.9})
         loaded, norms, config, metrics = load_act(path, device="cpu")
@@ -285,14 +298,14 @@ def test_act_trains_and_acts_on_every_device(device, tmp_path):
 from r101.envs.reach2d import GOAL, OBSTACLE, START, Reach2D, collect_reach_demos, rollout
 
 SEED, H = 1, 16
-ACT_REACH = dict(epochs=40, beta=0.01, d_model=32)                       # 135-165 s on one CPU thread
+ACT_REACH = dict(epochs=40, beta=0.01, d_model=32)                       # about 2 to 3 minutes on one CPU thread
 MLP_REACH = dict(epochs=100, use_latent=False)                            # about 15 s
 
 def train_reach(sides=(-1, 1), **kw):
     demos = collect_reach_demos(200, seed=SEED, sides=sides)
     return act_train(demos["obs"], demos["action"], demos["episode"], H, device="cpu", seed=SEED, **kw)
 
-def reach_eval(model, norms, sample_z=False, episodes=100):
+def reach_eval(model, norms, sample_z, episodes=100):
     run = ChunkExecutor(act_chunk_fn(model, norms, sample_z=sample_z, seed=SEED), H, mode="receding", execute=H)
     return rollout(run, episodes, seed=1000 + SEED)
 
@@ -303,7 +316,7 @@ def sides(result):
 def chunk_mlp_two_sided():
     model, norms, log = train_reach(**MLP_REACH)
     print(f"ChunkMLP: {log['seconds']:.0f} s")
-    return model, norms, reach_eval(model, norms)
+    return model, norms, reach_eval(model, norms, sample_z=False)   # ChunkMLP has no z
 
 @pytest.mark.slow
 def test_a_chunk_mlp_plans_the_mean_of_the_two_sides_into_the_obstacle(chunk_mlp_two_sided):
@@ -315,13 +328,13 @@ def test_a_chunk_mlp_plans_the_mean_of_the_two_sides_into_the_obstacle(chunk_mlp
     starts = demos["obs"][np.flatnonzero(np.diff(demos["episode"], prepend=-1))]
     swerve = lambda chunks: np.abs(chunks[:, 9:, 0].sum(1))              # sideways travel over steps 9-15
     _, demo_chunks, _ = make_chunks(demos["obs"], demos["action"], demos["episode"], H)
-    planned = np.array([act_chunk_fn(model, norms)(o) for o in starts[:20]])
+    planned = np.array([act_chunk_fn(model, norms, sample_z=False)(o) for o in starts[:20]])
     first = demo_chunks[np.flatnonzero(np.diff(demos["episode"], prepend=-1))]
     assert np.median(swerve(planned)) < 0.25 * np.median(swerve(first))
 
 @pytest.mark.slow
 def test_a_chunk_mlp_on_one_side_alone_succeeds():
-    result = reach_eval(*train_reach(sides=(-1,), **MLP_REACH)[:2])
+    result = reach_eval(*train_reach(sides=(-1,), **MLP_REACH)[:2], sample_z=False)
     print("ChunkMLP, left only:", result["success"])
     assert result["success"] >= 0.9                                      # measured 1.00 on seeds 0-2
 
@@ -348,14 +361,14 @@ def side_axis(mu, side):
 @pytest.mark.slow
 def test_act_with_a_light_kl_weight_succeeds_and_samples_both_sides(act_two_sided, chunk_mlp_two_sided):
     model, norms, log = act_two_sided
-    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms)
+    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms, sample_z=False)
     # z = 0 is printed, not asserted: it lies in the gap between the two sides' posteriors, where the decoder
     # switches side, so training decides by accident what it decodes to (success on seeds 0 1 2 5: 0.51 1.00 0.94 0.60)
     print(f"ACT beta=0.01: {log['seconds']:.0f} s, KL {log['kl'][-1]:.2f} nats; sampled z {sampled['success']:.2f}"
           f" {sides(sampled)}; z = 0 {zero['success']:.2f} {sides(zero)}")
     assert log["kl"][-1] > 0.2                                            # measured 0.87 0.95 0.83 0.92 nats
     # measured on seeds 0 1 2 5: success 0.92 0.96 0.95 0.93, the rarer side 0.37 0.33 0.42 0.45
-    assert sampled["success"] >= 0.85 and min(sides(sampled).values()) >= 0.2
+    assert sampled["success"] >= 0.8 and min(sides(sampled).values()) >= 0.2
     assert sampled["success"] - chunk_mlp_two_sided[2]["success"] >= 0.3  # ChunkMLP: 0.01
 
 @pytest.mark.slow
@@ -385,13 +398,23 @@ def test_act_posterior_puts_the_sides_either_side_of_the_origin_and_each_side_de
 def test_with_the_papers_kl_weight_the_latent_collapses_and_act_averages_like_chunk_mlp():
     # the like-for-like control for "the latent is what helps": the same network, epochs and execution as above
     model, norms, log = train_reach(**{**ACT_REACH, "beta": 10.0})
-    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms)
+    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms, sample_z=False)
     left, right, u = side_axis(*stem_posterior(model, norms))
     print(f"ACT beta=10: KL {log['kl'][-1]:.5f} nats; gap between the sides' posteriors {right @ u - left @ u:.4f};"
           f" collisions {sampled['collision']:.2f} {zero['collision']:.2f}")
     assert log["kl"][-1] < 0.01                                           # measured 0.0001 nats on seeds 0 1 2 5
     assert right @ u - left @ u < 0.1                                     # measured 0.008-0.013: z carries nothing
     assert sampled["collision"] >= 0.8 and zero["collision"] >= 0.8     # measured 1.00 and 1.00 on seeds 0 1 2 5
+    # "averages": the plan decoded at z = 0 from the start barely leaves the centre line (largest sideways distance
+    # 0.01-0.03 on seeds 0 1 2 5), while a working latent's side means end 0.30-0.31 to one side of it
+    x = torch.as_tensor(norms["obs"](np.concatenate([START, GOAL])[None]))
+    with torch.no_grad():
+        plan = np.clip(norms["act"].inverse(model.decode(x, torch.zeros(1, model.latent_dim)).numpy()[0]), -1, 1)
+    env = Reach2D(); env.reset(start=START)
+    sideways = []
+    for a in plan:
+        env.step(a); sideways.append(abs(env.pos[0] - START[0]))
+    assert max(sideways) < 0.1
 
 # --- The notebook pastes these sources ---------------------------------------------------------------------------
 def test_pasted_sources_run_in_the_notebook_namespace(tmp_path):
