@@ -19,11 +19,13 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from r101.core import pick_device, seed_everything
-from r101.envs.tabletop import CUBE_COLOURS, PROPRIO, ZONE_COLOURS, PickPlace, instruction
+from r101.envs.tabletop import CUBE_COLOURS, CUBE_SIZE, PROPRIO, ZONE_COLOURS, PickPlace, cube_pose, instruction
+from r101.expert import PickPlaceExpert, expert_action
+from r101.perception import camera_intrinsics, camera_pose, project
 
 __all__ = ["VOCAB", "tokenize", "ActionTokenizer", "dct_matrix", "compress_chunk", "render_episodes", "image_tensor",
            "random_shift", "time_embedding", "grid_position", "Block", "TinyVLA", "make_chunk_index", "vla_train",
-           "evaluate_vla", "save_vla", "load_vla"]
+           "evaluate_vla", "cube_patches", "attention_on_cubes", "save_vla", "load_vla"]
 
 VOCAB = ["<pad>", "put", "the", "cube", "in", "zone", *CUBE_COLOURS, *ZONE_COLOURS]  # word-level: 11 entries
 EVAL_SEED_BASE = 2 ** 31  # evaluation layouts use seeds from here up; collect_pick_demos draws its seeds below it
@@ -36,13 +38,13 @@ EVAL_SEED_BASE = 2 ** 31  # evaluation layouts use seeds from here up; collect_p
 def tokenize(text, max_len=8):
     """Word indices (max_len,) int64 of a lower-cased sentence, padded with 0; ValueError on an unknown word."""
     words = text.lower().split()
+    for w in words:
+        if w not in VOCAB[1:]:
+            raise ValueError(f"unknown word {w!r}; the vocabulary is {', '.join(VOCAB[1:])}")
     if len(words) > max_len:
         raise ValueError(f"an instruction has at most {max_len} words; this one has {len(words)}")
     tokens = np.zeros(max_len, dtype=np.int64)
-    for i, w in enumerate(words):
-        if w not in VOCAB[1:]:
-            raise ValueError(f"unknown word {w!r}; the vocabulary is {', '.join(VOCAB[1:])}")
-        tokens[i] = VOCAB.index(w)
+    tokens[:len(words)] = [VOCAB.index(w) for w in words]
     return tokens
 
 
@@ -85,31 +87,48 @@ def compress_chunk(chunk, keep):
 # Data: demonstrations store states and actions, never images; images come from replaying them
 # ---------------------------------------------------------------------------------------------------------------
 
-def render_episodes(demos, indices, image_size=96):
+def render_episodes(demos, indices, image_size=96, noise=0.3):
     """Replay the listed episodes of a demonstration set in PickPlace and render the agent camera at every step.
 
     Returns a dict of arrays over the M replayed steps: "image" (M, S, S, 3) uint8, "proprio" (M, 4) the hand
-    position and gripper opening, "action" (M, 4), "episode" (M,) the episode's index in demos, and "task" (M, 2)
-    the cube and zone indices. Each image is what the camera saw just before the action of the same row.
+    position and gripper opening, "action" (M, 4) the action that was executed, "expert" (M, 4) the expert's clean
+    action for the same state, "perturbed" (M,) True where the collector added noise to it, "episode" (M,) the
+    episode's index in demos, and "task" (M, 2) the cube and zone indices. Each image is what the camera saw just
+    before the action of the same row. image_size=None replays without the camera (no "image").
+    The executed actions move the robot, so the replay visits the demonstration's states; the clean actions are the
+    labels to learn (noise for coverage, clean labels for learning, as in DART). noise must be the level the
+    demonstrations were collected with: it fixes each episode's approach height, offset, travel height and speed.
     """
     env = PickPlace(image_size=image_size)
-    out = {key: [] for key in ("image", "proprio", "action", "episode", "task")}
+    out = {key: [] for key in ("image", "proprio", "action", "expert", "perturbed", "episode", "task")}
     for e in indices:
         cube, zone = demos["task"][e]
         task = (CUBE_COLOURS[cube], ZONE_COLOURS[zone])
         obs = env.reset(seed=int(demos["seed"][e]), task=task, layout=demos["layout"][e])
+        teacher = PickPlaceExpert(noise, seed=int(demos["seed"][e]))  # the collector's expert, with its episode draws
         for action in demos["action"][demos["episode"] == e]:
-            out["image"].append(obs["image"])
+            clean, free = expert_action(env, teacher.approach, teacher.offset, teacher.travel, teacher.speed)
+            out["image"].append(obs.get("image"))
             out["proprio"].append(obs["state"][PROPRIO])
             out["action"].append(action)
+            out["expert"].append(np.clip(clean, -1.0, 1.0))
+            out["perturbed"].append(noise > 0 and free)  # the collector adds noise to moves through free space
             out["episode"].append(e)
             out["task"].append([cube, zone])
             obs, _, _, _ = env.step(action)
-    return {"image": np.array(out["image"], dtype=np.uint8).reshape(-1, image_size, image_size, 3),
-            "proprio": np.array(out["proprio"], dtype=np.float32).reshape(-1, 4),
+    data = {"proprio": np.array(out["proprio"], dtype=np.float32).reshape(-1, 4),
             "action": np.array(out["action"], dtype=np.float32).reshape(-1, 4),
+            "expert": np.array(out["expert"], dtype=np.float32).reshape(-1, 4),
+            "perturbed": np.array(out["perturbed"], dtype=bool),
             "episode": np.array(out["episode"], dtype=np.int64),
             "task": np.array(out["task"], dtype=np.int64).reshape(-1, 2)}
+    calm = ~data["perturbed"]
+    if np.any(np.abs(data["expert"][calm] - data["action"][calm]) > 1e-5):  # where no noise was added they agree
+        raise ValueError(f"the clean labels disagree with the executed actions on steps without noise: were the "
+                         f"demonstrations collected with noise={noise}?")
+    if image_size is not None:
+        data["image"] = np.array(out["image"], dtype=np.uint8).reshape(-1, image_size, image_size, 3)
+    return data
 
 
 def image_tensor(image, device=None):
@@ -143,7 +162,9 @@ def time_embedding(t, dim):
 
 def grid_position(grid, dim):
     """Fixed 2-D sinusoidal position features (grid * grid, dim): half the numbers encode the row, half the column."""
-    freqs = torch.exp(torch.linspace(0.0, np.log(grid / 2.0), dim // 4))  # wavelengths from the whole grid to 2 cells
+    # Cell r gets the angle pi f (r + 1/2) / G for frequencies f from 1 to G / 2: periods of 2 G / f cells, from
+    # twice the grid (the slowest feature never repeats inside it) down to 4 cells.
+    freqs = torch.exp(torch.linspace(0.0, np.log(grid / 2.0), dim // 4))
     angles = np.pi * (torch.arange(grid)[:, None] + 0.5) / grid * freqs[None]  # (grid, dim / 4)
     along = torch.cat([angles.sin(), angles.cos()], dim=1)  # (grid, dim / 2)
     rows, cols = along[:, None].expand(grid, grid, -1), along[None, :].expand(grid, grid, -1)
@@ -151,7 +172,7 @@ def grid_position(grid, dim):
 
 
 class Block(nn.Module):
-    """One transformer layer (pre-norm self-attention, then an MLP) that keeps its attention weights for reading."""
+    """One transformer layer (pre-norm self-attention, then an MLP) that can keep its attention weights for reading."""
 
     def __init__(self, d_model, n_heads):
         super().__init__()
@@ -159,7 +180,8 @@ class Block(nn.Module):
         self.norm1, self.norm2 = nn.LayerNorm(d_model), nn.LayerNorm(d_model)
         self.qkv, self.proj = nn.Linear(d_model, 3 * d_model), nn.Linear(d_model, d_model)
         self.mlp = nn.Sequential(nn.Linear(d_model, 4 * d_model), nn.GELU(), nn.Linear(4 * d_model, d_model))
-        self.attention = None  # (B, heads, T, T) from the latest forward pass
+        self.keep_attention = False  # set to keep the next passes' weights (attention_to_patches does)
+        self.attention = None  # (B, heads, T, T) from the latest pass with keep_attention set, detached
 
     def forward(self, x, blocked=None, cache=None):
         """x (B, T, d) -> (B, T, d). blocked (T, T) bool: True where token i (row) may not read token j (column).
@@ -175,8 +197,10 @@ class Block(nn.Module):
         scores = q @ k.transpose(-1, -2) / (d // self.n_heads) ** 0.5  # (B, heads, T, T)
         if blocked is not None:
             scores = scores.masked_fill(blocked, float("-inf"))
-        self.attention = scores.softmax(dim=-1)  # row i: how much token i reads from every token; sums to 1
-        x = x + self.proj((self.attention @ v).transpose(1, 2).reshape(B, T, d))
+        attention = scores.softmax(dim=-1)  # row i: how much token i reads from every token; sums to 1
+        if self.keep_attention:
+            self.attention = attention.detach()
+        x = x + self.proj((attention @ v).transpose(1, 2).reshape(B, T, d))
         return x + self.mlp(self.norm2(x))
 
 
@@ -276,9 +300,14 @@ class TinyVLA(nn.Module):
 
     def attention_to_patches(self, image, text, proprio):
         """(B, G, G): the share of the read-out token's last-layer attention on each image patch, mean over heads."""
-        with torch.no_grad():
-            self.prefix(image, text, proprio)
-        row = self.blocks[-1].attention[:, :, self.n_prefix - 1, :self.grid ** 2].mean(dim=1)  # (B, G * G)
+        last = self.blocks[-1]
+        last.keep_attention = True
+        try:
+            with torch.no_grad():
+                self.prefix(image, text, proprio)
+            row = last.attention[:, :, self.n_prefix - 1, :self.grid ** 2].mean(dim=1)  # (B, G * G)
+        finally:
+            last.keep_attention, last.attention = False, None
         return (row / row.sum(dim=1, keepdim=True)).view(-1, self.grid, self.grid)
 
     # ---- head "tokens": decode discrete action tokens one at a time ----
@@ -356,7 +385,7 @@ class TinyVLA(nn.Module):
         for i in range(steps):
             t = torch.full((B,), i / steps, device=image.device)
             x = x + self.flow_velocity(x, t, summary) / steps
-        x = torch.nan_to_num(x, nan=0.0, posinf=1.0, neginf=-1.0).clamp(-1.0, 1.0)
+        x = torch.nan_to_num(x, nan=0.0, posinf=0.0, neginf=0.0).clamp(-1.0, 1.0)
         return x.view(B, self.horizon, self.act_dim)
 
     # ---- the two heads behind one interface ----
@@ -391,13 +420,20 @@ def make_chunk_index(episode, horizon):
 
 
 def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=True, device=None, seed=0,
-              weight_decay=1e-4, progress=0, **model_kwargs):
+              weight_decay=1e-4, progress=0, labels="expert", shift=4, **model_kwargs):
     """Train a TinyVLA on rendered demonstrations (render_episodes' dict): (model in eval mode, log).
 
-    tasks restricts training to the listed (cube colour, zone colour) pairs. augment shifts each image by up to 4
-    pixels. The learning rate warms up, then follows a cosine to zero. log holds "loss" (one number per step),
-    "seconds", "samples" and "steps"; progress=n prints the loss every n steps.
+    tasks restricts training to the listed (cube colour, zone colour) pairs. labels="expert" learns the expert's
+    clean actions, "executed" the noisy actions that were run. augment shifts each image by up to `shift` pixels
+    (shift=0 is no augmentation). The learning rate warms up, then follows a cosine to zero. log holds "loss" (one
+    number per step), "seconds", "samples", "steps", "labels" and "shift"; progress=n prints the loss every n steps.
     """
+    if labels not in ("expert", "executed"):
+        raise ValueError(f"unknown labels {labels!r}; choose 'expert' (clean) or 'executed' (with the noise)")
+    if labels == "expert" and "expert" not in data:
+        raise ValueError("the data hold no clean labels (render_episodes records them as \"expert\"); "
+                         "pass labels='executed' to learn the executed actions")
+    shift = shift if augment else 0
     seed_everything(seed)
     device = pick_device(device)
     task_names = [(CUBE_COLOURS[c], ZONE_COLOURS[z]) for c, z in data["task"]]
@@ -415,7 +451,7 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
     chunk_rows, chunk_pad = make_chunk_index(data["episode"], model.horizon)
     image = torch.from_numpy(data["image"]).to(device)
     proprio = torch.from_numpy(data["proprio"]).to(device)
-    action = torch.from_numpy(data["action"]).to(device)
+    action = torch.from_numpy(data["expert" if labels == "expert" else "action"]).to(device)  # the labels to learn
     text = torch.from_numpy(np.stack([tokenize(instruction(name), model.config["max_text"])
                                       for name in task_names])).to(device)
     chunk_rows, chunk_pad = torch.from_numpy(chunk_rows).to(device), torch.from_numpy(chunk_pad).to(device)
@@ -426,12 +462,12 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
     schedule = torch.optim.lr_scheduler.LambdaLR(
         optimiser, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + np.cos(np.pi * s / steps)))
     generator = torch.Generator().manual_seed(seed)  # on the CPU: batches and shifts are the same on every device
-    log = {"loss": [], "samples": int(allowed.sum()), "steps": steps}
+    log = {"loss": [], "samples": int(allowed.sum()), "steps": steps, "labels": labels, "shift": shift}
     start = time.time()
     model.train()
     for step in range(steps):
         i = rows[torch.randint(len(rows), (batch_size,), generator=generator)].to(device)
-        frames = random_shift(image[i], 4, generator) if augment else image[i]
+        frames = random_shift(image[i], shift, generator) if shift > 0 else image[i]
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):  # half the time on CUDA
             loss = model.loss(image_tensor(frames), text[i], proprio[i], action[chunk_rows[i]], chunk_pad[i])
         optimiser.zero_grad()
@@ -490,6 +526,53 @@ def evaluate_vla(model, episodes_per_task, tasks, seed=0, device=None, execute=4
         result["per_task"][task] = wins / episodes_per_task
     result["success"] = float(np.mean(list(result["per_task"].values())))
     return result
+
+
+def cube_patches(env, colour, grid):
+    """(grid, grid) bool: the patches of the agent camera's image that the cube of this colour covers.
+
+    The cube's eight corners, from its pose in the simulator, are projected with the camera's intrinsics and pose
+    (the pinhole model of r101.perception); every patch the box around them touches counts. Rows go down the image,
+    columns to the right, as in attention_to_patches.
+    """
+    model, data, size = env.model, env.data, env.image_size
+    K = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("agent").id]), size, size)
+    signs = np.array([[x, y, z] for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)])
+    T = cube_pose(model, data, colour)
+    corners = T[:3, 3] + (CUBE_SIZE / 2) * signs @ T[:3, :3].T  # (8, 3) in the world
+    uv, _ = project(K, camera_pose(model, data, "agent"), corners)
+    first, last = (np.clip(np.floor(uv.min(axis=0) / size * grid), 0, grid - 1).astype(int),
+                   np.clip(np.floor(uv.max(axis=0) / size * grid), 0, grid - 1).astype(int))
+    mask = np.zeros((grid, grid), dtype=bool)
+    mask[first[1]:last[1] + 1, first[0]:last[0] + 1] = True  # v (rows) then u (columns)
+    return mask
+
+
+def attention_on_cubes(model, tasks, scenes=50, seed=0):
+    """How much of the read-out's last-layer attention falls on the named cube, and how much on the others.
+
+    For each of `scenes` fresh layouts and each task, the share of attention_to_patches on the patches of each cube
+    (cube_patches). Returns "share" (len(tasks), 3) the mean share per task on the red, green and blue cube's
+    patches; "named" the mean share on the cube the instruction names, "other" on each of the other two; "uniform"
+    the share a cube's patches would get from attention spread evenly; and "tasks", "scenes".
+    """
+    device = next(model.parameters()).device
+    env = PickPlace(image_size=model.image_size)
+    text = torch.from_numpy(np.stack([tokenize(instruction(t), model.config["max_text"]) for t in tasks])).to(device)
+    share, uniform = np.zeros((len(tasks), len(CUBE_COLOURS))), []
+    for k in range(scenes):
+        obs = env.reset(seed=EVAL_SEED_BASE + 1000 * seed + 500 + k, task=tasks[0])  # the layout: from the seed only
+        masks = torch.from_numpy(np.stack([cube_patches(env, c, model.grid) for c in CUBE_COLOURS])).to(device)
+        image = image_tensor(obs["image"], device).expand(len(tasks), -1, -1, -1)
+        proprio = torch.from_numpy(obs["state"][PROPRIO])[None].expand(len(tasks), -1).to(device)
+        attention = model.attention_to_patches(image, text, proprio)  # (tasks, G, G), one instruction per row
+        share += (attention[:, None] * masks[None]).sum(dim=(2, 3)).cpu().numpy() / scenes  # (tasks, cubes)
+        uniform.append(masks.float().mean().item())
+    named = [CUBE_COLOURS.index(cube) for cube, _ in tasks]
+    other = [share[i, j] for i, n in enumerate(named) for j in range(len(CUBE_COLOURS)) if j != n]
+    return {"share": share, "named": float(np.mean(share[np.arange(len(tasks)), named])),
+            "other": float(np.mean(other)), "uniform": float(np.mean(uniform)), "tasks": [tuple(t) for t in tasks],
+            "scenes": scenes}
 
 
 def save_vla(model, path, metrics=None):
