@@ -2,10 +2,12 @@ import pathlib
 
 import numpy as np, pytest, torch
 
-from r101.envs.walker import DEFAULT_RANGES, WALKER_XML, TorchEnv, VecWalker, WalkerParams
+from r101.envs.walker import (DEFAULT_RANGES, WALKER_XML, TorchEnv, VecWalker, WalkerParams, gait_measures,
+                              record_gait)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHECKPOINTS = ["walker_nominal", "walker_velocity_only", "walker_pd", "walker_dr"]
+DEVICES = [d for d, ok in (("cuda", torch.cuda.is_available()), ("mps", torch.backends.mps.is_available())) if ok]
 
 
 def _height(env, i=0):
@@ -20,6 +22,19 @@ def test_model_has_nine_degrees_of_freedom_six_actuators_and_a_track_camera():
     assert m.opt.gravity[2] == pytest.approx(-9.81) and m.camera("track").id >= 0
     assert [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) for g in range(m.ngeom)].count("floor") == 1
     assert (env.obs_dim, env.act_dim, env.n_envs) == (17, 6, 1)
+    assert np.allclose(m.actuator_gear[:, 0], VecWalker.TORQUE_LIMIT)  # the motors' limits, as the class states
+
+
+def test_positive_pitch_tips_the_top_of_the_torso_forward():
+    import mujoco
+    env = VecWalker(1)
+    m, d = env.models[0], env.datas[0]
+    d.qpos[2] = 0.3
+    mujoco.mj_forward(m, d)
+    torso = m.body("torso").id
+    top = d.xpos[torso] + 0.2 * d.xmat[torso].reshape(3, 3)[:, 2]  # the torso's upper end, 0.2 m up its own z axis
+    hip = d.xpos[m.body("right_thigh").id]
+    assert top[0] > hip[0] + 0.1 and top[2] > hip[2]  # ahead of the hip: leaning forward
 
 
 def test_the_standing_start_is_healthy_and_falls_only_slowly_with_zero_action():
@@ -50,6 +65,23 @@ def test_a_seed_determines_the_rollout():
     assert np.array_equal(_rollout(0), _rollout(0)) and not np.array_equal(_rollout(0), _rollout(1))
     noisy = dict(params=WalkerParams(obs_noise=0.02))
     assert np.array_equal(_rollout(3, **noisy), _rollout(3, **noisy))
+    clock = dict(gait_period=0.8)
+    assert np.array_equal(_rollout(3, **clock), _rollout(3, **clock))
+
+
+def test_one_environments_noise_and_resets_leave_the_others_start_states_alone():
+    def starts(params, kill_second):
+        env = VecWalker(2, params=params, episode_steps=5, seed=11)
+        out = []
+        for k in range(12):
+            if kill_second and k % 2:
+                env.datas[1].qpos[1] = 0.5  # environment 1 falls and resets more often
+            obs, *_ = env.step(np.zeros((2, 6)))
+            out.append(env.datas[0].qpos.copy())
+        return np.array(out)
+    quiet = starts([WalkerParams(), WalkerParams()], False)
+    assert np.array_equal(quiet, starts([WalkerParams(), WalkerParams(obs_noise=0.05)], False))
+    assert np.array_equal(quiet, starts([WalkerParams(), WalkerParams()], True))
 
 
 def test_vectorised_contract_terminates_when_unhealthy_and_truncates_at_the_time_limit():
@@ -68,8 +100,12 @@ def test_vectorised_contract_terminates_when_unhealthy_and_truncates_at_the_time
     assert info["episode_length"][1:].tolist() == [5, 5]
     assert not np.array_equal(info["final_obs"][1:], obs[1:])
     assert np.allclose(obs[1:, 0], 1.2, atol=0.02) and env.t.tolist() == [4, 0, 0]
+    # a fall on the time-limit step is a fall: terminated, not truncated
+    env.datas[0].qpos[1] = 0.5
+    obs, r, term, trunc, info = env.step(np.zeros((3, 6)))
+    assert term.tolist() == [True, False, False] and not trunc.any() and info["episode_length"][0] == 5
     # the alive bonus is paid while healthy; the step that fails earns none
-    env = VecWalker(2, seed=2, reward_weights={"forward": 0.0, "alive": 1.0, "control": 0.0})
+    env = VecWalker(2, seed=2, reward_weights={"alive": 1.0, "speed": 0.0, "effort": 0.0, "flight": 0.0})
     env.datas[1].qpos[2] = 1.5  # pitched too far
     _, r, term, _, _ = env.step(np.zeros((2, 6)))
     assert r.tolist() == [1.0, 0.0] and term.tolist() == [False, True]
@@ -112,7 +148,6 @@ def test_mass_friction_and_motor_scale_change_the_compiled_model():
     floor = heavy.geom("floor").id
     assert heavy.geom_friction[floor, 0] == pytest.approx(0.5) and m0.geom_friction[floor, 0] == pytest.approx(1.0)
     assert np.allclose(weak.actuator_gear[:, 0], 0.8 * m0.actuator_gear[:, 0])
-    assert np.allclose(m0.actuator_gear[:, 0], [100, 100, 50, 100, 100, 50])
     # and the motion differs
     a = np.full((3, 6), 0.5)
     for _ in range(20):
@@ -144,26 +179,199 @@ def test_randomize_draws_parameters_applied_at_the_next_reset_and_privileged():
     priv = env.privileged()
     assert priv.shape == (32, 4) and priv.dtype == np.float32 and np.abs(priv).max() <= 1.0 + 1e-6
     assert np.abs(VecWalker(2).privileged()[:, :3]).max() < 1e-6  # nominal mass, friction, motors: the middle
+    # the map is linear, so a value outside DEFAULT_RANGES lands outside [-1, 1], as documented: a delay of 4 is 3
+    assert VecWalker(1, params=WalkerParams(delay=4)).privileged()[0, 3] == pytest.approx(3.0)
 
 
-def test_pd_mode_holds_the_standing_pose_with_zero_action():
+def test_pd_mode_holds_its_centre_pose_with_zero_action():
     env = VecWalker(4, action_mode="pd", seed=8)
     for _ in range(200):
         obs, r, term, trunc, _ = env.step(np.zeros((4, 6)))
         assert not (term | trunc).any()
-    assert np.allclose(obs[:, 0], 1.2, atol=0.03) and np.abs(obs[:, 1:8]).max() < 0.1
-    assert np.abs(env.x_position()).max() < 0.05
-    # the servos' torque is clipped to the torque-mode limits, scaled by motor strength like the motors
-    weak = VecWalker(1, action_mode="pd", params=WalkerParams(motor_scale=0.8)).models[0]
-    m = env.models[0]
-    assert np.allclose(m.actuator_forcerange[:, 1], [100, 100, 50, 100, 100, 50]) and m.actuator_forcelimited.all()
-    assert np.allclose(weak.actuator_gear[:, 0], 0.8) and np.allclose(m.actuator_gear[:, 0], 1.0)
-    # and a target far outside the joint range is clipped to it: the knee bends to its limit, no further
+    # (the ankles sag about 0.1 rad: a P term holds a load only with an error, here the body's weight / KP)
+    assert np.abs(obs[:, 2:8] - VecWalker.PD_CENTRE).max() < 0.15 and np.abs(obs[:, 1]).max() < 0.25  # pitch
+    assert obs[:, 0].min() > 1.1 and np.abs(env.x_position()).max() < 0.1
+    m = env.models[0]  # servos with the motors' limits
+    assert np.allclose(m.actuator_forcerange[:, 1], VecWalker.TORQUE_LIMIT) and m.actuator_forcelimited.all()
+    # the largest knee action bends the knee to the highest target, PD_CENTRE + ACTION_SCALE, and no further
     env = VecWalker(1, action_mode="pd", seed=8)
     env.datas[0].qpos[1] += 0.5  # lifted clear of the floor: the legs move freely for a moment
-    for _ in range(15):
+    for _ in range(20):
         env.step(np.array([[0.0, 1.0, 0.0, 0.0, 0.0, 0.0]]))
-    assert env.datas[0].qpos[4] > 1.0 and env.datas[0].qpos[4] < np.radians(150) + 0.02
+    top = VecWalker.PD_CENTRE[1] + VecWalker.ACTION_SCALE[1]
+    assert top - 0.1 < env.datas[0].qpos[4] < top + 0.02
+    assert np.allclose(m.actuator_ctrlrange, m.jnt_range[3:])  # and MuJoCo would clip any target to the range
+
+
+def test_pd_targets_cover_the_joint_ranges_without_a_dead_zone():
+    import mujoco
+    m = mujoco.MjModel.from_xml_path(str(WALKER_XML))
+    lo, hi = m.jnt_range[3:, 0], m.jnt_range[3:, 1]
+    low, high = VecWalker.PD_CENTRE - VecWalker.ACTION_SCALE, VecWalker.PD_CENTRE + VecWalker.ACTION_SCALE
+    clipped = (np.maximum(lo - low, 0) + np.maximum(high - hi, 0)) / (high - low)
+    assert clipped.max() < 0.02  # under 2 % of any joint's action range is clipped by the joint limit
+    # the centre is a stance: feet flat (hip + knee + ankle = 0), the ankle under the hip
+    hip, knee, ankle = VecWalker.PD_CENTRE[:3]
+    assert abs(hip + knee + ankle) < 1e-9 and abs(0.45 * np.sin(-hip) - 0.5 * np.sin(hip + knee)) < 0.03
+
+
+@pytest.mark.parametrize("scale", [0.8, 1.2])
+def test_pd_motor_scale_scales_the_torque_and_keeps_the_target(scale):
+    import mujoco
+    envs = {s: VecWalker(1, action_mode="pd", params=WalkerParams(motor_scale=s), seed=8) for s in (1.0, scale)}
+    target = 0.5  # knee angle (rad)
+    a = np.zeros((1, 6))
+    a[0, 1] = (target - VecWalker.PD_CENTRE[1]) / VecWalker.ACTION_SCALE[1]
+    for env in envs.values():
+        env.models[0].opt.gravity[:] = 0.0  # no weight: the lifted leg settles where the servo puts it
+        env.datas[0].qpos[1] += 0.5
+        for _ in range(150):
+            env.step(a)
+        assert env.datas[0].qpos[4] == pytest.approx(target, abs=0.01)
+        assert env.models[0].actuator_gear[:, 0] == pytest.approx(1.0)
+    # in one same state the weaker or stronger servo gives `scale` times the torque, clipped to `scale` times the limit
+    rng = np.random.default_rng(0)
+    q, v = envs[1.0].datas[0].qpos.copy(), rng.normal(size=9)
+    q[3:] += 0.8 * rng.normal(size=6)  # far enough from the targets for some torques to reach their limits
+    for env in envs.values():
+        m, d = env.models[0], env.datas[0]
+        d.qpos[:], d.qvel[:] = q, v
+        d.ctrl[:] = VecWalker.PD_CENTRE + VecWalker.ACTION_SCALE * a[0]
+        mujoco.mj_forward(m, d)
+    nominal, scaled = envs[1.0].datas[0].qfrc_actuator[3:], envs[scale].datas[0].qfrc_actuator[3:]
+    assert np.isclose(np.abs(nominal), VecWalker.TORQUE_LIMIT).any()  # the clipping is part of the comparison
+    assert np.allclose(scaled, scale * nominal)
+    assert np.allclose(envs[scale].models[0].actuator_forcerange[:, 1], scale * VecWalker.TORQUE_LIMIT)
+
+
+def test_foot_contacts_and_the_reward_terms():
+    env = VecWalker(2, seed=3, reward_weights={"forward": 1.0, "speed": 2.0, "alive": 0.5, "effort": 0.1,
+                                               "flight": 1.0})
+    for _ in range(3):  # a start up to 1 cm high settles onto the floor
+        env.step(np.zeros((2, 6)))
+    assert env.foot_contacts().tolist() == [[True, True], [True, True]]  # standing on both feet
+    env.datas[1].qpos[1] += 0.3  # lifted: no foot touches
+    import mujoco
+    mujoco.mj_forward(env.models[1], env.datas[1])
+    assert env.foot_contacts().tolist() == [[True, True], [False, False]]
+    speed, torque = np.array([1.2, 0.0]), np.array([[50.0, 0, 0, 0, 0, 25.0], [0.0] * 6])
+    reward, terms = env.reward(speed, np.array([True, True]), torque, env.foot_contacts(), np.zeros(2))
+    assert terms["forward"].tolist() == pytest.approx([1.2, 0.0])
+    assert terms["speed"][0] == pytest.approx(2.0) and terms["speed"][1] < 1e-3  # at the command, not standing
+    assert terms["effort"].tolist() == pytest.approx([-0.1 * (0.5**2 + 0.5**2), 0.0])
+    assert terms["flight"].tolist() == [0.0, -1.0] and terms["alive"].tolist() == [0.5, 0.5]
+    assert reward == pytest.approx(sum(terms.values()))
+    # velocity only: the reward is the forward speed itself
+    fast = VecWalker(1, reward_weights={"forward": 1.0, "speed": 0.0, "alive": 0.0, "effort": 0.0, "flight": 0.0})
+    x0 = fast.x_position()[0]
+    _, r, *_ = fast.step(np.zeros((1, 6)))
+    assert r[0] == pytest.approx((fast.x_position()[0] - x0) / fast.dt, abs=1e-5)
+    with pytest.raises(ValueError):
+        VecWalker(1, reward_weights={"control": 1.0})
+
+
+def test_effort_charges_the_joint_torque_the_same_way_in_both_action_modes():
+    weights = {"speed": 0.0, "alive": 0.0, "effort": 1.0, "flight": 0.0}
+    torque, pd = VecWalker(1, reward_weights=weights, seed=1), VecWalker(1, reward_weights=weights, seed=1,
+                                                                          action_mode="pd")
+    _, r, *_ = torque.step(np.full((1, 6), 0.5))
+    assert r[0] == pytest.approx(-6 * 0.5**2, rel=1e-5)  # half of every motor's limit
+    _, r, *_ = pd.step(np.zeros((1, 6)))
+    tau = pd.datas[0].qfrc_actuator[3:]
+    assert np.abs(tau).max() > 1.0 and r[0] == pytest.approx(-((tau / VecWalker.TORQUE_LIMIT) ** 2).sum(), rel=1e-5)
+
+
+def test_a_gait_clock_adds_its_phase_to_the_observation():
+    env = VecWalker(3, params=WalkerParams(obs_noise=0.05), gait_period=0.8, seed=2)
+    obs = env.reset()
+    assert env.obs_dim == 19 and obs.shape == (3, 19) and VecWalker(1).obs_dim == 17
+    assert np.allclose(obs[:, 17] ** 2 + obs[:, 18] ** 2, 1.0, atol=1e-6)  # a clock, not a sensor: no noise
+    assert len(set(env.phase.tolist())) == 3  # each episode starts at a phase of its own
+    phase = env.phase.copy()
+    for _ in range(30):  # the clock turns by dt / period per control step and wraps at 1
+        obs, *_ = env.step(np.zeros((3, 6)))
+    assert np.allclose(env.phase, (phase + 30 * env.dt / 0.8) % 1.0)
+    assert np.allclose(obs[:, 17:], np.stack([np.sin(2 * np.pi * env.phase), np.cos(2 * np.pi * env.phase)], 1),
+                       atol=1e-6)
+    # the clock's reward: right foot down in the first half of the cycle, left in the second
+    contact = np.array([[True, False], [True, False], [True, True]])
+    w = VecWalker(1, gait_period=0.8, reward_weights={"clock": 1.0})
+    _, terms = w.reward(np.zeros(3), np.ones(3, bool), np.zeros((3, 6)), contact, np.array([0.2, 0.7, 0.2]))
+    assert terms["clock"].tolist() == [1.0, 0.0, 0.5]
+    with pytest.raises(ValueError):
+        VecWalker(1, reward_weights={"clock": 1.0})  # a clock reward needs a clock
+
+
+def _hand_made_walk(cycles=4, period=100, dt=0.01):
+    """A walk drawn by hand: in each period, right foot alone 40 steps, both 10, left alone 40, both 10; the body
+    moves at 1 m/s, each foot lands 0.5 m ahead of the other's landing point and rises 5 cm while it swings."""
+    T = cycles * period
+    t = np.arange(T) % period
+    right = (t < 50) | (t >= 90)
+    left = (t >= 40)
+    x = np.arange(T) * dt * 1.0
+    foot_x, foot_z = np.zeros((T, 2)), np.zeros((T, 2))
+    for j, on in enumerate((right, left)):
+        land = 0.0
+        for k in range(T):
+            if on[k] and (k == 0 or not on[k - 1]):
+                land = x[k] + 0.25
+            foot_x[k, j] = land if on[k] else x[k]
+            foot_z[k, j] = 0.0 if on[k] else 0.05
+    return {"contact": np.stack([right, left], 1)[:, None], "x": x[:, None], "pitch": np.full((T, 1), 0.1),
+            "hip_height": np.full((T, 1), 0.95), "foot_x": foot_x[:, None], "foot_z": foot_z[:, None],
+            "power": np.full((T, 1), 46.0), "torque": np.full((T, 1, 6), 0.2), "action": np.zeros((T, 1, 6)),
+            "reward": np.ones((T, 1)), "alive": np.ones((T, 1), bool), "fell": np.array([False]), "dt": dt,
+            "mass": np.array([23.0])}
+
+
+def test_gait_measures_on_a_hand_made_walk():
+    g = gait_measures(_hand_made_walk(), skip=0)
+    assert g["speed"] == pytest.approx(1.0) and g["no_fall"] == 1.0
+    assert g["flight"] == 0.0 and g["single_right"] == pytest.approx(0.4) and g["single_left"] == pytest.approx(0.4)
+    assert g["double"] == pytest.approx(0.2) and g["lr_ratio"] == pytest.approx(1.0)
+    assert g["pitch_abs"] == pytest.approx(0.1) and g["hip_height"] == pytest.approx(0.95)
+    assert g["period"] == pytest.approx(1.0) and g["step_length"] == pytest.approx(0.5, abs=0.02)
+    assert g["clearance"] == pytest.approx(0.05)
+    assert g["cot"] == pytest.approx(46.0 / (23.0 * 9.81 * 1.0), rel=0.02) and g["effort"] == pytest.approx(0.24)
+    assert g["action_change"] == 0.0 and g["return"] == pytest.approx(400.0)
+
+
+def test_gait_measures_on_a_hand_made_run_and_a_limp():
+    rec = _hand_made_walk()
+    T = len(rec["x"])
+    t = np.arange(T) % 100
+    rec["contact"] = np.stack([t < 30, (t >= 50) & (t < 70)], 1)[:, None]  # a run: 30 % and 20 %, 50 % flight
+    g = gait_measures(rec, skip=0)
+    assert g["flight"] == pytest.approx(0.5) and g["double"] == 0.0 and g["single_right"] == pytest.approx(0.3)
+    assert g["lr_ratio"] == pytest.approx(0.2 / 0.3)
+    rec["contact"] = np.stack([t < 80, t >= 70], 1)[:, None]  # a limp: long on the right, short on the left
+    g = gait_measures(rec, skip=0)
+    assert g["lr_ratio"] == pytest.approx(0.2 / 0.7) and g["flight"] == 0.0
+    # only the steps after `skip` and before a fall count; a fall is counted per episode
+    rec = _hand_made_walk()
+    rec = {k: (np.concatenate([v, v], 1) if np.ndim(v) > 1 else v) for k, v in rec.items()}
+    rec["alive"][200:, 1] = False
+    rec["fell"], rec["mass"] = np.array([False, True]), np.array([23.0, 23.0])
+    g = gait_measures(rec, skip=100)
+    assert g["no_fall"] == 0.5 and g["single_right"] == pytest.approx(0.4) and g["speed"] == pytest.approx(1.0)
+    # every episode over before the window opens: nothing to measure, NaN without a warning
+    rec["alive"][100:] = False
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        g = gait_measures(rec, skip=100)
+    assert np.isnan(g["speed"]) and np.isnan(g["flight"]) and np.isnan(g["pitch_abs"]) and g["no_fall"] == 0.5
+
+
+def test_record_gait_runs_a_policy_and_records_what_the_measures_need():
+    env = VecWalker(2, episode_steps=60, seed=3)
+    rec = record_gait(env, lambda obs: np.zeros((len(obs), 6)), steps=60)
+    assert rec["contact"].shape == (60, 2, 2) and rec["foot_z"].shape == (60, 2, 2) and rec["x"].shape == (60, 2)
+    assert rec["contact"][:5].all() and np.abs(rec["foot_z"][:5]).max() < 0.01  # standing: feet flat on the floor
+    assert np.allclose(rec["hip_height"][0], 1.0, atol=0.02) and rec["mass"].tolist() == pytest.approx([23, 23])
+    g = gait_measures(rec, skip=0)
+    assert g["flight"] == 0.0 and abs(g["speed"]) < 0.5 and 0 <= g["no_fall"] <= 1
 
 
 def test_torch_env_returns_float32_tensors_on_the_device():
@@ -179,6 +387,16 @@ def test_torch_env_returns_float32_tensors_on_the_device():
     assert env.privileged().dtype == torch.float32 and env.x_position().shape == (3,)
 
 
+@pytest.mark.parametrize("device", DEVICES or [pytest.param("cuda", marks=pytest.mark.skip("no GPU"))])
+def test_torch_env_on_a_gpu_gives_the_cpu_results(device):
+    cpu, gpu = TorchEnv(VecWalker(2, seed=4), "cpu"), TorchEnv(VecWalker(2, seed=4), device)
+    assert torch.equal(cpu.reset(), gpu.reset().cpu())
+    a = torch.full((2, 6), 0.3)
+    obs, r, term, trunc, info = gpu.step(a.to(device))
+    assert obs.device.type == device and obs.dtype == r.dtype == torch.float32 and term.dtype == torch.bool
+    assert torch.allclose(cpu.step(a)[0], obs.cpu())
+
+
 def test_render_shows_the_walker():
     env = VecWalker(1)
     image = env.render(width=240, height=180)
@@ -190,28 +408,32 @@ def test_render_shows_the_walker():
 
 
 def test_pasted_sources_run_in_a_namespace_with_only_the_notebook_names():
-    # The notebook pastes WalkerParams, VecWalker and TorchEnv: they may use only np, torch, mujoco, dataclass,
-    # field, render (r101.viz, from the setup cell) and the names of their own module (here the model's path and
-    # the module-level constants).
+    # The notebook pastes WalkerParams, VecWalker, TorchEnv, record_gait and gait_measures: they may use only np,
+    # torch, mujoco, dataclass, field, viz_render (r101.viz.render under another name) and the names of their own
+    # module (here the model's path and the module-level constants).
     import inspect
     from dataclasses import dataclass, field
     import mujoco
     import r101.envs.walker as walker
     from r101.viz import render
     namespace = {"np": np, "torch": torch, "mujoco": mujoco, "dataclass": dataclass, "field": field,
-                 "render": render, "WALKER_XML": WALKER_XML}
+                 "viz_render": render, "WALKER_XML": WALKER_XML}
     for name in ("DEFAULT_RANGES", "MAX_DELAY"):
         namespace[name] = getattr(walker, name)
-    for obj in (walker.WalkerParams, walker.VecWalker, walker.TorchEnv):
+    for obj in (walker.WalkerParams, walker.VecWalker, walker.TorchEnv, walker.record_gait, walker.gait_measures):
         exec(inspect.getsource(obj), namespace)
-    pasted = namespace["TorchEnv"](namespace["VecWalker"](2, seed=1, action_mode="pd"), "cpu")
-    ours = TorchEnv(VecWalker(2, seed=1, action_mode="pd"), "cpu")
+    pasted = namespace["TorchEnv"](namespace["VecWalker"](2, seed=1, action_mode="pd", gait_period=0.8), "cpu")
+    ours = TorchEnv(VecWalker(2, seed=1, action_mode="pd", gait_period=0.8), "cpu")
     a = torch.full((2, 6), 0.3)
     assert torch.equal(pasted.reset(), ours.reset()) and torch.equal(pasted.step(a)[0], ours.step(a)[0])
+    zero = lambda obs: np.zeros((len(obs), 6))  # noqa: E731
+    g = namespace["gait_measures"](namespace["record_gait"](namespace["VecWalker"](2, seed=1), zero, steps=30), skip=0)
+    np.testing.assert_equal(g, gait_measures(record_gait(VecWalker(2, seed=1), zero, steps=30), skip=0))
+    assert pasted.env.render(width=64, height=48).shape == (48, 64, 3)
 
 
 @pytest.mark.parametrize("name", CHECKPOINTS)
-def test_shipped_checkpoint_rebuilds_its_environment_and_walks_healthily(name):
+def test_shipped_checkpoint_rebuilds_its_environment_and_stays_up(name):
     from r101.envs.walker import make_walker
     from r101.learn.ppo import load_policy
     path = ROOT / "checkpoints" / f"{name}.pt"
@@ -221,6 +443,7 @@ def test_shipped_checkpoint_rebuilds_its_environment_and_walks_healthily(name):
     model, obs_norm, config, metrics = load_policy(path)
     assert set(torch.load(path, map_location="cpu", weights_only=True)) == {"state_dict", "config", "metrics"}
     env = TorchEnv(make_walker(config, n_envs=1, seed=123), "cpu")
+    assert env.obs_dim == config["obs_dim"]
     obs = env.reset()
     for _ in range(200):
         obs, r, term, trunc, info = env.step(model.act(obs_norm(obs), deterministic=True)[0])

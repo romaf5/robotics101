@@ -16,7 +16,7 @@
   Joints (9 degrees of freedom; qpos = [x, z, pitch, right hip, knee, ankle, left hip, knee, ankle]):
     rootx  slide along x (m)      the torso's forward position
     rootz  slide along z (m)      the torso centre's height; ref 1.2, so qpos holds the height itself (1.2 standing)
-    rooty  hinge about y (rad)    the torso's pitch, positive leaning back
+    rooty  hinge about y (rad)    the torso's pitch, positive leaning forward (the top of the torso ahead of the hip)
     hip    hinge, range -100..30 deg   negative swings the thigh forward (flexion)
     knee   hinge, range   -5..150 deg  positive bends the shin back (flexion)
     ankle  hinge, range  -45..45 deg   positive turns the toe down
