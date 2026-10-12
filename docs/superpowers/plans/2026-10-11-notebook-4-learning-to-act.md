@@ -47,7 +47,7 @@
   - `cartpole_dynamics_torch(x, u, mc, mp, l, g=9.81) -> (N, 4)` with `x (N, 4)`, `u (N,)` and per-environment parameter tensors `(N,)`.
   - `class BatchedCartPole(n_envs, device="cpu", task="swingup", dt=0.02, max_force=20.0, episode_steps=250, x_limit=2.4, seed=0)` with attributes `state (N, 4)`, `params: dict[str, Tensor (N,)]` for `"mc"`, `"mp"`, `"l"`, `"gain"` (actuator strength multiplier, default 1), `delay (N,)` long (control steps of action latency, default 0, at most 4), `obs_noise` float; `obs_dim = 5`, `act_dim = 1`.
   - `reset(env_ids=None) -> obs`; `step(action) -> (obs, reward, terminated, truncated, info)` following the vectorised contract; integration by RK4.
-  - `task="swingup"`: starts hanging (`theta = pi` ± 0.1), reward `cos(theta) - 0.01 p² - 0.001 a²`; `task="balance"`: starts within ±0.1 rad of upright, reward 1 per step, also terminates when `|theta| > 0.4`. Both terminate when `|p| > x_limit`.
+  - `task="swingup"`: starts hanging (`theta = pi` ± 0.1), reward `0.04 + 0.96 · (1 + cos(theta))/2 · max(0, 1 − (p/x_limit)²) · (1 − 0.001 a²)`, which lies in `[0.04, 1]` (as built after review: every step on the rail earns something, so ending an episode never pays; the first version, `cos(theta) − 0.01 p² − 0.001 a²`, made driving off the rail better than hanging); `task="balance"`: starts within ±0.1 rad of upright, reward 1 per step, also terminates when `|theta| > 0.4`. Both terminate when `|p| > x_limit`.
   - `randomize(ranges: dict[str, tuple[float, float]], env_ids=None)`: draws the named parameters uniformly per environment (`"delay"` as integers); `privileged() -> (N, 5)`: `[mc, mp, l, gain, delay]`, each scaled to roughly `[-1, 1]` over the default ranges `DEFAULT_RANGES`.
   - `set_params(**values)`: the same value for every environment (used to build "the real robot").
 
@@ -89,7 +89,7 @@
   - `ActorCritic.act` shapes, log-probability consistent with `dist`, deterministic action equals the mean.
   - `ppo_update` moves the policy toward higher-advantage actions on a synthetic batch (advantage positive for positive actions; the mean rises) and reports finite statistics.
   - Learning: `ppo_train` on `BatchedCartPole(256, task="balance")` for 200,000 steps reaches a mean episode length above 200 of 250 (seeded; under 30 seconds on CPU).
-  - Learning, marked `slow`: on `task="swingup"` with 1024 environments and 3,000,000 steps the deterministic policy's mean return exceeds 150 of a possible 250 and the pole is within 0.2 rad of upright for the last 50 steps of at least 90% of 100 evaluation episodes.
+  - Learning, marked `slow`: on `task="swingup"` with 256 environments, `lr=1e-3` and 1,500,000 steps (as built: at the textbook settings of 1024 environments and `lr=3e-4` PPO settles into spinning the pole, return about 120) the deterministic policy's mean return exceeds 200 of a possible 250 and the pole is within 0.2 rad of upright for the last 50 steps of at least 90% of 100 evaluation episodes.
   - `save_policy` / `load_policy` round trip gives identical actions; loading a missing file raises with the command in the message; the file loads with `weights_only=True`.
   - Device (Review Focus 1): 2,000 training steps run without error on `cpu`, and on `cuda` and `mps` when available.
 - [ ] **Step 2: Run; they fail.**
