@@ -360,7 +360,7 @@ class Part05(R101Scene):
     def phase_plane(self):
         c = self.PLANE
         axes = VGroup(Line(c + 3.1 * LEFT, c + 3.1 * RIGHT), Line(c + 2.75 * DOWN, c + 2.75 * UP)).set_stroke(MUTED, 2)
-        names = VGroup(label("angle", size=26).move_to(c + np.array([2.6, -0.3, 0])),
+        names = VGroup(label("angle", size=26).move_to(c + np.array([3.3, -0.3, 0])),    # past the field's last column
                        label("angular velocity", size=26).move_to(c + np.array([1.25, 2.95, 0])))
         hinge = VGroup(Dot(self.PIVOT, radius=0.07, color=MUTED),
                        DashedLine(self.PIVOT, self.PIVOT + (self.ROD + 0.4) * DOWN, color=FAINT, stroke_width=2))
@@ -401,10 +401,29 @@ class Part05(R101Scene):
                     p = self.at([th, om])
                     field.add(Arrow(p, p + 0.42 * np.append(d / np.linalg.norm(d), 0), buff=0, color=Q_C, stroke_width=3,
                                     tip_length=0.12, max_tip_length_to_length_ratio=0.5).set_opacity(0.7))
+        angle_name = self.axes_group[1][0]
+        box = (angle_name.get_corner(DL) - 0.1, angle_name.get_corner(UR) + 0.1)
+        assert angle_name.get_right()[0] < 6.6
+        for m in [*field, *self.levels]:                         # the axis name is clear of every arrow and curve
+            pts = m.get_all_points()[:, :2]
+            assert not np.any(np.all((pts > box[0][:2]) & (pts < box[1][:2]), axis=1))
+            if isinstance(m, Arrow):
+                lo, hi = m.get_corner(DL), m.get_corner(UR)
+                assert np.any(hi[:2] < box[0][:2]) or np.any(lo[:2] > box[1][:2])
+
+        # "in small steps": the state point goes on along the same simulated path, jumping HOP steps of it at a time
+        start, HOP, n_hops = PEND_STEPS // 2, 6, 17              # it stands at step `start`, where the last run ended
+        hops = TRUE[start - HOP::HOP][:n_hops + 2]               # one hop behind it (the trail), then n_hops ahead
+        assert len(hops) == n_hops + 2
+
+        def stepped(al):
+            """Hold each state for an equal share of the time, then jump to the next: the simulator's steps."""
+            return self.state_pic(hops, 1 + min(n_hops, int(al * (n_hops + 1))), REF_C)
+
         with self.say("The equation of motion gives only an arrow at each point: where the state is heading. A "
                       "simulator has to follow those arrows in small steps.") as tr:
-            self.play(LaggedStart(*[GrowArrow(a) for a in field], lag_ratio=0.02), run_time=2.5)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            self.play(LaggedStart(*[GrowArrow(a) for a in field], lag_ratio=0.02), run_time=4.4)
+            self.play(rebuild(self.true_pic, stepped, rate_func=linear), run_time=max(2.0, tr.get_remaining_duration()))
 
         def readout(name, color):
             title = T(name, size=32, color=color).move_to([-4.3, -1.9, 0])
