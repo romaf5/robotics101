@@ -206,7 +206,8 @@ the new file at once (a `.npz` is loaded in full through `hub.load_demos`); add 
 Same machine and PyTorch, CPU, **2 threads** (the registry's default; the shipped files were built with it, so
 `python tools/train/nb4.py <entry>` repeats them), the machine shared and loaded (load average 15-60 during these
 runs), at most four of these jobs at a time. "Train" is the training call alone (wall / CPU seconds); "total" adds
-the evaluations stored in the file. Times on a loaded machine vary by ±30 % between identical runs.
+the evaluations stored in the file; both are those of the shipped seed's run below. Times on a loaded machine vary by
+±30 % between identical runs (the reaching rebuilds into `checkpoints/` took 10-50 % less than their seed runs).
 
 **Evaluation.** Every policy is evaluated on the same episodes, apart from the demonstrations': on the reaching
 task 100 episodes of `rollout(policy, 100, seed=12345)`; on pick-and-place 100 layouts `eval_seeds(100, 12345)` (all
@@ -395,8 +396,9 @@ of the demonstrations (noise 0.3 on free moves), so their motion is the jerkiest
 **Inference time** (median of 30 interleaved calls in the entry, one observation, 2 threads, this loaded machine;
 plans are made every 8 steps): ACT 1.1-2.0 ms per plan (0.14-0.25 ms per action); flow-10 4.8-5.4 ms (0.60-0.67 ms
 per action), flow-5 2.5-2.9 ms; DDPM-100 75-103 ms (9.4-12.9 ms per action), DDIM-20 13-22 ms. Cloning, measured
-separately (`scratch/time_bc.py`, interleaved with flow-10 on the shipped files): 0.24 ms per action, flow-10
-7.2 ms per plan.
+separately (200 calls interleaved with flow-10, the shipped `pick_bc_300` and `pick_flow`): 0.24 ms per action,
+flow-10 7.2 ms per plan. Reaching task (the shipped files, interleaved): DDPM-100 62 ms, DDIM-20 12 ms, DDIM-10
+6 ms per plan (256 wide); flow-10 5.9 ms, flow-5 3.0 ms, flow-20 11.6 ms (128 wide).
 
 ## What trains live (stage B)
 
