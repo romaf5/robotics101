@@ -15,9 +15,16 @@ def raising_viz(monkeypatch, exc):
     mod.render = render
     monkeypatch.setitem(sys.modules, "r101.viz", mod)
 
-def test_render_check_passes_with_correct_image(monkeypatch):
+def test_render_check_passes_with_correct_image(monkeypatch, capsys):
     fake_viz(monkeypatch, (120, 160, 3))
     doctor.check_render()
+    assert capsys.readouterr().out.strip() == "render: one frame OK"
+
+def test_render_check_says_when_the_mac_renders_in_software(monkeypatch, capsys):
+    fake_viz(monkeypatch, (120, 160, 3))
+    sys.modules["r101.viz"].software_gl = lambda: True
+    doctor.check_render()
+    assert "software OpenGL" in capsys.readouterr().out
 
 def test_render_check_fails_on_wrong_shape_and_main_returns_1(monkeypatch, capsys):
     fake_viz(monkeypatch, (60, 80, 3))

@@ -66,6 +66,53 @@ def _register_atexit():
         _atexit_registered = True
 
 
+_SOFTWARE_GL = False              # macOS only: True once rendering has fallen back to Apple's software renderer
+
+
+def software_gl():
+    """True if this process renders with Apple's software OpenGL because the Mac offered no accelerated one."""
+    return _SOFTWARE_GL
+
+
+def _use_software_cgl(mujoco):
+    """Make mujoco.Renderer accept an OpenGL context that is not hardware-accelerated (macOS).
+
+    MuJoCo's CGL context asks for an accelerated pixel format; a Mac without one (a virtual machine, some remote
+    sessions) answers "invalid pixel format". The same format without that one attribute is served by Apple's
+    software renderer: the same pictures, more slowly."""
+    import ctypes
+    from mujoco.cgl import GLContext as Accelerated, cgl
+    # mujoco's own list (mujoco/cgl/__init__.py) without kCGLPFAAccelerated (73), as CGL's numbers: OpenGL profile (99)
+    # legacy (0x1000); colour (8) 24, alpha (11) 8, depth (12) 24, stencil (13) 8 bits; multisample (59) with
+    # 1 sample buffer (55) of 4 samples (56); 0 ends the list
+    wanted = (99, 0x1000, 8, 24, 11, 8, 12, 24, 13, 8, 59, 55, 1, 56, 4, 0)
+
+    class Software(Accelerated):
+        def __init__(self, max_width, max_height):
+            self._pix = cgl.CGLPixelFormatObj()
+            cgl.CGLChoosePixelFormat((ctypes.c_int * len(wanted))(*wanted), ctypes.byref(self._pix),
+                                     ctypes.byref(cgl.GLint()))
+            self._context = cgl.CGLContextObj()
+            cgl.CGLCreateContext(self._pix, 0, ctypes.byref(self._context))
+
+    # Renderer looks its context class up in its own module's `gl_context` every time one is made
+    mujoco.Renderer.__init__.__globals__["gl_context"].GLContext = Software
+
+
+def _new_renderer(mujoco, model, height, width):
+    """mujoco.Renderer(model, height, width); on a Mac that refuses the accelerated pixel format, once more with the
+    software one (and from then on: see _use_software_cgl)."""
+    global _SOFTWARE_GL
+    try:
+        return mujoco.Renderer(model, height, width)
+    except Exception as e:
+        if sys.platform != "darwin" or _SOFTWARE_GL or "invalid pixel format" not in str(e):
+            raise
+    _use_software_cgl(mujoco)
+    _SOFTWARE_GL = True
+    return mujoco.Renderer(model, height, width)
+
+
 def _renderer(model, width, height, depth=False):
     """Cached mujoco.Renderer for this model and size; depth renderers are separate entries, never mode-switched."""
     import mujoco
@@ -75,7 +122,7 @@ def _renderer(model, width, height, depth=False):
         _close(_RENDERERS.pop(key)[1])
         entry = None
     if entry is None:
-        r = mujoco.Renderer(model, height, width)
+        r = _new_renderer(mujoco, model, height, width)
         if depth:
             r.enable_depth_rendering()
         entry = (model, r)

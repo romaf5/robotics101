@@ -203,6 +203,49 @@ def test_close_always_closes_the_renderer_even_if_freeing_fails():
     assert r.closed
 
 
+def test_a_mac_without_accelerated_opengl_falls_back_to_the_software_renderer_once(monkeypatch):
+    import mujoco
+
+    class Refusing:                                     # mujoco.Renderer on such a Mac, until the fallback is in
+        accepts_software, made = False, 0
+
+        def __init__(self, model, height, width):
+            if not Refusing.accepts_software:
+                raise RuntimeError("invalid pixel format")
+            Refusing.made += 1
+
+    def fallback(module):
+        assert module is mujoco
+        Refusing.accepts_software = True
+
+    monkeypatch.setattr(mujoco, "Renderer", Refusing)
+    monkeypatch.setattr(viz, "_use_software_cgl", fallback)
+    monkeypatch.setattr(viz, "_SOFTWARE_GL", False)
+    monkeypatch.setattr(sys, "platform", "linux")       # elsewhere the error is the caller's to see
+    with pytest.raises(RuntimeError, match="invalid pixel format"):
+        viz._new_renderer(mujoco, None, 16, 16)
+    assert not viz.software_gl()
+    monkeypatch.setattr(sys, "platform", "darwin")
+    assert isinstance(viz._new_renderer(mujoco, None, 16, 16), Refusing) and viz.software_gl() and Refusing.made == 1
+    Refusing.accepts_software = False                   # a second refusal is a real failure: no endless retry
+    with pytest.raises(RuntimeError, match="invalid pixel format"):
+        viz._new_renderer(mujoco, None, 16, 16)
+
+
+def test_another_renderer_error_on_a_mac_is_not_swallowed(monkeypatch):
+    import mujoco
+
+    def broken(model, height, width):
+        raise RuntimeError("framebuffer is too small")
+
+    monkeypatch.setattr(mujoco, "Renderer", broken)
+    monkeypatch.setattr(viz, "_SOFTWARE_GL", False)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    with pytest.raises(RuntimeError, match="too small"):
+        viz._new_renderer(mujoco, None, 16, 16)
+    assert not viz.software_gl()
+
+
 # Runs in a subprocess on GLFW, the backend where Renderer.close()'s order corrupts the live renderer (GLFW leaves
 # another renderer's context current while the evicted one's MjrContext is freed). Exit code 77 means "no GLFW".
 EVICTION_SCRIPT = '''

@@ -50,8 +50,9 @@ _RENDER_XML = """<mujoco><worldbody><light pos="0 0 3" dir="0 0 -1"/>
 
 
 _RENDER_HINTS = {
-    "darwin": "hint (macOS): MuJoCo renders through the system's OpenGL (CGL) with nothing to install; unset "
-              "MUJOCO_GL if you set it, else reinstall mujoco: pip install --force-reinstall --no-deps mujoco",
+    "darwin": "hint (macOS): MuJoCo renders through the system's OpenGL (CGL) with nothing to install, and r101 falls "
+              "back to Apple's software renderer where no accelerated one is offered; unset MUJOCO_GL if you set it, "
+              "else reinstall mujoco: pip install --force-reinstall --no-deps mujoco",
     "linux": "hint (Linux): without a display MuJoCo renders through EGL; install it (Debian/Ubuntu: sudo apt "
              "install libegl1), or try MUJOCO_GL=osmesa with libosmesa6 installed",
 }
@@ -95,7 +96,9 @@ def check_render():
         raise RuntimeError(f"render returned shape {img.shape} dtype {img.dtype}, expected (120, 160, 3) uint8")
     if not img.std() > 1:
         raise RuntimeError("rendered frame is blank")
-    print("render: one frame OK")
+    software = getattr(sys.modules.get("r101.viz"), "software_gl", lambda: False)()
+    print("render: one frame OK" + (" (software OpenGL: this Mac offered no accelerated one, so rendering is slower)"
+                                    if software else ""))
 
 
 def check_imageio():
