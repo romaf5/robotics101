@@ -525,7 +525,7 @@ as you simulate.)
 Two lessons, one for each cause. First, know what a library function computes: this one leaves out
 $\dot J \dot q$, and `mj_bias` is not every force in the model. Second, cancelling dynamics is all or nothing in
 its effect: cancelling most of them bought almost nothing here, cancelling all of them bought a straight line.
-In simulation everything can be cancelled. On a real arm the friction, the payload and the link inertias are
+In simulation everything that reaches the hand can be cancelled. On a real arm the friction, the payload and the link inertias are
 known to a few percent, so some bend always remains and the feedback gains have to absorb it.
 
 The spring of 7.2 used no model of the inertia at all, and what it produced was a bent path, not a failure.
@@ -624,7 +624,8 @@ projected through $N$ the hand moves by a few millimetres; with the torque simpl
 several times farther, because the posture controller and the hand controller then fight.
 
 The few millimetres that remain with $N$ are honest: $N$ removes the hand's *acceleration* caused by the posture
-torque at each instant, in a model that ignores $\dot J \dot q$ and joint friction (7.3 again). The moving arm
+torque at each instant, with a hand controller that leaves out $\dot J \dot q$ and does not compensate the joint
+damping (7.3 again). The moving arm
 disturbs the hand a little, and the hand controller's feedback pulls it back.
 
 What is a posture task good for? Keeping the elbow away from obstacles and the joints away from their limits,

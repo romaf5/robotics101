@@ -348,7 +348,7 @@ class Part07(R101Scene):
             parts = VGroup(spring_shape(arm.joints[-1], goal, coils=coils, stroke_width=stroke), arm)
             if push:
                 tip = arm.joints[-1]
-                parts.add(Arrow(tip + 1.75 * LEFT, tip + 0.36 * LEFT, buff=0, color=F_C, stroke_width=9, tip_length=0.3))
+                parts.add(Arrow(tip + 0.42 * RIGHT, tip + 1.82 * RIGHT, buff=0, color=F_C, stroke_width=9, tip_length=0.3))
             return parts
 
         def play_motion(mob, Q, seconds=None, **kw):
@@ -589,7 +589,6 @@ class Part07(R101Scene):
             self.play(FadeIn(law_tags), run_time=0.8)
             self.play(Indicate(law[4], color=EMPH, scale_factor=1.5), run_time=1.2)
             self.play(rebuild(robot, lambda al: arm(int(round(al * last))), rate_func=linear),
-                      run_time=max(6.0, tr.get_remaining_duration() - 4.5))
-            self.play(FadeIn(result), run_time=1.0)
-        self.play(Indicate(result, color=INK, scale_factor=1.06), run_time=1.5)
-        self.wait(2.5)
+                      run_time=max(6.0, tr.get_remaining_duration() - 0.2))
+        self.play(FadeIn(result), run_time=1.0)
+        self.wait(3.0)
