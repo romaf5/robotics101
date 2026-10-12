@@ -206,8 +206,11 @@ the new file at once (a `.npz` is loaded in full through `hub.load_demos`); add 
 Same machine and PyTorch, CPU, **2 threads** (the registry's default; the shipped files were built with it, so
 `python tools/train/nb4.py <entry>` repeats them), the machine shared and loaded (load average 15-60 during these
 runs), at most four of these jobs at a time. "Train" is the training call alone (wall / CPU seconds); "total" adds
-the evaluations stored in the file; both are those of the shipped seed's run below. Times on a loaded machine vary by
-±30 % between identical runs (the reaching rebuilds into `checkpoints/` took 10-50 % less than their seed runs).
+the evaluations stored in the file. **The times in the tables are those stored in the shipped files**
+(`train_wall_seconds`, `train_cpu_seconds`, `wall_seconds`, `cpu_seconds`, with `threads`), from the fix round's
+rebuild at load 30-46; the seed runs' times (the earlier ones) are in the stage-B report and fall within ±30 % of
+these, run to run, on this loaded machine. Every file also stores its network's size (`n_parameters`) and the
+gradient steps that trained it (`gradient_steps`), and so does every control trained inside an entry.
 
 **Evaluation.** Every policy is evaluated on the same episodes, apart from the demonstrations': on the reaching
 task 100 episodes of `rollout(policy, 100, seed=12345)`; on pick-and-place 100 layouts `eval_seeds(100, 12345)` (all
@@ -226,25 +229,28 @@ middle one), a rule fixed before any run. Thresholds: the brief's where it held 
 points to spare from the shipped value; otherwise set at least 10 points below (or, for an upper bound, above) the
 shipped value and below the worst seed, and marked "false as measured" or "changed" below.
 
-| Entry | Output | Metric (first one picks the seed) | Brief's threshold | Held? | Registry threshold | Measured, shipped seed | Seed | Train wall / CPU s | Total wall / CPU s |
-|---|---|---|---|---|---|---|---|---|---|
-| `reach_bc` | `reach_bc.pt` | single-step cloning: success; sides | ≥ 0.9 | held | success ≥ 0.9 | 1.00 (left 0.45, right 0.55) | 1 | 12 / 15 | 13 / 16 |
-| `reach_chunk` | `reach_chunk.pt` | ChunkMLP, 16 of 16: success (an upper bound); trained on one side | ≤ 0.4 | held | success ≤ 0.4; one-sided ≥ 0.85 | 0.01 (collides 0.99); one-sided 1.00 | 0 | 38 / 41 | 211 / 239 |
-| `reach_act` | `reach_act.pt` | ACT, β 0.01, z sampled per chunk, 16 of 16: success; rarer side; collapsed control | ≥ 0.85, both sides ≥ 0.2 | 0.85 held but 7 points under seed 0 | success ≥ 0.8; rarer side ≥ 0.2; collapsed collides ≥ 0.8 | 0.95 (left 0.48, right 0.47); collapsed collides 0.99 | 2 | 166 / 266 | 487 / 664 |
-| `reach_diffusion` | `reach_diffusion.pt` | DDPM-100, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.64, right 0.36) | 1 | 189 / 236 | 330 / 328 |
-| `reach_flow` | `reach_flow.pt` | flow, 10 Euler steps, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.40, right 0.60) | 0 | 88 / 97 | 112 / 112 |
-| `pick_bc_20` | `pick_bc_20.pt` | cloning from 20 demonstrations: success (an upper bound) | (only relative, below) | — | success ≤ 0.15 | 0.01 | 2 | 71 / 82 | 307 / 225 |
-| `pick_bc_300` | `pick_bc_300.pt` | cloning from 300: success; relative to `pick_bc_20`; with the expert's motion | ≥ `bc_20` + 0.15 | held | success ≥ 0.6; ≥ `bc_20` + 0.15; expert motion ≥ 0.85 | 0.77; expert motion 1.00 | 2 | 63 / 76 | 194 / 163 |
-| `pick_bc_curve` | `pick_bc_curve.pt` | cloning against demonstrations (10-300), seeds 0-2: mean success at 300 minus at 20 | (the curve is new) | — | gain ≥ 0.15 | 0.78 (0.79 − 0.01) | 0 (seeds 0, 1, 2) | 15 × 52-75 / 52-75 | 1732 / 1589 |
-| `pick_dagger` | `pick_dagger.pt` | DAgger from 20 against matched cloning: gain in passing over the cube; drop in parking | `dagger` ≥ `bc_20` + 0.15 (success) | **false as measured** (0.01 against 0.01) | above gain ≥ 0.2; parked drop ≥ −0.03 | above +0.62; parked −0.16; success 0.01 | 0 | 497 / 420 (with dagger's own evaluations) | 674 / 558 |
-| `pick_act` | `pick_act.pt` | ACT (β 0.01, d_model 64, 30 epochs), z sampled per chunk, 8 of 16: success | ≥ `bc_300` − 0.05, one of three ≥ 0.8 | held | success ≥ `bc_300` − 0.05 (0.72); ≥ 0.8 | 0.94 (`bc_300`: 0.77); stalled 0.00 | 0 | 860 / 1096 | 2390 / 3152 |
-| `pick_diffusion` | `pick_diffusion.pt` | diffusion (256 wide, 5,000 steps), DDPM-100, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.8 | 0.97; stalled 0.00 | 1 | 203 / 315 | 514 / 579 |
-| `pick_flow` | `pick_flow.pt` | flow (256 wide, 5,000 steps), 10 Euler steps, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.85 | 1.00; stalled 0.00 | 0 | 258 / 354 | 844 / 932 |
+| Entry | Output | Metric (first one picks the seed) | Brief's threshold | Held? | Registry threshold | Measured, shipped seed | Seed | Parameters | Gradient steps | Train wall / CPU s (the file's, 2 threads) | Total wall / CPU s (the file's) |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `reach_bc` | `reach_bc.pt` | single-step cloning: success; sides | ≥ 0.9 | held | success ≥ 0.9 | 1.00 (left 0.45, right 0.55) | 1 | 67,586 | 1,920 | 9 / 17 | 11 / 18 |
+| `reach_chunk` | `reach_chunk.pt` | ChunkMLP, 16 of 16: success (an upper bound); trained on one side | ≤ 0.4 | held | success ≤ 0.4; one-sided ≥ 0.85 | 0.01 (collides 0.99); one-sided 1.00 | 0 | 75,296 | 3,200 | 18 / 34 | 87 / 168 (seven models) |
+| `reach_act` | `reach_act.pt` | ACT, β 0.01, z sampled per chunk, 16 of 16: success; rarer side; collapsed control | ≥ 0.85, both sides ≥ 0.2 | 0.85 held but 7 points under seed 0 | success ≥ 0.8; rarer side ≥ 0.2; collapsed collides ≥ 0.8 | 0.95 (left 0.48, right 0.47); collapsed collides 0.99 | 2 | 62,786 | 1,280 | 158 / 313 | 320 / 634 (two models) |
+| `reach_diffusion` | `reach_diffusion.pt` | DDPM-100, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.64, right 0.36) | 1 | 891,680 (256 wide) | 3,000 | 104 / 202 | 210 / 296 |
+| `reach_flow` | `reach_flow.pt` | flow, 10 Euler steps, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.40, right 0.60) | 0 | 232,864 (128 wide) | 2,000 | 41 / 63 | 57 / 78 |
+| `pick_bc_20` | `pick_bc_20.pt` | cloning from 20 demonstrations: success (an upper bound) | (only relative, below) | — | success ≤ 0.15 | 0.01 | 2 | 72,452 | 7,998 | 25 / 41 | 200 / 177 |
+| `pick_bc_300` | `pick_bc_300.pt` | cloning from 300: success; relative to `pick_bc_20`; with the expert's motion | ≥ `bc_20` + 0.15 | held | success ≥ 0.6; ≥ `bc_20` + 0.15; expert motion ≥ 0.85 | 0.77; expert motion 1.00 | 2 | 72,452 | 8,019 | 35 / 49 | 138 / 132 |
+| `pick_bc_curve` | `pick_bc_curve.pt` | cloning against demonstrations (10-300), seeds 0-2: mean success at 300 minus at 20 | (the curve is new) | — | gain ≥ 0.15 | 0.78 (0.79 − 0.01) | 0 (seeds 0, 1, 2) | 72,452 each | 7,994-8,019 each | 15 × 24-36 / 42-54 | 1250 / 1367 |
+| `pick_dagger` | `pick_dagger.pt` | DAgger from 20 against matched cloning: gain in passing over the cube; drop in parking | `dagger` ≥ `bc_20` + 0.15 (success) | **false as measured** (0.02 against 0.00) | above gain ≥ 0.2; parked drop ≥ 0 | above gain +0.44 (seeds: +0.35 to +0.62); parked drop +0.07 (seeds: +0.07 to +0.17); success 0.02 | 2 | 72,452 | 6,600 (final network; 17,700 over its five rounds) | 485 / 405 (with dagger's own evaluations) | 640 / 539 |
+| `pick_act` | `pick_act.pt` | ACT (β 0.01, d_model 64, 30 epochs), z sampled per chunk, 8 of 16: success | ≥ `bc_300` − 0.05, one of three ≥ 0.8 | held | success ≥ `bc_300` − 0.05 (0.72); ≥ 0.8 | 0.94 (`bc_300`: 0.77); stalled 0.00 | 0 | 242,660 | 2,430 | 555 / 1100 | 2081 / 3237 (three models) |
+| `pick_diffusion` | `pick_diffusion.pt` | diffusion (256 wide, 5,000 steps), DDPM-100, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.8 | 0.97; stalled 0.00 | 1 | 912,448 | 5,000 | 196 / 309 | 535 / 596 |
+| `pick_flow` | `pick_flow.pt` | flow (256 wide, 5,000 steps), 10 Euler steps, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.85 | 1.00; stalled 0.00 | 0 | 912,448 | 5,000 | 175 / 347 | 1405 / 2043 (five models) |
 
 Every number above was measured; no time is from a GPU (the machine's only GPU drives its owner's display and must
-not be used). `pick_bc_20`, `pick_bc_300`, `pick_bc_curve` and `pick_dagger` in `checkpoints/` are the files of the
-seed runs below (written by `nb4.py --seed S --out scratch/...`, then copied); the reaching files were rebuilt into
-`checkpoints/` by `nb4.py <entry>` and their metrics equal the seed runs'.
+not be used). **Where the files come from:** all twelve were written by `nb4.py <entry> --out scratch/rebuild/<entry>`
+(the shipped seed, 2 threads) in the fix round of 2026-10-12 and copied into `checkpoints/`. For the eleven other
+than `pick_dagger.pt` the weights are bit-identical to those the earlier files held (seven of which were themselves
+copies of the seed runs below; a hash over every tensor was compared), and every stored value is unchanged apart
+from the times and the fields this round added. `pick_dagger.pt` is seed 2's run, the median seed (see DAgger
+below).
 
 ### The reaching task (Parts 16-18): all seeds
 
@@ -274,11 +280,29 @@ Success (collision) on 100 episodes; sides are shares of all episodes. Seeds 0 /
 | `reach_flow` flow-5, 16 of 16 / 8 of 16 | 1.00 / 0.99 | 0.98 / 1.00 | 0.99 / 0.97 |
 | `reach_flow` flow-20, 16 of 16 / 8 of 16 | 1.00 / 1.00 | 0.98 / 1.00 | 1.00 / 1.00 |
 
-Every generative policy uses both sides (rarer side 0.36-0.49 for DDPM-100 and flow-10). The collapsed ACT with
-temporal ensembling succeeds 0.31 / 0.83 / 0.45 (it re-decides from overlapping plans made at different steps),
-with sampled z it collides like ChunkMLP.
+Every generative policy uses both sides (rarer side 0.36-0.49 for DDPM-100 and flow-10). The collapsed ACT (β 10)
+collides like ChunkMLP only when it runs each plan to its end (success 0.00 / 0.00 / 0.01, with sampled z or
+z = 0). Re-planning lets it through more often, measured on seeds 0 / 1 / 2:
 
-<!-- reach timing -->
+| Collapsed ACT (β 10) on the reaching task | Seed 0 | Seed 1 | Seed 2 (in `reach_act.pt`) |
+|---|---|---|---|
+| sampled z, 16 of 16: success (collision) | 0.00 (1.00) | 0.00 (1.00) | 0.01 (0.99) |
+| sampled z, 8 of 16: success; left / right | 0.58; 0.37 / 0.21 | 0.89; 0.52 / 0.37 | 0.85; 0.85 / 0.00 |
+| sampled z, temporal ensembling: success; left / right | 0.31; 0.14 / 0.17 | 0.83; 0.48 / 0.35 | 0.45; 0.45 / 0.00 |
+
+So the shipped file's collapsed model gets through at 8 of 16 by one side only, while seeds 0 and 1 use both.
+Why a plan made again after 8 steps, from a point on the stem nearer the fork, gets round where the plan made at
+the start does not is a hypothesis (the later observation may already lean to one side); it is not measured here.
+ChunkMLP, deterministic too, gets through far less often at 8 of 16 (0.02-0.13).
+
+**Reaching-task inference times are not like for like.** The two generative files have different networks:
+`reach_diffusion` is 256 wide (891,680 parameters, 3,000 steps), `reach_flow` 128 wide (232,864 parameters,
+2,000 steps, the recipe the notebook trains live). Each time is stored with its width
+(`metrics["samplers"][name]["network_width"]`). Median ms per plan from the shipped files (30 interleaved calls,
+2 threads): DDPM-100 59 ms, DDIM-20 11 ms, DDIM-10 6.1 ms (all 256 wide); flow-10 4.1 ms, flow-5 2.1 ms, flow-20
+8.0 ms (all 128 wide). Within one file the samplers compare (same network); across the two files the step counts
+and the widths both differ. On pick-and-place DDPM and flow share one width (256, 912,448 parameters): compare
+there.
 
 ### Pick-and-place, cloning and DAgger (Part 16): all seeds
 
@@ -321,29 +345,39 @@ function, seed and thread count; a test checks the shipped ones).
 
 **DAgger** (`dagger(PickPlace, relabel, first 20 demonstrations, rounds=4, episodes_per_round=20, epochs=100,
 beta=0.5)`, the expert acting with probability 0.5, 0.33, 0.17, 0 in rounds 1-4), against cloning from the same 20
-trained for as many Adam steps as DAgger's final network (6,600-6,700). Both on the common layouts:
+trained for as many Adam steps as DAgger's final network (6,600-6,700; the same 72,452-parameter MLP; DAgger's
+five networks, one per round, each trained from scratch, take 17,700 steps together on seed 2). Both on the common
+layouts:
 
-| | Seed 0 | Seed 1 | Seed 2 |
+| | Seed 0 | Seed 1 | **Seed 2** (shipped) |
 |---|---|---|---|
 | labels after 4 rounds | 16,688 | 16,910 | 16,662 |
-| success: matched cloning / DAgger | 0.03 / 0.01 | 0.01 / 0.01 | — / 0.02 |
-| passes over the cube: matched / DAgger | 0.31 / 0.93 | 0.44 / 0.79 | 0.38 / 0.82 |
-| parked: matched / DAgger | 0.30 / 0.14 | 0.20 / 0.03 | 0.23 / 0.16 |
-| stalled: matched / DAgger | 0.37 / 0.63 | 0.35 / 0.74 | — / 0.65 |
-| ends above the cube: matched / DAgger | 0.14 / 0.34 | 0.29 / 0.32 | — / 0.43 |
-| median final distance: matched / DAgger | 4.5 / 2.6 cm | 3.2 / 3.2 cm | — / 2.2 cm |
+| success: matched cloning / DAgger | 0.03 / 0.01 | 0.01 / 0.01 | 0.00 / 0.02 |
+| passes over the cube: matched / DAgger (gain) | 0.31 / 0.93 (+0.62) | 0.44 / 0.79 (+0.35) | 0.38 / 0.82 (+0.44) |
+| parked: matched / DAgger (drop) | 0.30 / 0.14 (+0.16) | 0.20 / 0.03 (+0.17) | 0.23 / 0.16 (+0.07) |
+| stalled: matched / DAgger | 0.37 / 0.63 | 0.35 / 0.74 | 0.48 / 0.65 |
+| ends above the cube: matched / DAgger | 0.14 / 0.34 | 0.29 / 0.32 | 0.15 / 0.43 |
+| median final distance: matched / DAgger | 4.5 / 2.6 cm | 3.2 / 3.2 cm | 4.1 / 2.2 cm |
 
-(Seed 2's file was not written: its parked drop, 0.07, missed the first bound tried, 0.08 from the library's slow
-test; its matched cloning is known only through the printed differences, so the dashes.) DAgger's own per-round log
-(stored in `metrics["log"]`, evaluated by `dagger` on `eval_seeds(100, <training seed>)`, not on the common layouts:
-a library gap) for the shipped seed 0, rounds 0-4: labels 1,370 / 4,947 / 8,688 / 12,688 / 16,688; success 0.01 /
-0.01 / 0.01 / 0.02 / 0.00; parked 0.60 / 0.43 / 0.22 / 0.17 / 0.12; passes over the cube 0.29 / 0.54 / 0.74 / 0.90 /
-0.93; ends above it 0.09 / 0.16 / 0.28 / 0.42 / 0.41; median final distance 7.0 / 4.1 / 3.5 / 2.6 / 2.5 cm. Round 0
-is cloning for 100 epochs (600 Adam steps), not the matched comparison.
+The gain in passing over the cube is **0.35 to 0.62** over the three seeds and the drop in parking **0.07 to 0.17**;
+the shipped file is the median seed by the gain (seed 2, +0.44), and it stores all three seeds' values
+(`metrics["seed_runs"]`, `above_gain_range`, `parked_drop_range`) so that a lesson quotes the range. (An earlier
+version of this file shipped seed 0, the best of the three, against the rule above: seed 2 had not been written
+because it missed a first parking bound, 0.08, that was later replaced. The registry run of seed 2 in the fix round
+reproduced its earlier log to every printed digit.) DAgger's own per-round log (stored in `metrics["log"]`,
+evaluated by `dagger` on `eval_seeds(100, <training seed>)`, not on the common layouts: a library gap) for the
+shipped seed 2, rounds 0-4: labels 1,370 / 5,127 / 8,662 / 12,662 / 16,662; success 0.00 / 0.00 / 0.02 / 0.01 /
+0.00; parked 0.45 / 0.20 / 0.26 / 0.28 / 0.26; passes over the cube 0.30 / 0.46 / 0.75 / 0.88 / 0.84; ends above it
+0.14 / 0.16 / 0.27 / 0.37 / 0.38; median final distance 5.6 / 4.9 / 3.1 / 2.8 / 2.8 cm. (Seed 0's log, for
+comparison: parked 0.60 / 0.43 / 0.22 / 0.17 / 0.12, passes over the cube 0.29 / 0.54 / 0.74 / 0.90 / 0.93.) Round 0
+is cloning for 100 epochs (600 Adam steps), not the matched comparison. On its own layouts seed 2's parking falls
+in the first round and then does not fall further; on the common layouts it ends 0.07 below matched cloning.
 
-So DAgger turns parking into stalls over the cube (its stalls end 2-3 cm off the cube and 6-7 cm above it) and
-does not grasp. With the same number of expert labels (16,700, as many as about 240 demonstrations hold) plain
-cloning from demonstrations succeeds between 0.43 (100 demonstrations, 6,900 rows) and 0.79 (300, 20,700 rows).
+Measured on every seed: DAgger parks less, stalls more (its stalls end 2-3 cm off the cube and 6-7 cm above it)
+and does not grasp; that is, the parking turns into stalls over the cube. With the same number of expert labels
+(16,700, as many as about 240 demonstrations hold) plain cloning from demonstrations succeeds between 0.43 (100
+demonstrations, 6,900 rows) and 0.79 (300, 20,700 rows); those labels come from demonstrations, not from DAgger's
+relabelled visits, so this compares label sources as well as label counts.
 
 ### Pick-and-place, chunk policies (Parts 17 and 18): all seeds
 
@@ -361,10 +395,11 @@ episodes, the common layouts; `bc_300` is the shipped cloning policy (seed 2) on
 | sampled z, 16 of 16 (open loop) | 0.88 | 0.90 | 0.95 |
 | z = 0, 8 of 16 | 0.03 (lifts 0.08) | 0.56 | 0.73 |
 | z = 0, temporal ensembling | 1.00 | 0.70 | 0.95 |
-| sampled z, a new plan every step (1 of 16) | 0.06 (lifts 0.81) | 0.02 (lifts 0.47) | 0.13 (lifts 0.80) |
+| sampled z, a new plan every step (1 of 16) | 0.06 (reaches 1.00, lifts 0.81) | 0.02 (reaches 1.00, lifts 0.47) | 0.13 (reaches 1.00, lifts 0.80) |
 | control: ChunkMLP (MSE, no latent), 8 of 16 | 0.61 (lifts 0.96) | 0.41 (lifts 0.96) | 0.02 (lifts 0.97) |
 | control: ChunkMLP, a new plan every step | 0.00 (stalled 1.00) | 0.00 (stalled 0.99) | 0.00 (stalled 1.00) |
 | control: ACT with β 10 (latent collapsed, KL < 0.0001 nats), 8 of 16 | 0.99 | 1.00 | 1.00 |
+| control: ACT with β 10, a new plan every step | 0.76 (stalled 0.24) | 0.82 (stalled 0.18) | 0.89 (stalled 0.11) |
 | control: ACT with β 10, z = 0, temporal ensembling | 0.00 (lifts 1.00) | 0.00 | 0.00 |
 | `pick_diffusion`: DDPM-100, 8 of 16 | 0.94 | **0.97** | 0.98 |
 | DDPM-100, 16 of 16 | 0.87 | 0.89 | 0.86 |
@@ -373,45 +408,104 @@ episodes, the common layouts; `bc_300` is the shipped cloning policy (seed 2) on
 | flow-5, 8 of 16 | 1.00 | 1.00 | 1.00 |
 | flow-10, 16 of 16 | 0.89 | 0.95 | 0.90 |
 | flow-10, a new plan every step | 1.00 | 1.00 | 1.00 |
-| control: flow with a horizon of 1 (one sampled action per step) | 0.98 | 0.96 | 0.97 |
+| control: flow with a horizon of 1 (one sampled action per step) | 0.98 (stalled 0.01) | 0.96 (stalled 0.00) | 0.97 (stalled 0.00) |
+| control: cloning (MSE, one action per step) with a network as large as that flow policy's, 926 × 926 | 0.66 (stalled 0.33) | 0.61 (stalled 0.38) | 0.75 (stalled 0.25) |
+| for reference: cloning, 256 × 256 (`pick_bc_curve`, 300 demonstrations) | 0.72 (stalled 0.24) | 0.88 (stalled 0.09) | 0.77 (stalled 0.20) |
 
-Stalls: 0.00 in every row above except ChunkMLP re-planning every step (0.99-1.00) and the single-step flow
-(0.00-0.01); cloning stalls in 0.09-0.24. Most failed episodes of a chunk policy end at the time limit after the
-lift, not at the cube (lifted 0.97-1.00 for the three shipped settings). Mean episode length (success ends an episode): flow 72-73 steps, DDPM 79-87, ACT 105-108.
+The β-10 every-step row: seed 0 is stored in `pick_act.pt` (`metrics["collapsed"]["replan_every_step"]`); seeds 1
+and 2 were measured with the same code (`scratch/collapsed_control.py` of the fix round, on the same layouts):
+seed 1 on the exploration run's trained model, seed 2 trained for this round with the registry's settings. The
+seed-0 exploration model gives seed 0's stored values exactly, so the exploration runs are the registry's recipe.
+The size-matched cloning control is stored in `pick_flow.pt` for its three seeds (`metrics["wide_cloning"]`); the
+single-step flow control for seed 0 (`metrics["single_step"]`), seeds 1 and 2 in the seed runs' files.
 
-**Does predicting or sampling a chunk cure the stall near the cube? As measured: yes, and each on its own.**
-Executing several steps of a predicted plan removes it: every policy run 8 or 16 of 16 stalls in no episode,
-including a deterministic MSE chunk regressor (ChunkMLP), which stalls in every episode when it re-plans every
-step. Sampling removes it too, without any chunk: a flow policy that samples one action per step succeeds
-0.96-0.98 and stalls in at most 1 % (the stall belongs to the regressed, single-step mean action). Getting past the
-cube is not the whole task: ChunkMLP then fails to place (0.02-0.61); ACT (L1, a transformer; with β 0.01 or with
-a collapsed latent at β 10) and the generative policies succeed 0.92-1.00. On pick-and-place the latent is not what
-helps: the collapsed ACT is at least as good (0.99-1.00) as the one with a working latent (0.92-0.95), and z = 0 is
-unreliable with β 0.01 (0.03-0.73).
+**Size and training budget of every pick-and-place policy and control** (the files' values; 2 threads):
 
-**Smoothness** (mean change of the commanded motion per step): cloning 0.06-0.09; ACT 0.16 (z = 0 with ensembling
-0.06-0.08); DDPM-100 0.31-0.32 (DDIM-20 0.58-0.59); flow 0.29. The generative policies reproduce the action noise
-of the demonstrations (noise 0.3 on free moves), so their motion is the jerkiest; ACT's L1 decoder is smoother.
+| Policy | Parameters | Gradient steps | Train wall / CPU s |
+|---|---|---|---|
+| cloning, 256 × 256 (`pick_bc_300`, `pick_bc_20`, the curve, DAgger's networks) | 72,452 | 7,994-8,019 (DAgger and its matched cloning 6,600) | 25-36 / 41-54 |
+| ChunkMLP control (256 × 256, 16 actions out) | 87,872 | 8,100 | 37 / 62 |
+| ACT (`pick_act`), and the collapsed ACT control | 242,660 | 2,430 | 555 / 1100; 588 / 950 |
+| DDPM (`pick_diffusion`) and flow (`pick_flow`), 256 wide | 912,448 | 5,000 | 196 / 309; 175 / 347 |
+| single-step flow control (horizon 1), 256 wide | 881,668 | 5,000 | 177 / 343 |
+| size-matched cloning control, 926 × 926 | 882,482 | 8,019 | 192-216 / 310-333 |
+
+No chunk or generative policy had materially more gradient steps than cloning (ChunkMLP 8,100 against 8,019, the
+others 2,430-5,000), but ACT and the generative policies are 3 to 13 times larger and took 5 to 16 times cloning's
+training wall time.
+
+Stalls: 0.00 in every row of the table above except ChunkMLP re-planning every step (0.99-1.00), the collapsed ACT
+re-planning every step (0.11-0.24), the single-step flow (0.00-0.01) and the two cloning rows (0.09-0.38). Most
+failed episodes of the three shipped settings end at the time limit after the lift, not at the cube (lifted
+0.97-1.00). ACT re-planning every step does not stall but fails mostly at the grasp or after it: it reaches the cube
+in every episode and lifts in 0.81 / 0.47 / 0.80, so on seed 1 about half the episodes fail before lifting. Mean
+episode length (success ends an episode): flow 72-73 steps, DDPM 79-87, ACT 105-108.
+
+**Does predicting or sampling a chunk cure the stall near the cube?** What was measured, on three seeds each:
+
+- *Executing a plan removes it, measured.* Every policy run 8 or 16 of 16 stalls in no episode, among them two
+  deterministic chunk predictors: ChunkMLP (MSE, 87,872 parameters) and the collapsed ACT (242,660). Re-planning
+  at every step, the same models stall: ChunkMLP in 0.99-1.00 of episodes, the collapsed ACT in 0.11-0.24
+  (success 0.76-0.89, against 0.99-1.00 at 8 of 16).
+- *Sampling removes it without a chunk, and network size does not, measured.* A flow policy that samples one action
+  per step (881,668 parameters, 5,000 steps) succeeds 0.96-0.98 and stalls in at most 0.01. Cloning with a network
+  of the same size (882,482 parameters, 8,019 steps, three seeds) still stalls, in 0.25-0.38 of episodes, with
+  success 0.61-0.75: no better than the small cloning network (72,452 parameters: stalled 0.09-0.24, success
+  0.72-0.88). So on this task the large deterministic regressor stalls and the equally large sampling policy does
+  not: what helps the single-step flow policy is not its size. What it is instead is not fully separated: the
+  generative objective (training to model the actions' distribution), sampling at test time, and the two
+  networks' other differences, which the control does not match (the denoiser is a residual MLP with FiLM
+  conditioning trained by AdamW with a cosine schedule and gradient clipping; the control is cloning's plain MLP
+  and Adam). Saying "sampling, or the generative objective, removes the stall" is the reading these numbers
+  support; saying "sampling alone" is not.
+- *Where the stalls are, measured.* Cloning's stalls end 0.5-1 cm from the cube horizontally, 1-6 cm above its
+  centre, depending on the seed; the size-matched cloning's 0.5-0.6 cm off and 1.3-1.5 cm above; ChunkMLP
+  re-planning every step reaches the cube (0.84, seed 0) and never closes the gripper (lifts 0.01); the collapsed
+  ACT re-planning every step stops 0.3-0.5 cm off the cube and 6.2-6.4 cm above its centre on every seed (it
+  reaches the cube only in the episodes it wins).
+- *Why a regressed action stalls is a hypothesis.* The usual explanation, that near the cube the demonstrations
+  disagree about the next action (descend now or later, close now or move a little first) and a regression to
+  their mean commands almost no motion and no grip, is consistent with stalls that end still, gripper open, at or
+  just above the cube, but it was not measured here (it would need the demonstrations' action spread at the stall
+  points). The measurements above show only which policies stall, not why.
+- Getting past the cube is not the whole task: ChunkMLP then fails to place (0.02-0.61); ACT (with β 0.01 or a
+  collapsed latent at β 10) and the generative policies succeed 0.92-1.00. Which of ACT's differences from ChunkMLP
+  (L1 loss, transformer, size, steps) makes it place is not separated (hypotheses only). On pick-and-place the
+  latent is not what helps, measured: the collapsed ACT is at least as good (0.99-1.00) as the one with a working
+  latent (0.92-0.95), and z = 0 is unreliable with β 0.01 (0.03-0.73).
+
+**Smoothness** (mean change of the commanded motion per step, seeds 0-2): cloning 0.06-0.09; ACT 0.16 (z = 0
+with ensembling 0.06-0.08); the ChunkMLP control (MSE) 0.14-0.16 and the collapsed ACT 0.12 at 8 of 16; DDPM-100
+0.31-0.32 (DDIM-20 0.58-0.59); flow 0.29. For scale, measured on the expert's own actions (`collect_pick_demos(60,
+seed=0)`): the 300 demonstrations, noise 0.3, change by 0.30 per step; the same expert without noise by 0.16.
+Measured, then: the generative policies change their commands about as much as the noisy demonstrations, the
+deterministic chunk predictors (ACT, ChunkMLP, collapsed ACT) about as much as the noise-free expert, and cloning
+less than either. That the generative policies copy the demonstrations' noise (which their objective models and a
+regression averages away) is a **hypothesis** that fits these levels; it was not tested (for instance by
+training on noise-free demonstrations). ACT's L1 loss is not what makes it smoother than the generative policies:
+the MSE ChunkMLP is as smooth (measured).
 
 **Inference time** (median of 30 interleaved calls in the entry, one observation, 2 threads, this loaded machine;
-plans are made every 8 steps): ACT 1.1-2.0 ms per plan (0.14-0.25 ms per action); flow-10 4.8-5.4 ms (0.60-0.67 ms
-per action), flow-5 2.5-2.9 ms; DDPM-100 75-103 ms (9.4-12.9 ms per action), DDIM-20 13-22 ms. Cloning, measured
-separately (200 calls interleaved with flow-10, the shipped `pick_bc_300` and `pick_flow`): 0.24 ms per action,
-flow-10 7.2 ms per plan. Reaching task (the shipped files, interleaved): DDPM-100 62 ms, DDIM-20 12 ms, DDIM-10
-6 ms per plan (256 wide); flow-10 5.9 ms, flow-5 3.0 ms, flow-20 11.6 ms (128 wide).
+plans are made every 8 steps; range over the seed runs and the shipped files): ACT (242,660 parameters) 1.1-2.0 ms
+per plan (0.14-0.25 ms per action); flow-10 (912,448) 4.8-5.5 ms (0.60-0.69 ms per action), flow-5 2.5-2.9 ms;
+DDPM-100 (912,448) 62-103 ms (7.8-12.9 ms per action), DDIM-20 12-22 ms. Cloning (72,452), measured separately
+(200 calls interleaved with flow-10, the shipped `pick_bc_300` and `pick_flow`): 0.24 ms per action, flow-10 7.2 ms
+per plan. Reaching task: see "Reaching-task inference times are not like for like" above (widths 256 and 128).
 
 ## What trains live (stage B)
 
-Training call only, this machine, 2 threads, wall time (range over the seed runs and the shipped build):
+Training call only, this machine, 2 threads, wall time (range over the seed runs and the fix round's rebuilds of
+the shipped files):
 
-- Train live (under about two minutes here): `reach_bc` 10-18 s; one ChunkMLP on the reaching task 21-38 s
-  (the `reach_chunk` entry trains seven, with its controls, 100-220 s); `reach_flow` 54-94 s (128 wide, 2,000
-  steps); `pick_bc_300` 49-63 s and `pick_bc_20` 54-71 s (8,000 Adam steps each).
+- Train live (under about two minutes here): `reach_bc` 9-18 s; one ChunkMLP on the reaching task 10-38 s
+  (the `reach_chunk` entry trains seven, with its controls, 87-220 s in all); `reach_flow` 41-94 s (128 wide,
+  2,000 steps); `pick_bc_300` 35-63 s and `pick_bc_20` 25-71 s (8,000 Adam steps each).
 - Load a checkpoint (`TRAIN = False`): `reach_diffusion` 92-189 s (256 wide, 3,000 steps); `reach_act` 116-166 s
-  for one model, and the entry trains two (the collapsed control); `pick_dagger` about 8 minutes with its
-  evaluations; `pick_bc_curve` 15 models, 29 minutes with evaluations; `pick_diffusion` 3-3.5 minutes;
-  `pick_flow` 3.5-4.5 minutes (plus 3-4 minutes for its single-step control); `pick_act` 14-15 minutes per model
-  (and the entry trains a second ACT and a ChunkMLP: 40 minutes in all).
+  for one model, and the entry trains two (the collapsed control); `pick_dagger` 7-9 minutes with its
+  evaluations; `pick_bc_curve` 15 models, 21-29 minutes with evaluations; `pick_diffusion` 3-3.5 minutes;
+  `pick_flow` 3-4.5 minutes (plus 3-4 minutes for its single-step control and 3-3.5 minutes for each of the three
+  size-matched cloning controls: the entry takes 23 minutes in all); `pick_act` 9-15 minutes per model (and the
+  entry trains a second ACT and a ChunkMLP: 35-40 minutes in all).
 - Evaluation is MuJoCo physics: 100 pick-and-place episodes take 0.5-3 minutes (successful episodes end early).
 
 A MacBook was not measured.
