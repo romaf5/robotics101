@@ -200,6 +200,13 @@ def test_the_cloning_steps_and_sizes_are_those_of_the_recipe():
     assert _metrics("pick_act")["chunk_mlp"]["settings"]["hidden"] == [256, 256]
 
 
+def test_the_chunk_regressor_controls_state_their_loss():
+    # ChunkMLP is trained by act_train with ACT's own L1 loss: the files say so, and the registry passes it
+    assert _metrics("pick_act")["chunk_mlp"]["settings"]["recon"] == "l1" == nb4.PICK_CONTROLS["chunk_mlp"]["recon"]
+    config = nb4.read_file(hub.require("reach_chunk.pt"))[0]
+    assert config["recon"] == "l1" == nb4.REACH_CHUNK["recon"]
+
+
 @pytest.mark.parametrize("name", ["reach_diffusion", "reach_flow"])
 def test_every_reaching_time_is_labelled_with_its_network_width(name):
     from r101.learn.diffusion import load_generative
@@ -232,17 +239,156 @@ def test_pick_act_holds_the_collapsed_act_replanning_every_step():
         assert PICK_RATES <= set(collapsed[key]), key
 
 
-def test_pick_flow_holds_the_size_matched_deterministic_control_on_three_seeds():
+def test_pick_flow_holds_the_size_control_on_eight_seeds_at_two_lengths_beside_small_cloning():
     metrics = _metrics("pick_flow")
     wide, single = metrics["wide_cloning"], metrics["single_step"]
-    assert len(wide["seeds"]) == len(wide["runs"]) == 3 and wide["seeds"][0] == metrics["seed"]
+    seeds = wide["seeds"]
+    assert seeds == list(range(metrics["seed"], metrics["seed"] + 8))
     assert abs(wide["n_parameters"] / single["n_parameters"] - 1) < 0.01  # about the flow denoiser's size
     assert wide["n_parameters"] > 10 * _metrics("pick_bc_300")["n_parameters"]
     assert wide["gradient_steps"] >= single["gradient_steps"]  # at least as many steps as the flow policy had
-    for run in wide["runs"]:
-        assert PICK_RATES <= set(run) and BUDGET <= set(run)
-    assert wide["success"] == [run["success"] for run in wide["runs"]]
-    assert wide["stalled"] == [run["stalled"] for run in wide["runs"]]
+    short, small = wide["short"], wide["small"]
+    assert short["n_parameters"] == wide["n_parameters"] and abs(3 * short["gradient_steps"] - wide["gradient_steps"]) <= 81
+    assert small["n_parameters"] == 72_452 and small["gradient_steps"] == wide["gradient_steps"]
+    for block in (wide, short, small):
+        assert [run["seed"] for run in block["runs"]] == seeds
+        for run in block["runs"]:
+            assert PICK_RATES <= set(run) and BUDGET <= set(run)
+            assert run["final_loss"] > 0 and run["held_mse"] > 0
+        for column in nb4.WIDE_COLUMNS:
+            assert block[column] == [run[column] for run in block["runs"]], column
+    paired = wide["paired"]
+    assert paired["stalled_wide_minus_small"] == pytest.approx([w - s for w, s in zip(wide["stalled"], small["stalled"])])
+    assert paired["stalled_short_minus_small"] == pytest.approx([w - s for w, s in zip(short["stalled"],
+                                                                                        small["stalled"])])
+    assert paired["wide_stalls_more"] == sum(d > 0 for d in paired["stalled_wide_minus_small"])
+    assert paired["wide_stalls_less"] == sum(d < 0 for d in paired["stalled_wide_minus_small"])
+    for name, block in (("wide", wide), ("short", short), ("small", small)):
+        for column in nb4.WIDE_COLUMNS:
+            stats = wide["summary"][name][column]
+            assert stats["mean"] == pytest.approx(np.mean(block[column])), (name, column)
+            assert [stats["min"], stats["max"]] == [min(block[column]), max(block[column])], (name, column)
+    assert wide["held_out"]["rows"] > 1000 and "seed=777" in wide["held_out"]["demos"]
+
+
+def test_the_small_cloning_beside_the_size_control_is_the_curve_at_300_demonstrations():
+    # the same function, seeds and thread count: the same numbers in pick_flow and pick_bc_curve
+    flow, curve = _metrics("pick_flow"), _metrics("pick_bc_curve")
+    small, more = flow["wide_cloning"]["small"], curve["more_seeds_300"]
+    if flow["threads"] == curve["threads"] and flow["wide_cloning"]["seeds"] == more["seeds"]:
+        assert small["success"] == more["success"] and small["stalled"] == more["stalled"]
+
+
+def test_the_curve_stores_eight_seeds_at_300_demonstrations():
+    curve = _metrics("pick_bc_curve")
+    more, last = curve["more_seeds_300"], curve["sizes"].index(300)
+    assert more["demos"] == 300 and more["seeds"] == list(range(curve["seed"], curve["seed"] + 8))
+    for key in ("success", "stalled", "parked", "lifted"):
+        assert len(more[key]) == 8
+        assert more[key][:len(curve["seeds"])] == curve[key][last]  # the curve's own seeds come first
+        assert more["mean"][key] == pytest.approx(np.mean(more[key]))
+        assert more["range"][key] == [min(more[key]), max(more[key])]
+
+
+def test_pick_act_and_pick_flow_hold_their_controls_seed_runs_with_their_source():
+    act, flow = _metrics("pick_act"), _metrics("pick_flow")
+    collapsed, single = act["collapsed"]["seed_runs"], flow["single_step"]["seed_runs"]
+    assert collapsed == nb4.COLLAPSED_ACT_SEED_RUNS and single == nb4.SINGLE_STEP_FLOW_SEED_RUNS
+    for runs in (collapsed, single):
+        assert runs["seeds"] == [0, 1, 2] and runs["source"].startswith("Recorded constants, not measured")
+    if act["seed"] == 0:  # the shipped file's own control is seed 0 of the recorded runs
+        for key in ("success", "stalled", "lifted"):
+            assert round(act["collapsed"]["replan_every_step"][key], 2) == collapsed["replan_every_step"][key][0]
+        assert round(act["collapsed"]["execute_8"]["success"], 2) == collapsed["execute_8"]["success"][0]
+    if flow["seed"] == 0:
+        for key in ("success", "stalled", "reached", "lifted"):
+            assert round(flow["single_step"][key], 2) == single[key][0]
+
+
+def test_pick_flow_stores_the_expert_s_action_change_for_scale():
+    ref, demos = _metrics("pick_flow")["action_change_reference"], hub.load_demos("pick_demos.npz")[0]
+    assert ref["episodes"] == len(demos["seed"]) and ref["steps"]["demonstrations"] == len(demos["action"])
+    assert ref["demonstrations"] > ref["expert_noise_free"] > 0 and ref["expert_noise_free_success"] > 0.9
+
+
+def test_pick_dagger_counts_layout_by_layout_where_cloning_parks_and_dagger_stalls():
+    metrics = _metrics("pick_dagger")
+    p = metrics["parked_to_stalled"]
+    matched, dagger = p["matched_ends"], p["dagger_ends"]
+    assert len(matched) == len(dagger) == p["layouts"] == metrics["episodes"]
+    assert p["count"] == sum(m == "parked" and d == "stalled" for m, d in zip(matched, dagger))
+    assert p["count"] == p["ends"]["counts"]["parked"]["stalled"] and p["within_2_cm"] <= p["count"]
+    assert p["cloning_parked"] == matched.count("parked") and p["dagger_stalled"] == dagger.count("stalled")
+    for ends, rates in ((dagger, metrics), (matched, metrics["matched"])):
+        assert ends.count("stalled") == round(rates["stalled"] * len(ends))
+        assert ends.count("success") == round(rates["success"] * len(ends))
+    noise = metrics["parked_drop_noise"]
+    assert 0 < noise["standard_error"] < 0.2 and 0 < noise["refusal_chance"] < 0.5
+
+
+def test_pick_dagger_says_where_its_seed_runs_come_from():
+    metrics = _metrics("pick_dagger")
+    assert metrics["seed_runs_source"] == metrics["seed_runs"]["source"] == nb4.PICK_DAGGER_SEED_RUNS["source"]
+    assert metrics["seed_runs_source"].startswith("Recorded constants, not measured by the run that wrote this file")
+    assert nb4.PICK_DAGGER_SEED_RUNS["source"] in nb4._dagger_note(metrics)  # printed when the entry is built
+
+
+def _reasons(x, path=""):
+    """Every "reasons" dictionary in a metrics tree, with its path."""
+    if isinstance(x, dict):
+        if "reasons" in x:
+            yield path, x["reasons"]
+        for k, v in x.items():
+            yield from _reasons(v, f"{path}/{k}")
+    elif isinstance(x, list):
+        for i, v in enumerate(x):
+            yield from _reasons(v, f"{path}/{i}")
+
+
+@pytest.mark.parametrize("name", ["pick_bc_20", "pick_bc_300", "pick_dagger", "pick_act", "pick_diffusion",
+                                  "pick_flow"])
+def test_every_pick_file_records_every_way_an_episode_ends(name):
+    # the current registry's output: every end is a key, 0 when none ended so (also in every stored control run)
+    found = list(_reasons(_metrics(name)))
+    assert found
+    for path, reasons in found:
+        assert set(nb4.PICK_END_REASONS) <= set(reasons), path
+        assert sum(reasons.values()) == pytest.approx(1.0), path
+
+
+def test_pick_bc_300_stores_the_stall_push_test_and_its_counts_add_up():
+    p = _metrics("pick_bc_300")["stall_push"]
+    assert p["layouts"] == "eval_seeds(200, 12345)" and p["episodes"] == 200 and p["seed"] == 12345
+    assert p["success"] + p["stalled_low"] + p["stalled_high"] + p["other"] == p["episodes"]
+    assert p["offsets_mm"] == [-10, -5, 10] and set(p["succeeded"]) == {"-10", "-5", "10"}
+    for mm, n in p["succeeded"].items():
+        assert 0 <= n <= p["stalled_low"] and n == sum(p["succeeded_each"][mm])
+        assert len(p["succeeded_each"][mm]) == p["stalled_low"]
+    assert len(p["low_rest_height_m"]) == p["stalled_low"]
+    assert max(p["low_rest_height_m"]) < p["low_below_m"] <= p["high_rest_height_range_m"][0]
+    assert p["low_rest_height_range_m"] == [min(p["low_rest_height_m"]), max(p["low_rest_height_m"])]
+    assert isinstance(p["note"], str) and p["note"]
+    assert not any(key == "stall_push" or key.startswith("stall_push/") for key, _, _ in
+                   nb4.REGISTRY["pick_bc_300"].thresholds)  # a reported measurement, not an acceptance bar
+
+
+def test_the_layout_comparison_counts_and_estimates_the_noise():
+    def each(ends, parked):
+        return {"end": ends, "parked": parked, "ended_above": [e == "stalled" for e in ends]}
+    matched = each(["parked", "parked", "success", "stalled"], [True, True, False, False])
+    dagger = each(["stalled", "parked", "success", "other"], [False, True, False, False])
+    out = nb4._dagger_layouts(dagger, matched, parked_drop=0.25)
+    p = out["parked_to_stalled"]
+    assert p["count"] == 1 and p["cloning_parked"] == 2 and p["dagger_stalled"] == 1 and p["within_2_cm"] == 1
+    assert p["ends"]["counts"]["stalled"]["other"] == 1
+    assert out["parked_drop_noise"]["standard_error"] == pytest.approx(np.std([1, 0, 0, 0], ddof=1) / 2)
+    assert 0 < out["parked_drop_noise"]["refusal_chance"] < 0.5
+
+
+def test_a_control_note_says_whether_seed_zero_is_reproduced():
+    recorded = {"success": [0.98, 0.96], "stalled": [0.01, 0.0]}
+    assert "reproduces" in nb4._seed_zero_note("x", recorded, {"success": 0.98, "stalled": 0.01})
+    assert "differs from" in nb4._seed_zero_note("x", recorded, {"success": 0.97, "stalled": 0.01})
 
 
 @pytest.mark.parametrize("name, bound", [("reach_chunk", 0.4), ("pick_bc_20", 0.15)])
