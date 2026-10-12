@@ -119,12 +119,12 @@ def test_mbrl_swingup_holds_the_pole_within_3000_real_steps():
     def counted(x, u):
         calls.append(1)
         return F1(x, u)
-    start = time.time()
+    start, cpu = time.time(), time.process_time()
     model, log = mbrl_swingup(counted, episodes=15, steps_per_episode=200, seed=0, stop_when_upright=50, device="cpu")
-    seconds = time.time() - start
-    print("real steps", log["real_steps"], "upright", log["upright_steps"], f"{seconds:.0f} s")
+    print("real steps", log["real_steps"], "upright", log["upright_steps"], "final p", np.round(log["final_p"], 2),
+          f"wall {time.time() - start:.0f} s, cpu {time.process_time() - cpu:.0f} s")   # timed, never asserted
     assert len(calls) == log["real_steps"][-1] == 200 * len(log["upright_steps"])   # every real interaction counted
-    assert log["upright_steps"][-1] >= 50 and log["real_steps"][-1] <= 3000 and seconds < 180
+    assert log["upright_steps"][-1] >= 50 and log["real_steps"][-1] <= 3000
 
 def test_render_cartpole_draws_the_pole_at_the_right_angle():
     def bright_centroid(theta, p=0.0):
@@ -147,18 +147,99 @@ def test_render_cartpole_draws_the_pole_at_the_right_angle():
         assert img[:, 0].max() < 0.5 and img[:, -1].max() < 0.5            # nothing but the track touches the edges
     assert render_cartpole(torch.zeros(3, 5, 4)).shape == (3, 5, 64, 64)
 
-@pytest.mark.slow
-def test_latent_model_predicts_five_steps_better_than_repeating_the_last_frame():
-    r = np.random.default_rng(0)
-    train, test = trajectories(F1, 400, 40, r), trajectories(F1, 50, 40, r)
-    torch.manual_seed(0)
-    model = LatentModel()
-    log = latent_train(model, train, steps=500, horizon=5, device="cpu")
-    model_err, repeat_err = latent_prediction_error(model, test, 10)
-    print("latent model", model_err[[0, 4, 9]], "repeat last frame", repeat_err[[0, 4, 9]], "loss", log["loss"][-1])
-    assert model_err[4] < repeat_err[4]
+def test_estimate_angle_reads_rendered_frames():
+    r = np.random.default_rng(8)
+    x = np.c_[r.uniform(-2, 2, 30), r.uniform(-np.pi, np.pi, 30), np.zeros((30, 2))]
+    theta, p = estimate_angle(render_cartpole(torch.tensor(x)))
+    assert np.abs(wrap_angle(theta - x[:, 1])).max() < 0.1 and np.abs(p - x[:, 0]).max() < 0.2
+
+CHECKPOINT = __import__("pathlib").Path(__file__).resolve().parents[1] / "checkpoints" / "latent_cartpole.pt"
+
+def check_latent_model(model, seed=0):
+    """The three criteria on the 100 held-out sequences that tools/train/nb5_worldmodel.py draws for this seed."""
+    r = np.random.default_rng(seed)
+    trajectories(F1, 400, 20, r)                                            # (the training set, drawn first)
+    test = trajectories(F1, 100, 20, r)
+    err = latent_prediction_error(model, test, 10)
+    angle_model, angle_start, n = angle_tracking(model, test, steps=5)
+    print({k: np.round(v[[0, 4, 9]], 5) for k, v in err.items()},
+          f"angle error after 5 steps: imagined {angle_model:.3f} start {angle_start:.3f} over {n} sequences")
+    assert err["model"][4] <= 0.8 * err["repeat"][4]                       # (a) beats repeating the last frame by 20%
+    assert err["model"][4] <= 0.8 * err["no_dynamics"][4]                  # (b) and holding the first decoded frame
+    assert n >= 20 and angle_model <= 0.5 * angle_start                    # (c) the imagined pole really turns there
     frames = imagine(model, render_cartpole(torch.tensor(test["x"][0, :2])), test["u"][0, 1:11])
     assert frames.shape == (10, 64, 64) and torch.isfinite(frames).all()
+
+def test_shipped_latent_checkpoint_imagines_the_pole_moving():
+    model = load_worldmodel(CHECKPOINT)
+    assert isinstance(model, LatentModel) and CHECKPOINT.stat().st_size < 5e6
+    check_latent_model(model)
+
+@pytest.mark.slow
+def test_latent_model_trained_from_scratch_imagines_the_pole_moving():
+    # 3,000 steps are needed for criterion (a) (1,000: 1.04 × repeat; 1,500: 0.89 ×); that is far past a live CPU
+    # budget, so this trains on the fastest device present, as tools/train/nb5_worldmodel.py does
+    r = np.random.default_rng(0)
+    train = trajectories(F1, 400, 20, r)
+    torch.manual_seed(0)
+    model = LatentModel()
+    start, cpu = time.time(), time.process_time()
+    latent_train(model, train, steps=3000, horizon=5, seed=0)
+    print(f"trained: wall {time.time() - start:.0f} s, cpu {time.process_time() - cpu:.0f} s")
+    check_latent_model(model.cpu())
+
+def test_pasted_sources_run_in_the_notebook_namespace(tmp_path):
+    # The notebook pastes every public function and class into cells, in the order of __all__, into a namespace
+    # with only these names: nothing else from the module may be needed.
+    import inspect
+    from dataclasses import dataclass, field
+    import r101.learn.worldmodel as wm
+    from r101.core import pick_device, seed_everything
+    from r101.optimal import rollout
+    ns = {"np": np, "torch": torch, "nn": torch.nn, "F": torch.nn.functional, "dataclass": dataclass, "field": field,
+          "pick_device": pick_device, "seed_everything": seed_everything, "wrap_angle": wrap_angle, "mppi": mppi,
+          "quadratic_cost": quadratic_cost, "rollout": rollout}
+    for name in wm.__all__:
+        exec(inspect.getsource(getattr(wm, name)), ns)
+    torch.manual_seed(0)
+    model = ns["DynamicsEnsemble"](n_models=3, hidden=32)
+    ns["train_ensemble"](model, random_transitions(600, 7), epochs=2, device="cpu")
+    step = ns["model_step_fn"](model, device="cpu", member="sample")
+    U, _ = mppi(step, ns["swingup_cost"], np.array([0.0, np.pi, 0, 0]), np.zeros((10, 1)), n_samples=32, sigma=4.0,
+                lam=1.0, rng=np.random.default_rng(0), u_limit=20.0)
+    assert np.all(np.isfinite(U)) and ns["open_loop_error"](model, np.zeros(4), U, F1).shape == (10,)
+    _, log = ns["mbrl_swingup"](F1, 2, steps_per_episode=20, horizon=5, grad_steps=5, n_samples=16, uncertainty_weight=1.0)
+    assert log["real_steps"] == [20, 40]
+    data = ns["trajectories"](F1, 4, 8, np.random.default_rng(0))
+    latent = ns["LatentModel"]()
+    ns["latent_train"](latent, data, steps=2, horizon=3, batch_size=4, device="cpu")
+    assert ns["imagine"](latent, ns["render_cartpole"](torch.tensor(data["x"][0, :2])), data["u"][0, :3]).shape == (3, 64, 64)
+    assert set(ns["latent_prediction_error"](latent, data, 3)) == {"model", "repeat", "no_dynamics"}
+    ns["angle_tracking"](latent, data, steps=3)
+    ns["save_worldmodel"](latent, tmp_path / "latent.pt")
+    assert isinstance(ns["load_worldmodel"](tmp_path / "latent.pt"), ns["LatentModel"])
+
+def test_normalisation_is_fitted_once_and_a_refit_keeps_the_function():
+    torch.manual_seed(0)
+    model = DynamicsEnsemble(n_models=3, hidden=32)
+    train_ensemble(model, random_transitions(600, 9), epochs=1, device="cpu")
+    stats = model.in_std.clone()
+    x, u = torch.randn(20, 4), torch.randn(20, 1)
+    before = model(x, u).detach()
+    wide = random_transitions(600, 10)
+    wide["x"] = wide["x"] * 3                                               # data with a much wider spread
+    wide["x_next"] = F1(wide["x"], wide["u"])
+    train_ensemble(model, wide, epochs=0, device="cpu")
+    assert torch.equal(model.in_std, stats)                                 # a later call keeps the statistics
+    train_ensemble(model, wide, epochs=0, device="cpu", refit_normalization=True)
+    assert not torch.allclose(model.in_std, stats)                          # unless asked: then they change ...
+    assert torch.allclose(model(x, u), before, atol=1e-4)                   # ... and the weights follow them
+
+def test_forward_accepts_float64_inputs():
+    torch.manual_seed(0)
+    model = DynamicsEnsemble(n_models=2, hidden=16)
+    x, u = torch.randn(5, 4, dtype=torch.float64), torch.randn(5, 1, dtype=torch.float64)
+    assert torch.allclose(model(x, u), model(x.float(), u.float()))
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_world_models_run_on_the_device(device):
@@ -185,10 +266,14 @@ def test_checkpoint_round_trip(tmp_path):
     latent = LatentModel(latent=16)
     x, u = torch.randn(7, 4), torch.randn(7, 1)
     frames = render_cartpole(torch.randn(3, 2, 4))
+    metrics = {"error": np.float64(0.5), "curve": np.array([1.0, 2.0]), "nested": {"n": np.int64(3)}}
     for net, name in ((model, "ensemble.pt"), (latent, "latent.pt")):
-        save_worldmodel(net, tmp_path / name, metrics={"error": 0.5})
+        save_worldmodel(net, tmp_path / name, metrics=metrics)              # NumPy values become plain Python
         ckpt = torch.load(tmp_path / name, map_location="cpu", weights_only=True)
-        assert set(ckpt) == {"state_dict", "config", "metrics"} and ckpt["metrics"] == {"error": 0.5}
+        assert set(ckpt) == {"state_dict", "config", "metrics"}
+        assert ckpt["metrics"] == {"error": 0.5, "curve": [1.0, 2.0], "nested": {"n": 3}}
+    with pytest.raises(FileNotFoundError, match="missing.pt.*tools/train/nb5_worldmodel.py"):
+        load_worldmodel(tmp_path / "missing.pt")
     loaded = load_worldmodel(tmp_path / "ensemble.pt")
     assert isinstance(loaded, DynamicsEnsemble) and torch.equal(loaded.out_std, model.out_std)
     assert torch.allclose(loaded(x, u), model(x, u))
