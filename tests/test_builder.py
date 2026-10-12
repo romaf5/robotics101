@@ -148,8 +148,9 @@ def test_notebook_shells_open_with_setup_and_earlier_imports(n):
     cells = assemble.build(n).cells
     assert cells[0].source.startswith(f"# Robotics 101 · Notebook {n} · ") and "| Part | What you build |" in cells[0].source
     assert "from r101.geometry import *\nfrom r101.kinematics import *" in cells[3].source
-    if n in (4, 5):
-        assert cells[-1].source.startswith('TRAIN = os.environ.get("R101_TRAIN", "0") == "1"')
+    if n in (4, 5):   # the setup section ends with the TRAIN cell (the Parts' cells follow it and carry a "part" tag)
+        setup = [c for c in cells if c.metadata.get("part") is None]
+        assert setup[-1].source.startswith('TRAIN = os.environ.get("R101_TRAIN", "0") == "1"')
 
 
 @pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))
