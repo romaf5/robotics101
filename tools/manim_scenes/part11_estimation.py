@@ -96,6 +96,11 @@ assert np.linalg.norm(EKF_MU[:, :2] - X_EKF[1:, :2], axis=1).max() < 0.5
 K_EXAMPLE = max((k for k in range(15, EKF_STEPS) if Z_EKF[k] and 0.7 < abs(Z_EKF[k][0][1][1]) < 1.4),
                 key=lambda k: Z_EKF[k][0][1][0])         # a far landmark well off to one side: a clear range and bearing
 assert Z_EKF[K_EXAMPLE][0][1][0] > 1.8
+TANGENT_FROM = K_EXAMPLE + 1 - 45                       # the straight line rides the last 45 steps of the curve up to the robot
+_chords = X_EKF[TANGENT_FROM + 1:K_EXAMPLE + 2, :2] - X_EKF[TANGENT_FROM - 1:K_EXAMPLE, :2]
+_off = np.arctan2(_chords[:, 1], _chords[:, 0]) - X_EKF[TANGENT_FROM:K_EXAMPLE + 1, 2]
+assert np.abs((_off + np.pi) % TAU - np.pi).max() < 0.05      # the heading at each pose is the drawn curve's tangent there
+assert np.ptp(np.unwrap(X_EKF[TANGENT_FROM:K_EXAMPLE + 2, 2])) > 2.0     # and over those steps the curve turns a lot
 
 # ---- Act 4: a particle filter from a uniform belief
 PF_STEPS, PF_N, PF_SHOW = 70, 30000, 600
@@ -467,6 +472,14 @@ class Part11(R101Scene):
                        VGroup(T("straighten each step,", size=30, color=EMPH), T("then predict and update", size=30, color=EMPH))
                        .arrange(DOWN, buff=0.15))
         notes.arrange(DOWN, buff=0.4).move_to([3.55, 0.4, 0])
+
+        def tangent(j):
+            """The straight line touching the drawn curve at pose j: through it, along the heading there."""
+            j = int(round(j))
+            q, d = at(X_EKF[j]), np.array([np.cos(X_EKF[j, 2]), np.sin(X_EKF[j, 2]), 0.0])
+            return VGroup(Line(q - 0.8 * d, q + 0.8 * d, color=EMPH, stroke_width=4), Dot(q, radius=0.06, color=EMPH))
+
+        straight = tangent(TANGENT_FROM)
         with self.say("A real robot drives in curves, and its sensor measures the distance and the direction to "
                       "landmarks. Nothing here is a straight line. So the extended Kalman filter approximates each "
                       "step by a straight line, and then does exactly the same thing.") as tr:
@@ -474,8 +487,23 @@ class Part11(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 13.0))
             self.play(Create(ray), FadeIn(range_tag), run_time=1.2)
             self.play(Create(heading), Create(arc), FadeIn(bearing_tag), FadeIn(notes[1]), run_time=1.4)
-            self.wait(max(0.1, tr.get_remaining_duration() - 5.5))
-            self.play(FadeIn(notes[2]), FadeIn(notes[3]), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 8.9))
+            # "Nothing here is a straight line": the curve, then the range and bearing, in turn
+            self.play(ShowPassingFlash(example[0].copy().set_stroke(EMPH, width=6), time_width=0.4),
+                      Indicate(notes[0], color=EMPH, scale_factor=1.08), run_time=1.0)
+            self.play(*[Indicate(m, color=EMPH, scale_factor=1.15) for m in (range_tag, bearing_tag, arc)],
+                      Indicate(notes[1], color=EMPH, scale_factor=1.08), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration() - 6.9))
+            self.play(FadeIn(notes[2]), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration() - 5.6))
+            # "approximates each step by a straight line": the tangent rides the curve, step by step, to the robot,
+            # where it lies along the dashed heading
+            self.play(FadeIn(straight), run_time=0.4)
+            self.bring_to_back(straight)
+            self.play(rebuild(straight, lambda al: tangent(TANGENT_FROM + al * (K_EXAMPLE + 1 - TANGENT_FROM))),
+                      run_time=2.4)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.7))
+            self.play(FadeIn(notes[3]), run_time=1.0)
         rows = VGroup(VGroup(T("landmarks in range", size=32, color=MUTED), Integer(0, font_size=52)).arrange(DOWN, buff=0.2),
                       VGroup(T("position uncertainty", size=32, color=MUTED),
                              VGroup(DecimalNumber(EKF_SIGMA[0], num_decimal_places=2, font_size=52, color=EST_C),
@@ -492,7 +520,7 @@ class Part11(R101Scene):
         with self.say("Watch the ellipse: it is where the filter believes the robot is. With no landmark in range, "
                       "the robot can only predict, and the ellipse grows. The moment a landmark comes into range, "
                       "it shrinks. The belief breathes.") as tr:
-            self.play(FadeOut(VGroup(example, ray, heading, arc, bearing_tag, range_tag, notes)), run_time=0.6)
+            self.play(FadeOut(VGroup(example, ray, heading, arc, bearing_tag, range_tag, notes, straight)), run_time=0.6)
             self.play(FadeIn(drawn), FadeIn(rows), run_time=0.8)
             self.play(rebuild(drawn, lambda al: stage(al * (EKF_STEPS - 1)), rate_func=linear),
                       UpdateFromAlphaFunc(rows, numbers, rate_func=linear), run_time=max(8.0, tr.get_remaining_duration() + 1.5))
