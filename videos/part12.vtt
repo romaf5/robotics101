@@ -13,190 +13,206 @@ where it started. It has no map. It only adds up its
 own steps, one after another, to keep track of where it is.
 
 4
-00:00:13.966 --> 00:00:16.874
+00:00:13.996 --> 00:00:16.904
 This is the path it believes it drove. By the end
 
 5
-00:00:16.974 --> 00:00:19.882
+00:00:17.004 --> 00:00:19.912
 of the lap, the estimate is one and a half metres
 
 6
-00:00:19.982 --> 00:00:22.890
+00:00:20.012 --> 00:00:22.920
 away from the truth, and the loop does not close.
 
 7
-00:00:22.966 --> 00:00:25.674
+00:00:22.996 --> 00:00:25.704
 The steps are already taken. So how can the
 
 8
-00:00:25.774 --> 00:00:28.482
+00:00:25.804 --> 00:00:28.512
 robot correct a path it has already driven?
 
 9
-00:00:29.966 --> 00:00:33.858
+00:00:30.012 --> 00:00:33.903
 Why does the estimate drift? Each step is measured with only a
 
 10
-00:00:33.958 --> 00:00:37.978
+00:00:34.003 --> 00:00:38.024
 small error: a few centimetres, and about one degree of heading.
 
 11
-00:00:38.066 --> 00:00:41.534
+00:00:38.124 --> 00:00:41.592
 But a heading error is never forgotten. Every later step
 
 12
-00:00:41.634 --> 00:00:44.720
+00:00:41.692 --> 00:00:44.777
 is laid down in a slightly wrong direction, so the
 
 13
-00:00:44.820 --> 00:00:48.670
+00:00:44.877 --> 00:00:48.728
 error keeps growing, and nothing ever pulls the estimate back.
 
 14
-00:00:50.066 --> 00:00:53.278
+00:00:50.128 --> 00:00:53.340
 The way out is to change the unknown. Stop asking
 
 15
-00:00:53.378 --> 00:00:56.996
+00:00:53.440 --> 00:00:57.057
 where the robot is now. Instead, treat every pose along
 
 16
-00:00:57.096 --> 00:00:59.902
+00:00:57.157 --> 00:00:59.964
 the path as a variable that can still move.
 
 17
-00:01:00.033 --> 00:01:04.681
+00:01:00.064 --> 00:01:04.712
 Each measured step becomes a spring between two neighbouring poses. The spring
 
 18
-00:01:04.781 --> 00:01:08.273
+00:01:04.812 --> 00:01:08.304
 is at rest when the two poses are exactly one measured step
 
 19
-00:01:08.373 --> 00:01:12.413
+00:01:08.404 --> 00:01:12.444
 apart, and the more precise the measurement, the stiffer the spring.
 
 20
-00:01:12.500 --> 00:01:15.526
+00:01:12.530 --> 00:01:15.556
 Stretch a spring and it stores energy. Add up the
 
 21
-00:01:15.626 --> 00:01:18.715
+00:01:15.656 --> 00:01:18.746
 energy of all the springs, and you have one number
 
 22
-00:01:18.815 --> 00:01:22.480
+00:01:18.846 --> 00:01:22.510
 that says how badly a path disagrees with its measurements.
 
 23
-00:01:22.566 --> 00:01:25.948
+00:01:22.610 --> 00:01:25.992
 For the drifted path, that number is zero. It was built
 
 24
-00:01:26.048 --> 00:01:29.114
+00:01:26.092 --> 00:01:29.158
 from these very steps, so every spring is at rest.
 
 25
-00:01:30.633 --> 00:01:34.362
+00:01:30.658 --> 00:01:34.387
 Now the robot looks around and recognises the place where it
 
 26
-00:01:34.462 --> 00:01:38.446
+00:01:34.487 --> 00:01:38.472
 started. That gives one new measurement: where the last pose is,
 
 27
-00:01:38.546 --> 00:01:41.765
+00:01:38.572 --> 00:01:41.790
 as seen from the first. It is called a loop closure.
 
 28
-00:01:41.833 --> 00:01:45.616
+00:01:41.858 --> 00:01:45.641
 It becomes one more spring, and this one is stretched by more
 
 29
-00:01:45.716 --> 00:01:49.245
+00:01:45.741 --> 00:01:49.270
 than a metre. Suddenly the network holds a lot of energy.
 
 30
-00:01:49.833 --> 00:01:53.391
-So let it go. Gauss-Newton, the least squares method you
+00:01:49.858 --> 00:01:53.478
+So let it go. Gauss-Newton searches for the poses with the
 
 31
-00:01:53.491 --> 00:01:57.245
-already know, searches for the poses with the least energy.
+00:01:53.578 --> 00:01:57.583
+least energy. It gets there in essentially one step; the picture
 
 32
-00:01:57.333 --> 00:02:00.945
-The loop snaps shut. One measurement between two poses has
+00:01:57.683 --> 00:02:00.726
+slides between its steps, so that you can follow.
 
 33
-00:02:01.045 --> 00:02:04.337
-moved every pose on the lap, because the springs pass
+00:02:00.825 --> 00:02:04.467
+The loop snaps shut. One measurement between two poses has
 
 34
-00:02:04.437 --> 00:02:08.049
-the correction along the chain. Against the true path, the
+00:02:04.567 --> 00:02:07.887
+moved every pose on the lap, because the springs pass
 
 35
-00:02:08.149 --> 00:02:11.825
-average error drops from seventy-one centimetres to twelve.
+00:02:07.987 --> 00:02:11.630
+the correction along the chain. Against the true path, the
 
 36
-00:02:13.700 --> 00:02:17.342
-Real maps have hundreds of thousands of poses. Solving for
+00:02:11.730 --> 00:02:15.437
+typical error drops from seventy-one centimetres to twelve.
 
 37
-00:02:17.442 --> 00:02:20.632
-all of them at once sounds hopeless, until you look
+00:02:17.325 --> 00:02:20.967
+Real maps have hundreds of thousands of poses. Solving for
 
 38
-00:02:20.732 --> 00:02:23.536
-at the matrix that Gauss-Newton has to solve.
+00:02:21.067 --> 00:02:24.257
+all of them at once sounds hopeless, until you look
 
 39
-00:02:23.633 --> 00:02:27.607
-A spring connects only two poses, so it touches only the cells
+00:02:24.357 --> 00:02:27.161
+at the matrix that Gauss-Newton has to solve.
 
 40
-00:02:27.707 --> 00:02:31.813
-where those two meet. The odometry chain fills a thin band along
+00:02:27.258 --> 00:02:31.233
+A spring connects only two poses, so it touches only the cells
 
 41
-00:02:31.913 --> 00:02:36.085
-the diagonal. The loop closure adds two cells in the far corners.
+00:02:31.333 --> 00:02:35.439
+where those two meet. The odometry chain fills a thin band along
 
 42
-00:02:36.166 --> 00:02:40.380
-Everything else is exactly zero: here, a hundred and twenty cells
+00:02:35.539 --> 00:02:39.710
+the diagonal. The loop closure adds two cells in the far corners.
 
 43
-00:02:40.480 --> 00:02:44.561
-are filled out of sixteen hundred. Sparse systems like this can
+00:02:39.792 --> 00:02:43.284
+Everything else is exactly zero: here, a hundred and
 
 44
-00:02:44.661 --> 00:02:47.946
-be solved fast, and that is why this method scales.
+00:02:43.384 --> 00:02:46.532
+twenty cells are filled out of sixteen hundred.
 
 45
-00:02:49.833 --> 00:02:53.299
-SLAM treats the whole path as the unknown. Measurements
+00:02:46.658 --> 00:02:50.481
+Make the path twice as long, and twice as long again. The band
 
 46
-00:02:53.399 --> 00:02:56.411
-are springs between poses, and a loop closure is
+00:02:50.581 --> 00:02:54.972
+gets longer, but no wider, so the filled share keeps falling: seven and
 
 47
-00:02:56.511 --> 00:02:59.069
-the spring that pulls the map into shape.
+00:02:55.072 --> 00:02:59.591
+a half percent, then under four, then under two. Sparse systems like this
 
 48
-00:02:59.969 --> 00:03:03.735
-Building a map while finding yourself on it completes the estimate
+00:02:59.691 --> 00:03:03.070
+can be solved fast, and that is why this method scales.
 
 49
-00:03:03.835 --> 00:03:06.370
-box of the loop. In the next part, we look at
+00:03:04.958 --> 00:03:08.424
+SLAM treats the whole path as the unknown. Measurements
 
 50
-00:03:06.470 --> 00:03:09.709
+00:03:08.524 --> 00:03:11.536
+are springs between poses, and a loop closure is
+
+51
+00:03:11.636 --> 00:03:14.194
+the spring that pulls the map into shape.
+
+52
+00:03:15.094 --> 00:03:18.860
+Building a map while finding yourself on it completes the estimate
+
+53
+00:03:18.960 --> 00:03:21.496
+box of the loop. In the next part, we look at
+
+54
+00:03:21.596 --> 00:03:24.834
 where the measurements come from, starting with a camera.
 
