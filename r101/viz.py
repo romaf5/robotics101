@@ -1,6 +1,7 @@
 """MuJoCo rendering and inline video for the notebooks."""
 import atexit
 import base64
+import html
 import logging
 import os
 import sys
@@ -109,13 +110,23 @@ def fig_to_frame(fig):
 
 
 def _prepare(frames):
+    """(H, W, 3) uint8 frames of even size from frames that are RGB, RGBA or grayscale (H, W), and either floats
+    in 0..1 or integers in 0..255 (values outside are clipped)."""
     if len(frames) == 0:
         raise ValueError("no frames to encode")
     out = []
     for f in frames:
         f = np.asarray(f)
-        if f.dtype != np.uint8:
+        if f.dtype == np.bool_:
+            f = f.astype(np.uint8) * 255
+        elif np.issubdtype(f.dtype, np.integer):
+            f = np.clip(f, 0, 255).astype(np.uint8)
+        elif f.dtype != np.uint8:
             f = (np.clip(f, 0, 1) * 255).astype(np.uint8)
+        if f.ndim == 2:
+            f = f[..., None]
+        if f.shape[-1] == 1:
+            f = np.repeat(f, 3, axis=-1)
         h, w = f.shape[:2]
         out.append(np.pad(f[..., :3], ((0, h % 2), (0, w % 2), (0, 0)), mode="edge"))  # H.264 needs even sizes
     return out
@@ -127,9 +138,12 @@ def encode_mp4(frames, fps=30):
     frames = _prepare(frames)
     fd, path = tempfile.mkstemp(suffix=".mp4")
     os.close(fd)
+    # imageio-ffmpeg logs through the "imageio_ffmpeg" logger: quiet it while encoding (keeps notebook and test output
+    # clean), and give it back as it was
+    logger = logging.getLogger("imageio_ffmpeg")
+    level = logger.level
     try:
-        # imageio-ffmpeg logs through the "imageio_ffmpeg" logger; keep notebook and test output clean
-        logging.getLogger("imageio_ffmpeg").setLevel(logging.ERROR)
+        logger.setLevel(logging.ERROR)
         writer = imageio.get_writer(path, fps=fps, codec="libx264", macro_block_size=1, pixelformat="yuv420p",
                                     output_params=["-crf", "28", "-movflags", "+faststart"], ffmpeg_log_level="error")
         try:
@@ -140,6 +154,7 @@ def encode_mp4(frames, fps=30):
         with open(path, "rb") as fh:
             return fh.read()
     finally:
+        logger.setLevel(level)
         os.remove(path)
 
 
@@ -151,7 +166,7 @@ def save_video(frames, path, fps=30):
 def show_video(frames, fps=30, width=480):
     from IPython.display import HTML
     b64 = base64.b64encode(encode_mp4(frames, fps)).decode()
-    return HTML(f'<video controls loop width="{width}" src="data:video/mp4;base64,{b64}"></video>')
+    return HTML(f'<video controls loop width="{html.escape(str(width))}" src="data:video/mp4;base64,{b64}"></video>')
 
 
 def lesson(n, width="100%"):
@@ -162,6 +177,6 @@ def lesson(n, width="100%"):
     if not os.path.exists(mp4):
         return HTML(f"<p><em>{mp4} is not here yet; render it with: "
                     f"python tools/manim_scenes/render.py --final {n}</em></p>")
-    return HTML(f'<video controls preload="metadata" width="{width}" src="{mp4}">'
+    return HTML(f'<video controls preload="metadata" width="{html.escape(str(width))}" src="{mp4}">'
                 f'<track kind="subtitles" srclang="en" label="English" src="{vtt}"></video>\n'
                 f"<p><em>Narrated lesson for Part {n}. Captions: the CC button (run this cell first), or {srt}.</em></p>")

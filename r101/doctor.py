@@ -2,7 +2,6 @@
 import os
 import platform
 import sys
-import tempfile
 
 os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # as r101.core does, before any check imports torch
 
@@ -100,17 +99,13 @@ def check_render():
 
 
 def check_imageio():
-    """Encode 10 small frames to a temporary mp4 and confirm the file is non-empty."""
-    import imageio
-    with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "clip.mp4")
-        with imageio.get_writer(path, fps=10) as w:
-            for i in range(10):
-                w.append_data(np.full((64, 64, 3), i * 20, dtype=np.uint8))
-        size = os.path.getsize(path)
-    if size == 0:
-        raise RuntimeError("imageio wrote an empty mp4")
-    print(f"imageio: 10 frames -> {size} bytes")
+    """Encode 10 small frames as the notebooks' clips are encoded (r101.viz.encode_mp4: H.264 through imageio's
+    ffmpeg) and confirm the result is an mp4."""
+    import r101.viz
+    mp4 = r101.viz.encode_mp4([np.full((64, 64, 3), i * 20, dtype=np.uint8) for i in range(10)], fps=10)
+    if mp4[4:8] != b"ftyp":
+        raise RuntimeError(f"r101.viz.encode_mp4 did not produce an mp4 ({len(mp4)} bytes)")
+    print(f"video: 10 frames -> {len(mp4)} bytes of H.264 mp4")
 
 
 CHECKS = [check_versions, check_expected_device, check_mlp_fit, check_render, check_imageio]

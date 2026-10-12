@@ -96,6 +96,19 @@ r101.viz.render = render
 runpy.run_module("r101.doctor", run_name="__main__")
 """
 
+def test_video_check_encodes_through_the_notebooks_encoder(monkeypatch, capsys):
+    # The notebooks' clips go through r101.viz.encode_mp4 (libx264, yuv420p, +faststart): the doctor checks that path.
+    import r101.viz
+    calls = []
+    real = r101.viz.encode_mp4
+    monkeypatch.setattr(r101.viz, "encode_mp4", lambda frames, fps=30: calls.append(len(frames)) or real(frames, fps))
+    doctor.check_imageio()
+    assert calls == [10] and "10 frames" in capsys.readouterr().out
+    monkeypatch.setattr(r101.viz, "encode_mp4", lambda frames, fps=30: b"not a video")
+    with pytest.raises(RuntimeError, match="mp4"):
+        doctor.check_imageio()
+
+
 def test_doctor_module_exits_nonzero_when_rendering_fails():
     # As `python -m r101.doctor` runs, with r101.viz.render broken first (portable: no real GL backend is touched).
     import os, pathlib

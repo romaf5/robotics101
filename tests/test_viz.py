@@ -32,9 +32,71 @@ def test_gl_backend_rules(monkeypatch):
     assert viz.setup_mujoco_gl() is None and "MUJOCO_GL" not in viz.os.environ
 
 
-def test_encode_pads_odd_sizes_and_accepts_floats():
-    frames = [np.random.rand(33, 47, 3) for _ in range(5)]  # odd size, float 0..1
-    assert viz.encode_mp4(frames, fps=10)[4:8] == b"ftyp"
+def _decode(mp4, tmp_path):
+    """The frames of an mp4, through imageio's ffmpeg (no PyAV needed), as an (n, H, W, 3) uint8 array."""
+    import imageio
+    path = tmp_path / "decoded.mp4"
+    path.write_bytes(mp4)
+    with imageio.get_reader(str(path), format="FFMPEG") as reader:
+        return np.array([f for f in reader])
+
+
+# Pictures of three flat regions of known value, so that H.264's loss stays far below the differences tested.
+_LEVELS = (0.2, 0.5, 0.8)
+
+
+def _blocks(h, w, levels=_LEVELS):
+    img = np.zeros((h, w))
+    for k, v in enumerate(levels):
+        img[:, k * w // 3:(k + 1) * w // 3] = v
+    return img
+
+
+def _centres(frame):
+    w = frame.shape[1]
+    return [frame[frame.shape[0] // 2, (2 * k + 1) * w // 6].astype(float) for k in range(3)]
+
+
+def test_encode_pads_odd_sizes_and_accepts_floats(tmp_path):
+    # Floats are 0..1 and clipped there. (imageio would instead stretch a float frame's own minimum and maximum
+    # to 0..255, which here would turn 0.25 into black and 0.5 into dark grey.)
+    frames = [np.repeat(_blocks(33, 47, (0.25, 0.5, 2.0))[..., None], 3, axis=2)] * 5   # odd size, floats
+    mp4 = viz.encode_mp4(frames, fps=10)
+    assert mp4[4:8] == b"ftyp"
+    decoded = _decode(mp4, tmp_path)
+    assert decoded.shape == (5, 34, 48, 3)                              # padded to even sizes
+    for got, want in zip(_centres(decoded[-1]), (64, 128, 255)):
+        assert np.allclose(got, want, atol=10), (got, want)
+
+
+def test_encode_accepts_grayscale_and_integer_frames(tmp_path):
+    gray = (255 * _blocks(32, 48)).astype(np.uint8)                     # (H, W): a grayscale frame
+    wide_ints = (255 * _blocks(32, 48)).astype(np.int64)[..., None].repeat(3, axis=2)   # 0..255 in int64
+    for frames in ([gray] * 3, [wide_ints] * 3):
+        decoded = _decode(viz.encode_mp4(frames, fps=10), tmp_path)
+        assert decoded.shape == (3, 32, 48, 3)
+        for got, level in zip(_centres(decoded[-1]), _LEVELS):
+            assert np.allclose(got, 255 * level, atol=10), (frames[0].dtype, got, level)
+
+
+def test_encode_leaves_the_imageio_ffmpeg_logger_as_it_found_it():
+    import logging
+    logger = logging.getLogger("imageio_ffmpeg")
+    before = logger.level
+    try:
+        logger.setLevel(logging.DEBUG)
+        viz.encode_mp4([np.zeros((16, 16, 3), np.uint8)] * 2, fps=5)
+        assert logger.level == logging.DEBUG
+    finally:
+        logger.setLevel(before)
+
+
+def test_lesson_escapes_the_width(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "videos").mkdir()
+    (tmp_path / "videos" / "part03.mp4").write_bytes(b"")
+    html = viz.lesson(3, width='50%" onplay="alert(1)').data
+    assert 'onplay="' not in html and 'width="50%&quot; onplay=&quot;alert(1)"' in html
 
 
 def test_empty_frames_raise():
