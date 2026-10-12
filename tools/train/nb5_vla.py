@@ -18,11 +18,15 @@ A run trains in its run directory (--run-dir, default scratch/runs/<head>-<date>
 which holds the run's settings (run.json), everything it prints (train.log), a snapshot every --snapshot-every steps
 (2,000; the latest two are kept, written under a temporary name and then renamed) and at the end the model, model.pt,
 saved with its training metrics whatever the evaluation says. SIGTERM or Ctrl-C stops training after the step it is
-in, with a snapshot. --resume DIR goes on from the latest snapshot with the run's own settings (those it was started
-with, in run.json) and its own number of CPU threads (the count torch used, also in run.json). On the CPU at that
+in, with a snapshot. --resume DIR goes on from the latest readable snapshot (the one before it if the latest cannot be
+read) with the run's own settings (those it was started with, in run.json) and its own number of CPU threads (the
+count torch used, also in run.json). On the CPU at that
 thread count the result is bit-identical to a run that never stopped; with another thread count the last bits of the
 sums differ, so --resume refuses another --threads unless --allow-thread-change is given, and the metrics then record
-exact_resume: false. Only one process at a time may use a run directory (it holds a lock on DIR/run.lock). After
+exact_resume: false. Only one process at a time may use a run directory (it holds a lock on DIR/run.lock). A run
+started by an older version of this script takes no lock: resume it only after its process has exited (--resume
+refuses while another process has the run's train.log open, or a live process has a temporary file there). A run
+that is finished is not resumed (--resume says so and changes nothing; --evaluate DIR/model.pt evaluates it). After
 training the model is evaluated exactly as --evaluate DIR/model.pt does: success per task on the four training tasks
 and the two held-out ones on fresh layouts, how the read-out's attention on the image falls on the cubes, and the
 inference time per chunk. The evaluation never uses more CPU threads in total than the thread count.
@@ -393,7 +397,9 @@ def read_snapshot(path):
     try:
         snapshot = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as error:  # truncated, empty, not a torch file, unreadable
-        reason = (str(error).splitlines() or [""])[0][:120]
+        reason = (str(error).splitlines() or [""])[0]
+        if len(reason) > 120:  # cut at a word, not in the middle of one
+            reason = (reason[:121].rsplit(" ", 1)[0] if " " in reason[:121] else reason[:120]) + "..."
         raise ValueError(f"{path} cannot be read ({type(error).__name__}{': ' * bool(reason)}{reason})")
     missing = [key for key in SNAPSHOT_KEYS if not isinstance(snapshot, dict) or key not in snapshot]
     if missing:
@@ -449,6 +455,59 @@ def lock_run_dir(run_dir):
     os.ftruncate(fd, 0)
     os.write(fd, f"{os.getpid()}\n".encode())
     return fd
+
+
+PROC = "/proc"  # where Linux lists the processes and their open files
+
+
+def other_writers(run_dir):
+    """({pid: what it does}, scanned): processes other than this one that may be writing in run_dir without the lock.
+
+    A run of an older version of this script takes no lock, so two things are looked for: a temporary file
+    (*.tmp-<pid>) of a process that is alive, and a process that has the run's train.log open (it is open for the
+    whole life of such a run), found by reading the links in PROC/<pid>/fd. `scanned` is False where PROC cannot be
+    listed. This only reads: no process is signalled or changed.
+    """
+    me, found = os.getpid(), {}
+    for name in sorted(os.listdir(run_dir)):
+        match = re.fullmatch(RUN_TEMPORARY, name)
+        if match and int(match.group(1)) != me and process_exists(int(match.group(1))):
+            found.setdefault(int(match.group(1)), f"is writing {os.path.join(run_dir, name)}")
+    log = os.path.realpath(os.path.join(run_dir, "train.log"))
+    try:
+        pids = [int(name) for name in os.listdir(PROC) if name.isdigit()]
+    except OSError:
+        return found, False
+    for pid in sorted(pids):
+        try:
+            targets = [os.readlink(os.path.join(PROC, str(pid), "fd", fd))
+                       for fd in os.listdir(os.path.join(PROC, str(pid), "fd"))]
+        except OSError:  # it ended meanwhile, or belongs to someone else
+            continue
+        if pid != me and log in targets:
+            found.setdefault(pid, f"has {log} open")
+    return found, True
+
+
+def refuse_if_another_writer(run_dir):
+    """SystemExit (naming the PID) if other_writers finds one; one printed line where the log scan cannot be made."""
+    found, scanned = other_writers(run_dir)
+    if found:
+        build_parser().error(
+            f"{run_dir} may be in use by a run of an older version of this script, which takes no lock: "
+            + "; ".join(f"process {pid} {what}" for pid, what in found.items())
+            + ". Wait until that process has exited, then resume (two processes in one run directory spoil its "
+              "snapshots)")
+    if not scanned:
+        print(f"could not check whether an older run still has {os.path.join(run_dir, 'train.log')} open "
+              f"({PROC} cannot be read here): make sure that no process is still training in {run_dir}", flush=True)
+
+
+def finished(run_dir, steps):
+    """Whether the run has trained all its steps and saved its model: a snapshot at the final step and a model.pt."""
+    last = latest_snapshot(run_dir)
+    return bool(last) and int(re.fullmatch(r"snapshot-(\d+)\.pt", os.path.basename(last)).group(1)) >= steps and \
+        os.path.exists(os.path.join(run_dir, "model.pt"))
 
 
 def unlock_run_dir(fd):
@@ -756,7 +815,8 @@ def resumed_args(args, typed):
                          f"settings. Only {may_change} may differ from the run's on --resume (evaluation choices, "
                          f"and choices that leave the numbers alone); --threads needs --allow-thread-change")
         kind = "an evaluation choice" if key in EVALUATION_CHOICES else "a choice of this session"
-        notes.append(f"this session: {flag(key)} {value} (the run's {theirs}), {kind}")
+        was = "the run had none" if theirs is None else f"the run's {theirs}"
+        notes.append(f"this session: {flag(key)} {value} ({was}), {kind}")
         merged[key] = value
     if merged["force"] and not merged["out"]:
         parser.error("--force needs --out: a model below the bar never goes into checkpoints/ (the run has no --out)")
@@ -767,6 +827,8 @@ def resumed_args(args, typed):
                      f"uninterrupted one bit for bit only at the same thread count: leave out --threads (the run's "
                      f"{run_threads} is applied), or pass --allow-thread-change to go on with {args.threads} threads; "
                      f"the result is then no longer bit-identical to an uninterrupted run (exact_resume: false)")
+    if args.allow_thread_change and "threads" not in typed:
+        notes.append("--allow-thread-change has no effect without --threads: the run's own thread count is applied")
     merged["threads"] = args.threads if "threads" in typed else run_threads
     merged.update(resume=run_dir, run_dir=run_dir, run_threads=run_threads,
                   allow_thread_change=args.allow_thread_change)
@@ -993,6 +1055,10 @@ def evaluate_saved(path, args, device):
 def main(argv=None):
     """Run the command line; returns the exit code (128 + the signal's number when a signal stopped training)."""
     args = parse_args(argv)
+    if args.evaluate and not os.path.isfile(args.evaluate):
+        print(f"{args.evaluate} does not exist" if not os.path.exists(args.evaluate) else
+              f"{args.evaluate} is not a file", "(a run's model is at <run dir>/model.pt)", file=sys.stderr)
+        return 2
     if args.evaluate or args.baseline:
         if args.threads:
             torch.set_num_threads(args.threads)
@@ -1005,11 +1071,18 @@ def main(argv=None):
         args, notes = resumed_args(args, typed_flags(argv))  # args.threads: the run's count, or an allowed other
     else:
         args = resolve(args)
+    if args.resume and finished(args.run_dir, args.steps):  # read only: nothing in the directory is touched
+        model = os.path.join(args.run_dir, "model.pt")
+        print(f"the run in {args.run_dir} is finished: it trained all {args.steps} steps and saved {model}. Nothing "
+              f"was changed. To evaluate it, use: python tools/train/nb5_vla.py --evaluate {model}")
+        return 0
     if args.threads:
         torch.set_num_threads(args.threads)
     lock = lock_run_dir(args.run_dir)  # one process at a time in a run directory, for the life of this one
     try:
-        if not args.resume:
+        if args.resume:
+            refuse_if_another_writer(args.run_dir)  # before anything is removed or written
+        else:
             if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
                     os.path.exists(os.path.join(args.run_dir, "model.pt")):
                 build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume "

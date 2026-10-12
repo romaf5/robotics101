@@ -1114,15 +1114,17 @@ def test_a_run_directory_written_before_this_round_resumes_at_the_threads_of_its
 
 
 def test_resume_compares_every_flag_given_even_one_equal_to_its_default(
-        script, tiny_cache, run_script, tmp_path, capsys):
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
     assert script.typed_flags(["--resume", "x", "--eval-seed", "0", "--no-deterministic"]) == \
         {"resume", "eval_seed", "deterministic"}
     assert script.typed_flags(["--head", "flow"]) == {"head"}
     run, kept = tmp_path / "run", tmp_path / "kept"
-    common = ["--head", "flow", "--steps", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1", "--labels",
-              "executed", "--shift", "2", *TINY]
-    assert run_script([*common, "--run-dir", run]) == 0
-    assert run_script([*common, "--run-dir", kept, "--out", tmp_path / "kept.pt"]) == 1  # below the bar: not kept
+    common = ["--data-dir", tiny_cache[0], "--eval-seed", "1", "--labels", "executed", "--shift", "2", *TINY]
+    # two runs stopped during step 2 of 4 (a finished run is not resumed)
+    a_stopped_run(script, run_script, monkeypatch, run, common, steps=4)
+    a_stopped_run(script, run_script, monkeypatch, kept, [*common, "--out", tmp_path / "kept.pt"], steps=4)
+    again = tmp_path / "again"
+    shutil.copytree(run, again)
     capsys.readouterr()
     # training settings: refused by name with both values, even when the value given is the parser's default
     for given, words in ((["--labels", "expert"], "--labels expert differs from the run's executed"),
@@ -1140,7 +1142,7 @@ def test_resume_compares_every_flag_given_even_one_equal_to_its_default(
     assert run_script(["--resume", run, "--seed", "0", "--labels", "executed", "--eval-seed", "1"]) == 0
     capsys.readouterr()
     # evaluation choices may change on resume, and the output says so: --eval-seed 0 means the final seeds
-    assert run_script(["--resume", run, "--eval-seed", "0"]) == 1  # untrained: below the bar on the final seeds
+    assert run_script(["--resume", again, "--eval-seed", "0"]) == 1  # untrained: below the bar on the final seeds
     out = capsys.readouterr().out
     assert "success on the final evaluation seeds (eval seed 0" in out
     assert "--eval-seed 0" in out and "the run's 1" in out
@@ -1218,6 +1220,7 @@ def test_one_process_at_a_time_in_a_run_directory(script, tiny_cache, run_script
     run = tmp_path / "run"
     argv = ["--head", "flow", "--steps", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1", *TINY]
     assert run_script([*argv, "--run-dir", run]) == 0
+    (run / "model.pt").unlink()  # a run whose last snapshot is there but whose model is not saved is not finished
     dead = finished_child_pid()
     stale, live = run / f"snapshot-0000004.pt.tmp-{dead}", run / f"snapshot-0000004.pt.tmp-{os.getpid()}"
     held = script.lock_run_dir(str(run))  # another holder: flock refuses a second open file, even in this process
@@ -1272,6 +1275,173 @@ def test_the_thread_condition_of_an_exact_resume_is_stated_wherever_it_is_claime
         sentences = one_line(doc).split(". ")
         claims = [s for s in sentences if "bit-identical" in s or "bit for bit" in s]
         assert claims and all("thread" in s for s in claims), claims
+
+
+# ---- fix round 4: messages, a guard before resuming, two refusals ----
+
+def a_stopped_run(script, run_script, monkeypatch, path, extra=(), steps=6):
+    """A tiny run of the script stopped by SIGTERM during step 3 (snapshot at 3), in `path`; the real vla_train is
+    put back. `extra` goes on the command line (a tiny cache must be given through --data-dir by the caller)."""
+    real = stop_during(script, monkeypatch, 3)
+    assert run_script(["--head", "flow", "--steps", steps, "--snapshot-every", "2", *extra, "--run-dir", path]) == \
+        128 + signal.SIGTERM
+    monkeypatch.setattr(script, "vla_train", real)
+    return path
+
+
+@pytest.fixture
+def stopped_run(script, tiny_cache, run_script, tmp_path, monkeypatch):
+    return a_stopped_run(script, run_script, monkeypatch, tmp_path / "stopped",
+                         ["--data-dir", tiny_cache[0], "--eval-seed", "1", *TINY])
+
+
+def holder(code, *args):
+    """A child process of ours that runs `code` (printing 'ready' first); the caller stops it through its handle."""
+    child = subprocess.Popen([sys.executable, "-c", "import sys\n" + code + "\nprint('ready', flush=True)\n"
+                              "sys.stdin.read()", *map(str, args)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             text=True)
+    assert child.stdout.readline().strip() == "ready"
+    return child
+
+
+def let_go(child):
+    child.stdin.close()
+    child.wait(timeout=30)
+    child.stdout.close()
+
+
+def test_resume_refuses_while_another_process_holds_the_runs_log_open(
+        script, stopped_run, run_script, tmp_path, capsys):
+    capsys.readouterr()
+    child = holder("log = open(sys.argv[1], 'a')", stopped_run / "train.log")  # what an older version's run does
+    try:
+        before = sorted(p.name for p in stopped_run.iterdir())
+        with pytest.raises(SystemExit) as stop:
+            run_script(["--resume", stopped_run])
+        assert stop.value.code == 2
+        error = one_line(capsys.readouterr().err)
+        assert f"{child.pid}" in error and "train.log" in error and "Wait until" in error and "exited" in error
+        assert sorted(p.name for p in stopped_run.iterdir()) == before and not (stopped_run / "model.pt").exists()
+    finally:
+        let_go(child)
+    assert run_script(["--resume", stopped_run]) == 0  # nobody holds it now
+    assert (stopped_run / "model.pt").exists()
+
+
+def test_resume_refuses_while_a_live_process_has_a_temporary_file_in_the_run_directory(
+        script, stopped_run, run_script, capsys):
+    capsys.readouterr()
+    child = holder("pass")
+    temporary = stopped_run / f"snapshot-0000004.pt.tmp-{child.pid}"
+    temporary.write_bytes(b"half a snapshot")
+    try:
+        with pytest.raises(SystemExit) as stop:
+            run_script(["--resume", stopped_run])
+        assert stop.value.code == 2
+        error = one_line(capsys.readouterr().err)
+        assert f"{child.pid}" in error and temporary.name in error and "Wait until" in error
+        assert temporary.exists()
+    finally:
+        let_go(child)
+    assert run_script(["--resume", stopped_run]) == 0 and not temporary.exists()  # its writer has exited: stale
+
+
+def test_the_check_for_a_writer_that_takes_no_lock_degrades_to_one_line_without_proc(
+        script, stopped_run, run_script, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(script, "PROC", str(tmp_path / "no-proc-here"))
+    capsys.readouterr()
+    assert run_script(["--resume", stopped_run]) == 0
+    out = capsys.readouterr().out
+    said = [line for line in out.splitlines() if "could not check" in line]
+    assert len(said) == 1 and "train.log" in said[0] and "cannot be read" in said[0], out
+
+
+def test_the_check_for_a_writer_never_signals_or_changes_anything(script, stopped_run):
+    child = holder("log = open(sys.argv[1], 'a')", stopped_run / "train.log")
+    try:
+        before = {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in stopped_run.iterdir()}
+        found, checked = script.other_writers(str(stopped_run))
+        assert checked and list(found) == [child.pid] and child.poll() is None
+        assert before == {p.name: (p.stat().st_mtime_ns, p.stat().st_size) for p in stopped_run.iterdir()}
+    finally:
+        let_go(child)
+    assert script.other_writers(str(stopped_run)) == ({}, True)
+
+
+def test_the_reason_an_unreadable_snapshot_is_given_is_cut_at_a_word_with_an_ellipsis(script, tmp_path, monkeypatch):
+    path = tmp_path / "snapshot-0000001.pt"
+    path.write_bytes(b"x")
+
+    def fails(*args, **kwargs):
+        raise RuntimeError("PytorchStreamReader failed " + " ".join(["abcdefghij"] * 40) + "\nsecond line")
+    monkeypatch.setattr(script.torch, "load", fails)
+    with pytest.raises(ValueError) as error:
+        script.read_snapshot(str(path))
+    message = str(error.value)
+    assert "second line" not in message and message.endswith("...)")
+    reason = message.split("RuntimeError: ")[1][:-len("...)")]
+    assert all(word in ("PytorchStreamReader", "failed", "abcdefghij") for word in reason.split()), reason
+    monkeypatch.setattr(script.torch, "load", lambda *a, **k: (_ for _ in ()).throw(EOFError("Ran out of input")))
+    with pytest.raises(ValueError, match=r"\(EOFError: Ran out of input\)$"):  # short: whole, no ellipsis
+        script.read_snapshot(str(path))
+
+
+def test_the_docstring_says_latest_readable_snapshot_and_that_older_runs_take_no_lock(script):
+    doc = one_line(script.__doc__)
+    assert "from the latest readable snapshot" in doc and "before it" in doc
+    assert "older version" in doc and "no lock" in doc and "has exited" in doc
+
+
+def test_a_session_that_adds_out_to_a_run_that_had_none_says_so(script, stopped_run, run_script, tmp_path, capsys):
+    capsys.readouterr()
+    assert run_script(["--resume", stopped_run, "--out", tmp_path / "later.pt"]) == 1  # untrained: below the bar
+    out = capsys.readouterr().out
+    assert "(the run had none)" in out and "None" not in out
+
+
+def test_allow_thread_change_without_threads_says_it_has_no_effect(script, stopped_run, run_script, capsys):
+    capsys.readouterr()
+    assert run_script(["--resume", stopped_run, "--allow-thread-change"]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("--allow-thread-change")]
+    assert len(lines) == 1 and "no effect without --threads" in lines[0]
+    assert "no effect" in (stopped_run / "train.log").read_text()
+
+
+def test_evaluating_a_missing_file_ends_in_one_clear_line(script, run_script, tmp_path, capsys):
+    capsys.readouterr()
+    missing = tmp_path / "run" / "model.pt"
+    assert run_script(["--evaluate", missing]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == "" and len(captured.err.strip().splitlines()) == 1, captured.err
+    error = one_line(captured.err)
+    assert str(missing) in error and "does not exist" in error and "<run dir>/model.pt" in error
+    assert run_script(["--evaluate", tmp_path]) == 2  # a folder: the same advice
+    assert "<run dir>/model.pt" in capsys.readouterr().err
+
+
+def files_of(run):
+    return {p.name: (p.read_bytes(), p.stat().st_mtime_ns) for p in sorted(run.iterdir())}
+
+
+def test_resuming_a_finished_run_says_so_and_changes_nothing(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
+    run = tmp_path / "run"
+    assert run_script(["--head", "flow", "--steps", "4", "--snapshot-every", "2", "--data-dir", tiny_cache[0],
+                       "--eval-seed", "1", *TINY, "--run-dir", run]) == 0
+    capsys.readouterr()
+    before = files_of(run)
+    monkeypatch.setattr(script, "vla_train", lambda *a, **k: pytest.fail("a finished run trains nothing"))
+    monkeypatch.setattr(script, "evaluate_saved", lambda *a, **k: pytest.fail("and does not evaluate"))
+    assert run_script(["--resume", run]) == 0
+    out = one_line(capsys.readouterr().out)
+    assert "finished" in out and f"--evaluate {run}/model.pt" in out
+    assert files_of(run) == before  # no rewritten model, no resumed_at, no log line, no removed file
+    # its last snapshot is at the final step but its model was never saved: that is not finished
+    (run / "model.pt").unlink()
+    monkeypatch.undo()
+    assert run_script(["--resume", run]) == 0
+    assert (run / "model.pt").exists()
+    assert load_saved(run / "model.pt")[1]["resumed_at"] == [4]
 
 
 @pytest.mark.slow  # three runs of the script in their own processes: about a minute
