@@ -23,9 +23,9 @@ That cycle is the subject of this Part, and the skeleton of the whole course:
 If you come from reinforcement learning you already know its outline: it is the agent-environment loop, with the
 agent opened up into separate boxes. Classical robotics builds each box by hand from a model of the robot, and
 the first three notebooks do that. The last two replace boxes by networks trained from data, up to four at once
-(sense, estimate, plan and control, in one network from observation to motor command). The fifth box, act, is the
-motors and the world, which you do not write: a simulator plays it. Either way the loop is the same, and every later
-Part of the course rebuilds a piece of it.
+(sense, estimate, plan and control, in one network from observation to motor command). Either way the loop is the
+same, and every later Part of the course rebuilds a piece of it. The fifth box, act, is the motors and the world,
+which you do not write: a simulator plays it.
 
 **What you build**
 

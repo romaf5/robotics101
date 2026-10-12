@@ -35,13 +35,13 @@ controller and planner later in the course calls it many times a second.
 **Notation.** $q = (q_1, \dots, q_n)$ are the joint angles, in radians, in code `q`. A point of the robot's
 **configuration space** (Part 1) is one such list. $T_{\text{base},\,\text{tip}}(q)$, in code `T_base_tip`, is
 the pose of the hand's frame in the base frame, in the notation of Part 2. This Part uses a few functions that
-Part 2 built; the next cell imports them from the course package, so that this Part also runs on its own.
+Parts 1 and 2 built; the next cell imports them from the course package, so that this Part also runs on its own.
 """))
 
 CELLS.append(video(3))
 
 CELLS.append(code(r"""
-from r101.geometry import rot2, exp_so3, log_so3, R_from_quat, make_T, transform_points    # built in Part 2
+from r101.geometry import wrap_angle, rot2, exp_so3, log_so3, R_from_quat, make_T, transform_points   # Parts 1, 2
 from r101.plot3d import XYZ, axes_3d, draw_frame                                           # x red, y green, z blue
 """))
 
@@ -157,7 +157,7 @@ Now describe each frame *from the one before it*:
 
 * frame 1 from the base: same origin, turned by $q_1$. So $T_{\text{base},1} = T(q_1, 0, 0)$.
 * frame 2 from frame 1: the elbow is at the end of link 1, which in frame 1 is the point $(l_1, 0)$ whatever the
-  shoulder is doing, and it is turned by $q_2$. So $T_{12} = T(q_2, l_1, 0)$ (the video writes it $T_{1,2}$).
+  shoulder is doing, and it is turned by $q_2$. So $T_{12} = T(q_2, l_1, 0)$.
 * the tip from frame 2: at $(l_2, 0)$, not turned. So $T_{2,\text{tip}} = T(0, l_2, 0)$, a constant.
 
 Each transform has a part that is fixed by how the arm was built (a slide along a link) and a part that depends
@@ -262,79 +262,89 @@ CELLS += quiz_cells("3.1",
 # ------------------------------------------------------------------------------------------------------ exercise
 CELLS += exercise_cells("3.1",
     r"""
-### Exercise 3.1 · Three links, every joint
+### Exercise 3.1 · Joint angles from the link frames
 
-Add a third link (a wrist) and compute the arm's shape by composing transforms. Implement
-`fk_three_link(q, lengths)` for joint angles `q = (q1, q2, q3)` and link lengths `(l1, l2, l3)`. Return an
-array of shape (4, 2): the positions, in the base frame, of the **base, the second joint, the third joint and
-the tip**, one per row. That is the format `fk_planar` returns, and what a drawing or a collision check needs.
+A motion-capture camera follows a marker on every link of a three-link planar arm and reports each link's frame
+in the base frame, placed as in 3.2: frame $i$ sits at joint $i$, with its x axis along link $i$. From these
+poses, recover the joint angles $q_1, q_2, q_3$, which is what the joints' encoders should read. (Comparing the
+two is how an encoder's zero offset is found; the end of this Part shows what an offset costs.)
 
-Build it from `se2` transforms: one frame per link, each described from the frame before it, and the *partial
-products* give the joints on the way. Do not add up angles yourself; let the product do it. (Calling
-`fk_planar` is not allowed inside your function: the tests compare against it.)
+Implement `joint_angles(frames)`. `frames` holds the three 3×3 poses $T_{\text{base},1}$, $T_{\text{base},2}$
+and $T_{\text{base},3}$, as `se2` builds them. Return an array of the three joint angles in radians, each
+between −π and π. The link lengths are not given, and not needed.
 """,
     r"""
-def fk_three_link(q, lengths):
-    # YOUR CODE HERE: build T_base_1, T_base_2, T_base_3 and T_base_tip with se2(theta, x, y)
+def joint_angles(frames):
+    T_base_1, T_base_2, T_base_3 = frames             # the poses of the three link frames, in the base frame
+    # YOUR CODE HERE: return np.array([q1, q2, q3]), in radians
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    reference = fk_planar
-    def forbidden(*args, **kwargs):
-        raise AssertionError("compose se2 transforms instead of calling fk_planar")
-    globals()["fk_planar"] = forbidden
-    try:
-        got = fn(np.zeros(3), np.array([1.0, 2.0, 3.0]))
-        assert got is not None, "return the four positions"
-        got = np.asarray(got, dtype=float)
-        assert got.shape == (4, 2), f"return an array of shape (4, 2): base, joint 2, joint 3, tip; got shape {got.shape}"
-        assert np.allclose(got[0], 0), (
-            f"the first row is the base, which is the origin of the base frame; got {got[0].round(3)}. "
-            "Frame 1 sits at the base: its transform has no slide")
-        assert np.allclose(got, [[0, 0], [1, 0], [3, 0], [6, 0]]), (
-            f"with all angles zero the arm lies along x, with joints at x = 0, 1, 3, 6; got x = {got[:, 0].round(3)}")
+    def frames_of(q, lengths):
+        # the link frames of 3.2 for joint angles q, each described from the one before it, in the base frame
+        T_base_1 = se2(q[0], 0.0, 0.0)
+        T_base_2 = T_base_1 @ se2(q[1], lengths[0], 0.0)
+        T_base_3 = T_base_2 @ se2(q[2], lengths[1], 0.0)
+        return [T_base_1, T_base_2, T_base_3]
 
-        # a quarter turn at the shoulder only: the straight arm points along +y
-        q, lengths = np.array([np.pi / 2, 0.0, 0.0]), np.array([1.0, 2.0, 3.0])
-        got = np.asarray(fn(q, lengths), dtype=float)
-        assert not np.allclose(got[1], [1, 0]), (
-            "joint 2 did not move when the shoulder turned by 90°; it sits at the end of link 1, which turns with q1. "
-            "Two usual causes: the new transform multiplies on the left (it should be T @ se2(...)), or the slide l1 "
-            "shares an se2 with the turn q1 (se2(q1, l1, 0) slides in the old frame and then turns)")
-        assert not np.allclose(got, reference(np.cumsum(q), lengths)), (
-            "the angles are counted twice: each se2 gets one joint's own angle (q2, not q1 + q2), "
-            "because it is written in the previous link's frame, which has already turned")
-        assert np.allclose(got, [[0, 0], [0, 1], [0, 3], [0, 6]]), (
-            f"with q = (90°, 0, 0) the arm lies along +y, with joints at y = 0, 1, 3, 6; got\n{got.round(3)}")
+    def run(q, lengths=(0.9, 0.6)):
+        got = fn(frames_of(np.asarray(q, dtype=float), lengths))
+        assert got is not None, "return the three joint angles"
+        assert np.shape(got) == (3,), f"return three numbers (shape (3,)), got shape {np.shape(got)}"
+        return np.asarray(got, dtype=float)
 
-        rng = np.random.default_rng(0)
-        for _ in range(5):
-            q, lengths = rng.uniform(-2, 2, 3), rng.uniform(0.5, 1.5, 3)
-            want = reference(q, lengths)
-            got = np.asarray(fn(q, lengths), dtype=float)
-            assert np.allclose(got[:3], want[:3]), (
-                f"the base, joint 2 or joint 3 is wrong for q = {q.round(2)}: expected\n{want[:3].round(3)}\ngot\n{got[:3].round(3)}")
-            assert np.allclose(got[3], want[3]), (
-                "the joints are right but the tip is not: from frame 3 the tip is one more slide, by l3 along x, with no turn")
-    finally:
-        globals()["fk_planar"] = reference
+    def deg(a):
+        return np.rad2deg(a).round(1) + 0.0
+
+    straight = run([0.0, 0.0, 0.0])                   # the arm straight along the base's x axis
+    shoulder = run([np.pi / 2, 0.0, 0.0])             # only the shoulder turned, by 90°
+
+    # Particular mistakes first, each recognised by the answer it gives in one general case where they all differ.
+    # Link 1 points at 143°, link 2 at 212° = -148°: the links' directions pass ±180°, so wrapping matters.
+    q = np.array([2.5, 1.2, -0.4])
+    got = run(q)
+    assert not np.allclose(got, np.rad2deg(q)), "return radians, not degrees"
+    directions = np.array([np.arctan2(T[1, 0], T[0, 0]) for T in frames_of(q, (0.9, 0.6))])
+    assert not np.allclose(got, directions), (
+        "these are the links' directions, measured from the base's x axis. A joint angle is measured from the "
+        "previous link (3.1): joint 2 reads how far link 2 is turned from link 1")
+    assert not np.allclose(got, -q), (
+        "every angle has the wrong sign: either sin is read from the wrong entry (R[1, 0] is sin q, R[0, 1] is "
+        "-sin q), or the turn is measured from link i back to link i-1 instead of from link i-1 to link i")
+    assert not np.allclose(got, np.abs(q)), (
+        "the wrist's angle lost its sign: arccos(cos q) cannot tell a turn of +q from one of -q; "
+        "np.arctan2(sin, cos) can")
+    assert not (np.allclose(np.arctan2(np.sin(got), np.cos(got)), q) and not np.allclose(got, q)), (
+        f"right up to a full turn (got {deg(got)}°): wrap each angle into -180°..180° (wrap_angle of Part 1)")
+
+    assert np.allclose(straight, 0), f"with the arm straight along the x axis every joint reads 0; got {deg(straight)}°"
+    assert np.allclose(shoulder, [np.pi / 2, 0, 0]), (
+        f"q = (90°, 0°, 0°) turns the shoulder only; expected [1.571, 0, 0] (radians), got {np.round(shoulder, 3)}")
+    assert np.allclose(got, q), f"for q = {deg(q)}° you return {deg(got)}°"
+    rng = np.random.default_rng(0)
+    for _ in range(5):
+        q, lengths = rng.uniform(-3, 3, 3), rng.uniform(0.5, 1.5, 2)
+        got = run(q, lengths)
+        assert np.allclose(got, q), f"for q = {deg(q)}° you return {deg(got)}°"
 """,
     r"""
-def fk_three_link(q, lengths):
-    l1, l2, l3 = lengths
-    T_base_1 = se2(q[0], 0.0, 0.0)                    # frame 1: at the base, turned by q1
-    T_base_2 = T_base_1 @ se2(q[1], l1, 0.0)          # frame 2: at the end of link 1, turned by q2
-    T_base_3 = T_base_2 @ se2(q[2], l2, 0.0)          # frame 3: at the end of link 2, turned by q3
-    T_base_tip = T_base_3 @ se2(0.0, l3, 0.0)         # the tip: at the end of link 3
-    return np.array([T[:2, 2] for T in (T_base_1, T_base_2, T_base_3, T_base_tip)])   # the origins of the four frames
-""", "fk_three_link")
+def joint_angles(frames):
+    q, R_prev = [], np.eye(2)                         # start from the base frame's axes
+    for T in frames:
+        R_rel = R_prev.T @ T[:2, :2]                  # link i's axes seen from link i-1's: the rotation of T_{i-1,i}
+        q.append(np.arctan2(R_rel[1, 0], R_rel[0, 0]))   # its angle, between -pi and pi
+        R_prev = T[:2, :2]
+    return np.array(q)
+""", "joint_angles")
 
 CELLS.append(md(r"""
-Your function and `fk_planar` are the same computation. `fk_planar` is the product worked out by hand for
-the special case of a planar arm, where every joint axis is parallel and the turns simply add (`angle += q_i`).
-Once the joint axes point in different directions, as on any real arm, the turns no longer add, and only the
-product survives.
+Each joint angle sits in one factor of the product. The pose of frame $i$ seen from frame $i-1$ (frame 0 is
+the base), $T_{i-1,i} = T_{\text{base},i-1}^{-1}\,T_{\text{base},i}$, is the factor that joint $i$ contributes
+in 3.2, and its rotation is the turn $q_i$ alone. In the plane the turns simply add, so the joint angles are also the
+differences of the links' directions, wrapped; `fk_planar` uses the same fact the other way round
+(`angle += q_i`). Once the joint axes point in different directions, as on any real arm, the turns no longer
+add, and only the product survives.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 3.3
@@ -370,7 +380,9 @@ the x axis of joint 1's frame, and the tip $l_2$ along the x axis of joint 2's f
 """))
 
 CELLS.append(code(r"""
-l1, l2 = lengths                                  # the arm of 3.1 (lengths and q are defined there)
+lengths = np.array([1.0, 0.7])                    # the arm of 3.1: l1, l2 in metres
+q = np.deg2rad([25.0, 40.0])                      # shoulder, elbow
+l1, l2 = lengths
 z_axis = np.array([0.0, 0.0, 1.0])
 planar_chain = Chain(T_fixed=np.array([np.eye(4), make_T(np.eye(3), [l1, 0, 0])]),
                      axes=np.array([z_axis, z_axis]),
