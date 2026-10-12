@@ -444,13 +444,15 @@ def _tests(fn):
     assert not np.allclose(got, q + [0.0, -0.1]), "that is alpha * J @ e; the step uses the transpose, alpha * J.T @ e"
     assert not (np.allclose(got, q + [0.5, 0.0]) or np.allclose(got, q + [0.1, 0.0])), (
         "that is a pseudo-inverse (or solve) step; this exercise asks for the transpose, alpha * J.T @ e")
-    for name, other in globals().items():            # a notebook variable used where the argument `lengths` belongs
-        if name != "lengths" and isinstance(other, (list, tuple, np.ndarray)) and np.shape(other) == (2,) \
-                and np.issubdtype(np.asarray(other).dtype, np.number) and not np.allclose(other, L):
-            with_global = q + alpha * jacobian_planar(q, other).T @ (target - fk_planar(q, other)[-1])
-            assert not np.allclose(got, with_global), (
-                f"the result matches an arm with link lengths {np.asarray(other)}, the notebook variable `{name}`: "
-                f"use the `lengths` argument of the function (here {L})")
+    try:                                             # the notebook variable `links` used where the argument `lengths` belongs
+        other = np.asarray(globals().get("links"), dtype=float)
+        mistaken = other.shape == (2,) and bool(np.all(np.isfinite(other))) and not np.allclose(other, L) \
+            and np.allclose(got, q + alpha * jacobian_planar(q, other).T @ (target - fk_planar(q, other)[-1]))
+    except Exception:                                # `links` missing, a string, ragged, ...: nothing to check
+        other, mistaken = None, False
+    assert not mistaken, (
+        f"the result matches an arm with link lengths {other}, the notebook variable `links`: "
+        f"use the `lengths` argument of the function (here {L})")
     assert np.allclose(got, q + [0.2, 0.1]), f"expected {(q + [0.2, 0.1]).round(4)}, got {got.round(4)}"
 
     # At the target the error is zero, so nothing moves.
