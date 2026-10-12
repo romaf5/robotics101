@@ -43,6 +43,7 @@ PRONUNCIATION = {
     "≈": "about", "×": "times", "%": " percent",
     "LiDAR": "lie dar", "IMU": "I M U", "URDF": "U R D F", "MJCF": "M J C F", "CoM": "center of mass",
     "DoFs": "degrees of freedom", "CoMs": "centers of mass",
+    "Dijkstra": "Dike struh",
 }
 _SUFFIX = "['’]?s"  # plural or possessive
 
