@@ -67,8 +67,9 @@ _SEPC = {"sense", "estimate", "plan", "control"}
 LOOP = {  # which boxes of the loop diagram each Part lights
     1: set(_ALL), 2: {"model"}, 3: {"model"}, 4: {"model"}, 5: {"model"}, 6: {"control"}, 7: {"control"},
     8: {"plan", "control"}, 9: {"plan", "control"}, 10: {"plan"}, 11: {"estimate"}, 12: {"estimate"},
-    13: {"sense"}, 14: {"plan", "control"}, 15: {"plan", "control"}, 16: set(_SEPC), 17: set(_SEPC),
-    18: set(_SEPC), 19: set(_SEPC), 20: {"model"}, 21: {"plan", "control"}, 22: set(_ALL),
+    13: {"sense"}, 14: {"plan", "control"}, 15: {"plan", "control"}, 16: {"plan", "control"},
+    17: {"plan", "control"}, 18: {"plan", "control"},   # policies of notebook 4 are handed the state: no sensing yet
+    19: set(_SEPC), 20: {"model"}, 21: {"plan", "control"}, 22: set(_ALL),
 }
 
 
