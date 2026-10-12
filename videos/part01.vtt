@@ -1,0 +1,238 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:06.073
+Here is a robot arm with two joints. Its job is
+
+2
+00:00:06.173 --> 00:00:09.343
+to move its hand to this spot. Suppose we work out
+
+3
+00:00:09.443 --> 00:00:13.464
+the right motor commands in advance, and simply play them back.
+
+4
+00:00:13.533 --> 00:00:17.135
+It works. Now play the same commands again, and give the
+
+5
+00:00:17.235 --> 00:00:20.837
+arm a knock on the way. The playback finishes exactly as
+
+6
+00:00:20.937 --> 00:00:24.209
+before, and the hand ends up nowhere near its goal.
+
+7
+00:00:24.300 --> 00:00:28.276
+The machine has no idea that it missed. How would it know? It would
+
+8
+00:00:28.376 --> 00:00:32.718
+have to look at what actually happened, and correct. That is what makes a
+
+9
+00:00:32.818 --> 00:00:36.248
+machine a robot. So let us build that, one step at a time.
+
+10
+00:00:37.133 --> 00:00:41.054
+Step one: sense. A sensor on each joint reports its angle.
+
+11
+00:00:41.154 --> 00:00:45.145
+The readings are never exact. They jitter around the truth.
+
+12
+00:00:45.266 --> 00:00:48.922
+Step two: estimate. Average the last few readings, and you
+
+13
+00:00:49.022 --> 00:00:52.030
+get a steadier guess of where the arm really is.
+
+14
+00:00:52.133 --> 00:00:55.141
+Step three: plan. Decide where the arm should be
+
+15
+00:00:55.241 --> 00:00:57.601
+at each moment on its way to the goal.
+
+16
+00:00:57.700 --> 00:01:01.226
+Step four: control. Compare the plan with the estimate.
+
+17
+00:01:01.326 --> 00:01:04.392
+The difference becomes a command for each motor.
+
+18
+00:01:04.466 --> 00:01:07.597
+Step five: act. The motors turn, the arm moves,
+
+19
+00:01:07.697 --> 00:01:10.966
+the world changes. And the sensors read it again.
+
+20
+00:01:11.066 --> 00:01:15.312
+Five steps in a circle, a hundred times every second. Now give the
+
+21
+00:01:15.412 --> 00:01:19.262
+arm the same knock as before. The error shows up in the very
+
+22
+00:01:19.362 --> 00:01:23.278
+next readings, and the loop steers the hand back to the plan.
+
+23
+00:01:23.366 --> 00:01:27.992
+In the middle sits what every box relies on: a model of the robot. Its
+
+24
+00:01:28.092 --> 00:01:32.650
+first job is to say how the joint angles relate to where the hand is.
+
+25
+00:01:34.133 --> 00:01:37.861
+How many numbers does it take to describe this arm's pose?
+
+26
+00:01:37.961 --> 00:01:41.557
+Exactly two: the angle of the shoulder, and the angle of
+
+27
+00:01:41.657 --> 00:01:44.593
+the elbow. The arm has two degrees of freedom.
+
+28
+00:01:44.666 --> 00:01:48.369
+So draw those two angles on two axes. Every pose of the
+
+29
+00:01:48.469 --> 00:01:52.171
+arm is now a single point in this square. Move the arm,
+
+30
+00:01:52.271 --> 00:01:56.734
+and the point moves. This square is the arm's configuration space.
+
+31
+00:01:56.866 --> 00:02:00.804
+Keep turning the shoulder the same way. The arm moves smoothly,
+
+32
+00:02:00.904 --> 00:02:04.137
+but the point runs off the right edge and comes back
+
+33
+00:02:04.237 --> 00:02:07.278
+in on the left. The two edges are the same place.
+
+34
+00:02:08.666 --> 00:02:12.288
+Now put an obstacle on the table: a disc. For the arm, it
+
+35
+00:02:12.388 --> 00:02:15.814
+is a round thing in the way. What is it for the point?
+
+36
+00:02:16.300 --> 00:02:20.249
+Ask every point of the square one question: with these two angles,
+
+37
+00:02:20.349 --> 00:02:23.992
+does the arm touch the disc? Hold the shoulder here and sweep
+
+38
+00:02:24.092 --> 00:02:27.552
+the elbow. Where the arm collides, the point is forbidden.
+
+39
+00:02:27.633 --> 00:02:30.508
+With the first link lying across the disc, no
+
+40
+00:02:30.608 --> 00:02:34.013
+elbow angle helps, and the whole column is forbidden.
+
+41
+00:02:34.080 --> 00:02:38.113
+Do this for every column, and the disc turns into this shape: a
+
+42
+00:02:38.213 --> 00:02:43.100
+wall with two hooks. It is the same obstacle, seen from configuration space.
+
+43
+00:02:43.180 --> 00:02:47.221
+Now moving the arm is a problem about a point. The straight path
+
+44
+00:02:47.321 --> 00:02:51.168
+from start to goal runs into the wall: the arm hits the disc.
+
+45
+00:02:51.246 --> 00:02:54.126
+But the edges are the same place. So the point can
+
+46
+00:02:54.226 --> 00:02:57.047
+leave on the left and come back on the right. The
+
+47
+00:02:57.147 --> 00:03:00.146
+arm swings round the other way, and touches nothing.
+
+48
+00:03:01.946 --> 00:03:04.492
+This loop is also the map of the course.
+
+49
+00:03:04.592 --> 00:03:07.798
+Each part ahead rebuilds one piece of it properly.
+
+50
+00:03:07.880 --> 00:03:11.500
+First the model in the middle: geometry, then physics.
+
+51
+00:03:11.580 --> 00:03:14.598
+Then control, and planning by optimisation.
+
+52
+00:03:14.698 --> 00:03:18.080
+Then motion planning, estimation and perception.
+
+53
+00:03:18.180 --> 00:03:21.333
+And in the last two notebooks, neural networks learn
+
+54
+00:03:21.433 --> 00:03:23.648
+to do several of these boxes at once.
+
+55
+00:03:25.046 --> 00:03:29.105
+A robot is a loop that senses, decides and acts, over and
+
+56
+00:03:29.205 --> 00:03:34.066
+over. And in configuration space, the whole robot is a single point.
+
+57
+00:03:34.966 --> 00:03:37.598
+Every part from here on fills in one box of
+
+58
+00:03:37.698 --> 00:03:40.837
+this loop. Next comes the first piece of the model:
+
+59
+00:03:40.937 --> 00:03:44.394
+rotations and frames, the language for where things are.
+
