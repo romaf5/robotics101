@@ -17,9 +17,11 @@ a motor whose gearbox you have never opened: for these nobody hands you the equa
 do this" learned from data is a **world model**.
 
 The learner of this course knows model-free reinforcement learning well: PPO in Part 14 swung the cart-pole up
-after about a million simulated steps, and never built a model of anything. This Part solves the same swing-up a
+after about a million simulated steps, and never built a model of anything. This Part swings the cart-pole up a
 fifth way: learn the dynamics from a few hundred real steps, then plan through the learned model with the MPPI of
-Part 9. The two ideas to watch are what that trade buys (far fewer real interactions) and what it costs
+Part 9. It does so on an easier version of the task than PPO's (no rail at the ends of the track, and only a small
+cost on the cart's position), so the comparison in 20.6 is about orders of magnitude, not an equal contest. The
+two ideas to watch are what that trade buys (far fewer real interactions) and what it costs
 (computation at every step, and a planner that will happily exploit the model wherever the model is wrong).
 
 **What you build**
@@ -242,12 +244,16 @@ for e in range(wm_ensemble.n_models):
 ax.plot(t, np.rad2deg(real[:, 1]), color=INK, lw=2, ls="--", label="real")
 finish(ax, "Two seconds of random pushes from a pole leaning 0.2 rad", "time (s)", "pole angle θ (degrees)")
 plt.show()
-try:
-    print("the same as your rollout_members from Exercise 20.1:", np.allclose(members, rollout_members(wm_ensemble, x0, U), atol=1e-4))
-except NotImplementedError:
-    print("(solve Exercise 20.1 to compare it with these rollouts)")
 for k in (25, 50, 100):
     print(f"after {k:3d} steps: real θ = {real[k, 1]:+6.2f} rad, the members say {members[:, k, 1].min():+6.2f} to {members[:, k, 1].max():+6.2f} rad")
+try:
+    yours = np.asarray(rollout_members(wm_ensemble, x0, U), dtype=float)
+    print("\nthe same as your rollout_members from Exercise 20.1 over the first 25 steps (to 1e-4):",
+          np.allclose(members[:, :26], yours[:, :26], atol=1e-4))
+    print(f"largest difference from yours at step 1: {np.abs(members[:, 1] - yours[:, 1]).max():.0e}, "
+          f"at step 100: {np.abs(members[:, 100] - yours[:, 100]).max():.0e}")
+except NotImplementedError:
+    print("\n(solve Exercise 20.1 to compare it with these rollouts)")
 """))
 
 CELLS.append(md(r"""
@@ -255,12 +261,18 @@ For about half a second the five imagined poles and the real one are a single li
 within a few hundredths of a radian of each other). Then the pole falls, and the members fan out: after two seconds they no longer agree which way it fell (the printed range at 100 steps spans
 more than a full turn), and the real pole is somewhere in the middle of the fan.
 
+If you solved Exercise 20.1, your rollouts and the package's agree over the first half second, yet by step 100
+they differ thousands of times more than at step 1 (the last printed line). Neither is wrong. The package steps
+each member on a batch of one state, your function steps all members on a batch of five, and float32 arithmetic
+rounds the two slightly differently. Fed back into the model step after step, even a rounding difference grows: the compounding
+this section is about, at the smallest scale there is.
+
 One rollout is an anecdote, and this one starts near upright on purpose, where the pole is unstable and small
 differences grow fastest. The next cell imagines 100 one-second futures from random starts under random
 pushes, measures the distance in $(p, \theta)$ between imagined and real at every step, and plots it against the
 horizon on logarithmic axes. Two guides help to read the slope: an error that grows like $t$ (each step adds the
 same amount) and one that grows like $t^2$. A third curve answers "is the cart-pole itself to blame?": the *real*
-system started from a state that is off by as much as the model's one-step error.
+system started from a state that is off, in each of the four components, by as much as the model's one-step error.
 """))
 
 CELLS.append(code(r"""
@@ -279,15 +291,17 @@ def wm_distance(A, B):
 r = np.random.default_rng(0)
 wm_X0, wm_U50 = r.uniform(WM_BOX_LOW / 2, WM_BOX_HIGH / 2, size=(100, 4)), r.uniform(-WM_U_MAX, WM_U_MAX, size=(100, 50, 1))
 wm_real = wm_rollouts(wm_cartpole_step, wm_X0, wm_U50)
-wm_model_err = wm_distance(wm_rollouts(model_step_fn(wm_ensemble), wm_X0, wm_U50), wm_real)
+imagined_runs = wm_rollouts(model_step_fn(wm_ensemble), wm_X0, wm_U50)
+wm_model_err = wm_distance(imagined_runs, wm_real)
 one_step = np.median(wm_model_err[:, 0])
-nudged_err = wm_distance(wm_rollouts(wm_cartpole_step, wm_X0 + [0, one_step, 0, 0], wm_U50), wm_real)   # the true system, started off
+one_step_off = np.median(np.abs(imagined_runs[:, 1] - wm_real[:, 1]), axis=0)    # the model's one-step error in p, θ, ṗ, θ̇
+nudged_err = wm_distance(wm_rollouts(wm_cartpole_step, wm_X0 + one_step_off, wm_U50), wm_real)   # the true system, started off
 steps = np.arange(1, 51)
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
 ax.plot(steps, np.median(wm_model_err, 0), label="learned model, fed its own predictions (median of 100)")
 ax.fill_between(steps, *np.quantile(wm_model_err, [0.25, 0.75], axis=0), alpha=0.15, lw=0)
-ax.plot(steps, np.median(nudged_err, 0), label="real system started off by the one-step error")
+ax.plot(steps, np.median(nudged_err, 0), label="real system started off by the model's one-step error")
 ax.plot(steps, one_step * steps, ":", color=MUTED, label="grows like t")
 ax.plot(steps, one_step * steps ** 2, "--", color=MUTED, label="grows like t²")
 ax.set(xscale="log", yscale="log")
@@ -296,6 +310,8 @@ ax.legend(loc="upper left")
 plt.show()
 for k in (1, 10, 25, 50):
     print(f"step {k:2d}: median distance {np.median(wm_model_err[:, k - 1]):.5f}   ({np.median(wm_model_err[:, k - 1]) / one_step:5.0f} × step 1)")
+print("\nthe real system started off by the model's one-step error in all four components (p, θ, ṗ, θ̇ off by",
+      ", ".join(f"{v:.1e}" for v in one_step_off) + f"): median distance at step 50 {np.median(nudged_err[:, -1]):.5f}")
 """))
 
 CELLS.append(md(r"""
@@ -303,14 +319,24 @@ CELLS.append(md(r"""
 
 * The one-step error is tiny, and after 50 steps the median distance is a couple of hundred times larger (the
   printed factor). The curve climbs well above the "grows like $t$" guide: errors do not simply add up.
-* The real cart-pole started off by the same amount barely drifts at all over this second, so the growth is not
-  the system amplifying a small disturbance. It comes from the model. An error in a predicted *speed* is
-  integrated into the *position* at every later step, so a constant speed error alone already makes the angle
-  error grow like $t^2$; and from step 2 on the model is fed states that are slightly wrong, where its own errors
-  are different and do not cancel.
+* The real cart-pole, started off by the model's one-step error in all four components at once, drifts too, but
+  far less: at step 50 it is more than ten times closer to its unperturbed rollout than the model is (compare the
+  last line with the step-50 line). So most of the growth is not the system amplifying a small disturbance; it
+  comes from the model, in two ways. A constant error in each step's predicted *change* of speed adds up, step
+  after step, into a speed error that grows like $t$, and the angle integrates that speed, so its error grows like
+  $t^2$ (the next cell shows the two rates in numbers). And from step 2 on the model is fed states that are
+  slightly wrong, where its own errors are different and do not cancel.
 * That is why "the one-step validation loss is excellent" is weak evidence that a model is good enough to plan
   with. The quantity that matters is the error at the planner's horizon.
+"""))
 
+CELLS.append(code(r"""
+k, show = np.array([1, 10, 50]), lambda a: ", ".join(f"{v:.4f}" for v in a)      # steps ahead
+print("speed off by a constant 0.01 rad/s:            angle off after 1, 10, 50 steps by", show(0.01 * WM_DT * k), "rad: like t")
+print("each step's change of speed off by 0.01 rad/s: angle off after 1, 10, 50 steps by", show(0.01 * WM_DT * k * (k + 1) / 2), "rad: like t²")
+"""))
+
+CELLS.append(md(r"""
 Does more data fix it? The next cell trains two more ensembles, on 1,000 and on 5,000 transitions from the same
 box, with the same number of updates, and compares their imagined rollouts with the 20,000-transition model's.
 """))
@@ -327,13 +353,20 @@ print("transitions   one-step median   50-step median   50-step middle half")
 for n, e in drift.items():
     q1, q2, q3 = np.quantile(e[:, -1], [0.25, 0.5, 0.75])
     print(f"{n:11,d}   {np.median(e[:, 0]):15.6f}   {q2:14.4f}   {q1:.4f} to {q3:.4f}")
+outside = (np.abs(wm_real[:, 1:, [0, 2, 3]]) > WM_BOX_HIGH[[0, 2, 3]]).any(-1)    # (100, 50): a real state outside the box
+stays = ~outside.any(1)
+print(f"\n{100 - stays.sum()} of 100 test rollouts leave the training box (median first step outside: "
+      f"{np.median(outside[~stays].argmax(1)) + 1:.0f}); 50-step median of the {stays.sum()} that stay inside: "
+      + ", ".join(f"{n:,d} transitions {np.median(e[stays, -1]):.4f}" for n, e in drift.items()))
 """))
 
 CELLS.append(md(r"""
 **What to notice.** Twenty times more data from the same box helps only modestly: the one-step error hardly
 moves, and the 50-step median falls by about a third from 1,000 to 20,000 transitions, with middle halves that
 overlap. (Between two nearby sizes the order can flip with the random draw of data and weights; the trend over a
-factor of twenty is the robust part.) Even the best model's 50-step error is about two hundred times its one-step
+factor of twenty is the robust part.) Most of these test rollouts leave the box the models were trained on within
+the second (the last printed line), so part of the 50-step error is extrapolation; on the few that stay inside,
+the three sizes are about equally close. Even the best model's 50-step error is about two hundred times its one-step
 error, so compounding is a property of using a model open-loop, not of having too little data.
 The practical answers are the ones the rest of this Part uses: plan over horizons where the drift is still small,
 and re-plan from the real state at every step (that is what MPPI in a receding horizon does), so that the error
@@ -344,15 +377,16 @@ CELLS += quiz_cells("20.1",
     "A learned model of a robot arm predicts joint angles and joint speeds 10 ms ahead. Its one-step error is "
     "0.01 % of the typical change, and a planner rolls it out 100 steps. Why can the 100-step error be far more "
     "than 100 times the one-step error?",
-    ["A speed error keeps moving the predicted angle, and later steps start from wrong states",
+    ["Errors in predicted speed keep moving the predicted angle, and later steps start from wrong states",
      "The real arm is chaotic, so any two rollouts that start a little apart must separate exponentially in time",
      "Each step is computed in float32, and rounding errors of that size accumulate quadratically over the steps",
-     "The network was trained on single steps, so it has never seen any input at all from the second step on"], "A",
-    "Feeding the model its own predictions integrates its errors: a wrong speed keeps shifting the angle at every "
-    "later step (an angle error that grows like t² from a constant speed error), and from step 2 on the model starts "
-    "from states that are slightly off, where its errors are different and do not cancel. Chaos can amplify errors "
-    "too, but that is a property of some systems, not the reason here: in 20.2 the real cart-pole started off by "
-    "the one-step error hardly drifted. float32 rounding is about 1e-7, far below a learned model's error. And the "
+     "The network was trained on single steps, so inputs from the second step on are unseen"], "A",
+    "Feeding the model its own predictions integrates its errors: a constant error in each step's predicted change "
+    "of speed adds up to a speed error that grows like t, and the angle integrates that speed, so its error grows "
+    "like t²; and from step 2 on the model starts from states that are slightly off, where its errors are different "
+    "and do not cancel. Chaos can amplify errors too, but that is a property of some systems, not the main reason "
+    "here: in 20.2 the real cart-pole, started off by the model's one-step error, drifted more than ten times less "
+    "than the model. float32 rounding is about 1e-7, far below a learned model's error. And the "
     "inputs from step 2 on are not unseen in kind: they are ordinary states, just slightly wrong ones.")
 
 # ------------------------------------------------------------------------------------------------------ 20.3
@@ -379,7 +413,7 @@ CELLS.append(code(r"""
 torch.set_num_threads(min(4, WM_THREADS))
 wm_scarce_data = collect(wm_cartpole_step, lambda x, r: r.uniform(-WM_U_MAX, WM_U_MAX, size=1), WM_X_DOWN, 200, np.random.default_rng(0))
 wm_scarce, _ = wm_fit(wm_scarce_data, 400)              # 400 updates, as the learning loop of 20.6 does after each episode
-print(f"one episode: {len(wm_scarce_data['x'])} real steps; the cart wandered from p = {wm_scarce_data['x'][:, 0].min():.1f} "
+print(f"one episode: {len(wm_scarce_data['x'])} real steps; the cart wandered from p = {wm_scarce_data['x'][:, 0].min().round(1) + 0.0:.1f} "
       f"to {wm_scarce_data['x'][:, 0].max():.1f} m; θ̇ stayed within {np.abs(wm_scarce_data['x'][:, 3]).max():.1f} rad/s")
 
 angles, rates = np.linspace(-np.pi, np.pi, 121), np.linspace(-15, 15, 121)
@@ -455,7 +489,8 @@ CELLS.append(md(r"""
 
 * For every kind of unfamiliar input, disagreement rises together with the actual error, but not in proportion:
   in every row it is below the error, by a factor that changes from row to row (compare the two columns). It is
-  a ranking, not a calibrated error bar.
+  a rough ranking, not a calibrated error bar, and even the ranking is not exact: "forces three times larger" has
+  a lower disagreement than "cart moved 3 m further" but a larger actual error.
 * The last row is the blind spot. A longer pole changes the physics, so the model's actual error on the very
   states it trained on is large, while the disagreement is exactly the first row's: the members are asked the
   same questions as before and give the same answers. **Disagreement is a function of the inputs only.** It
@@ -471,7 +506,7 @@ CELLS += quiz_cells("20.2",
     ["Stays as low as on any normal day: the inputs are familiar, so the members agree on the old physics",
      "Rises sharply: the members were trained on an unloaded robot, so the extra mass is new to all of them",
      "Rises only for the member that saw the fewest heavy loads in its bootstrap sample, so the maximum goes up",
-     "Falls: with the crate on board the robot moves less, so its states lie closer to the middle of the data"], "A",
+     "Falls: the loaded robot moves less, so its states sit nearer the middle of the data"], "A",
     "Disagreement is computed from the inputs (state and command) alone. On familiar roads at familiar speeds the "
     "inputs are familiar, so the members agree, and they agree on the physics of the robot they were trained on. The "
     "model's actual error is large, but nothing in the inputs says so: the mass is not an input. Disagreement rises "
@@ -562,8 +597,9 @@ show_video(cartpole_clip(wm_X_model, wm_U_model, "MPPI through the learned model
 
 CELLS.append(md(r"""
 And what the planner "sees" at one decision in the middle of the swing: its 256 imagined futures, each drawn as
-the pole's distance from upright over the next 0.6 s, darker for a larger MPPI weight, together with the plan
-they average into, as the model imagines it and as the real system then carries it out.
+the pole's distance from upright over the next 0.6 s, from thin grey (almost no weight) to thick purple (the
+largest MPPI weight), together with the plan they average into, as the model imagines it and as the real system
+then carries it out.
 """))
 
 CELLS.append(code(r"""
@@ -572,14 +608,16 @@ if wm_fan is not None:
     off_upright = lambda X: np.abs(np.rad2deg(wrap_angle(X[..., 1])))     # 0 = upright, 180 = hanging
     fig, ax = plt.subplots(figsize=(8, 3.4))
     w = wm_fan["weights"] / wm_fan["weights"].max()
+    shade = plt.matplotlib.colors.LinearSegmentedColormap.from_list("weight", ["#d4d4d4", PALETTE[6]])  # grey to purple
     for k in np.argsort(w):                                               # heaviest drawn last, on top
-        ax.plot(tt, off_upright(wm_fan["X"][k]), color=PALETTE[6], lw=0.8, alpha=0.05 + 0.6 * w[k])
+        ax.plot(tt, off_upright(wm_fan["X"][k]), color=shade(w[k]), lw=0.7 + 1.3 * w[k])
+    fig.colorbar(plt.cm.ScalarMappable(cmap=shade), ax=ax, pad=0.01, label="MPPI weight (largest = 1)")
     ax.plot(tt, off_upright(rollout(model_step_fn(wm_ensemble, "cpu"), wm_fan["x"], wm_fan["plan"])), color=PALETTE[6], lw=2.5,
             label="the averaged plan, imagined")
     ax.plot(tt, off_upright(rollout(wm_cartpole_step, wm_fan["x"], wm_fan["plan"])), "--", color=INK, lw=2,
             label="the same plan on the real system")
     ax.set_ylim(0, 185)
-    finish(ax, f"256 imagined futures at t = {WM_DT * min(20, WM_MPC_STEPS - 1):.2f} s (darker: larger MPPI weight)", "seconds ahead", "angle from upright (degrees)")
+    finish(ax, f"256 imagined futures at t = {WM_DT * min(20, WM_MPC_STEPS - 1):.2f} s (purple and thick: large MPPI weight)", "seconds ahead", "angle from upright (degrees)")
     plt.show()
     print(f"effective number of samples, 1 / Σ w²: {1 / np.sum(wm_fan['weights'] ** 2):.1f} of 256")
 """))
@@ -771,28 +809,42 @@ pole swings up and is held for most of the final seconds. The whole thing used a
 twelve seconds of the robot's life.
 
 One seed is one sample. The next cell prints the same run for five seeds, with and without the uncertainty
-penalty of 20.5 ($w = 10$). Running them takes about five minutes, so with `TRAIN = False` it prints the numbers
+penalty of 20.5 ($w = 10$). Running them takes five to ten minutes, so with `TRAIN = False` it prints the numbers
 measured with this exact code when this Part was written (the code is deterministic for a seed; seed 0 above
-reproduces the first row). Set `TRAIN = True` to recompute them.
+reproduces the first row). Set `TRAIN = True` to recompute them. `wm_mbrl_run` also keeps a log of every real state,
+so that the next cells can say where the cart was while the pole was held.
 """))
 
 CELLS.append(code(r"""
-WM_MEASURED = {   # weight: per seed (real steps until held, final cart position of every episode in metres)
-    0.0:  [(600, [9.39, -6.18, 0.13]), (800, [4.08, 79.0, 17.78, 2.16]), (600, [-0.88, -10.64, -4.03]),
-           (600, [0.96, -58.55, -23.4]), (600, [14.0, -0.83, 2.33])],
-    10.0: [(400, [9.39, 8.82]), (600, [4.08, 73.33, 9.49]), (600, [-0.88, 1.37, -9.39]),
-           (600, [0.96, -56.9, -24.72]), (600, [14.0, -5.62, 0.42])],
+def wm_mbrl_run(seed, weight):
+    '''mbrl_swingup from scratch, keeping every real state: (real steps until held, the cart's final position in
+    every episode, and in the held episode, the last one, the cart's final speed and its largest distance from p = 0).'''
+    visited = []
+    def real_robot(x, u):                                   # the real system, with a log of where the cart went
+        visited.append(wm_cartpole_step(x, u))
+        return visited[-1]
+    _, log = mbrl_swingup(real_robot, 15, seed=seed, stop_when_upright=50, uncertainty_weight=weight)
+    held = np.array(visited[-200:])                         # the last episode: the one counted as held
+    return (log["real_steps"][-1], [round(p, 2) for p in log["final_p"]], round(float(held[-1, 2]), 2),
+            round(float(np.abs(held[:, 0]).max()), 2))
+
+WM_MEASURED = {   # weight: per seed (real steps, final p of every episode, final speed and largest |p| when held)
+    0.0:  [(600, [9.39, -6.18, 0.13], -0.98, 1.96), (800, [4.08, 79.0, 17.78, 2.16], -1.14, 3.28),
+           (600, [-0.88, -10.64, -4.03], -0.53, 4.03), (600, [0.96, -58.55, -23.4], -10.25, 23.4),
+           (600, [14.0, -0.83, 2.33], 0.5, 2.33)],
+    10.0: [(400, [9.39, 8.82], 1.8, 8.82), (600, [4.08, 73.33, 9.49], 4.44, 9.49),
+           (600, [-0.88, 1.37, -9.39], -2.48, 9.39), (600, [0.96, -56.9, -24.72], -10.45, 24.72),
+           (600, [14.0, -5.62, 0.42], 0.24, 1.36)],
 }
+stored = "(stored; TRAIN = True recomputes)"
 if TRAIN and not FAST:
     torch.set_num_threads(1)
-    print("running 5 seeds × 2 weights: about 5 minutes")
-    WM_MEASURED = {w: [(log["real_steps"][-1], [round(p, 2) for p in log["final_p"]])
-                       for log in (mbrl_swingup(wm_cartpole_step, 15, seed=s, stop_when_upright=50, uncertainty_weight=w)[1]
-                                   for s in range(5))] for w in (0.0, 10.0)}
+    print("running 5 seeds × 2 weights: about 5 to 10 minutes")
+    WM_MEASURED, stored = {w: [wm_mbrl_run(s, w) for s in range(5)] for w in (0.0, 10.0)}, "(recomputed just now)"
 for w, runs in WM_MEASURED.items():
-    print(f"w = {w:4.0f}: real steps until held, seeds 0-4: {[s for s, _ in runs]}   (mean {np.mean([s for s, _ in runs]):.0f})")
-    for seed, (s, ps) in enumerate(runs):
-        print(f"          seed {seed}: cart position at the end of each episode {ps} m")
+    print(f"w = {w:4.0f}: real steps until held, seeds 0-4: {[r[0] for r in runs]}   (mean {np.mean([r[0] for r in runs]):.0f})   {stored}")
+    for seed, run in enumerate(runs):
+        print(f"          seed {seed}: cart position at the end of each episode {run[1]} m")
 """))
 
 CELLS.append(md(r"""
@@ -802,29 +854,41 @@ CELLS.append(md(r"""
   mean is a little lower, but the two sets overlap almost entirely: with five seeds this difference is within the
   seed-to-seed spread, and the honest summary is "the penalty did not hurt and may help a little".
 * Look at the cart. In early planned episodes it ends tens of metres away, and on seed 3 the pole is held at the
-  end while the cart is still running, more than 20 m from the centre. Nothing stops it: there is no rail in
-  this system, and the cost on position is small next to the cost on the angle. A real cart-pole would have hit
-  its end stop. Keep this in mind for the comparison below and in Part 22: "held" here means the angle only.
+  end while the cart is more than 20 m from the centre and still moving (the next cell prints its speed). Nothing
+  stops it: there is no rail in this system, and the cost on position is small next to the cost on the angle. A
+  real cart-pole would have hit its end stop. Keep this in mind for the comparison below and in Part 22: "held"
+  here means the angle only.
 
 ### Real steps against computation
 
-Part 14's PPO solved a different version of the task: its environment has a rail 2.4 m to each side that ends the
-episode, a reward with a term for staying near the centre, and 250-step episodes. With that caveat, the numbers
-measured when Part 14's library was built (five seeds, 256 parallel cart-poles, 1.5 million steps per training
-run, about 30 s on 4 CPU threads) are the fairest comparison there is: the training return first passed 180 (of
-at most 250; hanging still earns about 10) after these numbers of real steps.
+Part 14's PPO solved a harder version of the task: its environment has a rail 2.4 m to each side that ends the
+episode, a reward with a term for staying near the centre, and 250-step episodes. The model-based runs above had
+no rail and only a small cost on the cart's position, so the next cell first checks, for each of them, where the
+cart went during the episode counted as held. With that caveat, the numbers measured when Part 14's library was
+built (five seeds, 256 parallel cart-poles, 1.5 million steps per training run, about 30 s on 4 CPU threads) are
+the closest comparison there is: the training return first passed 180 (of at most 250; hanging still earns about
+10) after these numbers of real steps.
 """))
 
 CELLS.append(code(r"""
 PPO_STEPS_TO_RETURN_180 = [0.98e6, 0.82e6, 0.82e6, 1.06e6, 0.74e6]   # Part 14's PPO, seeds 0-4 (measured when built)
-mb_steps = [s for s, _ in WM_MEASURED[0.0]]
+runs = WM_MEASURED[0.0]                                 # without the penalty, as the stored table above
+mb_steps = np.array([r[0] for r in runs])
+off_rail = np.array([r[3] > 2.4 for r in runs])         # the cart passed ±2.4 m during the held episode
+for seed, (s, ps, speed, far) in enumerate(runs):
+    print(f"seed {seed}: held after {s} real steps; held episode: cart ends at p = {ps[-1]:+.2f} m moving at {speed:+.2f} m/s, "
+          f"farthest {far:.2f} m from the centre: " + ("left ±2.4 m" if far > 2.4 else "stayed within ±2.4 m"))
+print(f"{off_rail.sum()} of 5 would have hit PPO's rail during the episode counted as held\n")
 
 fig, ax = plt.subplots(figsize=(8, 2.8))
-ax.plot(mb_steps, np.arange(5) * 0.08 + 1, "o", color=PALETTE[6], label="model-based (this Part): held swing-up")
+y = np.arange(5) * 0.08 + 1
+ax.plot(mb_steps[~off_rail], y[~off_rail], "o", color=PALETTE[6], label="model-based (this Part): held swing-up")
+ax.plot(mb_steps[off_rail], y[off_rail], "o", mfc="none", mec=PALETTE[6], mew=1.5,
+        label="model-based, but the cart left ±2.4 m (PPO's rail)")
 ax.plot(PPO_STEPS_TO_RETURN_180, np.arange(5) * 0.08, "s", color=PALETTE[1], label="PPO (Part 14): training return > 180")
 ax.set(xscale="log", xlim=(100, 3e6), ylim=(-0.4, 1.8), yticks=[])
-finish(ax, "Real interactions needed, five seeds each", "real steps (log scale)")
-ax.legend(loc="upper right")
+finish(ax, "Real interactions needed, five seeds each", "real steps (log scale)", legend=False)
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
 plt.show()
 
 policy = nn.Sequential(nn.Linear(5, 64), nn.Tanh(), nn.Linear(64, 64), nn.Tanh(), nn.Linear(64, 1))   # PPO's size
@@ -834,15 +898,24 @@ with torch.no_grad():
     for _ in range(1000):
         policy(obs)
 policy_ms = (time.time() - start)                   # 1000 calls: seconds per 1000 = milliseconds per call
-print(f"real steps: model-based {min(mb_steps)}-{max(mb_steps)}, PPO {min(PPO_STEPS_TO_RETURN_180):,.0f}-"
-      f"{max(PPO_STEPS_TO_RETURN_180):,.0f}: about {np.median(PPO_STEPS_TO_RETURN_180) / np.median(mb_steps):,.0f} times fewer")
+ratio = np.median(PPO_STEPS_TO_RETURN_180) / np.median(mb_steps)
+print(f"real steps: model-based {min(mb_steps)}-{max(mb_steps)} (no rail), PPO {min(PPO_STEPS_TO_RETURN_180):,.0f}-"
+      f"{max(PPO_STEPS_TO_RETURN_180):,.0f} (with a rail): {ratio:,.0f} times fewer, median against median, "
+      f"about {np.log10(ratio):.0f} orders of magnitude, on an easier version of the task")
 print(f"computation per decision on the robot: MPPI through the learned model {1000 * wm_per_decision_model:.0f} ms "
       f"(20.4), PPO's policy network {policy_ms:.3f} ms")
 """))
 
 CELLS.append(md(r"""
-**What to notice.** On a logarithmic axis the two clouds are three orders of magnitude apart: the model-based
-loop needed about a thousand times fewer real interactions. The bill arrives elsewhere. Each of its decisions
+**What to notice.** On a logarithmic axis the two clouds are about three orders of magnitude apart. That is not
+an equal contest: the model-based runs solved an easier version of the task, and in three of the five (the hollow
+markers, and the count printed above the plot) the cart went past ±2.4 m during the very episode counted as held,
+so on PPO's track that episode would have ended at the rail. What the plot does show is the size of the gap: about
+three orders of magnitude in real steps, on an easier version of the task. Making the comparison fair would need a
+larger cost on the cart's position in the planner, which `mbrl_swingup` does not take as an argument (its cost is
+the fixed `swingup_cost`), and a rail in the real system.
+
+The saving in real steps is paid for elsewhere. Each of its decisions
 rolls out hundreds of imagined futures through five networks, tens of milliseconds of computation, while PPO's
 trained policy answers in a fraction of a millisecond. And PPO's million steps were cheap here only because a
 simulator ran 256 cart-poles at once; on a real robot, at 50 steps a second, a million steps would be more than
@@ -858,8 +931,8 @@ CELLS += quiz_cells("20.3",
     "A team trains a quadruped to walk in a GPU simulator that steps 4,000 robots in parallel, and deploys the "
     "policy on a robot whose onboard computer must decide at 500 Hz. Why might a model-based planner be the worse "
     "choice here?",
-    ["Interactions are almost free here, and every plan must fit in 2 ms on the robot's computer",
-     "Model-based methods need more real interactions than model-free ones once a task has more than one joint",
+    ["Interactions cost almost nothing there, and every plan must fit in 2 ms on the robot's computer",
+     "Model-based methods need more real interactions once a task has several joints",
      "A learned model cannot represent contact with the ground, so the planner has no way to predict a footstep",
      "MPPI cannot handle twelve motors at once, because its number of samples must grow with each added joint"], "A",
     "A model turns real interactions into computation. In a massively parallel simulator interactions cost almost "
@@ -919,8 +992,9 @@ CELLS.append(code(r"""
 from r101.learn.worldmodel import (render_trajectories, estimate_angle, imagine, angle_errors,
                                    save_worldmodel, load_worldmodel)
 if TRAIN:
-    print("training the latent model, 3,000 updates: about 6 minutes on a GPU; on a laptop CPU an estimated 10 "
-          "minutes or more (not measured)")
+    print(f"training the latent model, 3,000 updates, on {DEVICE}: about 6 minutes on a CUDA GPU (measured); about 45 "
+          "minutes on a CPU with 4 threads (extrapolated from 200 updates on the course's build machine, under load); "
+          "a Mac trains on its GPU (MPS), which was not measured")
     torch.set_num_threads(WM_THREADS)
     latent_data = trajectories(wm_cartpole_step, 400, 20, np.random.default_rng(0))  # as tools/train/nb5_worldmodel.py
     torch.manual_seed(0)
@@ -974,7 +1048,7 @@ plt.tight_layout(); plt.show()
 """))
 
 CELLS.append(code(r"""
-print("steps ahead   imagined   'stays put'   'hangs'   sequences that turned > 0.5 rad")
+print("steps ahead   imagined   'stays put'   'hangs'   sequences counted (pole turned > 0.5 rad)")
 rows = {}
 for k in range(2, 21):
     rows[k] = angle_errors(wm_theta_hat[:, k - 1], wm_held_out, steps=k)
@@ -1003,6 +1077,9 @@ CELLS.append(md(r"""
   forces: through the bottom and up the other side. That is dynamics, not a frozen picture.
 * In numbers: the imagined angle is several times closer to the truth than either guess for the first second
   (the table), and its error grows with the horizon, the compounding of 20.2 again, now in a 32-number latent space.
+  The errors are averaged only over the sequences whose pole turned by more than 0.5 rad from where it started,
+  because for a pole that barely moves "the angle stays put" is right by default; the last column of the table
+  says how many of the 100 sequences that is at each horizon.
 * Its weaknesses are visible too. The imagined pole is blurred and thicker (more bright pixels than the true
   frames, the printed counts), most where it moves fast: blur is how a model trained with a pixel loss hedges
   between possible futures. Where a sequence starts near upright and falls (the second one in the strip), the
@@ -1194,10 +1271,12 @@ CELLS.append(md(r"""
   and it cannot see a change in the world, because it depends on the inputs only.
 * **Planning through a learned model** works with any planner (here Part 9's MPPI, unchanged). A planner exploits
   the model's errors; a penalty on disagreement keeps it where the model is trustworthy.
-* **Learning while acting** swung the cart-pole up after 400 to 800 real steps, about a thousand times fewer than
-  PPO, paid for with tens of milliseconds of computation per decision. A model turns interactions into computation.
-* **From pixels**, a latent model imagines the cart-pole's future frames, blurred but at the right angle, and a
-  planner can act in its latent space. It knows only what its data showed it, and optimises only the reward it is
+* **Learning while acting** swung the cart-pole up after 400 to 800 real steps, about three orders of magnitude
+  fewer than PPO, on an easier version of the task (no rail, and only a small cost on the cart's position: in three
+  of five runs the cart went past where PPO's rail would have stopped it). It paid with tens of milliseconds of
+  computation per decision. A model turns interactions into computation.
+* **From pixels**, a latent model imagines the cart-pole's future frames, blurred, and close to the right angle for
+  about a second before it drifts; a planner can act in its latent space. It knows only what its data showed it, and optimises only the reward it is
   given.
 
 The cart-pole has now been solved five ways: LQR and iLQR (Part 8), MPPI on the true model (Part 9), PPO (Part 14)

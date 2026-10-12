@@ -131,6 +131,7 @@ torch.set_num_threads(1)
 
 
 def mean_gap(weight, steps=70):
+    """Mean gap (rad) between the plan as imagined and as carried out, and the real steps within 0.3 rad of upright."""
     rng, seen, mean_step = np.random.default_rng(0), [], model_step_fn(SCARCE, "cpu")
     F_model = model_step_fn(SCARCE, "cpu", disagreement=seen)
 
@@ -139,18 +140,20 @@ def mean_gap(weight, steps=70):
         seen.clear()
         return c
 
-    x, plan, gaps = X_DOWN.copy(), np.zeros((30, 1)), []
+    x, plan, gaps, X = X_DOWN.copy(), np.zeros((30, 1)), [], [X_DOWN.copy()]
     for _ in range(steps):
         plan, _ = mppi(F_model, cost, x, plan, n_samples=256, sigma=4.0, lam=1.0, rng=rng, u_limit=U_MAX)
         gaps.append(np.abs(wrap_angle(rollout(mean_step, x, plan)[:, 1] - rollout(STEP, x, plan)[:, 1])).max())
         x = STEP(x, plan[0])
         plan = np.vstack([plan[1:], plan[-1:]])
-    return float(np.mean(gaps))
+        X.append(x)
+    return float(np.mean(gaps)), int(np.sum(np.abs(wrap_angle(np.array(X)[:, 1])) < 0.3))
 
 
-WEIGHTS = (0.0, 10.0, 100.0)
-GAPS = [mean_gap(w) for w in WEIGHTS]
+WEIGHTS, GAP_STEPS = (0.0, 10.0, 100.0), 70
+GAPS, UPRIGHT = zip(*[mean_gap(w, GAP_STEPS) for w in WEIGHTS])
 assert GAPS[0] > GAPS[1] > GAPS[2] and 3 < GAPS[0] / GAPS[2] < 5   # "shrinks about fourfold"
+assert max(UPRIGHT[1:]) <= UPRIGHT[0]                             # "but the real pole spends no more time upright"
 
 _long = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(l=1.5 * POLE)), DT)
 
@@ -167,37 +170,77 @@ D_SAME, E_SAME = disagreement_and_error(STEP)
 D_LONG, E_LONG = disagreement_and_error(lambda x, u: _long(x, u[..., 0]))
 assert D_SAME == D_LONG and E_LONG > 10 * D_LONG                  # "agree exactly as before, while all are wrong"
 
-# ---- Act 4: learning while acting (seed 0), and PPO on the parallel cart-poles of Part 14 (seed 0)
-_, MB_LOG = mbrl_swingup(STEP, 15, seed=0, stop_when_upright=50)
+# ---- Act 4: learning while acting (five seeds, every real state kept), and PPO on Part 14's parallel cart-poles
+def mbrl_run(seed):
+    """The notebook's 20.6 loop for one seed, with a log of every real state and force: (log, states, forces)."""
+    visited, pushes = [], []
+
+    def real_robot(x, u):
+        visited.append(STEP(x, u))
+        pushes.append(np.array(u, dtype=float).reshape(1))
+        return visited[-1]
+
+    _, log = mbrl_swingup(real_robot, 15, seed=seed, stop_when_upright=50)
+    return log, np.array(visited), np.array(pushes)
+
+
+MB_RUNS = [mbrl_run(s) for s in range(5)]
+MB_LOG, _VISITED, _PUSHES = MB_RUNS[0]
 MB_STEPS = MB_LOG["real_steps"][-1]
 assert MB_STEPS == 600 and MB_LOG["upright_steps"][1] == 0 and MB_LOG["upright_steps"][-1] >= 150
 #   "the first planned attempt fails ... after six hundred real steps, twelve seconds, the pole swings up and stays up"
 assert np.isclose(MB_STEPS * DT, 12.0)
+EPISODES = [(np.vstack([X_DOWN, _VISITED[200 * e:200 * (e + 1)]]), _PUSHES[200 * e:200 * (e + 1)]) for e in (1, 2)]
+MB_STEPS5 = np.array([log["real_steps"][-1] for log, _, _ in MB_RUNS])
+MB_FAR = np.array([np.abs(X[-200:, 0]).max() for _, X, _ in MB_RUNS])   # farthest from p = 0 in the held episode
+OFF_RAIL = MB_FAR > 2.4
+assert OFF_RAIL.sum() == 3                       # "in three of the five runs it went past where the rail would stop it"
 torch.set_num_threads(4)
-_, _, _PPO_LOG = ppo_train(BatchedCartPole(256, "cpu", "swingup", seed=0), 1_500_000, lr=1e-3, seed=0)
-_ret = np.nan_to_num(np.array(_PPO_LOG["return"]), nan=0.0)
-PPO_STEPS = int(np.array(_PPO_LOG["steps"])[np.argmax(_ret > 180)])
-assert (_ret > 180).any() and 5e5 < PPO_STEPS < 2e6               # "about a million"
+PPO_STEPS5 = []
+for _s in range(5):
+    _, _, _PPO_LOG = ppo_train(BatchedCartPole(256, "cpu", "swingup", seed=_s), 1_500_000, lr=1e-3, seed=_s)
+    _ret = np.nan_to_num(np.array(_PPO_LOG["return"]), nan=0.0)
+    assert (_ret > 180).any()
+    PPO_STEPS5.append(int(np.array(_PPO_LOG["steps"])[np.argmax(_ret > 180)]))
+PPO_STEPS5 = np.array(PPO_STEPS5)
+assert np.all((5e5 < PPO_STEPS5) & (PPO_STEPS5 < 2e6))           # "about a million"
+RATIO = np.median(PPO_STEPS5) / np.median(MB_STEPS5)
+assert round(np.log10(RATIO)) == 3                                # "three orders of magnitude more"
 
 # ---- Act 5: the shipped latent model imagines a held-out sequence (the first of the notebook's 20.7)
 LATENT = load_worldmodel(str(pathlib.Path(__file__).resolve().parents[2] / "checkpoints" / "latent_cartpole.pt")).eval()
-SEQ = trajectories(STEP, 1, 21, np.random.default_rng(7))
-SEQ_X = SEQ["x"][0]
-DREAM = imagine(LATENT, render_cartpole(torch.tensor(SEQ_X[:2])), SEQ["u"][0, 1:21]).numpy()
+torch.set_num_threads(4)
+HELD_OUT = trajectories(STEP, 100, 21, np.random.default_rng(7))  # the notebook's 100 test sequences of 20.7
+_dreams = torch.stack([imagine(LATENT, render_cartpole(torch.tensor(HELD_OUT["x"][i, :2])), HELD_OUT["u"][i, 1:21])
+                       for i in range(100)])                      # (100, 20, 64, 64): latent steps 1..20
+_theta_hat = estimate_angle(_dreams.reshape(-1, 64, 64))[0].reshape(100, 20)
+ERR_KS = np.arange(2, 21)
+_rows = np.array([wm.angle_errors(_theta_hat[:, k - 1], HELD_OUT, steps=k)[:3] for k in ERR_KS])
+ERR_DREAM, ERR_GUESS = _rows[:, 0], _rows[:, 1:].min(1)          # the dream, and the better guess without dynamics
+EARLY, LATE = 0.08 * ERR_KS <= 1.0, 0.08 * ERR_KS >= 1.28        # the first second; the last third of a second
+ERR_EARLY, ERR_LATE = ERR_DREAM[EARLY].mean(), ERR_DREAM[LATE].mean()
+assert ERR_EARLY < 0.35 and ERR_EARLY < ERR_GUESS[EARLY].mean() / 3  # "close to the right angle for about a second"
+assert ERR_LATE > 1.5 * ERR_EARLY                                   # "and then it drifts"
+assert np.all(ERR_DREAM < ERR_GUESS)
+SEQ_X, SEQ_U = HELD_OUT["x"][0], HELD_OUT["u"][0]                 # the first test sequence, as in the notebook's strip
+DREAM = _dreams[0].numpy()
 DREAM_KS = [1, 5, 10, 20]
-DREAM_THETA = estimate_angle(torch.tensor(DREAM[[k - 1 for k in DREAM_KS]]))[0]
+DREAM_THETA = _theta_hat[0, [k - 1 for k in DREAM_KS]]
 TRUE_THETA = wrap_angle(SEQ_X[[1 + k for k in DREAM_KS], 1])
-assert np.abs(wrap_angle(DREAM_THETA - TRUE_THETA)).max() < 0.2   # "swings to the right angle, past a second ahead"
-assert 0.08 * DREAM_KS[-1] > 1.0
 TRUE_FRAMES = render_cartpole(torch.tensor(SEQ_X[[1 + k for k in DREAM_KS]])).numpy()
 INPUT_FRAMES = render_cartpole(torch.tensor(SEQ_X[:2])).numpy()
+with torch.no_grad():                                             # the 32 numbers at every latent step, for the picture
+    _z = [LATENT.encode(torch.tensor(INPUT_FRAMES)[None])]
+    for _u in SEQ_U[1:21]:
+        _z.append(LATENT.step(_z[-1], torch.tensor(_u, dtype=torch.float32)[None]))
+Z_STEPS = torch.cat(_z).numpy()                                   # (21, 32)
 assert LATENT.config["latent"] == 32                              # "thirty two numbers"
 
 
 # ------------------------------------------------------------------------------------------------ drawing helpers
 def num(v, places=2):
     """A number as on-screen text with a real minus sign."""
-    return f"{v + 0.0:.{places}f}".replace("-", "−")
+    return f"{round(float(v), places) + 0.0:.{places}f}".replace("-", "−")         # never "−0.0"
 
 
 def cartpole(x, u, origin, s, pole=LINK_C, tip=Q_C, cart=FAINT, edge=MUTED, opacity=1.0):
@@ -215,6 +258,21 @@ def cartpole(x, u, origin, s, pole=LINK_C, tip=Q_C, cart=FAINT, edge=MUTED, opac
 def ghost(x, origin, s):
     """An imagined cart-pole: the same drawing in the learned-component colour, half transparent, no force bar."""
     return cartpole(x, 0.0, origin, s, pole=LEARN_C, tip=LEARN_C, cart=BG_C, edge=LEARN_C, opacity=0.8)
+
+
+def follow(x, u, origin, s, half):
+    """The cart-pole seen by a camera that follows the cart: the cart stays at `origin`, the rail's metre marks slide
+    past within ±half metres, and a readout gives the cart's position p.  The same structure for every state."""
+    p = x[0]
+    track = Line(origin + s * half * LEFT, origin + s * half * RIGHT, color=MUTED, stroke_width=2)
+    marks = VGroup()
+    for j in range(-3, 4):                                      # metre marks around the cart; those out of view hidden
+        d = np.floor(p) + j - p
+        marks.add(Line(origin + s * d * RIGHT + 0.12 * UP, origin + s * d * RIGHT + 0.12 * DOWN, color=MUTED,
+                       stroke_width=2).set_opacity(1.0 if abs(d) <= half else 0.0))
+    body = cartpole(np.array([0.0, x[1], x[2], x[3]]), u, origin, s)
+    readout = label(f"cart at p = {num(p, 1)} m", size=28).move_to(origin + 1.35 * DOWN + 0.2 * LEFT, aligned_edge=LEFT)
+    return VGroup(track, marks, body, readout)
 
 
 def rail(origin, s, half):
@@ -255,11 +313,15 @@ class Part20(R101Scene):
                       "robots with legs: humanoids and whole-body control."):
             loop_outro(self, 20)
 
+    def wait_until(self, tr, fraction):
+        """Wait until `fraction` of the narration line `tr` has been spoken (at least a tenth of a second)."""
+        self.wait(max(0.1, fraction * tr.duration - (tr.duration - tr.get_remaining_duration())))
+
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
         o, s = np.array([-3.4, -1.2, 0]), 2.4
         track = rail(o, s, half=1.2)
-        real = cartpole(REAL_LEAN[0], U_LEAN[0, 0], o, s)
+        real = cartpole(REAL_LEAN[0], 0.0, o, s)[1:]                    # no force bar: it would cross the dream
         eqs = VGroup(MathTex(r"\ddot p = \frac{u + m_p \sin\theta\,(g\cos\theta - l\,\dot\theta^2)}{m_c + m_p \sin^2\theta}",
                              font_size=40),
                      MathTex(r"\ddot\theta = \frac{\cos\theta\,\ddot p + g\sin\theta}{l}", font_size=40))
@@ -277,30 +339,33 @@ class Part20(R101Scene):
             self.play(FadeOut(eqs), FadeOut(tag), FadeIn(unknown, scale=0.6), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration()))
         dream = ghost(MEMBERS[FAR, 0], o, s)
-        names = VGroup(label("real", size=28, color=REF_C), label("imagined", size=28, color=LEARN_C))
-        names.arrange(RIGHT, buff=0.6).next_to(track, DOWN, buff=0.8)
+        # a key in the empty corner above the track, so that no label sits next to the wrong pole once they part
+        key = VGroup(*[VGroup(VGroup(Line(ORIGIN, 0.5 * UP, color=c, stroke_width=6), Dot(0.5 * UP, radius=0.1, color=d)),
+                              label(t, size=28, color=tc)).arrange(RIGHT, buff=0.25)
+                       for c, d, t, tc in ((LINK_C, Q_C, "real", REF_C), (LEARN_C, LEARN_C, "imagined", LEARN_C))])
+        key.arrange(RIGHT, buff=0.7).move_to([-3.4, 1.9, 0])
         last = len(U_LEAN)
 
         def both(alpha):
             i = int(round(alpha * last))
-            return VGroup(ghost(MEMBERS[FAR, i], o, s), cartpole(REAL_LEAN[i], U_LEAN[min(i, last - 1), 0], o, s))
+            return VGroup(ghost(MEMBERS[FAR, i], o, s)[1:], cartpole(REAL_LEAN[i], 0.0, o, s)[1:])
 
-        pair = VGroup(dream, real)
+        pair = VGroup(dream[1:], real)
         with self.say("So let the robot learn its physics from what it sees, and then plan inside what it learned. "
                       "That is a world model.") as tr:
-            self.play(FadeOut(unknown), run_time=0.8)
-            self.remove(real)
+            self.play(FadeOut(unknown), FadeIn(key[0]), run_time=1.0)
+            self.wait(max(0.1, tr.duration * 0.45 - 1.0))
+            self.play(FadeIn(pair[0]), FadeIn(key[1]), run_time=1.2)    # "plan inside what it learned"
+            self.remove(real, pair[0])
             self.add(pair)
-            self.play(FadeIn(names), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.5))
-            self.play(rebuild(pair, both, rate_func=linear), run_time=4.5)
+            self.play(Indicate(pair[0], color=LEARN_C, scale_factor=1.05), run_time=1.4)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         question = T("How far can a robot trust what it imagines?", size=40, color=LIT_C).move_to([3.0, 1.6, 0])
         fit(question, 6.4)
         with self.say("Real and imagined start as one, then part. How far can a robot trust what it "
                       "imagines?") as tr:
-            self.play(Indicate(pair[0], color=LEARN_C, scale_factor=1.05), run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.6))
-            self.play(Write(question), run_time=1.6)
+            self.play(rebuild(pair, both, rate_func=linear), run_time=tr.duration * 0.5)   # "start as one, then part"
+            self.play(Write(question), run_time=max(1.2, tr.get_remaining_duration()))
         self.wait(0.8)
         end_act(self)
 
@@ -383,10 +448,6 @@ class Part20(R101Scene):
                      VGroup(DashedLine(ORIGIN, 0.6 * RIGHT, color=REF_C, stroke_width=5, dash_length=0.12), label("real", size=26)).arrange(RIGHT, buff=0.2))
         key.arrange(DOWN, aligned_edge=LEFT, buff=0.2).move_to([-3.6, -3.05, 0])
         last = len(U_LEAN)
-        with self.say("But a planner asks about many steps ahead, and then the model has to be fed its own "
-                      "guesses.") as tr:
-            self.play(Create(ring), FadeIn(fan), FadeIn(key), FadeIn(clock), run_time=1.4)
-            self.wait(max(0.1, tr.get_remaining_duration()))
 
         def advance(start, stop, run_time):
             def upd(m, al):
@@ -397,9 +458,16 @@ class Part20(R101Scene):
             group = VGroup(fan, clock)
             self.play(UpdateFromAlphaFunc(group, upd, rate_func=linear), run_time=run_time)
 
+        first = 8                                    # the dial starts as the model is "fed its own guesses"
+        with self.say("But a planner asks about many steps ahead, and then the model has to be fed its own "
+                      "guesses.") as tr:
+            self.play(Create(ring), FadeIn(fan), FadeIn(key), FadeIn(clock), run_time=1.4)
+            self.wait(max(0.1, tr.duration * 0.45 - 1.4))
+            advance(0, first, max(1.0, tr.get_remaining_duration()))
+
         with self.say("For half a second, the five imagined poles and the real one move as one. Then the pole falls, "
                       "and the networks no longer agree on which way.") as tr:
-            advance(0, 25, max(2.0, tr.get_remaining_duration() * 0.4))
+            advance(first, 25, max(2.0, tr.get_remaining_duration() * 0.4))
             advance(25, last, max(2.0, tr.get_remaining_duration()))
 
         # drift against the horizon, on logarithmic axes (log10 of steps and of distance)
@@ -416,8 +484,9 @@ class Part20(R101Scene):
         y_name = label("drift from the real rollout", size=26).next_to(axes, UP, buff=0.2)
         steps = np.arange(1, 51)
         model_line = curve([P(a, b) for a, b in zip(np.log10(steps), np.log10(DRIFT))], LEARN_C, 5)
-        guide = DashedVMobject(curve([P(a, b) for a, b in zip(np.log10(steps), np.log10(DRIFT[0] * steps))],
-                                     MUTED, 3), num_dashes=30)
+        # one step's error times the number of steps: a straight line on log-log axes, drawn out to step 50
+        guide = DashedLine(P(0, np.log10(DRIFT[0])), P(np.log10(50), np.log10(50 * DRIFT[0])), color=MUTED,
+                           stroke_width=3, dash_length=0.12)
         key_start = P(0.5, -4.55)                                            # empty corner, below both curves
         guide_tag = VGroup(DashedLine(key_start, key_start + 0.5 * RIGHT, color=MUTED, stroke_width=3, dash_length=0.08),
                            label("if errors just added up", size=26))
@@ -439,12 +508,13 @@ class Part20(R101Scene):
         o, s = np.array([-4.6, -1.3, 0]), 1.6
         track = rail(o, s, half=1.2)
         cp = cartpole(FAN["x"], 0.0, o, s)
-        bubble = Ellipse(width=7.6, height=5.0, color=LEARN_C, stroke_width=3).move_to([2.6, 0.1, 0])
-        bubble = DashedVMobject(bubble, num_dashes=60)
+        # the bubble leaves room for the tick labels inside its dashed outline (|x| <= 6.6)
+        bubble = Ellipse(width=8.4, height=5.8, color=LEARN_C, stroke_width=3).move_to([2.4, 0.0, 0])
+        bubble = DashedVMobject(bubble, num_dashes=64)
         puffs = VGroup(*[Circle(radius=r, color=LEARN_C, stroke_width=3).move_to(p)
-                         for r, p in [(0.12, [-3.5, -0.2, 0]), (0.18, [-2.9, 0.1, 0]), (0.25, [-2.15, 0.35, 0])]])
-        axes = Axes(x_range=[0, 0.6, 0.2], y_range=[0, 120, 30], x_length=5.2, y_length=3.1, tips=False,
-                    axis_config={"color": MUTED, "stroke_width": 2}).move_to([2.7, -0.15, 0])
+                         for r, p in [(0.1, [-3.6, -0.3, 0]), (0.16, [-3.05, 0.0, 0]), (0.22, [-2.45, 0.25, 0])]])
+        axes = Axes(x_range=[0, 0.6, 0.2], y_range=[0, 120, 30], x_length=4.8, y_length=3.0, tips=False,
+                    axis_config={"color": MUTED, "stroke_width": 2}).move_to([2.5, -0.05, 0])
         x_name = label("seconds ahead", size=26).next_to(axes, DOWN, buff=0.15)
         y_name = label("angle from upright", size=26).next_to(axes, UP, buff=0.15)
         ticks = VGroup(*[MathTex(t, font_size=28, color=MUTED).next_to(axes.c2p(0, v), LEFT, buff=0.12)
@@ -466,8 +536,9 @@ class Part20(R101Scene):
             self.play(FadeIn(track), FadeIn(cp), run_time=0.8)
             self.play(LaggedStart(*[FadeIn(p) for p in puffs], lag_ratio=0.3), Create(bubble), run_time=1.6)
             self.play(Create(axes), FadeIn(ticks), FadeIn(x_name), FadeIn(y_name), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 3.0))
-            self.play(LaggedStart(*[Create(f) for f in futures], lag_ratio=0.005), run_time=3.0)
+            # "sample a few hundred pushes ... and imagine each one": the futures are drawn while that is said
+            self.play(LaggedStart(*[Create(f) for f in futures], lag_ratio=0.005),
+                      run_time=max(3.0, tr.get_remaining_duration()))
         with self.say("Weight the cheap futures most, average them, make one real push, then look again and plan "
                       "again.") as tr:
             self.play(Transform(futures, weighted), run_time=1.6)
@@ -483,7 +554,7 @@ class Part20(R101Scene):
         cost = VGroup(T(f"{256} futures × {30} steps", size=34),
                       T(f"= {IMAGINED_STEPS:,} imagined steps".replace(",", " "), size=34, color=LEARN_C),
                       label("per decision, through five networks", size=28)).arrange(DOWN, buff=0.2)
-        cost.move_to([3.7, -0.6, 0])
+        cost.move_to([3.55, 0.9, 0])
         last = len(U_MODEL)
         with self.say("Through the learned model, the real pole swings up and stays up, just as with the true "
                       "equations. The price is computation: every decision imagines seven thousand six hundred and "
@@ -492,8 +563,14 @@ class Part20(R101Scene):
             self.play(rebuild(mob, lambda al: cartpole(X_MODEL[int(round(al * last))],
                                                        U_MODEL[min(int(round(al * last)), last - 1), 0], o, s),
                               rate_func=linear), run_time=5.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.6))
-            self.play(FadeIn(cost, shift=0.2 * UP), run_time=1.6)
+            # the card is built as "the price is computation: ... seven thousand six hundred and eighty steps
+            # through five networks" is said (at about 46, 67 and 87 % of the line)
+            self.wait_until(tr, 0.46)
+            self.play(FadeIn(cost[0], shift=0.2 * UP), run_time=1.0)
+            self.wait_until(tr, 0.67)
+            self.play(FadeIn(cost[1], shift=0.2 * UP), run_time=1.0)
+            self.wait_until(tr, 0.87)
+            self.play(FadeIn(cost[2], shift=0.2 * UP), run_time=1.0)
         self.wait(0.8)
         end_act(self)
 
@@ -526,40 +603,61 @@ class Part20(R101Scene):
             self.play(Create(frame), FadeIn(ticks), FadeIn(x_name), FadeIn(y_name), FadeIn(title), run_time=1.2)
             self.play(LaggedStart(*[FadeIn(d) for d in dots], lag_ratio=0.01), run_time=max(1.5, tr.get_remaining_duration()))
         title2 = T("where the five networks disagree", size=34, color=LEARN_C).move_to(title)
+        # a key for the shading: the same colour and opacity ramp as the map, bright (disagree) at the top
+        ramp = np.zeros((64, 1, 4), dtype=np.uint8)
+        ramp[..., :3] = (255 * color_to_rgb(LEARN_C)).astype(np.uint8)
+        ramp[:, 0, 3] = (255 * (0.04 + 0.9 * np.linspace(1, 0, 64))).astype(np.uint8)
+        bar = ImageMobject(ramp).stretch_to_fit_width(0.35).stretch_to_fit_height(2.4).move_to([4.45, c[1], 0])
+        shade_key = Group(bar, Rectangle(width=0.35, height=2.4, color=MUTED, stroke_width=1.5).move_to(bar),
+                          label("disagree", size=26).next_to(bar, RIGHT, buff=0.15).align_to(bar, UP),
+                          label("agree", size=26).next_to(bar, RIGHT, buff=0.15).align_to(bar, DOWN))
         with self.say("Where the data are dense, the five networks agree. Away from the data, each one guesses in its "
                       "own way, and their disagreement lights up.") as tr:
             self.wait(max(0.1, tr.get_remaining_duration() * 0.35))
             self.add(cells, dots)                                    # the map under the dots
-            self.play(FadeIn(cells), Transform(title, title2), run_time=max(2.0, tr.get_remaining_duration()))
+            self.play(FadeIn(cells), FadeIn(shade_key), Transform(title, title2),
+                      run_time=max(2.0, tr.get_remaining_duration()))
         self.wait(0.6)
 
         mapgroup = Group(cells, frame, dots, ticks, x_name, y_name, title)
-        bars_axes_y0 = -2.3
-        xs = [2.3, 3.9, 5.5]
-        scale = 3.6 / GAPS[0]
+        y0, xs = -1.6, [2.3, 3.9, 5.5]
+        scale = 3.0 / GAPS[0]
         bars = VGroup(*[Rectangle(width=0.9, height=max(g * scale, 0.02), stroke_width=0)
-                        .set_fill(LEARN_C, 0.8).move_to([x, bars_axes_y0 + g * scale / 2, 0]) for x, g in zip(xs, GAPS)])
+                        .set_fill(LEARN_C, 0.8).move_to([x, y0 + g * scale / 2, 0]) for x, g in zip(xs, GAPS)])
         values = VGroup(*[T(f"{num(g)} rad", size=26).next_to(b, UP, buff=0.12) for g, b in zip(GAPS, bars)])
-        names = VGroup(*[label(n, size=26).move_to([x, bars_axes_y0 - 0.35, 0])
-                         for n, x in zip(("none", "10", "100"), xs)])
-        base = Line([1.7, bars_axes_y0, 0], [6.1, bars_axes_y0, 0], color=MUTED, stroke_width=2)
-        weight_name = label("weight of the disagreement in the cost", size=26).move_to([3.9, bars_axes_y0 - 0.8, 0])
+        names = VGroup(*[label(n, size=26).move_to([x, y0 - 0.35, 0]) for n, x in zip(("none", "10", "100"), xs)])
+        ups = VGroup(*[T(f"{n}", size=28).move_to([x, y0 - 1.25, 0]) for n, x in zip(UPRIGHT, xs)])
+        base = Line([1.75, y0, 0], [6.05, y0, 0], color=MUTED, stroke_width=2)
+        # row names on the left of their rows, inside the safe area and clear of the shrunken map (right edge -1.0)
+        weight_name = VGroup(label("weight on", size=26), label("disagreement", size=26)).arrange(DOWN, buff=0.06)
+        weight_name.next_to([1.6, y0 - 0.35, 0], LEFT, buff=0).align_to([1.6, 0, 0], RIGHT)
+        up_name = VGroup(label("steps upright,", size=26), label(f"of {GAP_STEPS}", size=26)).arrange(DOWN, buff=0.06)
+        up_name.next_to([1.6, y0 - 1.25, 0], LEFT, buff=0).align_to([1.6, 0, 0], RIGHT)
         bar_title = VGroup(T("what the plan expects", size=30), T("against what it does", size=30)).arrange(DOWN, buff=0.1)
         bar_title.move_to([3.9, 2.6, 0])
         with self.say("A planner searching through such a model finds the places where it is wrong in the planner's "
                       "favour, and believes them. Add the disagreement to the cost, and the planner keeps to futures "
                       "the model can vouch for.") as tr:
-            self.play(mapgroup.animate.scale(0.62).move_to([-3.2, 0.0, 0]), run_time=1.4)
-            self.play(FadeIn(bar_title), Create(base), FadeIn(weight_name), FadeIn(names[0]), GrowFromEdge(bars[0], DOWN), FadeIn(values[0]),
-                      run_time=1.4)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
-            self.play(*[GrowFromEdge(b, DOWN) for b in bars[1:]], *[FadeIn(m) for m in (*names[1:], *values[1:])],
-                      run_time=2.6)
-        with self.say("The gap between what a plan expects and what it actually does shrinks about four times.") as tr:
-            self.play(Indicate(values[0], color=EMPH), Indicate(values[2], color=EMPH), run_time=max(1.5, tr.duration - 0.5))
+            self.play(mapgroup.animate.scale(0.62).move_to([-3.2, 0.0, 0]), FadeOut(shade_key), run_time=1.4)
+            self.remove(shade_key)
+            self.play(FadeIn(bar_title), Create(base), FadeIn(weight_name), FadeIn(names[0]), run_time=1.0)
+            self.play(GrowFromEdge(bars[0], DOWN), run_time=2.4)          # "... and believes them"
+            self.play(FadeIn(values[0]), run_time=0.6)
+            self.wait_until(tr, 0.5)                                       # "Add the disagreement to the cost"
+            for k in (1, 2):
+                self.play(GrowFromEdge(bars[k], DOWN), FadeIn(names[k]), run_time=1.6)
+                self.play(FadeIn(values[k]), run_time=0.5)
+            self.wait(max(0.1, tr.get_remaining_duration()))
+        with self.say("The gap between what a plan expects and what it actually does shrinks about four times, but "
+                      "the real pole spends no more time upright.") as tr:
+            self.play(Indicate(values[0], color=EMPH), Indicate(values[2], color=EMPH), run_time=2.0)
+            self.wait_until(tr, 0.55)                                      # "but the real pole ..."
+            self.play(FadeIn(up_name), FadeIn(ups), run_time=1.2)
+            self.play(Indicate(ups, color=EMPH, scale_factor=1.1), run_time=max(1.0, tr.get_remaining_duration()))
+        self.wait(0.6)
         end_act(self)
 
-        y0, scale = -1.9, 3.6 / E_LONG
+        y0, scale = -1.9, 3.2 / E_LONG
         groups = [("disagreement", D_SAME, D_LONG, -3.0), ("actual error", E_SAME, E_LONG, 2.6)]
         mobs = VGroup()
         for name, a, b, x in groups:
@@ -571,6 +669,7 @@ class Part20(R101Scene):
             head = T(name, size=34).move_to([x, 2.4, 0])
             base = Line([x - 1.6, y0, 0], [x + 1.6, y0, 0], color=MUTED, stroke_width=2)
             mobs.add(VGroup(head, base, ba, bb, va, vb))
+        mobs[1][0].align_to(mobs[0][0], UP)                  # the same baseline for both titles (both have ascenders)
         key = VGroup(VGroup(Square(0.3, stroke_width=0).set_fill(REF_C, 0.8), label("the pole it learned on", size=26)).arrange(RIGHT, buff=0.2),
                      VGroup(Square(0.3, stroke_width=0).set_fill(EMPH, 0.9), label("a pole half as long again", size=26)).arrange(RIGHT, buff=0.2))
         key.arrange(RIGHT, buff=0.8).move_to([0, -2.75, 0])
@@ -607,16 +706,28 @@ class Part20(R101Scene):
             what = "random pushes" if e == 0 else ("held upright" if up >= 50 else "falls")
             rows.add(VGroup(T(f"episode {e}", size=30), T(what, size=30, color=EMPH if up >= 50 else MUTED),
                             T(f"{steps} real steps", size=28, color=MUTED)).arrange(RIGHT, buff=0.4))
-        rows.arrange(DOWN, buff=0.45, aligned_edge=LEFT).move_to([3.0, 0.2, 0])
-        total = T(f"{MB_STEPS} real steps = {MB_STEPS * DT:.0f} seconds", size=34, color=EMPH).next_to(rows, DOWN, buff=0.6)
+        rows.arrange(DOWN, buff=0.35, aligned_edge=LEFT).move_to([2.75, 2.05, 0])
+        total = T(f"{MB_STEPS} real steps = {MB_STEPS * DT:.0f} seconds", size=34, color=EMPH).move_to([2.9, -3.0, 0])
+        o, s, half = np.array([2.9, -0.9, 0]), 1.5, 1.8
+        (X1, U1), (X2, U2) = EPISODES
+
+        def replay(X, U):
+            return lambda al: follow(X[int(round(al * len(U)))], U[min(int(round(al * len(U))), len(U) - 1), 0], o, s, half)
+
+        clip = follow(X1[0], U1[0, 0], o, s, half)
+        clip_title = label("episode 1", size=28).move_to([0.6, -2.25, 0], aligned_edge=LEFT)
+        clip_title2 = label("episode 2", size=28).move_to(clip_title, aligned_edge=LEFT)
         with self.say("The first planned attempt fails, because the model is wrong exactly where the plan goes. Its "
                       "data fix that. After six hundred real steps, twelve seconds of the robot's life, the pole "
                       "swings up and stays up.") as tr:
-            self.play(FadeIn(rows[0]), run_time=0.8)
-            self.play(FadeIn(rows[1]), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.0))
-            self.play(FadeIn(rows[2]), run_time=1.0)
-            self.play(Write(total), run_time=1.4)
+            self.play(FadeIn(rows[0]), run_time=0.6)
+            self.play(FadeIn(rows[1]), FadeIn(clip), FadeIn(clip_title), run_time=0.8)
+            self.play(rebuild(clip, replay(X1, U1), rate_func=linear), run_time=4.0)     # four seconds of the robot's life
+            clip.become(follow(X2[0], U2[0, 0], o, s, half))
+            self.play(FadeIn(rows[2]), ReplacementTransform(clip_title, clip_title2), run_time=0.8)   # "Its data fix that"
+            self.wait_until(tr, 0.52)                                                          # "After six hundred ..."
+            self.play(rebuild(clip, replay(X2, U2), rate_func=linear, run_time=4.6), Write(total, run_time=1.6))
+            self.wait(max(0.1, tr.get_remaining_duration()))
         end_act(self)
 
         y = -0.4
@@ -626,27 +737,55 @@ class Part20(R101Scene):
         ticks = VGroup(*[VGroup(Line(at(10 ** k) + 0.1 * UP, at(10 ** k) + 0.1 * DOWN, color=MUTED, stroke_width=3),
                                 MathTex(f"10^{{{k}}}", font_size=34, color=MUTED).next_to(at(10 ** k), DOWN, buff=0.25))
                          for k in range(2, 8)])
-        axis_name = label("real interactions (logarithmic)", size=28).move_to([0, -2.6, 0])
-        mb = VGroup(Dot(at(MB_STEPS), radius=0.16, color=LEARN_C),
-                    T("model-based", size=32, color=LEARN_C), T(f"{MB_STEPS} steps", size=30))
-        mb[1].next_to(mb[0], UP, buff=0.5)
+        axis_name = label("real interactions (logarithmic)", size=28).move_to([0, -1.45, 0])
+        lift = lambda i: (0.2 + 0.24 * i) * UP                      # the five seeds stacked above the axis
+        mb_dots = VGroup(*[Dot(at(n) + lift(i), radius=0.1, color=LEARN_C) for i, n in enumerate(MB_STEPS5)])
+        mb = VGroup(mb_dots, T("model-based, this Part", size=30, color=LEARN_C),
+                    T(f"{MB_STEPS5.min()} to {MB_STEPS5.max()} steps", size=28))
+        mb[1].move_to([at(np.median(MB_STEPS5))[0], 1.3, 0])
         mb[2].next_to(mb[1], UP, buff=0.15)
-        ppo = VGroup(Square(0.3, stroke_width=0).set_fill(INK, 1).move_to(at(PPO_STEPS)),
-                     T("PPO, Part 14", size=32), T(f"{PPO_STEPS:,} steps".replace(",", " "), size=30))
-        ppo[1].next_to(ppo[0], UP, buff=0.5)
+        ppo_dots = VGroup(*[Square(0.2, stroke_width=0).set_fill(INK, 1).move_to(at(n) + lift(i))
+                            for i, n in enumerate(PPO_STEPS5)])
+        rng_text = f"{PPO_STEPS5.min():,} to {PPO_STEPS5.max():,} steps".replace(",", " ")
+        ppo = VGroup(ppo_dots, T("PPO, Part 14", size=30), T(rng_text, size=28))
+        ppo[1].move_to([at(np.median(PPO_STEPS5))[0], 1.3, 0])
         ppo[2].next_to(ppo[1], UP, buff=0.15)
-        ppo_note = label("a rail and a different reward", size=26).next_to(ppo[0], DOWN, buff=0.85)
+        for g in (mb, ppo):                                         # keep the labels inside the safe area
+            for t in g[1:]:
+                t.shift(max(0.0, t.get_right()[0] - 6.4) * LEFT + max(0.0, -6.4 - t.get_left()[0]) * RIGHT)
+        gap = DoubleArrow(at(np.median(MB_STEPS5)) + 0.65 * UP + 0.5 * RIGHT, at(np.median(PPO_STEPS5)) + 0.65 * UP + 0.5 * LEFT,
+                          color=EMPH, stroke_width=3, buff=0, tip_length=0.2)
+        gap_tag = MathTex(rf"\approx 10^{{{round(np.log10(RATIO))}}}\times", font_size=40, color=EMPH).next_to(gap, UP, buff=0.12)
+        hollow = VGroup(*[Dot(d.get_center(), radius=0.1, color=LEARN_C).set_fill(BG_C, 1).set_stroke(LEARN_C, 3)
+                          for d, off in zip(mb_dots, OFF_RAIL) if off])
+        mb_note = label("hollow: the cart went past ±2.4 m", size=26, color=LEARN_C).move_to([at(np.median(MB_STEPS5))[0], -2.0, 0])
+        ppo_note = label("a rail at ±2.4 m and a different reward", size=26).move_to([at(np.median(PPO_STEPS5))[0], -2.0, 0])
+        for t in (mb_note, ppo_note):
+            t.shift(max(0.0, t.get_right()[0] - 6.4) * LEFT + max(0.0, -6.4 - t.get_left()[0]) * RIGHT)
         with self.say("Model-free reinforcement learning, the method of Part fourteen, needed about a million real "
-                      "steps for the same swing-up.") as tr:
+                      "steps: three orders of magnitude more.") as tr:
             self.play(Create(axis), FadeIn(ticks), FadeIn(axis_name), FadeIn(mb), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 3.6))
-            self.play(FadeIn(ppo), run_time=1.2)
-            self.play(FadeIn(ppo_note), Indicate(ppo[0], color=INK, scale_factor=1.4), run_time=max(1.0, tr.get_remaining_duration()))
-        trade = T("A model turns real interactions into computation.", size=36, color=EMPH).move_to([0, 2.6, 0])
-        fit(trade, 12.5)
+            self.wait_until(tr, 0.3)
+            self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in ppo_dots], lag_ratio=0.2), FadeIn(ppo[1:]), run_time=1.6)
+            self.wait_until(tr, 0.62)                                                          # "three orders of magnitude"
+            self.play(GrowFromCenter(gap), FadeIn(gap_tag), run_time=max(1.0, tr.get_remaining_duration()))
+        with self.say("But its task was harder. Our cart had no rail, and in three of the five runs it went past where "
+                      "the rail would have stopped it.") as tr:
+            self.play(FadeIn(ppo_note), Indicate(ppo_dots, color=INK, scale_factor=1.2), run_time=1.6)
+            self.wait_until(tr, 0.45)                                                          # "in three of the five"
+            self.play(FadeIn(hollow), FadeIn(mb_note), run_time=1.4)
+            self.play(Indicate(hollow, color=LEARN_C, scale_factor=1.4), run_time=max(1.0, tr.get_remaining_duration()))
+        trade = VGroup(T("A model turns", size=36, color=EMPH), T("real interactions", size=36, color=EMPH),
+                       T("into computation.", size=36, color=EMPH)).arrange(RIGHT, buff=0.22).move_to([0, 2.65, 0])
+        worth = label("worth it when interactions are expensive: on real hardware", size=30, color=INK).move_to([0, -2.85, 0])
         with self.say("That is the trade. A model turns real interactions into computation: worth it when "
                       "interactions are expensive, as they are on real hardware.") as tr:
-            self.play(Write(trade), run_time=1.8)
+            self.wait_until(tr, 0.12)                                                          # "A model turns ..."
+            self.play(FadeIn(trade[0]), run_time=0.8)
+            self.play(FadeIn(trade[1]), Indicate(mb_dots, color=LEARN_C, scale_factor=1.3), run_time=1.2)
+            self.play(FadeIn(trade[2]), run_time=1.0)
+            self.wait_until(tr, 0.55)                                                          # "worth it when ..."
+            self.play(FadeIn(worth, shift=0.2 * UP), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(0.6)
         end_act(self)
@@ -662,36 +801,80 @@ class Part20(R101Scene):
         inputs = Group(framed(INPUT_FRAMES[0], 1.2, [-5.7, y_dream + 0.68, 0]),
                        framed(INPUT_FRAMES[1], 1.2, [-5.7, y_dream - 0.68, 0]))
         in_tag = label("two frames", size=26).next_to(inputs, UP, buff=0.15)
-        z = VGroup(*[Rectangle(width=0.14, height=0.14, stroke_width=1, color=LEARN_C)
-                     .set_fill(LEARN_C, 0.2 + 0.6 * ((k * 7) % 11) / 10) for k in range(32)])
-        z.arrange_in_grid(8, 4, buff=0.04).move_to([-3.85, y_dream, 0])
+        zv = (Z_STEPS - Z_STEPS.min(0)) / (np.ptp(Z_STEPS, axis=0) + 1e-9)   # each of the 32 numbers scaled to [0, 1]
+
+        def zgrid(k):                                       # the latent state after k latent steps, as 32 shaded cells
+            g = VGroup(*[Rectangle(width=0.14, height=0.14, stroke_width=1, color=LEARN_C).set_fill(LEARN_C, 0.1 + 0.8 * v)
+                         for v in zv[k]])
+            return g.arrange_in_grid(8, 4, buff=0.04).move_to([-3.85, y_dream, 0])
+
+        z = zgrid(0)
         z_tag = label("32 numbers", size=26, color=LEARN_C).next_to(z, UP, buff=0.15)
         a1 = Arrow(inputs.get_right(), z.get_left(), buff=0.12, color=MUTED, stroke_width=3)
         xs = [-1.9, 0.2, 2.3, 4.4]
         true_row = Group(*[framed(f, h, [x, y_true, 0]) for f, x in zip(TRUE_FRAMES, xs)])
         dream_row = Group(*[framed(DREAM[k - 1], h, [x, y_dream, 0]) for k, x in zip(DREAM_KS, xs)])
+        slots = VGroup(*[f[1].copy() for f in dream_row])  # the dream's empty frames, filled as the steps reach them
         a2 = Arrow(z.get_right(), dream_row[0].get_left(), buff=0.12, color=MUTED, stroke_width=3)
         when = VGroup(*[label(f"{0.08 * k:.2f} s ahead", size=26).next_to(f, UP, buff=0.12)
                         for k, f in zip(DREAM_KS, true_row)])
-        true_tags = VGroup(*[T(f"θ = {num(t)}", size=26, color=REF_C).next_to(f, DOWN, buff=0.1)
+        # the pole angle read off each frame (no Greek letter: the text font has none), with its unit
+        true_tags = VGroup(*[T(f"{num(t)} rad", size=26, color=REF_C).next_to(f, DOWN, buff=0.1)
                              for t, f in zip(TRUE_THETA, true_row)])
-        dream_tags = VGroup(*[T(f"θ ≈ {num(t)}", size=26, color=LEARN_C).next_to(f, DOWN, buff=0.1)
+        dream_tags = VGroup(*[T(f"{num(t)} rad", size=26, color=LEARN_C).next_to(f, DOWN, buff=0.1)
                               for t, f in zip(DREAM_THETA, dream_row)])
+        angle_name = label("pole angle", size=26).next_to(true_tags[0], LEFT, buff=0.15)   # nearer its numbers than "two frames"
         row_names = VGroup(label("camera", size=26, color=REF_C).next_to(true_row, RIGHT, buff=0.2),
                            label("dream", size=26, color=LEARN_C).next_to(dream_row, RIGHT, buff=0.2))
         with self.say("The same idea works from a camera. Encode two frames into thirty two numbers, step those "
                       "numbers forward, and draw what the model expects to see.") as tr:
             self.play(FadeIn(inputs), FadeIn(in_tag), run_time=1.0)
             self.play(GrowArrow(a1), FadeIn(z), FadeIn(z_tag), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
-            self.play(GrowArrow(a2), LaggedStart(*[FadeIn(f) for f in dream_row], lag_ratio=0.3), FadeIn(row_names[1]),
-                      run_time=2.6)
-        with self.say("Next to the real frames, the dreamed pole is blurred, but it swings to the right angle, more "
-                      "than a second into the future.") as tr:
+            self.wait_until(tr, 0.45)                                       # "step those numbers forward"
+            self.play(GrowArrow(a2), LaggedStart(*[Create(sl) for sl in slots], lag_ratio=0.4), FadeIn(row_names[1]),
+                      rebuild(z, lambda al: zgrid(int(round(al * DREAM_KS[-1]))), rate_func=linear), run_time=3.0)
+            self.play(LaggedStart(*[FadeIn(f[0]) for f in dream_row], lag_ratio=0.3),   # "draw what the model expects"
+                      run_time=max(1.6, tr.get_remaining_duration()))
+            self.remove(slots, *[f[0] for f in dream_row])
+            self.add(dream_row)
+        with self.say("Next to the real frames, the dreamed pole is blurred.") as tr:
             self.play(LaggedStart(*[FadeIn(f) for f in true_row], lag_ratio=0.2), FadeIn(when), FadeIn(row_names[0]),
                       run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.0))
-            self.play(FadeIn(true_tags), FadeIn(dream_tags), run_time=2.0)
+            self.play(FadeIn(angle_name), FadeIn(true_tags), FadeIn(dream_tags), run_time=max(1.0, tr.get_remaining_duration()))
+        self.wait(1.0)
+
+        axes = Axes(x_range=[0, 1.6, 0.4], y_range=[0, 1.6, 0.4], x_length=8.4, y_length=4.2, tips=False,
+                    axis_config={"color": MUTED, "stroke_width": 2}).move_to([-0.4, -0.45, 0])
+        x_ticks = VGroup(*[label(f"{v:.1f}", size=26).next_to(axes.c2p(v, 0), DOWN, buff=0.12) for v in (0.4, 0.8, 1.2, 1.6)])
+        y_ticks = VGroup(*[label(f"{v:.1f}", size=26).next_to(axes.c2p(0, v), LEFT, buff=0.12) for v in (0.4, 0.8, 1.2, 1.6)])
+        x_name = label("seconds imagined ahead", size=28).next_to(x_ticks, DOWN, buff=0.12)
+        y_name = label("mean angle error (rad)", size=28).rotate(PI / 2).next_to(y_ticks, LEFT, buff=0.15)
+        ts = 0.08 * ERR_KS
+        dream_line = curve([axes.c2p(t, e) for t, e in zip(ts, ERR_DREAM)], LEARN_C, 5)
+        dream_dots = VGroup(*[Dot(axes.c2p(t, e), radius=0.05, color=LEARN_C) for t, e in zip(ts, ERR_DREAM)])
+        guess_line = DashedVMobject(curve([axes.c2p(t, e) for t, e in zip(ts, ERR_GUESS)], REF_C, 3), num_dashes=40)
+        key = VGroup(VGroup(Line(ORIGIN, 0.6 * RIGHT, color=LEARN_C, stroke_width=5), label("the dream", size=26, color=LEARN_C)).arrange(RIGHT, buff=0.2),
+                     VGroup(DashedLine(ORIGIN, 0.6 * RIGHT, color=REF_C, stroke_width=3, dash_length=0.1),
+                            label("the better guess that ignores the dynamics", size=26)).arrange(RIGHT, buff=0.2))
+        key.arrange(DOWN, aligned_edge=LEFT, buff=0.15).next_to(axes.c2p(1.6, 1.6), DOWN + LEFT, buff=0).shift(0.95 * UP)
+        marks = VGroup()                              # the average error over the first second and over the last third
+        for sel, e in ((EARLY, ERR_EARLY), (LATE, ERR_LATE)):
+            seg = Line(axes.c2p(ts[sel][0], e), axes.c2p(ts[sel][-1], e), color=EMPH, stroke_width=4)
+            marks.add(VGroup(seg, T(f"mean {num(e)} rad", size=28, color=EMPH)))
+        # labels clear of both curves: the first above its segment, between the dream's peaks and the guess; the
+        # second beyond the end of the axes
+        marks[0][1].next_to(marks[0][0], UP, buff=0.4).align_to(marks[0][0], LEFT).shift(0.6 * LEFT)
+        marks[1][1].next_to(marks[1][0], RIGHT, buff=0.15)
+        frames_now = [m for m in self.mobjects if m is not self.header]
+        with self.say("Over a hundred test sequences, it stays close to the right angle for about a second, and then "
+                      "it drifts.") as tr:
+            self.play(*[FadeOut(m) for m in frames_now], run_time=0.8)
+            self.remove(*frames_now)
+            self.play(Create(axes), FadeIn(x_ticks), FadeIn(y_ticks), FadeIn(x_name), FadeIn(y_name), FadeIn(key), run_time=1.0)
+            self.play(Create(guess_line), Create(dream_line), FadeIn(dream_dots), run_time=2.0)
+            self.wait_until(tr, 0.62)                                        # "and then it drifts"
+            self.play(LaggedStart(*[FadeIn(m, shift=0.1 * UP) for m in marks], lag_ratio=0.5),
+                      run_time=max(1.2, tr.get_remaining_duration()))
         self.wait(1.0)
         end_act(self)
 
