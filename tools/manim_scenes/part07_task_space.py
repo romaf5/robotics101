@@ -37,6 +37,12 @@ def lever_torques(phi):
 
 assert abs(lever_torques(PHI_1)[1]) < 1e-9 and abs(lever_torques(PHI_1)[0]) > 1.0   # "the elbow feels nothing at all"
 assert np.all(np.abs(lever_torques(PHI_0)) > 1.0)                                    # at first both joints feel it
+# "the lever arm rule for every joint and every direction of the force as one matrix ... the transpose of the
+# Jacobian": entry (joint i, direction j) of Jᵀ is the signed lever arm of joint i about a force along axis j
+JT_LEVER = jacobian_planar(Q_LEVER, LEN).T
+_pts = fk_planar(Q_LEVER, LEN)
+assert np.allclose(JT_LEVER, [[-(_pts[-1] - p)[1], (_pts[-1] - p)[0]] for p in _pts[:2]])
+assert np.allclose(lever_torques(0.0), F_SIZE * JT_LEVER[:, 0]) and np.allclose(lever_torques(np.pi / 2), F_SIZE * JT_LEVER[:, 1])
 
 # ---- Act 2: a spring and a damper between the tip and a target, sent to the joints through Jᵀ
 FPS = 30                                            # samples per second of every simulated motion shown
@@ -233,11 +239,27 @@ class Part07(R101Scene):
         end_act(self)
         with self.say("The transpose of the Jacobian turns a force at the hand into torques at the joints. So the "
                       "motors can make the hand behave like any spring we design.") as tr:
-            takeaway(self, "Through Jᵀ, the motors make the hand a spring you design.", keep=[self.header],
-                     hold=max(2.0, tr.duration - 1.2))
+            self.takeaway_line(hold=max(2.0, tr.duration - 1.2))
         with self.say("This is the control box of the loop, for a robot that touches the world. Every gain here "
                       "was chosen by hand. In the next part, we choose a cost, and the gains follow."):
             loop_outro(self, 7)
+
+    def takeaway_line(self, hold):
+        """`takeaway` with Jᵀ typeset as in the act's formulas: the line is text, the J and its transpose sign are
+        maths, the J as tall as the line's capitals and on its baseline.  Timed like `takeaway`."""
+        head = T("Through", size=36, color=LIT_C)
+        jt = MathTex(r"J^{\top}", color=LIT_C)
+        tail = T(", the motors make the hand a spring you design.", size=36, color=LIT_C)
+        jt.scale(head[0].height / jt[0][0].height).next_to(head, RIGHT, buff=0.2)
+        jt.shift((head[1].get_bottom()[1] - jt[0][0].get_bottom()[1]) * UP)        # J on the baseline of "h"
+        tail.next_to(jt, RIGHT, buff=0.05)
+        tail.shift((head[1].get_bottom()[1] - tail[2].get_bottom()[1]) * UP)      # the "h" of "the" likewise
+        line = fit(VGroup(head, jt, tail)).move_to(ORIGIN)
+        clear_act(self, keep=[self.header])
+        self.play(FadeIn(line, shift=0.2 * UP))
+        self.wait(hold)
+        self.play(FadeOut(line))
+        self.remove(line)
 
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
@@ -339,13 +361,46 @@ class Part07(R101Scene):
         rows = VGroup(VGroup(vel, T("velocities: joints → hand", size=28, color=MUTED)).arrange(DOWN, buff=0.2),
                       VGroup(frc, T("forces: hand → joints", size=28, color=MUTED)).arrange(DOWN, buff=0.2))
         rows.arrange(DOWN, buff=0.6).move_to([3.8, -1.6, 0])
+
+        # the lever arm rule as one matrix: the force turned to point right, then up; each time the two lever arms
+        # become one column of Jᵀ (in metres: the torques above divided by the 10 N), under an arrow for the force
+        jt_m = num_matrix(JT_LEVER, places=2, size=40, cell=(1.55, 40 / 48))
+        jt_name = MathTex(r"J^{\top}", "=", font_size=54)
+        jt = VGroup(jt_name, jt_m).arrange(RIGHT, buff=0.3).move_to([frc.get_x(), rows[1].get_y(), 0])
+        heads = VGroup(*[Arrow(ORIGIN, 0.5 * d, buff=0, color=F_C, stroke_width=6, tip_length=0.18)
+                         .move_to([jt_m.slots[j].get_x(), jt_m.get_top()[1] + 0.32, 0]) for j, d in enumerate([RIGHT, UP])])
+
+        def turn(a, b, seconds):                           # the force turns from direction a to b, the torques follow
+            self.play(rebuild(pic, lambda al: picture(a + al * (b - a))),
+                      UpdateFromAlphaFunc(tau_m, lambda m, al: m.set_values(lever_torques(a + al * (b - a))[:, None])),
+                      run_time=seconds)
+
+        def to_column(j, *extra):                          # the lever arms and the force become column j
+            # the first column flies in from the levers; the second drops into place, so as not to cross the first
+            come = [dict(target_position=levers[i].get_center(), scale=0.6) if j == 0 else dict(shift=0.25 * DOWN)
+                    for i in range(2)]
+            self.play(*[FadeIn(jt_m.entries[i][j], **come[i]) for i in range(2)],
+                      Indicate(levers, color=INK, scale_factor=1.0), TransformFromCopy(force, heads[j]), *extra,
+                      run_time=0.8)
+
         with self.say("Write the lever arm rule for every joint and every direction of the force as one matrix, "
                       "and you have the transpose of the Jacobian. In part four, the Jacobian carried joint velocities out to the hand. Its transpose "
                       "carries a force at the hand back to the joints.") as tr:
-            self.play(Indicate(levers, color=INK, scale_factor=1.05), run_time=1.5)
-            self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
+            self.play(Indicate(levers, color=INK, scale_factor=1.05), FadeOut(zero_box), run_time=1.5)
+            turn(PHI_1, 0.0, 1.1)
+            to_column(0)
+            turn(0.0, np.pi / 2, 1.0)
+            to_column(1, FadeIn(jt_m.brackets))
+            self.remove(*[e for r in jt_m.entries for e in r], jt_m.brackets)
+            self.add(jt_m)
+            self.wait(max(0.1, tr.get_remaining_duration() - 11.4))
+            self.play(Write(jt_name), run_time=1.0)
+            self.play(Indicate(jt_name[0], color=EMPH, scale_factor=1.4), run_time=1.2)
+            self.play(FadeOut(heads), run_time=0.5)
+            self.wait(max(0.1, tr.get_remaining_duration() - 8.5))
             self.play(FadeIn(rows[0], shift=0.2 * UP), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
+            self.play(FadeOut(jt), run_time=0.4)
             self.play(FadeIn(rows[1], shift=0.2 * UP), run_time=1.2)
             self.play(Indicate(frc[2], color=EMPH, scale_factor=1.4), run_time=1.4)
         self.wait(0.8)
