@@ -231,40 +231,13 @@ def test_run_nb_saves_what_ran_and_exits_1_when_the_kernel_dies(tmp_path):
     assert _stdout(out).split() == ["before"]
 
 
-LONG = "a wrong statement that is long enough to matter here"   # 52 characters
-TIE = "a second wrong statement, just as long as the first."   # 52 characters too, a different string
-
-
-def test_quiz_is_refused_when_the_correct_option_is_the_longest():
-    with pytest.raises(ValueError, match=r"quiz 'q\.1'.*correct option"):
-        common.quiz_cells("q.1", "?", [LONG + " and then some more", LONG, LONG, LONG], "A", "e")
-    with pytest.raises(ValueError, match=r"quiz 'q\.2'"):                 # whichever letter is the correct one
-        common.quiz_cells("q.2", "?", [LONG, LONG, LONG + " and then some more", LONG], "C", "e")
-
-
-def test_quiz_is_refused_when_the_correct_option_ties_or_nearly_ties_the_longest():
-    assert len(TIE) == len(LONG) and TIE != LONG
-    with pytest.raises(ValueError, match=r"q\.3.*\(52 characters\).*longest wrong option \(52\)"):   # a tie
-        common.quiz_cells("q.3", "?", [LONG, TIE, LONG[:30], LONG[:30]], "A", "e")
-    with pytest.raises(ValueError, match="q.4"):
-        common.quiz_cells("q.4", "?", [LONG[:-4], LONG, LONG[:30], LONG[:30]], "A", "e")     # 4 shorter: too close
-    assert len(common.quiz_cells("q.5", "?", [LONG[:-6], LONG, LONG[:30], LONG[:30]], "A", "e")) == 2   # 6 shorter
-
-
-def test_quiz_wrong_options_are_found_by_position_not_identity():
-    # The same string object as the correct option, repeated as a wrong one, is still a wrong option of 52 characters.
-    with pytest.raises(ValueError, match=r"q\.3b.*\(52 characters\).*longest wrong option \(52\)"):
-        common.quiz_cells("q.3b", "?", [LONG, LONG, LONG[:30], LONG[:30]], "A", "e")
-
-
-def test_quiz_length_rule_boundary_is_exactly_5_characters():
-    # "The correct option must be at least 5 characters shorter than the longest wrong option."
-    assert len(common.quiz_cells("q.8", "?", [LONG[:-5], LONG, LONG[:30], LONG[:30]], "A", "e")) == 2   # 5 shorter
-    with pytest.raises(ValueError, match=r"q\.9.*\(48 characters\) must be at least 5 characters shorter than the "
-                                         r"longest wrong option \(52\)"):
-        common.quiz_cells("q.9", "?", [LONG[:-4], LONG, LONG[:30], LONG[:30]], "A", "e")     # 4 shorter
-
-
-def test_normal_and_short_option_quizzes_build():
-    assert len(common.quiz_cells("q.6", "?", ["short and right", LONG, LONG[:40], LONG[:45]], "A", "e")) == 2
-    assert len(common.quiz_cells("q.7", "2+2?", ["3", "4", "5", "6"], "B", "e")) == 2   # numbers: length is no hint
+def test_quiz_shuffle_picks_another_order_and_the_default_order_is_unchanged():
+    # The rules a quiz must meet (lengths, letters, explanations) are checked on the assembled notebooks in
+    # tests/test_quizzes.py; quiz_cells itself only builds the cells.
+    options = ["the right one, long enough to count", "a wrong one, long enough to count too",
+               "another wrong one of that size", "and a last wrong one of that size"]
+    shown = lambda cells: cells[0].source.split("\n")[2]             # the line that holds the options as displayed
+    quiz = lambda **kw: common.quiz_cells("q.5", "?", options, "A", "e", **kw)
+    assert shown(quiz()) == shown(quiz(shuffle=0)) and len(quiz()) == 2
+    assert len({shown(quiz(shuffle=n)) for n in range(6)}) > 2       # a way out when one letter is keyed too often
+    assert len(common.quiz_cells("q.7", "2+2?", ["3", "4", "5", "6"], "B", "e")) == 2

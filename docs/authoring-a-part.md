@@ -123,11 +123,16 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   once and closing it) and show them with `show_video(frames, fps=20, width=480)`: at most 480 px wide, 3 to 5
   seconds. Creating a matplotlib 3-D figure costs more than drawing it, so never create one per frame.
 - **Quizzes:** four options, each wrong one a statement that is true in a neighbouring situation. Write the correct
-  option first as "A" (the builder shuffles). The correct option must not be the longest; advice and reasons go in
-  the explanation, which should also say why each tempting option fails. `quiz_cells` refuses a quiz unless its
-  correct option is at least 5 characters shorter than its longest wrong option; a quiz whose four options are
-  all 30 characters or fewer (numbers, say) is exempt. Do not ask about the exact example the preceding paragraph
-  just worked: change the axes, the numbers or the direction so that the rule has to be applied.
+  option first as "A" (the builder shuffles, so an explanation names an option by what it says, never by its
+  place or letter). The correct option must not stand out by its length, either way: advice and reasons go in the
+  explanation (which should also say why each tempting option fails), and a wrong option is written with as much
+  care, and as many words, as the right one. `tests/test_quizzes.py` checks the assembled notebook: in a quiz the
+  correct option may be at most 20 % shorter than the shortest wrong option and at most 20 % longer than the
+  longest (a quiz whose four options are all 30 characters or fewer, numbers say, is exempt); over the notebook it
+  may be the shortest, or the longest, in at most two quizzes of five, and one letter may be the answer no more
+  often than that (`quiz_cells(..., shuffle=1)` gives a quiz another order). Do not ask about the exact example
+  the preceding paragraph just worked: change the axes, the numbers or the direction so that the rule has to be
+  applied.
 - **Exercises:** a starter that raises `NotImplementedError`, tests in a function named `_tests`, a reference
   solution. The exercise must not be answerable by copying a worked cell above it (change the direction, the
   unknown or the frame), nor by transcribing a formula its own text prints: let it need an idea of the Part, and
@@ -264,8 +269,9 @@ Notebook
    rule, so check it by hand: a cell must not continue mutable state that another cell left behind (a
    simulation's data, a list it appends to, a random generator advanced elsewhere); a cell that needs such state
    restores it from a snapshot first, and a cell that draws random numbers creates its own generator.
-5. No quiz has its correct option as the longest; no quiz repeats the example just worked; no exercise can be
-   answered by copying a cell above it. The exercise tests were run against wrong solutions.
+5. No quiz gives its answer away by the length of an option or by its letter (`tests/test_quizzes.py` over the
+   assembled notebook); no quiz repeats the example just worked; no exercise can be answered by copying a cell
+   above it. The exercise tests were run against wrong solutions.
 
 Video
 

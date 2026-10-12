@@ -19,25 +19,20 @@ def _b64(s):
     return base64.b64encode(_clean(s).encode()).decode()
 
 
-_SHORT_OPTION = 30   # options no longer than this (numbers, names) are not checked for length
+_SHORT_OPTION = 30   # a quiz whose options are all this short (numbers, names) gives nothing away by their lengths
 
 
-def quiz_cells(qid, question, options, correct, explanation):
+def quiz_cells(qid, question, options, correct, explanation, shuffle=0):
     """Two cells: one registers+prints the question, one is the learner's answer slot.
-    Options are shuffled deterministically per question so the correct letter varies.
+    Options are shuffled deterministically per question, so the correct letter varies; shuffle=1, 2, ... picks another
+    order, for a notebook whose correct answers pile up on one letter.  Because of the shuffle an explanation must
+    name an option by what it says, never by its place ("the second option") or its letter.
 
-    Raises ValueError unless the correct option is at least 5 characters shorter than the longest wrong option: a
-    careful, qualified right answer among short wrong ones gives itself away.  Put the reasons and the advice in
-    the explanation.  (Quizzes whose options are all short, such as numbers, are exempt: there length is no hint.)"""
+    tests/test_quizzes.py holds the rules a quiz must meet (the correct option does not stand out by its length,
+    either way; over a notebook neither its length nor its letter marks it; no explanation points at a place)."""
     import random
-    k = "ABCD".index(correct.upper())
-    right = options[k]
-    longest_wrong = max(len(o) for i, o in enumerate(options) if i != k)
-    if max(map(len, options)) > _SHORT_OPTION and len(right) > longest_wrong - 5:
-        raise ValueError(f"quiz {qid!r}: the correct option ({len(right)} characters) must be at least 5 characters "
-                         f"shorter than the longest wrong option ({longest_wrong}). Shorten it and move the "
-                         f"reasoning into the explanation, or make a wrong option more specific.")
-    perm = list(range(len(options))); random.Random(f"shuffle-{qid}").shuffle(perm)
+    perm = list(range(len(options)))
+    random.Random(f"shuffle-{qid}" + (f"-{shuffle}" if shuffle else "")).shuffle(perm)
     options = [options[i] for i in perm]
     correct = "ABCD"[perm.index("ABCD".index(correct.upper()))]
     h = hashlib.sha256(f"{qid}:{correct.upper()}".encode()).hexdigest()
