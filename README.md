@@ -22,12 +22,12 @@ land.
 | | 4 | Jacobians and inverse kinematics | complete |
 | `02_physics_and_control.ipynb` | 5 | Dynamics and simulation | written |
 | | 6 | Feedback control: PID, gravity compensation, computed torque | written |
-| | 7 | Task-space and impedance control | coming |
+| | 7 | Task-space and impedance control | written |
 | | 8 | Optimal control: LQR and iLQR | written |
 | | 9 | MPC and MPPI | coming |
 | `03_planning_and_estimation.ipynb` | 10 | Motion planning: A*, PRM, RRT, RRT* | coming |
-| | 11 | State estimation: Bayes, Kalman, EKF, particle filters | coming |
-| | 12 | SLAM | coming |
+| | 11 | State estimation: Bayes, Kalman, EKF, particle filters | written |
+| | 12 | SLAM | written |
 | | 13 | Perception: cameras, depth, point clouds | written |
 | `04_learning_to_act.ipynb` | 14 | RL for robots | coming |
 | | 15 | Sim-to-real | coming |
@@ -50,10 +50,12 @@ You need Python 3.12 and git. Clone the repository, then, from inside its folder
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && python -m r101.doctor && jupyter lab
 ```
 
-This is the same on a Mac and on Linux. It creates a virtual environment in `.venv/`, installs the
-packages the course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab and its
-Python kernel), runs the environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time, only
-`source .venv/bin/activate && jupyter lab` is needed.
+This is the same on a Mac and on Linux. It creates a virtual environment in `.venv/`, installs the packages the
+course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab and its Python kernel),
+runs the environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time,
+only `source .venv/bin/activate && jupyter lab` is needed.
+
+On Debian and Ubuntu, `python3 -m venv` needs the `python3-venv` package (`sudo apt install python3-venv`).
 
 On a Mac, `python3 --version` may print an older Python (the one that comes with Apple's command-line tools).
 Install 3.12 from python.org or with `brew install python@3.12`, and start the line with `python3.12 -m venv
@@ -61,26 +63,27 @@ Install 3.12 from python.org or with `brew install python@3.12`, and start the l
 
 `python -m r101.doctor` prints the Python, PyTorch and MuJoCo versions and the device it chose, fits a small
 network on that device, renders one MuJoCo frame and encodes a short video. It ends with `OK`, or names the
-check that failed (with a one-line hint when rendering fails) and exits with status 1. Run it first whenever
-something looks wrong.
+check that failed (with a one-line hint when a package cannot be imported or rendering fails) and exits with
+status 1. Run it first whenever something looks wrong.
 
 ## How to study
 
 * **Go in order**: notebook 1, then 2, 3, 4, 5. Each Part builds on the ones before it.
 * **Watch the lesson first.** Each Part starts with a cell `lesson(N)`; run it and the video plays in the
   notebook. Then read and run the cells below it, top to bottom.
-* **Quizzes**: a cell that starts with `register_quiz(...)` prints a question; put your letter into the
-  `answer(...)` cell under it and run it. A right answer reveals the explanation.
+* **Quizzes**: a cell that starts with `register_quiz(...)` prints a question; replace the `?` in the
+  `answer(...)` cell under it with your letter and run it. A right answer reveals the explanation.
 * **Exercises**: you implement a function in the cell that raises `NotImplementedError`; the cell after it runs
   the tests and prints `PASS` or what went wrong. `solution('N.M')` (commented out in that cell) prints the
-  reference solution. The whole notebook with every solution filled in is
-  `python tools/notebook_builder/assemble.py N --solutions --out solutions.ipynb`.
+  reference solution. To build a whole notebook with every solution filled in, for example notebook 1:
+  `python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb`. Build it in the
+  repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
 * **A quick pass**: `R101_FAST=1 jupyter lab` shrinks every training loop so a notebook runs through in a few
   minutes; numbers that come from training then no longer match the text.
 * **Captions**: the CC button on the video (after running its cell), or `videos/partNN.srt`.
 
 The committed `01_geometry.ipynb` already shows every output, figure and clip, so you can read before you run.
-Running it top to bottom took 45 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
+Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips.
 
 ## On a MacBook
@@ -94,31 +97,32 @@ ones that render short video clips.
   `MUJOCO_GL` yourself, unset it.
 * Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
   `imageio-ffmpeg` package.
-* The test workflow `.github/workflows/mac-smoke.yml` runs the doctor and the test suite (which executes every
-  notebook) on GitHub's Apple Silicon runner. Whether that runner exposes MPS is not recorded yet; until it is,
-  `python -m r101.doctor` on your MacBook is the check of the MPS path.
+* The test workflow `.github/workflows/mac-smoke.yml` runs the doctor and the two test commands of "Tests"
+  below (the long one executes every notebook) on GitHub's Apple Silicon runner. Whether that runner exposes
+  MPS is not recorded yet; until it is, `python -m r101.doctor` on your MacBook is the check of the MPS path.
 
 ## Devices
 
 `r101.core.pick_device()` returns `cuda` if an NVIDIA GPU is available, else `mps` on an Apple Silicon Mac, else
 `cpu`. The environment variable `R101_DEVICE` (`cuda`, `mps` or `cpu`) overrides the choice; asking for a device
-that is not there is an error that says so. Before PyTorch is imported, `r101` sets
-`PYTORCH_ENABLE_MPS_FALLBACK=1`, so an operation that MPS lacks runs on the CPU instead of failing. Tensors on a
-device are float32 (MPS has no float64); the classical Parts do their linear algebra in NumPy in float64.
+that is not there is an error that says so. The first cell of every notebook sets
+`PYTORCH_ENABLE_MPS_FALLBACK=1` before PyTorch is imported (`r101.core` and the doctor do the same), so an
+operation that MPS lacks runs on the CPU instead of failing: the result is the same, it is only slower. Tensors
+on a device are float32 (MPS has no float64); the classical Parts do their linear algebra in NumPy in float64.
 Physics always runs on the CPU in MuJoCo.
 
 MuJoCo rendering on Linux without a display uses EGL: `r101.viz` sets `MUJOCO_GL=egl` before MuJoCo is imported,
 unless you have set `MUJOCO_GL` yourself (your value wins; `osmesa` is a software fallback if its library is
-installed). On macOS nothing
-is set.
+installed). On macOS nothing is set.
 
 ## Training: `TRAIN` and `R101_FAST`
 
-Training that takes under about two minutes on a laptop always runs live in the notebook. Longer training was
-done ahead of time with the same code and ships as small checkpoints in `checkpoints/`. Notebook 4 has a cell
-`TRAIN = ...` near its top, which is `False` by default: the notebook loads the checkpoints.
-Set `TRAIN = True` in that cell, or start Jupyter with `R101_TRAIN=1`, to retrain instead; each training cell
-prints how long it expects to take.
+Training that takes under about two minutes on a laptop runs live in the notebook. Longer training, which
+notebooks 4 and 5 need as their Parts land, is done ahead of time with the same code by a script in
+`tools/train/`, and ships as a small checkpoint in `checkpoints/`. So far there is one: `latent_cartpole.pt`, the
+world model for Part 20, written by `tools/train/nb5_worldmodel.py`. Notebooks 4 and 5 already have the cell that
+chooses, `TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True` retrains instead.
+Starting Jupyter with `R101_TRAIN=1` makes it `True`.
 
 `R101_FAST=1`, independently, shrinks every training loop and rollout to a few steps. It is meant for checking
 that every cell runs (the tests use it), not for learning from the results.
@@ -130,38 +134,56 @@ captions beside it as `partNN.srt` and `partNN.vtt` and also inside the mp4 as a
 4 are about 15 minutes in all.
 
 The `lesson(N)` cell embeds the video by its relative path, `videos/partNN.mp4`, with the `.vtt` file as its
-caption track. It plays inline in JupyterLab started from the repository folder, after you run the cell. GitHub's notebook preview does not play it, and other notebook front ends may not load a local
-video; in those cases open `videos/partNN.mp4` in any video player (QuickTime and VLC show the built-in
-captions).
+caption track. It plays inline in JupyterLab started from the repository folder, after you run the cell.
+GitHub's notebook preview does not play it, and other notebook front ends may not load a local video; in those
+cases open `videos/partNN.mp4` in any video player (QuickTime and VLC show the built-in captions).
 
 ## Regenerating notebooks and videos
 
-The notebooks are generated from one Python file per Part in `tools/notebook_builder/nbN/` (see its README).
-The section files contain the quiz answers and the exercise solutions in plain text, so do not read them before
-you have done the quizzes.
+The notebooks are generated from one Python file per Part in `tools/notebook_builder/nbN/` (see
+`tools/notebook_builder/README.md`). The section files contain the quiz answers and the exercise solutions in
+plain text, so do not read them before you have done the quizzes.
 
 ```bash
 python tools/notebook_builder/assemble.py 1                                     # 01_geometry.ipynb, without outputs
-python tools/notebook_builder/assemble.py 1 --solutions --out solutions.ipynb   # the same with the solutions filled in
+python tools/notebook_builder/assemble.py 1 --out 01_geometry.fresh.ipynb       # the same, under another name
+python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb   # with the solutions filled in
 python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb     # execute it and keep the outputs
 python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fast --device cpu   # quick, on the CPU
 ```
 
-`assemble.py 2` and `assemble.py 3` build notebooks 2 and 3 with the Parts written so far. `run_nb.py` prints the
-number of cells that raised an error and exits with status 1 if there were any.
+**`assemble.py 1` replaces `01_geometry.ipynb`**, which is also your working copy: your answers and your own
+cells in it are lost. To build a notebook elsewhere, give `--out` a new name, in the repository folder so that
+the lesson cells find `videos/`. `assemble.py 2` and `assemble.py 3` build notebooks 2 and 3 with the Parts
+written so far (they print the sections they skip). `run_nb.py` prints the number of cells that raised an error and
+exits with status 1 if there were any.
 
 The videos are Manim scenes in `tools/manim_scenes/` with a local text-to-speech voice. Rendering them needs the
 development packages (`pip install -r requirements-dev.txt`), LaTeX and a few system libraries; it has been set
 up on Linux only. `tools/manim_scenes/README.md` lists what to install and the commands; the final render of
 Part 3, for example, is `python tools/manim_scenes/render.py --final 3`.
 
-Tests: `python -m pytest -q tests -m "not slow"` is the quick run (a few minutes). `-m slow` adds the long tests,
-among them `tests/test_notebooks.py`, which executes every notebook in both variants in fast mode on the CPU.
-The tests marked `video` need the development packages.
+### Tests
+
+The test runner, pytest, is listed in `requirements-dev.txt`, but that file also installs the video tools
+(Manim, the Kokoro voice, faster-whisper and PyAV), which only the video tests and rendering need. To run the
+tests, `pip install pytest` is enough (the times are for 4 CPU threads of a desktop computer):
+
+```bash
+pip install pytest
+python -m pytest -q tests -m "not slow and not video"   # the quick run, about 4 minutes
+python -m pytest -q tests -m "slow and not video"       # only the long tests, about 15 minutes
+```
+
+The long tests execute every notebook in both variants in fast mode on the CPU and check that every exercise
+passes when the solutions are filled in (`tests/test_notebooks.py`); the others train or run the library code of
+later Parts (behaviour cloning, PPO, the world models, the pick-and-place expert). The tests marked `video`
+check the video pipeline and need `pip install -r requirements-dev.txt`; `python -m pytest -q tests`, with no
+`-m`, runs every test, those included.
 
 ## The voice
 
-The narration uses the Kokoro voice `af_heart`. Twenty-second samples of three voices are in
+The narration uses the Kokoro voice `af_heart`. Samples of about fifteen seconds of three voices are in
 `docs/voice_samples/` (`af_heart.mp3`, `am_michael.mp3`, `bm_george.mp3`). To switch, set `VOICE` in
 `tools/manim_scenes/voice.py` to another Kokoro voice and render the videos again.
 
