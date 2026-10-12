@@ -23,13 +23,9 @@ __all__ = ["make_chunks", "ChunkMLP", "ACT", "act_loss", "act_train", "act_chunk
 
 
 def make_chunks(obs, act, episode, horizon):
-    """Pair every step of the demonstrations with the next `horizon` actions of its own episode.
-
-    obs (N, d), act (N, a) and episode (N,) are per-step arrays; episode[i] is the index of the episode row i
-    belongs to, and the rows of one episode are consecutive and in time order. Returns obs (N, d) unchanged,
-    chunks (N, horizon, a) with chunks[i, j] = act[i + j], and pad_mask (N, horizon), a boolean array that is True
-    where a step is padding: past the end of row i's episode, where the chunk repeats that episode's last action.
-    """
+    """(obs, chunks (N, horizon, a), pad_mask (N, horizon)): chunks[i, j] = act[i + j] within row i's episode, and
+    pad_mask is True past that episode's end, where the chunk repeats the episode's last action."""
+    # episode[i] is row i's episode; the rows of one episode are consecutive and in time order
     obs, act, episode = np.asarray(obs), np.asarray(act), np.asarray(episode)
     if not len(obs) == len(act) == len(episode):
         raise ValueError(f"obs, act and episode have {len(obs)}, {len(act)} and {len(episode)} rows")
@@ -69,10 +65,12 @@ class ChunkMLP(nn.Module):
 class ACT(nn.Module):
     """Action Chunking with Transformers: a conditional VAE whose decoder predicts a chunk of H actions.
 
-    Encoder (used only in training): a transformer encoder over the tokens [CLS, obs, a_1, ..., a_H]; its output
-    at CLS gives the mean and log-variance of the posterior q(z | obs, chunk). Decoder: H learned position queries,
-    one per step of the chunk, attend through a transformer decoder to two memory tokens, one for the observation
-    and one for z, and each query's output becomes one action. At test time z comes from the prior N(0, I).
+    Encoder (used only in training): a transformer encoder over the tokens [CLS, obs, a_1, ..., a_H], each with a
+    learned position, in which every token attends to every other except the padded action steps; its output at
+    CLS gives the mean and log-variance of the posterior q(z | obs, chunk). Decoder: H learned position queries, one
+    per step of the chunk, attend to each other (with no causal mask: every step sees the whole chunk) and, through
+    cross-attention, to two memory tokens, one for the observation and one for z; each query's output becomes one
+    action. At test time there is no chunk to encode, and z is chosen from the prior N(0, I).
     """
 
     def __init__(self, obs_dim, act_dim, horizon, d_model=128, n_heads=4, n_layers=2, latent_dim=16, dropout=0.0):
@@ -116,11 +114,8 @@ class ACT(nn.Module):
         return self.head(self.decoder(queries, memory))
 
     def forward(self, obs, chunk=None, pad_mask=None):
-        """(pred (B, H, a), mu, logvar).
-
-        Given the demonstrated chunk, z is drawn from the posterior N(mu, exp(logvar)) (its mean mu in eval mode).
-        Without it, z = 0, the prior's mean, and mu = logvar = 0 describe the prior N(0, I).
-        """
+        """(pred (B, H, a), mu, logvar): given the chunk, z is drawn from the posterior N(mu, exp(logvar)) (z = mu in
+        eval mode); without it, z = 0, the prior's mean, and mu = logvar = 0 describe the prior N(0, I)."""
         if chunk is None:
             mu = logvar = obs.new_zeros(obs.shape[0], self.latent_dim)
             return self.decode(obs, mu), mu, logvar
@@ -137,20 +132,17 @@ class ACT(nn.Module):
         return self.decode(obs, z)
 
 
-def act_loss(pred, chunk, pad_mask, mu, logvar, beta=10.0, recon="l1"):
-    """ACT's loss: L1 between predicted and demonstrated chunks over unpadded steps, plus beta times the KL term.
-
-    pred and chunk are (B, H, a); pad_mask (B, H) is True at padded steps, or None when there are none. The KL
-    divergence of the posterior N(mu, exp(logvar)) from the prior N(0, I) is summed over latent dimensions and
-    averaged over the batch; mu = None (a model without a latent) means no KL term. recon="mse" swaps L1 for the
-    squared error, for comparison. Returns (loss, parts) with parts = {"recon": float, "kl": float}.
-    """
-    # L1, as ACT uses (per coordinate it is minimised by a median of the demonstrations, not their mean)
+def act_loss(pred, chunk, pad_mask, mu, logvar, beta, recon="l1"):
+    """L1 over the steps where pad_mask (B, H) is False (None: every step) plus beta times the KL of N(mu, exp(logvar))
+    from N(0, I) in nats (mu = None: no KL). Returns (loss, {"recon": float, "kl": float})."""
+    # L1, as ACT uses (per coordinate it is minimised by a median of the demonstrations, not their mean);
+    # recon="mse" swaps in the squared error, for comparison
     errors = {"l1": F.l1_loss, "mse": F.mse_loss}
     err = errors[recon](pred, chunk, reduction="none").mean(-1)  # (B, H)
     valid = torch.ones_like(err) if pad_mask is None else (~pad_mask).to(err.dtype)
     rec = (err * valid).sum() / valid.sum().clamp(min=1.0)
-    # the KL divergence of a diagonal Gaussian from the standard normal, in closed form
+    # the KL divergence of the posterior N(mu, exp(logvar)) from N(0, I), in closed form: summed over the latent's
+    # dimensions, averaged over the batch
     kl = pred.new_zeros(()) if mu is None else 0.5 * (mu**2 + logvar.exp() - 1.0 - logvar).sum(-1).mean()
     loss = rec + beta * kl
     return loss, {"recon": rec.item(), "kl": kl.item()}
@@ -158,40 +150,26 @@ def act_loss(pred, chunk, pad_mask, mu, logvar, beta=10.0, recon="l1"):
 
 def act_train(obs, act, episode, horizon, epochs, batch_size=256, lr=1e-3, beta=0.01, recon="l1", use_latent=True,
               device=None, seed=0, **model_kwargs):
-    """Train ACT (or, with use_latent=False, ChunkMLP) on demonstrations; returns (model, normalizers, log).
-
-    obs (N, d), act (N, a) and episode (N,) are the per-step demonstration arrays that make_chunks takes. Both
-    models are trained the same way, by act_loss (L1 on unpadded steps; ChunkMLP has no KL term), with Adam and a
-    learning rate annealed to zero on a cosine. model_kwargs go to the model (ACT's d_model, n_heads, n_layers,
-    latent_dim; ChunkMLP's hidden). log has, per epoch, "loss", "recon" and "kl" (the KL summed over latent
-    dimensions), and "seconds".
-
-    beta: the ACT paper weighs the KL by 10. When only a few chunks depend on the hidden choice (on Reach2D, those
-    planned on the stem), encoding that choice in z costs more KL than it saves in L1, and the latent collapses:
-    with beta = 1 or more the KL ends at 0 and z carries nothing. beta = 0.01 keeps about one bit, the side.
-    """
+    """Train ACT (or ChunkMLP, with use_latent=False) on demonstrations by act_loss, Adam and a cosine-annealed
+    learning rate. Returns (model, normalizers, log of per-epoch "loss", "recon" and "kl" (nats), and "seconds")."""
     device = pick_device(device)
     seed_everything(seed)
     # 1. Chunks of the demonstrations; observations and actions standardised by the data's own statistics
     normalizers = {"obs": Normalizer().fit(obs), "act": Normalizer().fit(act)}
     obs, chunks, pad_mask = make_chunks(obs, act, episode, horizon)
-    X = torch.as_tensor(normalizers["obs"](obs), device=device)
-    C = torch.as_tensor(normalizers["act"](chunks), device=device)
+    X, C = (torch.as_tensor(normalizers[k](v), device=device) for k, v in (("obs", obs), ("act", chunks)))
     P = torch.as_tensor(pad_mask, device=device)
     # 2. The model (initialised on the CPU, so the same on every device), Adam, a cosine-annealed learning rate
-    make = ACT if use_latent else ChunkMLP
-    model = make(X.shape[1], C.shape[2], horizon, **model_kwargs).to(device)
+    model = (ACT if use_latent else ChunkMLP)(X.shape[1], C.shape[2], horizon, **model_kwargs).to(device).train()
     optimizer = torch.optim.Adam(model.parameters(), lr=lr)
     steps = epochs * int(np.ceil(len(X) / batch_size))  # minibatches in the whole run
     anneal = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, max(1, steps))
     shuffle = torch.Generator().manual_seed(seed)  # a CPU generator: the same minibatches on every device
     log, start = {"loss": [], "recon": [], "kl": []}, time.perf_counter()
     for _ in range(epochs):
-        # 3. One pass over the chunks in shuffled minibatches
-        model.train()
-        order, totals = torch.randperm(len(X), generator=shuffle).to(device), np.zeros(3)
-        for i in range(0, len(X), batch_size):
-            batch = order[i:i + batch_size]
+        # 3. One pass over the chunks in shuffled minibatches; log the epoch's means
+        totals = np.zeros(3)
+        for batch in torch.randperm(len(X), generator=shuffle).to(device).split(batch_size):
             pred, mu, logvar = model(X[batch], C[batch], P[batch])
             loss, parts = act_loss(pred, C[batch], P[batch], mu, logvar, beta, recon)
             optimizer.zero_grad()
@@ -199,19 +177,15 @@ def act_train(obs, act, episode, horizon, epochs, batch_size=256, lr=1e-3, beta=
             optimizer.step()
             anneal.step()
             totals += len(batch) * np.array([loss.item(), parts["recon"], parts["kl"]])
-        for key, total in zip(log, totals):
-            log[key].append(float(total) / len(X))
+        for key, mean in zip(log, totals / len(X)):
+            log[key].append(float(mean))
     log["seconds"] = time.perf_counter() - start
-    model.eval()
-    return model, normalizers, log
+    return model.eval(), normalizers, log
 
 
 def act_chunk_fn(model, normalizers, device="cpu", sample_z=False, seed=0):
-    """chunk_fn(obs) -> (H, a) NumPy actions for one observation: what ChunkExecutor runs.
-
-    z is the prior's mean, z = 0, or with sample_z=True a fresh draw from the prior N(0, I) for every chunk (from a
-    CPU generator seeded by seed). Non-finite actions become 0, and actions are clipped to [-1, 1].
-    """
+    """chunk_fn(obs) -> (H, a) NumPy actions, for ChunkExecutor, with z = 0 or (sample_z=True) a fresh z ~ N(0, I)
+    per chunk from a CPU generator seeded by seed; non-finite actions become 0, and actions are clipped to [-1, 1]."""
     model.eval()
     generator = torch.Generator().manual_seed(seed)
     latent_dim = getattr(model, "latent_dim", 0)  # ChunkMLP has no latent
@@ -226,30 +200,28 @@ def act_chunk_fn(model, normalizers, device="cpu", sample_z=False, seed=0):
 
 
 class ChunkExecutor:
-    """Run a chunk predictor one step at a time.
+    """Run a chunk predictor one step at a time; policy_chunk_fn(obs) returns (horizon, a) actions from this step on.
 
-    policy_chunk_fn(obs) returns (horizon, a) actions: a plan for this step and the next horizon - 1 steps.
-    mode="receding": plan, execute the plan's first `execute` actions open loop, then plan again from the
-    observation reached; `execute` = horizon runs every plan to its end.
+    mode="receding": plan, execute the plan's first `execute` actions open loop (an integer from 1 to horizon;
+    horizon runs every plan to its end), then plan again from the observation reached.
     mode="ensemble" (ACT's temporal ensembling): plan at every step, and act on the weighted mean of what every
-    plan still covering this step says to do now; with the plans numbered i = 0, 1, ... from the oldest, plan i
-    weighs exp(-ensemble_k * i), so the oldest plan weighs most, and ensemble_k = 0 is a plain average.
-    Call reset() at the start of each episode: it forgets every plan, so the next call plans afresh.
-    __call__(obs) returns one action, a NumPy array (a,); plans have non-finite values replaced by 0 and are
-    clipped to [-1, 1].
+    plan still covering this step says to do now; numbering the plans i = 0, 1, ... from the oldest, plan i weighs
+    exp(-ensemble_k * i), so the oldest weighs most (ensemble_k = 0: a plain average). `execute` is not used.
+    reset() starts a new episode; __call__(obs) returns one action, a NumPy array (a,). Plans are cleaned:
+    non-finite values become 0, and values are clipped to [-1, 1].
     """
 
     def __init__(self, policy_chunk_fn, horizon, mode="receding", execute=8, ensemble_k=0.01):
         if mode not in ("receding", "ensemble"):
             raise ValueError(f"mode must be 'receding' or 'ensemble', not {mode!r}")
-        if mode == "receding" and not 1 <= execute <= horizon:
-            raise ValueError(f"execute must be between 1 and the horizon {horizon}, not {execute}")
+        if mode == "receding" and not (execute == int(execute) and 1 <= execute <= horizon):
+            raise ValueError(f"execute must be an integer from 1 to the horizon {horizon}, not {execute}")
         self.policy_chunk_fn, self.horizon, self.mode = policy_chunk_fn, horizon, mode
         self.execute, self.ensemble_k = execute, ensemble_k
         self.reset()
 
     def reset(self):
-        """Forget every plan and restart the step count, for a new episode."""
+        """Forget every plan and restart the step count, for a new episode: the next call plans afresh."""
         self.t = 0
         self.plans = []  # (step at which the plan was made, its (horizon, a) actions), oldest first
 
