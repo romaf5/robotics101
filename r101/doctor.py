@@ -71,11 +71,19 @@ def _render_hint():
     return _RENDER_HINTS[key] if key else "\n".join(_RENDER_HINTS.values())
 
 
+def _install_hint():
+    return (f"hint: run the doctor in the course's environment (source .venv/bin/activate; this Python is "
+            f"{sys.executable}), then from the repository folder: pip install -r requirements.txt")
+
+
 def check_render():
     """Render one MuJoCo frame through r101.viz; fail, with a hint, if r101.viz or a renderer cannot be made."""
     try:
         from r101.viz import render
         import mujoco
+    except Exception as e:                  # an installation problem, not a GL one
+        raise CheckFailed(f"could not import r101.viz and mujoco ({type(e).__name__}: {e})", _install_hint()) from e
+    try:
         model = mujoco.MjModel.from_xml_string(_RENDER_XML)
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
@@ -114,8 +122,9 @@ def main():
             check()
         except Exception as e:
             print(f"FAILED {check.__name__}: {type(e).__name__}: {e}")
-            if getattr(e, "hint", None):
-                print(e.hint)
+            hint = getattr(e, "hint", None) or (_install_hint() if isinstance(e, ImportError) else None)
+            if hint:
+                print(hint)
             return 1
     print("OK")
     return 0

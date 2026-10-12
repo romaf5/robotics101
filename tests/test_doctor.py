@@ -36,14 +36,30 @@ def test_render_check_fails_when_the_renderer_cannot_be_created(monkeypatch, cap
     assert "FAILED check_render" in out and "Failed to initialize EGL" in out and "OK" not in out.split()
     hint_lines = [line for line in out.splitlines() if line.lstrip().startswith("hint")]
     assert len(hint_lines) == 1 and hint in hint_lines[0], out
+    assert "requirements.txt" not in hint_lines[0], "a renderer that fails is not an installation problem"
 
-def test_render_check_fails_without_viz(monkeypatch, capsys):
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+def test_render_check_fails_without_viz_with_a_hint_about_the_installation(monkeypatch, capsys, platform):
     monkeypatch.setitem(sys.modules, "r101.viz", None)        # makes `import r101.viz` raise ImportError
+    monkeypatch.setattr(sys, "platform", platform)
     with pytest.raises(Exception, match="r101.viz"):
         doctor.check_render()
     assert doctor.main() == 1
     out = capsys.readouterr().out
     assert "FAILED check_render" in out and "r101.viz" in out and "skipped" not in out
+    assert "ModuleNotFoundError: import of r101.viz halted" in out, "print the exception"
+    hint_lines = [line for line in out.splitlines() if line.lstrip().startswith("hint")]
+    assert len(hint_lines) == 1, out
+    assert "pip install -r requirements.txt" in hint_lines[0] and "environment" in hint_lines[0], out
+    assert not any(gl in hint_lines[0] for gl in ("OpenGL", "EGL", "MUJOCO_GL")), "an import failure is not a GL problem"
+
+def test_a_package_that_cannot_be_imported_gets_the_installation_hint(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "mujoco", None)          # the first check imports mujoco
+    assert doctor.main() == 1
+    out = capsys.readouterr().out
+    assert "FAILED check_versions" in out and "mujoco" in out, out
+    hint_lines = [line for line in out.splitlines() if line.lstrip().startswith("hint")]
+    assert len(hint_lines) == 1 and "pip install -r requirements.txt" in hint_lines[0], out
 
 _RECORD_TORCH_IMPORT = """
 import os, sys
