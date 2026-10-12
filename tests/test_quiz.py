@@ -12,9 +12,16 @@ def fresh():
 def test_correct_variants(choice, capsys):
     Q.answer("q1", choice); assert "Correct" in capsys.readouterr().out
 
-@pytest.mark.parametrize("choice", ["?", "", "AB", None, 3])
+@pytest.mark.parametrize("choice", ["", "AB", "E", None, 3])
 def test_bad_input_never_raises(choice, capsys):
     Q.answer("q1", choice); assert "single letter" in capsys.readouterr().out and Q._SCORE["attempted"] == 0
+
+@pytest.mark.parametrize("choice", ["?", " ? "])
+def test_the_unanswered_placeholder_asks_for_an_answer(choice, capsys):
+    # The answer cell is built as answer(qid, '?'): its output must read well live and in a pre-executed notebook.
+    Q.answer("q1", choice)
+    assert capsys.readouterr().out.strip() == "Your turn: replace ? with A, B, C or D, then run this cell."
+    assert Q._SCORE["attempted"] == 0
 
 def test_score_counts_a_question_once():
     Q.answer("q1", "B"); Q.answer("q1", "B"); assert Q._SCORE["correct"] == 1

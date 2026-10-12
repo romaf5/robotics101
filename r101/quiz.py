@@ -30,6 +30,8 @@ def answer(qid, choice):
     """Check a letter choice; loose input (case, spaces) is fine and bad input never raises."""
     q = _QUIZ[qid]
     choice = str(choice).strip().upper() if isinstance(choice, str) else ""
+    if choice == "?":                                       # the answer cell as built, not answered yet
+        print("Your turn: replace ? with A, B, C or D, then run this cell."); return
     if len(choice) != 1 or choice not in "ABCD":
         print("Type a single letter: A, B, C or D."); return
     _SCORE["attempted"] += 1
