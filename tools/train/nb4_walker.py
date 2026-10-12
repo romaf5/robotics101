@@ -2,7 +2,7 @@
 into the registry tools/train/nb4.py.
 
     python tools/train/nb4_walker.py <name> [--fast] [--seed S] [--steps N] [--out PATH] [--force]
-                                            [--ppo KEY=VALUE] [--reward KEY=VALUE] [--gait-period T]
+                                            [--ppo KEY=VALUE] [--reward KEY=VALUE] [--gait-period T] [--init PATH]
     python tools/train/nb4_walker.py perturbations      # Part 15's table from the saved checkpoints
 
 <name> is one of walker_nominal, walker_velocity_only, walker_pd, walker_dr. Each entry trains with explicit PPO
@@ -10,7 +10,9 @@ settings on the CPU (deterministic for a seed), measures the deterministic polic
 record_gait and gait_measures) over 20 episodes of 1,000 control steps in the nominal environment with an
 evaluation seed no training run uses, prints the measures, and writes checkpoints/<name>.pt only when the entry's
 acceptance is met (or with --force). The gait acceptance (walker_nominal, walker_pd, walker_dr) needs the cost of
-transport of checkpoints/walker_velocity_only.pt: train that entry first.
+transport of checkpoints/walker_velocity_only.pt, and walker_dr continues from checkpoints/walker_nominal.pt: build
+them in the order walker_velocity_only, walker_nominal, walker_pd, walker_dr. Without arguments each entry
+reproduces its shipped checkpoint (the same seed, steps and starting point; training is deterministic on the CPU).
 """
 import argparse
 import pathlib
@@ -30,6 +32,7 @@ from r101.learn.ppo import load_policy, ppo_train, save_policy  # noqa: E402
 EVAL_SEED = 777_777  # evaluation environments' seed; training seeds are small integers
 EVAL_EPISODES = 20
 N_ENVS = 64
+INIT_STD = 0.3  # exploration noise (std of each action) a policy restarts with when training continues from it
 REDRAW_EVERY = 1000  # control steps between two draws of the randomised parameters (each env takes its draw at its
 #                      next reset)
 
@@ -41,17 +44,20 @@ PPO = dict(n_steps=64, gamma=0.99, lam=0.95, lr=3e-4, hidden=(64, 64), epochs=10
 WALK = dict(VecWalker.REWARD_WEIGHTS)  # the walking specification: the environment's default weights
 VELOCITY_ONLY = {k: 0.0 for k in WALK} | {"forward": 1.0}  # forward speed, nothing else
 ENTRIES = {
-    # name: environment settings, the acceptance ("gait" or "progress") and the shipped run's steps and seed
+    # name: environment settings, the acceptance ("gait" or "progress"), and the shipped run's steps, seed and the
+    # checkpoint it continued from (init). Seeds were chosen among several by rules fixed before the runs (report).
     "walker_nominal": dict(action_mode="torque", reward_weights=WALK, randomised=False, accept="gait",
-                           steps=2_000_000, seed=0),
+                           steps=2_000_000, seed=1, init=None),
     "walker_velocity_only": dict(action_mode="torque", reward_weights=VELOCITY_ONLY, randomised=False,
-                                 accept="progress", steps=2_000_000, seed=0),
+                                 accept="progress", steps=2_000_000, seed=0, init=None),
     "walker_pd": dict(action_mode="pd", reward_weights=WALK, randomised=False, accept="gait", steps=2_000_000,
-                      seed=0),
-    "walker_dr": dict(action_mode="torque", reward_weights=WALK, randomised=True, accept="gait", steps=5_000_000,
-                      seed=0),
+                      seed=2, init=None),
+    # Randomised physics from scratch gave crouched, lopsided gaits on three seeds (5M steps each); continuing from
+    # the walking nominal policy keeps its gait while it learns to cope: train walker_nominal first.
+    "walker_dr": dict(action_mode="torque", reward_weights=WALK, randomised=True, accept="gait", steps=3_000_000,
+                      seed=0, init=ROOT / "checkpoints" / "walker_nominal.pt"),
 }
-GAIT_PERIOD = 0.8  # s: the gait clock of every entry (the velocity-only one sees it too but is not paid for using it)
+GAIT_PERIOD = 0.8  # s: the gait clock of every entry (velocity-only sees it too but is not paid for using it)
 COMMAND_SPEED = 1.2  # m/s
 # The gait acceptance, over EVAL_EPISODES episodes in the nominal world, measured after the first second:
 GAIT_BARS = {
@@ -146,8 +152,9 @@ def check(metrics, accept):
 
 
 def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_overrides=None,
-          gait_period=GAIT_PERIOD):
-    """Train entry `name` (PPO settings PPO updated by ppo_overrides, reward weights by reward_overrides); returns
+          gait_period=GAIT_PERIOD, init=None):
+    """Train entry `name` (PPO settings PPO updated by ppo_overrides, reward weights by reward_overrides), from
+    scratch or, with init (a checkpoint path), onwards from that policy and its normaliser; returns
     (model, obs_norm, config, metrics)."""
     torch.set_num_threads(1)
     entry = ENTRIES[name]
@@ -160,13 +167,23 @@ def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_ov
               "randomised": entry["randomised"],
               "ranges": {k: list(v) for k, v in DEFAULT_RANGES.items()} if entry["randomised"] else None,
               "redraw_every": REDRAW_EVERY if entry["randomised"] else None, "n_envs": N_ENVS, "seed": seed,
-              "total_steps": steps, "ppo": {k: list(v) if isinstance(v, tuple) else v for k, v in ppo.items()}}
+              "total_steps": steps, "ppo": {k: list(v) if isinstance(v, tuple) else v for k, v in ppo.items()},
+              "init": None if init is None else pathlib.Path(init).name,
+              "init_std": None if init is None else INIT_STD}
+    start_from = {}
+    if init is not None:
+        model, obs_norm, init_config, _ = load_policy(init)
+        if init_config["obs_dim"] != (17 if gait_period is None else 19):
+            raise SystemExit(f"{init} has a different observation ({init_config['obs_dim']} numbers)")
+        with torch.no_grad():  # a trained policy's noise has shrunk to almost nothing: give it room to explore
+            model.log_std.fill_(float(np.log(INIT_STD)))
+        start_from = {"model": model, "obs_norm": obs_norm}
     env = Training(make_walker(config, N_ENVS, seed=seed), DEFAULT_RANGES if entry["randomised"] else None, seed)
     print(f"{name}: {steps:,} steps, seed {seed}, {N_ENVS} environments, {config['action_mode']} actions, "
-          f"weights {config['reward_weights']}, gait period {gait_period}, randomised {config['randomised']}",
-          flush=True)
+          f"weights {config['reward_weights']}, gait period {gait_period}, randomised {config['randomised']}, "
+          f"from {config['init'] or 'scratch'}", flush=True)
     start, cpu = time.time(), time.process_time()
-    model, obs_norm, log = ppo_train(env, steps, seed=seed, **ppo)
+    model, obs_norm, log = ppo_train(env, steps, seed=seed, **ppo, **start_from)
     wall, cpu = time.time() - start, time.process_time() - cpu
     last = {k: log[k][-1] for k in ("value_loss", "entropy", "approx_kl", "clip_fraction")}
     print(f"  trained in {wall:.0f} s wall, {cpu:.0f} s CPU; last update: " +
@@ -213,6 +230,8 @@ def main(argv=None):
                         help="override a PPO setting, e.g. --ppo lr=1e-3 (recorded in the checkpoint's config)")
     parser.add_argument("--reward", action="append", default=[], metavar="KEY=VALUE",
                         help="override a reward weight, e.g. --reward flight=0 (recorded in the config)")
+    parser.add_argument("--init", type=pathlib.Path, default=None,
+                        help="continue training from this checkpoint's policy (default: the entry's init, if any)")
     parser.add_argument("--gait-period", type=float, default=GAIT_PERIOD,
                         help="s, the gait clock's period (0: no clock; then pass --reward clock=0 too)")
     args = parser.parse_args(argv)
@@ -222,7 +241,7 @@ def main(argv=None):
         perturbation_table()
         return 0
     model, obs_norm, config, metrics = train(args.name, args.seed, args.steps, args.fast, ppo, reward,
-                                             args.gait_period or None)
+                                             args.gait_period or None, args.init or ENTRIES[args.name]["init"])
     print(f"{args.name} seed {config['seed']} over {metrics['episodes']} episodes: " +
           ", ".join(f"{k} {v:.3g}" for k, v in metrics.items() if isinstance(v, float)), flush=True)
     bars = check(metrics, ENTRIES[args.name]["accept"])
