@@ -1,0 +1,986 @@
+"""Part 16 · Imitation: behaviour cloning and DAgger.
+
+The scripted pick-and-place expert (Part 4's inverse kinematics as the teacher), the demonstration set and why it is
+split by episode, behaviour cloning as supervised regression trained live, success against the number of
+demonstrations, the learner leaving the demonstrations (20 of them), the stall short of the cube (300 of them) and
+the hybrid test that locates it in the motion, DAgger and what its labels did and did not buy, and what the action
+means (deltas against absolute targets).
+"""
+from common import md, code, src, video, quiz_cells, exercise_cells
+
+PART = 16
+CELLS = []
+
+# ------------------------------------------------------------------------------------------------------ header
+CELLS.append(md(r"""
+---
+# Part 16 · Imitation: behaviour cloning and DAgger
+
+Try writing a reward for "put the red cube in the purple zone". A reward of 1 when the cube lands is correct and
+almost useless: a random arm never lands it, so reinforcement learning (Part 14) would see nothing but zeros. A
+shaped reward ("get close to the cube, then close the fingers, then lift...") is a hand-written controller in
+disguise, and every term is a chance for the robot to find a loophole. Yet *showing* the task is easy: a person with
+a joystick, or a program that knows where everything is, does it in four seconds. **Imitation learning learns the
+policy from such demonstrations instead of from a reward.**
+
+You know supervised learning well, and the first half of this Part is exactly that: inputs are what the robot
+observes, targets are what the demonstrator did, and the loss is a mean squared error. Three things are new, and
+they are the subject of the second half.
+
+* The data come from an expert acting in a simulator, one step after another, so neighbouring rows are near
+  copies of each other.
+* The learner's own small mistakes take it to states the expert never visited, where it has no data at all.
+* Success is measured by **running** the policy, not by a validation loss.
+
+**What you build**
+
+* The teacher: a scripted pick-and-place expert driven by Part 4's inverse kinematics, and 300 demonstrations
+  recorded from it.
+* Behaviour cloning, trained live, and how its success grows with the number of demonstrations.
+* Two ways it fails, measured: from 20 demonstrations the hand leaves the demonstrations and parks on the table;
+  from 300 it stops just short of the cube with the fingers open.
+* DAgger, which asks the expert what it would do in the states the learner reaches, and an honest account of what
+  that buys on this task.
+
+**Notation.** A demonstration is a sequence of pairs $(o_t, a_t)$: the observation and the expert's action at step
+$t$. A policy $\pi_\theta(o) \approx a$ is a network with parameters $\theta$. Positions are in metres in the
+world frame of Part 13: the table surface is $z = 0$, the robot's base is at the origin and $x$ points away from it
+across the table.
+"""))
+
+CELLS.append(video(16))
+
+CELLS.append(code(r"""
+# Part 16 uses the pick-and-place task, its scripted expert and the cloning code of r101.learn.
+from r101.learn import hub                                   # the shipped checkpoints and demonstration sets
+from r101.envs.reach2d import rollout                        # (used by evaluate_reach, shown below; not run here)
+from r101.envs.tabletop import PickPlace, TASKS, CUBE_COLOURS, ZONE_COLOURS, STATE_DIM
+from r101.expert import PickPlaceExpert, relabel
+from r101.learn.bc import load_bc, dagger_log
+torch.set_num_threads(2)     # small networks train fastest on few threads, and the shipped files were trained with 2
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 16.1
+CELLS.append(md(r"""
+## 16.1 The teacher: your own controller
+
+The expert of this notebook is not a person. It is a short program, `r101/expert.py`, and it is built from things
+you have already written. Every control step (20 a second) it reads the **true** state from the simulator (where
+the hand is, how far the fingers are open, where the cube and the zone are) and decides which stage of the task
+that state belongs to:
+
+| Stage | When | Action |
+|---|---|---|
+| above the cube | fingers open, hand not yet over the cube | move towards a point 11 cm above the cube |
+| down | hand within 6 mm of the cube sideways | descend to the cube's mid-height |
+| close | fingers around the cube | close, and wait until they stop moving |
+| lift and carry | holding the cube | rise to 13 cm, move so the cube is over the zone |
+| down and open | cube over the zone | lower it to the table, open the fingers |
+
+An action is four numbers, `[dx, dy, dz, grip]`, each in $[-1, 1]$. The first three move the *commanded* hand
+position by up to 2 cm per step (so `dz = -0.5` means "1 cm lower than now"), and `grip > 0` closes the fingers.
+The environment turns the commanded position into joint angles with `ik_dls` from Part 4 (hand pointing straight
+down, posture pulled towards the home pose), and the Panda's joint position servos, the PD loop of Part 6, drive
+the joints there. So the stack under every policy of this Part is:
+
+**policy → hand displacement → inverse kinematics (Part 4) → joint targets → PD servos (Part 6) → physics.**
+
+Note what the expert does *not* use: no camera, no perception, no motion planner. It cheats by reading the
+simulator's true state, which is exactly what makes it a cheap teacher. With `noise > 0` each episode draws its own
+approach height, a sideways offset of the approach, a travel height and a speed, and free-space moves get Gaussian
+noise, so that no two demonstrations are alike. Here is the first demonstration of the dataset this Part trains on,
+replayed from its seed.
+"""))
+
+CELLS.append(code(r"""
+demos, demos_config, demos_metrics = hub.load_demos("pick_demos.npz")
+print("dataset:", demos_config)
+print(f"{demos_metrics['successful']} of {demos_metrics['attempted']} attempted expert episodes succeeded "
+      f"({demos_metrics['steps']:,} steps in all)")
+
+def front_view(env):
+    '''The front camera, cropped to the arm and the work area (380 x 420 pixels).'''
+    return env.render("front", 640, 480)[30:450, 130:510]
+
+
+first = 0                                                         # demonstration number 0
+task = (CUBE_COLOURS[demos["task"][first, 0]], ZONE_COLOURS[demos["task"][first, 1]])
+seed = int(demos["seed"][first])
+env, expert = PickPlace(), PickPlaceExpert(noise=demos_config["noise"], seed=seed)    # as collect_pick_demos does
+obs, done = env.reset(seed=seed, task=task), False
+actions, frames = [], [front_view(env)]
+while not done:
+    actions.append(expert.act(env))
+    obs, _, done, info = env.step(actions[-1])
+    if env.steps % 2 == 0:                                        # every other step: a 2x speed-up of the clip
+        frames.append(front_view(env))
+actions = np.array(actions)
+print(f'task: "{obs["instruction"]}", {len(actions)} steps, success: {info["success"]}')
+print("the replay reproduces the stored actions:", np.allclose(actions, demos["action"][demos["episode"] == first], atol=1e-6))
+show_video(frames, fps=20, width=380)
+"""))
+
+CELLS.append(code(r"""
+fig, ax = plt.subplots(figsize=(10, 3.4))
+t = np.arange(len(actions))
+for i, (name, colour) in enumerate(zip(["dx", "dy", "dz"], PALETTE)):
+    ax.plot(t, actions[:, i], color=colour, lw=1.4, label=name)
+ax.plot(t, actions[:, 3], color=INK2, lw=2, ls="--", label="grip (> 0 closes)")
+closes, opens = np.flatnonzero(actions[:, 3] > 0)[[0, -1]]
+for step, what in [(closes, "fingers close"), (opens + 1, "fingers open")]:
+    ax.axvline(step, color=MUTED, lw=1, ls=":")
+    ax.text(step + 0.8, 1.08, what, color=MUTED, fontsize=9)
+ax.set_ylim(-1.15, 1.25)
+finish(ax, "Demonstration 0: the expert's four action numbers at every step", "step (20 per second)", "action")
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
+plt.tight_layout(); plt.show()
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* In free space the largest component sits near this episode's top speed (each episode draws a speed between
+  0.7 and 1), and the noise roughens the moves. Then the expert **slows down as it arrives**: its displacement is a
+  fixed fraction (0.3) of the remaining distance, so `dz` shrinks to zero just before the fingers close, and again
+  just before they open. Keep that in mind: it is what the stall of 16.5 is made of.
+* The grip is a switch: open until the hand is around the cube, closed while carrying, open at the end. Right after
+  closing, the hand rises straight up (`dx` and `dy` zero, `dz` positive) before it carries the cube sideways.
+* The episode ends the moment the cube rests in the zone with the fingers open: there is no retreat afterwards.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 16.2
+CELLS.append(md(r"""
+## 16.2 The dataset
+
+A demonstration set is a table with one row per control step. Each row holds what the policy will be shown and
+what the expert did. The policy does not see a camera image in this notebook (that comes in Part 19): it sees
+**21 numbers**, the 15-number state of the environment followed by the task as a one-hot vector of six (three
+cube colours times two zone colours). The 300 episodes cycle through the six tasks, and their layouts are random.
+"""))
+
+CELLS.append(src("learn.bc", "pick_features", "pick_dataset"))
+
+CELLS.append(code(r"""
+names = (["hand x", "hand y", "hand z", "finger opening", "cube x", "cube y", "cube z", "zone x", "zone y"]
+         + [f"other cube {k} {c}" for k in (1, 2) for c in "xyz"] + [f"task {cube[0]}{zone[0]}" for cube, zone in TASKS])
+obs_all, act_all = pick_dataset(demos)
+lengths = np.bincount(demos["episode"])
+print(f"observations {obs_all.shape}, actions {act_all.shape}, {len(lengths)} episodes of {lengths.min()} to "
+      f"{lengths.max()} steps (median {np.median(lengths):.0f})")
+print("\nrow 30 of demonstration 0:")
+for name, value in zip(names, obs_all[30]):
+    print(f"   {name:16s} {value:8.3f}")
+print("   action          ", act_all[30].round(3))
+"""))
+
+CELLS.append(md(r"""
+**Normalisation.** The 21 columns live on different scales: a hand coordinate varies by tens of centimetres, a
+cube's height barely at all (it rests on the table in most rows), a one-hot column is 0 or 1. A network trained on
+raw numbers would see some inputs a hundred times larger than others. So `bc_train` standardises every column with
+the data's own mean and standard deviation, $(x - \mu)/\sigma$, and the actions too; columns that hardly vary are
+only shifted. The statistics belong to the policy: they are stored in its checkpoint, and every observation at run
+time is normalised with the training data's numbers.
+"""))
+
+CELLS.append(src("learn.bc", "Normalizer"))
+
+CELLS.append(code(r"""
+obs_norm = Normalizer().fit(obs_all)
+for k in [0, 2, 3, 6, 9, 15]:
+    print(f"{names[k]:16s} mean {obs_norm.mean[k]:7.3f}   std {obs_norm.std[k]:6.3f}")
+z = obs_norm(obs_all)
+print(f"\nafter normalising: every column's mean within {np.abs(z.mean(0)).max():.4f} of 0; std 1, except the "
+      f"columns that hardly vary and are only shifted: {[n for n, sd in zip(names, z.std(0)) if sd < 0.5]}")
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 16.3
+CELLS.append(md(r"""
+## 16.3 Behaviour cloning is supervised learning
+
+Behaviour cloning fits a network to the pairs and then acts with it:
+
+$$\theta^\star = \arg\min_\theta \; \frac{1}{N}\sum_{i} \big\lVert \pi_\theta(o_i) - a_i \big\rVert^2, \qquad
+\text{then at every step } a_t = \pi_{\theta^\star}(o_t).$$
+
+The network is a plain multilayer perceptron, from the 21 normalised inputs to the 4 normalised actions, and the
+training loop is the one you have written many times. `make_policy_fn` wraps the trained network as a function
+from a NumPy observation to a NumPy action; it clips the action to $[-1, 1]$ and turns a non-finite output into 0,
+so that a diverging network cannot send the arm anywhere strange.
+"""))
+
+CELLS.append(src("learn.bc", "MLPPolicy", "make_policy_fn", "bc_train"))
+
+CELLS.append(md(r"""
+**Split by episode, not by step.** To measure how well a network fits, hold some data out. The obvious way, a
+random 20 % of the rows, is wrong here: consecutive rows of one episode are nearly the same row (the hand moves
+at most 2 cm per step), so a held-out row almost always has its twin in the training set, and the score measures
+memory. The next cell trains the same network twice on 60 demonstrations, once with a random split by step and
+once with whole episodes held out, and compares the error on the held-out part. (A few seconds each.)
+"""))
+
+CELLS.append(code(r"""
+obs60, act60 = pick_dataset(demos, episodes=60)
+episode60 = demos["episode"][demos["episode"] < 60]
+rng = np.random.default_rng(0)
+splits = {"by step (20 % of rows)": rng.random(len(obs60)) < 0.2,
+          "by episode (12 of 60 episodes)": np.isin(episode60, rng.permutation(60)[:12])}
+for name, held in splits.items():
+    fit_fn, *_ = bc_train(obs60[~held], act60[~held], scaled(60, 2), device=DEVICE, seed=0)
+    train_error = np.mean((fit_fn(obs60[~held]) - act60[~held]) ** 2)
+    held_error = np.mean((fit_fn(obs60[held]) - act60[held]) ** 2)
+    print(f"split {name:31s}: error on training rows {train_error:.3f}, on held-out rows {held_error:.3f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** Both networks fit their training rows about equally well. The split by step reports a
+held-out error close to its training error; the split by episode reports a clearly larger one. The second is the
+honest number: a policy at test time meets a whole new layout, not a row it has seen the neighbours of. In the
+next exercise you write the split in general.
+"""))
+
+CELLS += exercise_cells("16.1",
+    r"""
+### Exercise 16.1 · Split a demonstration set by episode
+
+Implement `split_by_episode(data, fraction, rng)`. `data` is a dict of per-step arrays of equal length; one of them,
+`data["episode"]`, says which episode each row belongs to (the ids need not be 0, 1, 2, ..., and episodes have
+different lengths). Choose `round(fraction * E)` of the `E` episodes **at random with `rng`** for the test set,
+and return `(train, test)`: two dicts with the same keys as `data`, each holding the rows of its episodes, in their
+original order. Every row goes to exactly one side, and no episode has rows on both sides. Leave `data` unchanged.
+""",
+    r"""
+def split_by_episode(data, fraction, rng):
+    # YOUR CODE HERE
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    lengths = {3: 5, 8: 9, 11: 4, 20: 12, 21: 6, 40: 7, 41: 10, 57: 3, 60: 8, 72: 11}     # ids and unequal lengths
+    episode = np.concatenate([np.full(n, e) for e, n in lengths.items()])
+    step = np.concatenate([np.arange(n) for n in lengths.values()])
+    data = {"episode": episode, "step": step, "state": np.column_stack([episode, step]).astype(float),
+            "action": (1000 * episode + step).astype(float)}
+    before = {k: v.copy() for k, v in data.items()}
+    out = fn(data, 0.36, np.random.default_rng(1))                 # round(0.36 * 10) = 4 test episodes
+    assert isinstance(out, tuple) and len(out) == 2, "return a pair (train, test)"
+    train, test = out
+    assert set(train) == set(data) and set(test) == set(data), "both dicts need every key of data"
+    assert all(np.array_equal(data[k], before[k]) for k in data), "data was modified; build new arrays instead"
+    assert len(train["episode"]) + len(test["episode"]) == len(episode), "every row must go to exactly one side"
+    for part in (train, test):
+        assert all(len(part[k]) == len(part["episode"]) for k in part), "all arrays of one side must have equal length"
+        assert np.array_equal(part["action"], 1000 * part["episode"] + part["step"]) and np.array_equal(
+            part["state"][:, 0], part["episode"]), "the arrays are no longer row-aligned: select the same rows in each"
+    both = set(train["episode"].tolist()) & set(test["episode"].tolist())
+    assert not both, (f"episodes {sorted(both)} have rows on both sides: that is a split by step, which leaks "
+                      "near-copies of the test rows into training. Choose whole episodes")
+    test_episodes = sorted(set(test["episode"].tolist()))
+    assert len(test_episodes) != 3, ("3 test episodes is int(0.36 * 10), rounded down; the number is "
+                                     "round(fraction * E) = 4")
+    assert len(test_episodes) == 4, (f"expected round(0.36 * 10) = 4 test episodes (the fraction counts episodes), "
+                                     f"got {len(test_episodes)}")
+    for e in test_episodes:
+        assert np.array_equal(test["step"][test["episode"] == e], np.arange(lengths[e])), (
+            f"episode {e} in the test set should keep all its rows, in order")
+    picks = {tuple(sorted(set(fn(data, 0.36, np.random.default_rng(s))[1]["episode"].tolist()))) for s in range(8)}
+    assert len(picks) > 1, ("every rng gives the same test episodes: choose them at random with rng "
+                            "(rng.permutation or rng.choice), not by position")
+""",
+    r"""
+def split_by_episode(data, fraction, rng):
+    episodes = np.unique(data["episode"])
+    test_episodes = rng.permutation(episodes)[:round(fraction * len(episodes))]
+    held = np.isin(data["episode"], test_episodes)          # a row is held out when its episode is
+    return ({k: v[~held] for k, v in data.items()}, {k: v[held] for k, v in data.items()})
+""", "split_by_episode")
+
+CELLS.append(md(r"""
+To score a policy, run it. `evaluate_pick` plays episodes on layouts no demonstration used (seeds at or above
+$2^{31}$; the demonstrations drew theirs below), cycling through the six tasks, and records which **stages** each
+episode reached, read from the simulator's true state: the hand *above* the cube (within 2 cm sideways), the cube
+*reached* (between the fingers), *lifted* (its centre at least 4 cm high), and *success*. It also records whether
+the hand ended **parked**: down at the table, more than 2 cm from the cube.
+"""))
+
+CELLS.append(src("learn.bc", "eval_seeds", "pick_stages", "pick_episode", "evaluate_pick"))
+
+CELLS.append(md(r"""
+Now clone the expert from all 300 demonstrations. The settings are those of the shipped checkpoint
+`pick_bc_300.pt` (about 8,000 Adam steps, batch 256, two hidden layers of 256, training seed 2), so the stored
+evaluation on 100 layouts can be printed beside a quick live one on 20.
+"""))
+
+CELLS.append(code(r"""
+epochs = scaled(99, 2)                                             # 99 passes over 20,689 rows: about 8,000 Adam steps
+print(f"training on {len(obs_all):,} rows for {epochs} epochs on {DEVICE}; this takes 30 s to a minute on a laptop CPU")
+start = time.perf_counter()
+policy_300, model_300, norms_300, fit_300 = bc_train(obs_all, act_all, epochs, seed=2, device=DEVICE)
+print(f"done in {time.perf_counter() - start:.0f} s; training loss {fit_300['loss'][0]:.3f} after the first epoch, "
+      f"{fit_300['loss'][-1]:.3f} after the last")
+"""))
+
+CELLS.append(code(r"""
+STAGES = ("above", "reached", "lifted", "success")
+EVAL_SEED = 12345                                                   # the layouts every shipped file was scored on
+live = evaluate_pick(policy_300, scaled(20, 2), seed=EVAL_SEED)    # about 10 seconds
+shipped_300 = load_bc(hub.require("pick_bc_300.pt"), device=DEVICE)
+policy_300_shipped, metrics_300 = shipped_300[0], shipped_300[4]
+print(f"{'':32s}" + "".join(f"{s:>9s}" for s in (*STAGES, "parked")))
+print(f"{'trained here, 20 layouts':32s}" + "".join(f"{live[s]:9.2f}" for s in (*STAGES, "parked")))
+print(f"{'pick_bc_300.pt, 100 layouts':32s}" + "".join(f"{metrics_300[s]:9.2f}" for s in (*STAGES, "parked")))
+"""))
+
+CELLS.append(md(r"""
+Cloning works: the arm picks up the cube it is asked for and places it in the zone it is asked for, on layouts it
+has never seen, most of the time. (Twenty layouts are a small sample, so the live row can differ from the stored
+one by ten points or more either way; on a different machine the network itself differs slightly too.) How much
+does that depend on having 300 demonstrations? Training one network per point takes a minute, so the curve below
+comes from the file `pick_bc_curve.pt`: the same training function at 10, 20, 50, 100 and 300 demonstrations, each
+trained for about 8,000 Adam steps whatever the size (so a small set is not under-trained), three training seeds
+each, scored on the same 100 layouts.
+"""))
+
+CELLS.append(code(r"""
+curve = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
+sizes, success = np.array(curve["sizes"]), np.array(curve["success"])           # success: (sizes, seeds)
+parked, stalled_share = np.array(curve["parked"]), np.array(curve["stalled"])
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(11.5, 3.8))
+for k in range(success.shape[1]):
+    left.plot(sizes, success[:, k], "o", color=PALETTE[0], alpha=0.5, label="one training seed" if k == 0 else None)
+left.plot(sizes, success.mean(1), color=PALETTE[0], lw=2, label="mean of 3 seeds")
+left.set_xscale("log"); left.set_xticks(sizes, [str(n) for n in sizes]); left.set_ylim(-0.03, 1)
+finish(left, "Cloning: success against the number of demonstrations", "demonstrations", "success (100 layouts)")
+right.plot(sizes, parked.mean(1), "o-", color=PALETTE[7], label="parked at the table, away from the cube")
+right.plot(sizes, stalled_share.mean(1), "s-", color=PALETTE[3], label="stalled: still, fingers open, cube not grasped")
+right.set_xscale("log"); right.set_xticks(sizes, [str(n) for n in sizes]); right.set_ylim(-0.03, 1)
+finish(right, "How the failures end (mean of 3 seeds)", "demonstrations", "share of episodes")
+plt.tight_layout(); plt.show()
+for n, row, rows in zip(sizes, success, curve["rows"]):
+    print(f"{n:4d} demonstrations ({rows:6,} rows): success {' / '.join(f'{v:.2f}' for v in row)}   mean {row.mean():.2f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* Success climbs steeply between 50 and 300 demonstrations, and the three seeds of one size can differ by 15 to
+  20 points: one seed's number is not a result. Cloning from 300 demonstrations succeeds in 0.72 to 0.88 of the
+  episodes depending on the training seed, and the same network scored on another set of 100 layouts moves by
+  several points too: 100 episodes cannot resolve differences of a few points.
+* Two failures dominate. With 10 or 20 demonstrations many episodes end with the hand **parked** on the table
+  somewhere beside the cube; from 50 demonstrations on that is rare. The **stall** (the hand stops, still, with the
+  fingers open, until time runs out) occurs at every size, and it is most of what fails at 300.
+
+The next two sections take one failure each. First, the parked hand: where does it come from?
+"""))
+
+CELLS += quiz_cells("16.1",
+    "You clone a policy for wiping a table from 200 demonstrations, holding out 40 whole episodes. A second "
+    "network reaches half the held-out error of the first, yet when both are run on the robot the second one "
+    "fails more often. What is the most likely reason?",
+    ["Held-out demonstrations contain only states the expert visits; running the policy visits other states, "
+     "where neither network's error was ever measured",
+     "Held-out rows leaked into training through near-identical neighbours, so the second network's held-out "
+     "error is optimistic and its real error is the larger one",
+     "Mean squared error averages over the action's components, so a large error in one component (the gripper, "
+     "say) can hide behind small ones, and only the robot reveals it",
+     "The second network fits the demonstration noise more closely, and a policy needs the noise in its actions "
+     "to explore the states it will meet when it runs on the robot"], "A",
+    "Held-out demonstrations are drawn from the expert's distribution of states. A cloned policy runs on its own "
+    "distribution: after a small mistake it is somewhere the expert never was, and a low error on the expert's "
+    "states says little about its error there (16.4 shows a learner leaving the demonstrations). That is why "
+    "imitation policies are scored by running them. The leak is real for a split by step, but this split held out "
+    "whole episodes. Averaging over components can hide a bad gripper, but it would not reverse the ranking in "
+    "general and is not the systematic reason. And cloning does not explore: noise in executed actions can help "
+    "(as noise during data collection: see 'On a real robot'), not noise reproduced by the network.")
+
+# ------------------------------------------------------------------------------------------------------ 16.4
+CELLS.append(md(r"""
+## 16.4 Off the demonstrations: 20 of them
+
+Look at the task from the side. Two numbers say most of what matters while the hand goes for the cube: how far
+the hand is from the cube **sideways** (horizontally, in any direction) and how **high** the hand is. In that
+plane every demonstration draws the same shape: in from high up and to the side, along a slope, to a point about
+10 cm above the cube; then straight down onto it, and up again with the cube in the fingers (sideways distance 0).
+The 20 demonstrations of `pick_bc_20.pt` form a narrow **tube** in this picture. Below, the learner cloned from
+them runs on 12 new layouts.
+"""))
+
+CELLS.append(code(r"""
+def side_view(states):
+    '''(T, 2) for a (T, 15) array of states: the hand's sideways distance from the target cube, and its height (m).'''
+    states = np.atleast_2d(states)
+    return np.column_stack([np.linalg.norm(states[:, 0:2] - states[:, 4:6], axis=1), states[:, 2]])
+
+
+policy_20, _, _, config_20, metrics_20 = load_bc(hub.require("pick_bc_20.pt"), device=DEVICE)
+print(f"pick_bc_20.pt: {config_20['episodes']} demonstrations; stored success {metrics_20['success']:.2f}, "
+      f"parked {metrics_20['parked']:.2f} (100 layouts)")
+runs_20 = evaluate_pick(policy_20, scaled(12, 2), seed=EVAL_SEED)["episodes"]        # about 7 seconds
+runs_expert = evaluate_pick(lambda features: np.zeros(4), scaled(12, 2), seed=EVAL_SEED, expert=relabel,
+                            expert_dims=(0, 1, 2, 3))["episodes"]   # the clean expert, on the same 12 layouts
+tube_20 = side_view(demos["state"][demos["episode"] < 20])
+print(f"live, 12 layouts: learner parked in {sum(r['parked'] for r in runs_20)}, succeeded in "
+      f"{sum(r['success'] for r in runs_20)}; the expert succeeded in {sum(r['success'] for r in runs_expert)}")
+"""))
+
+CELLS.append(code(r"""
+def distance_to_tube(states, tube):
+    '''For every state, the distance (m) in the side view to the nearest state of the demonstrations.'''
+    points = side_view(states)
+    return np.sqrt(((points[:, None, :] - tube[None, :, :]) ** 2).sum(-1)).min(1)
+
+
+fig, (left, right) = plt.subplots(1, 2, figsize=(12, 4.4))
+for e in range(20):
+    left.plot(*(100 * tube_20[demos["episode"][demos["episode"] < 20] == e]).T, color="0.75", lw=1.0, zorder=1, label="the 20 demonstrations" if e == 0 else None)
+for r in runs_20:
+    colour = PALETTE[7] if r["parked"] else PALETTE[0]
+    path = 100 * side_view(r["states"])
+    left.plot(*path.T, color=colour, lw=1.2, alpha=0.9, zorder=2)
+    left.plot(*path[-1], "o", color=colour, ms=5, zorder=3)
+left.plot([], [], color=PALETTE[7], label="learner, ended parked (dot: last step)")
+left.plot([], [], color=PALETTE[0], label="learner, other episodes")
+left.set(xlim=(0, 30), ylim=(0, 32))
+finish(left, "Side view: the demonstrations form a tube", "hand's sideways distance from the cube (cm)",
+       "hand height (cm)", legend=False)
+left.legend(loc="lower right", fontsize=8)
+
+steps = np.arange(200)
+for runs, colour, name in [(runs_expert, MUTED, "expert on the same layouts"), (runs_20, PALETTE[7], "learner (20 demonstrations)")]:
+    gaps = np.full((len(runs), len(steps)), np.nan)
+    for i, r in enumerate(runs):
+        gap = 100 * distance_to_tube(r["states"], tube_20)
+        gaps[i, :len(gap)] = gap[:len(steps)]
+    alive = np.sum(~np.isnan(gaps), axis=0) >= min(3, len(runs))     # plot a step only while 3 or more episodes run
+    gaps = gaps[:, alive]
+    right.plot(steps[alive], np.nanmedian(gaps, 0), color=colour, lw=2, label=name + ", median")
+    right.fill_between(steps[alive], *np.nanpercentile(gaps, [25, 75], axis=0), color=colour, alpha=0.2)
+right.plot([], [], color=MUTED, lw=8, alpha=0.2, label="shading: the middle half of the episodes")
+finish(right, "How far each run is from the nearest demonstrated state", "step", "distance in the side view (cm)",
+       legend=False)
+right.set_ylim(0, 6.3); right.legend(loc="upper right", fontsize=8)
+plt.tight_layout(); plt.show()
+for name, runs in [("expert", runs_expert), ("learner", runs_20)]:
+    first = np.median([distance_to_tube(r["states"][:10], tube_20).max() for r in runs])
+    last = np.median([distance_to_tube(r["states"][-10:], tube_20).max() for r in runs])
+    print(f"{name:8s} median distance from the tube: first 10 steps {100 * first:.1f} cm, last 10 steps {100 * last:.1f} cm")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* The expert, on layouts it was never recorded on, starts within about a centimetre of some demonstrated state and
+  closes in to about a millimetre: the 20 demonstrations cover where it goes, in this picture.
+* The learner starts about as close to the tube as the expert does (the printed first-10-steps numbers) and then
+  leaves it: the distance grows during the approach, from about step 20, instead of shrinking, and it never comes
+  back. The episodes that end **parked** come down to the
+  table beside the cube: a region of the picture that no demonstration ever visits, because the expert only
+  descends once it is lined up over the cube.
+* Once there, the learner stays. At a state the demonstrations do not contain, nothing in the data says "rise,
+  move over, try again", so the network's output is whatever its weights extrapolate to.
+
+This is **compounding error**, the classic failure of behaviour cloning. Each step's action is a little off; the
+next state is a little outside the data; nothing in the data constrains the network's action there, so the
+following action can be further off; and the deviations accumulate over the episode instead of averaging out. Supervised learning assumes the test
+inputs come from the training distribution; a policy chooses its own test inputs. Ross and Bagnell (*Efficient
+Reductions for Imitation Learning*, AISTATS 2010) made this precise: if the learner errs with probability
+$\varepsilon$ on the expert's states, its total cost over an episode of $T$ steps can grow like $\varepsilon T^2$,
+not $\varepsilon T$, because one early mistake can spoil every step after it.
+
+A parked episode, as a clip (every fifth step):
+"""))
+
+CELLS.append(code(r"""
+def clip_episode(policy_fn, seed, task, every=5):
+    '''Frames of one episode of policy_fn on the layout of seed, the front camera every `every` steps.'''
+    env = PickPlace()
+    obs, done, frames = env.reset(seed=seed, task=task), False, []
+    while not done:
+        if env.steps % every == 0:
+            frames.append(front_view(env))
+        obs, _, done, _ = env.step(policy_fn(pick_features(obs)))
+    return frames
+
+
+parked_run = next((r for r in runs_20 if r["parked"]), None)
+if parked_run is None:
+    print("none of these 12 episodes parked; run the cell with another evaluation seed to find one")
+else:
+    print(f"layout seed {parked_run['seed']}, task {parked_run['task']}: ended {100 * parked_run['final_distance']:.1f} cm "
+          f"from the cube, hand {100 * parked_run['states'][-1, 2]:.1f} cm above the table")
+    display(show_video(clip_episode(policy_20, parked_run["seed"], parked_run["task"]), fps=10, width=380))
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 16.5
+CELLS.append(md(r"""
+## 16.5 Just short of the cube: 300 of them
+
+With 300 demonstrations the hand no longer parks: the tube is wide and dense enough that the learner stays in
+it. The failures left are **stalls**. The definition used by the training registry (`tools/train/nb4.py`, whose
+function `_stalled` is copied in the next cell, because the library does not provide one): an episode that ran out
+of time with the hand within 5 mm of where it ended for its last 20 steps, the fingers open, the cube still on the
+table, and the hand not parked.
+"""))
+
+CELLS.append(code(r"""
+def stalled(run):
+    '''A failed episode that ended at the time limit with the hand still for its last 20 steps (within 5 mm), the
+    fingers open, the target cube on the table and the hand not parked.'''
+    s = run["states"]
+    if run["success"] or run["reason"] != "time limit" or run["parked"]:
+        return False
+    still = np.linalg.norm(s[-21:, :3] - s[-1, :3], axis=1).max() < 0.005
+    return bool(still and s[-1, 3] > 0.06 and s[-1, 6] < 0.03)
+
+
+runs_300 = evaluate_pick(policy_300_shipped, scaled(20, 2), seed=EVAL_SEED)["episodes"]     # about 10 seconds
+stalls = [r for r in runs_300 if stalled(r)]
+print(f"pick_bc_300.pt, stored over 100 layouts: success {metrics_300['success']:.2f}, stalled {metrics_300['stalled']:.2f}; "
+      f"the median stall ends {100 * metrics_300['stall_distance']:.1f} cm sideways from the cube's centre")
+print(f"live, 20 layouts: success {np.mean([r['success'] for r in runs_300]):.2f}, stalled {len(stalls)} of 20")
+for r in stalls:
+    s = r["states"][-1]
+    print(f"   stall: hand {100 * r['final_distance']:.1f} cm sideways and {100 * (s[2] - s[6]):.1f} cm above the cube's centre, "
+          f"fingers open {100 * s[3]:.1f} cm")
+"""))
+
+CELLS.append(md(r"""
+Is the stall a problem of *when to close the fingers* or of *where to move the hand*? A clean experiment separates
+the two. `evaluate_pick` takes an optional `expert` and the action components it decides: with
+`expert_dims=(3,)` the expert decides the grip at every step while the learner moves the hand; with
+`expert_dims=(0, 1, 2)` the expert moves the hand and the learner decides the grip. Both hybrids were run on the
+100 layouts when the checkpoint was built, and the results are stored in it:
+"""))
+
+CELLS.append(code(r"""
+rows = [("learner alone", metrics_300), ("expert decides the grip", metrics_300["expert_grip"]),
+        ("expert moves the hand", metrics_300["expert_motion"])]
+print(f"{'pick_bc_300.pt, 100 layouts':28s}" + "".join(f"{s:>9s}" for s in (*STAGES, "stalled")))
+for name, m in rows:
+    print(f"{name:28s}" + "".join(f"{m[s]:9.2f}" for s in (*STAGES, "stalled")))
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** Handing the grip to the expert does not help; handing it the motion fixes almost everything,
+with the learner still deciding when to close. The same holds on all three training seeds measured for the
+registry (`tools/train/README.md`): 0.98 to 1.00 with the expert moving the hand, 0.70 to 0.85 with the expert
+gripping, and stalls in 0.09 to 0.24 of the plain episodes. **The failure is in the motion.** The learner knows when to close
+the fingers; its hand just does not get to where closing is right.
+
+Why would the hand stop? A stall is a fixed point of the loop: the hand stays still only where the policy's motion
+output is zero. Recall the demonstration traces of 16.1: as the expert arrives over the cube its displacements
+shrink (0.3 of the remaining distance per step), and at the grasp height they jump to *exactly* zero while the
+fingers close. So right above the cube the labels say "descend slowly" and, a few millimetres lower, "stop and
+close". A regression network cannot draw that step: it rounds it off, and its motion output passes through zero
+somewhere in between. Whether that zero comes below or above the height where its grip output switches to "close"
+decides the episode. The cell below probes the cloned policy along a vertical line above the cube: the state at
+the last step before the fingers began to close (or the stall's final state), with only the hand's height
+changed.
+"""))
+
+CELLS.append(code(r"""
+heights = np.linspace(-0.005, 0.04, 91)                    # hand height above the cube's centre (m)
+
+def probe(policy_fn, run):
+    '''Policy outputs (dz, grip) with the hand moved up and down above the cube, everything else as in `run`.'''
+    s = run["states"]
+    closing = np.flatnonzero(s[:, 3] < 0.075)              # the fingers start closing at this step
+    k = closing[0] - 1 if len(closing) else len(s) - 1
+    features = np.repeat(pick_features({"state": s[k], "task": run["task"]})[None], len(heights), 0)
+    features[:, 2] = s[k, 6] + heights                     # hand height = cube's centre + offset
+    out = policy_fn(features)
+    return out[:, 2], out[:, 3]
+
+def crossing(values):
+    '''Highest height at which values have reached zero or above (nan if never).'''
+    up = np.flatnonzero(values >= 0)
+    return heights[up.max()] if len(up) else np.nan
+
+low_stalls = [r for r in stalls if r["states"][-1, 2] - r["states"][-1, 6] < 0.03]
+def gap_mm(run):
+    '''How far above the grip's switch the motion stops, in millimetres (negative: below it).'''
+    dz, grip = probe(policy_300_shipped, run)
+    return 1000 * (crossing(dz) - crossing(grip))
+
+ok = sorted([r for r in runs_300 if r["success"]], key=gap_mm)
+fig, axes = plt.subplots(1, 2, figsize=(11.5, 3.8), sharey=True)
+for ax, run, title in [(axes[0], ok[len(ok) // 2] if ok else None, "a successful episode (the median one)"),
+                       (axes[1], low_stalls[0] if low_stalls else None, "a stalled episode")]:
+    if run is None:
+        ax.set_title(f"(no {title} among these 20)"); continue
+    dz, grip = probe(policy_300_shipped, run)
+    curves = [ax.plot(dz, 100 * heights, color=PALETTE[2], lw=2, label="motion output dz (< 0: descend)")[0],
+              ax.plot(grip, 100 * heights, color=INK2, lw=2, ls="--", label="grip output (> 0: close)")[0]]
+    ax.axvline(0, color=MUTED, lw=1)
+    stop, close = crossing(dz), crossing(grip)
+    marks = [ax.axhline(100 * stop, color=PALETTE[2], lw=1.2, ls=":", label=f"motion stops at {100 * stop:.1f} cm"),
+             ax.axhline(100 * close, color=INK2, lw=1.2, ls=":", label=f"grip closes below {100 * close:.1f} cm")]
+    finish(ax, title, "policy output", "hand above the cube's centre (cm)" if ax is axes[0] else None, legend=False)
+    ax.add_artist(ax.legend(handles=marks, loc="upper right", fontsize=8))
+    if ax is axes[0]:
+        ax.legend(handles=curves, loc="lower left", fontsize=8)
+plt.tight_layout(); plt.show()
+
+print("how far above the grip's switch the motion stops (mm; negative: below it):")
+for name, group in [("successful episodes", ok), ("stalls with the hand low (< 3 cm above the centre)", low_stalls)]:
+    print(f"   {name}: {sorted(float(round(gap_mm(r), 1)) for r in group)}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** In the successful episodes the motion output reaches zero below the height where the grip
+output switches to "close", or at most a couple of millimetres above it (the hand trails its command, so it
+settles a little lower than that zero): the fingers close as the hand comes to rest. In the low stalls the order is
+reversed, by more: the motion output reaches zero several millimetres *above* the closing height, the hand settles
+there, and the grip output there still says "open". Neither output is far from the data; the two rounded-off steps
+simply sit in the wrong order. Letting the expert move the hand carries it through the learner's fixed point, down
+to where the learner's own grip closes: the hybrid result above. (A probe that moves only the hand's height is a
+simplification; the printed lists for all the episodes are the evidence, not the picture of one. Some stalls end
+higher up, several centimetres above the cube, and the probe does not explain those.)
+
+And nothing in the demonstrations says what to do *after* stopping a few millimetres too high: the expert never
+stopped there, so the data hold no "go down the rest of the way" or "rise and line up again" from such a state.
+One stall, as a clip:
+"""))
+
+CELLS.append(code(r"""
+if not stalls:
+    print("none of these 20 episodes stalled; the stored rate above is the measured one")
+else:
+    r = (low_stalls or stalls)[0]
+    print(f"layout seed {r['seed']}, task {r['task']}")
+    display(show_video(clip_episode(policy_300_shipped, r["seed"], r["task"]), fps=10, width=380))
+"""))
+
+CELLS += quiz_cells("16.2",
+    "A cloned policy for inserting a peg into a hole succeeds in 60 % of trials. With an expert controller deciding "
+    "the arm's motion and the policy deciding only when to release the peg, success is 62 %; with the expert "
+    "deciding the release and the policy moving the arm, it is 97 %. Where should more data or a better model go?",
+    ["Into the release decision: the policy releases at the wrong moment",
+     "Into the motion: the arm does not bring the peg to where releasing is right, even though it knows when "
+     "to let go",
+     "Into both equally: each hybrid fixes one component, so the two failures are independent and add up",
+     "Into neither: the hybrids show the policy is already as good as its expert in each component taken alone"],
+    "A",
+    "The hybrid that hands one component to the expert measures how much is lost in that component. Here giving "
+    "the expert the motion barely helps (60 to 62 %), while giving it the release almost solves the task (97 %): "
+    "the motion is fine and the release is the failure. This is the mirror image of the pick-and-place result, "
+    "where the expert's motion helped and the expert's grip did not. If both components were failing, both hybrids "
+    "would help; here only one does. And if the policy were as good as the expert in each component, neither hybrid "
+    "would raise success by 37 points.")
+
+# ------------------------------------------------------------------------------------------------------ 16.6
+CELLS.append(md(r"""
+## 16.6 DAgger: ask the expert where the learner goes
+
+Compounding error comes from a mismatch: the learner is trained on the expert's states and tested on its own. If
+the data cannot come to the learner's states by themselves, collect them there. **DAgger** (*Dataset
+Aggregation*; Ross, Gordon and Bagnell, *A Reduction of Imitation Learning and Structured Prediction to No-Regret
+Online Learning*, AISTATS 2011) does exactly that:
+
+1. Train a policy on the demonstrations (round 0 is plain cloning).
+2. Run it, and at every state it visits, ask the expert what it *would* have done there. Record that label, but
+   execute the learner's action (in early rounds, with probability $\beta$ the expert's), so that the run goes
+   where the learner takes it.
+3. Add the new (state, expert label) pairs to the dataset, retrain from scratch, and repeat.
+
+Over rounds the data come to cover the states the learner actually reaches, and the theory says the learner's
+error then grows like $\varepsilon T$ instead of $\varepsilon T^2$. The price is the step that plain cloning never
+needs: an expert that can be **queried in any state**, including states it would never have entered itself. Here
+that is free: `relabel(env)` runs the scripted expert on the simulator's current true state, whatever brought it
+there. With a person as the expert it is the expensive part.
+
+Before the code, the one step that decides what is executed and what is recorded:
+"""))
+
+CELLS += exercise_cells("16.2",
+    r"""
+### Exercise 16.2 · One DAgger step: what to execute, what to record
+
+Implement `dagger_mixture(expert_action, learner_action, beta, rng)`. It returns a pair `(executed, label)`:
+
+* `executed` is the expert's action with probability `beta` and the learner's action otherwise, decided by **one**
+  draw `rng.random() < beta` per call (the whole action comes from one of the two, never a blend or a mix of
+  components);
+* `label` is what goes into the dataset for this state.
+
+Both are NumPy arrays of the same shape as the inputs.
+""",
+    r"""
+def dagger_mixture(expert_action, learner_action, beta, rng):
+    # YOUR CODE HERE
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    expert, learner = np.array([0.5, -0.2, 0.9, 1.0]), np.array([-0.3, 0.4, 0.1, -1.0])
+    out = fn(expert, learner, 0.5, np.random.default_rng(0))
+    assert isinstance(out, tuple) and len(out) == 2, "return a pair (executed, label)"
+    for beta, want, who in [(1.0, expert, "the expert"), (0.0, learner, "the learner")]:
+        executed, _ = fn(expert, learner, beta, np.random.default_rng(1))
+        assert np.shape(executed) == (4,), f"executed should have shape (4,), got {np.shape(executed)}"
+        assert np.allclose(executed, want), f"with beta = {beta} {who} must always act (the expert acts with probability beta)"
+    rng = np.random.default_rng(2)
+    results = [fn(expert, learner, 0.3, rng) for _ in range(4000)]
+    for executed, label in results[:50]:
+        assert not np.allclose(executed, 0.3 * expert + 0.7 * learner), (
+            "executed is a blend (beta * expert + (1 - beta) * learner); execute one policy's whole action")
+        assert np.allclose(executed, expert) or np.allclose(executed, learner), (
+            "executed mixes components of the two actions; draw one coin per call, not one per component")
+    labels = np.array([label for _, label in results])
+    assert not np.allclose(labels, np.array([e for e, _ in results])), (
+        "the label is the executed action; it must be the expert's action whoever acted, since that is the whole "
+        "point of DAgger: the expert says what it would have done in the learner's state")
+    assert np.allclose(labels, expert), "the label must always be the expert's action"
+    share = np.mean([np.allclose(e, expert) for e, _ in results])
+    assert not abs(share - 0.7) < 0.05, (
+        f"the expert acted in {share:.2f} of the calls with beta = 0.3: that is probability 1 - beta. "
+        "The expert acts with probability beta")
+    assert abs(share - 0.3) < 0.05, f"the expert acted in {share:.2f} of the calls with beta = 0.3; expected about 0.3"
+    a = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(7))[0], expert) for _ in range(5)]
+    assert len(set(a)) == 1, "the result must depend only on rng: use rng.random(), not another random source"
+""",
+    r"""
+def dagger_mixture(expert_action, learner_action, beta, rng):
+    executed = expert_action if rng.random() < beta else learner_action
+    return np.array(executed), np.array(expert_action)       # the label is the expert's, whoever acted
+""", "dagger_mixture")
+
+CELLS.append(md(r"""
+The library's version is the same coin inside the rollout loop, followed by the aggregation and the retraining.
+`dagger` lowers $\beta$ from its starting value in round 1 to 0 in the last round, so the final rounds collect
+labels on the learner's own states only.
+"""))
+
+CELLS.append(src("learn.bc", "dagger_episode", "dagger"))
+
+CELLS.append(md(r"""
+To see what DAgger adds, run one round's worth of rollouts by hand: the 20-demonstration learner acting alone
+($\beta = 0$), the expert labelling every state it passes through. In the side view each label is an arrow: the
+motion the expert asks for at that state, drawn in the same two coordinates (towards or away from the cube, up
+or down).
+"""))
+
+CELLS.append(code(r"""
+rng = np.random.default_rng(0)
+env = PickPlace()
+labelled = []
+for e, s in enumerate(eval_seeds(scaled(6, 2), EVAL_SEED)):     # the first 6 layouts of the evaluation above
+    features, labels, _ = dagger_episode(env, relabel, policy_20, 0.0, rng, int(s), TASKS[e % len(TASKS)])
+    labelled.append((features[:, :STATE_DIM], labels))
+
+fig, ax = plt.subplots(figsize=(7.5, 5))
+for e in range(20):
+    ax.plot(*(100 * tube_20[demos["episode"][demos["episode"] < 20] == e]).T, color="0.8", lw=1.0, zorder=1)
+for states, labels in labelled:
+    path, here = 100 * side_view(states), side_view(states)
+    away = (states[:, 0:2] - states[:, 4:6]) / np.maximum(here[:, :1], 1e-6)    # unit vector from the cube to the hand
+    sideways = np.sum(labels[:, 0:2] * away, axis=1)                            # the label's motion along it
+    ax.plot(*path.T, color=PALETTE[7], lw=1.0, alpha=0.8, zorder=2)
+    k = np.arange(0, len(states), 6)
+    ax.quiver(path[k, 0], path[k, 1], sideways[k], labels[k, 2], color=PALETTE[4], angles="xy", scale=12,
+              width=0.004, zorder=3)
+ax.plot([], [], color="0.8", label="the 20 demonstrations")
+ax.plot([], [], color=PALETTE[7], label="learner (20 demonstrations), acting alone")
+ax.plot([], [], color=PALETTE[4], marker=r"$\rightarrow$", ls="none", ms=12, label="the expert's label (every 6th step)")
+ax.set(xlim=(0, 25), ylim=(0, 32))
+finish(ax, "What DAgger records: the expert's answer in the learner's states", "hand's sideways distance from the cube (cm)",
+       "hand height (cm)", legend=False)
+ax.legend(loc="upper left", fontsize=8)
+plt.show()
+print(f"{sum(len(l) for _, l in labelled)} new labelled states from {len(labelled)} episodes")
+states, labels = np.concatenate([s for s, _ in labelled]), np.concatenate([l for _, l in labelled])
+beside = (states[:, 2] < 0.07) & (side_view(states)[:, 0] > 0.02)      # below 7 cm and more than 2 cm to the side
+fingers_open = states[:, 3] > 0.07
+print(f"states below 7 cm and more than 2 cm beside the cube: {beside.sum()}")
+print(f"   with the fingers open ({np.sum(beside & fingers_open)}): the label rises (dz > 0) in "
+      f"{np.mean(labels[beside & fingers_open, 2] > 0):.0%}" if np.any(beside & fingers_open) else "   none with open fingers")
+print(f"   with the fingers (partly) closed ({np.sum(beside & ~fingers_open)}): the label opens them without moving in "
+      f"{np.mean((labels[beside & ~fingers_open, 3] < 0) & np.all(labels[beside & ~fingers_open, :3] == 0, axis=1)):.0%}"
+      if np.any(beside & ~fingers_open) else "   none with closed fingers")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** Where the learner has wandered off the tube, the labels point back to it. Low and beside the
+cube, with the fingers open, they point straight up: the expert's rule there is "rise before moving sideways, so
+the fingers do not sweep the table". Where the learner has closed its fingers on nothing, the expert's first answer
+is "open them" with no motion at all, so those states carry no arrow. Both are exactly the pairs the
+demonstrations lack.
+
+Running the full algorithm takes about eight minutes (four rounds of 20 rollouts, five trainings, an evaluation per
+round), so it was run ahead of time; `pick_dagger.pt` holds the final policy and every round's log. The fair
+comparison is cloning from the same 20 demonstrations **trained for as many Adam steps** as DAgger's final
+network, also stored in the file; against cloning trained for fewer steps DAgger would look better than it is.
+"""))
+
+CELLS.append(code(r"""
+_, _, _, config_dagger, metrics_dagger = load_bc(hub.require("pick_dagger.pt"), device=DEVICE)
+log = metrics_dagger["log"]
+print(f"DAgger: {config_dagger['demos']} demonstrations, {config_dagger['rounds']} rounds of "
+      f"{config_dagger['episodes_per_round']} rollouts, beta from {config_dagger['beta']} down to 0")
+print(f"{'round':>6s}{'labels':>9s}{'beta':>7s}{'parked':>9s}{'above':>8s}{'success':>9s}{'final distance':>17s}")
+for r in range(len(log["dataset_size"])):
+    print(f"{r:6d}{log['dataset_size'][r]:9,d}{log['beta'][r]:7.2f}{log['parked'][r]:9.2f}{log['above'][r]:8.2f}"
+          f"{log['success'][r]:9.2f}{100 * log['median_final_distance'][r]:14.1f} cm")
+print("(each round evaluated by dagger on 100 layouts of its own training seed)")
+
+matched = metrics_dagger["matched"]
+print(f"\non the 100 common layouts{'':10s}" + "".join(f"{s:>9s}" for s in ("above", "parked", "stalled", "success")))
+for name, m in [(f"cloning, {matched['adam_steps']:,} Adam steps", matched), ("DAgger, final policy", metrics_dagger)]:
+    print(f"{name:35s}" + "".join(f"{m[s]:9.2f}" for s in ("above", "parked", "stalled", "success")))
+print(f"DAgger's stalls end (median) {100 * metrics_dagger['stall_distance']:.1f} cm sideways and "
+      f"{100 * metrics_dagger['stall_height']:.1f} cm above the cube's centre")
+runs = metrics_dagger["seed_runs"]
+print(f"\nover training seeds {runs['seeds']} (this file is seed {runs['shipped']}, the median): DAgger passes over "
+      f"the cube more often than matched cloning by {' / '.join(f'{v:.2f}' for v in runs['above_gain'])} "
+      f"(range {metrics_dagger['above_gain_range']}), and parks less often by "
+      f"{' / '.join(f'{v:.2f}' for v in runs['parked_drop'])} (range {metrics_dagger['parked_drop_range']})")
+"""))
+
+CELLS.append(code(r"""
+fig, ax = plt.subplots(figsize=(8, 3.6))
+rounds = np.arange(len(log["parked"]))
+ax.plot(rounds, log["parked"], "o-", color=PALETTE[7], label="parked")
+ax.plot(rounds, log["above"], "s-", color=PALETTE[0], label="hand passed over the cube")
+ax.plot(rounds, log["success"], "^-", color=PALETTE[2], label="success")
+ax.set_xticks(rounds); ax.set_ylim(-0.03, 1.03)
+finish(ax, "DAgger from 20 demonstrations, round by round", "round (0 = plain cloning)", "share of episodes")
+plt.show()
+
+labels_after = log["dataset_size"][-1]
+for n, rows, row in zip(curve["sizes"], curve["rows"], curve["success"]):
+    if n in (100, 300):
+        print(f"plain cloning from {n} fresh demonstrations ({rows:,} labels): success {' / '.join(f'{v:.2f}' for v in row)}")
+print(f"DAgger ended with {labels_after:,} labels: success {metrics_dagger['success']:.2f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* DAgger does what it promises about the states, partly. In the log, the hand comes to pass over the cube in most
+  episodes, and it parks less often than in round 0; parking need not keep falling round after round (read the
+  printed column: it can drop after the first round and then stay roughly level). The labels brought the learner
+  back towards the tube. Round 0 is cloning trained for far fewer steps, so the log flatters DAgger; against cloning
+  trained for as many steps, the gain is real but smaller, and it varies with the training seed: the last printed
+  line gives it for all three seeds (passing over the cube by 0.35 to 0.62 more often, parking by 0.07 to 0.17 less
+  often). Do not take the largest value as typical.
+* It does not do what we want about the task. Success is 0.00 to 0.02 for both, on every seed: parking has turned
+  into stalls, off to the side of the cube and above it (the medians printed above).
+* The labels were worth less than demonstrations. With fewer labels than DAgger collected, plain cloning from
+  100 fresh demonstrations already succeeds in about four episodes in ten, and from 300 in most. The labels come
+  from different sources, which is the point: a DAgger label is the teacher's answer in one state the learner
+  stumbled into, while a fresh demonstration is a whole successful episode.
+* One thing here is not explained, and it is better to say so than to guess. At its stalls DAgger's final policy
+  outputs a motion of about zero, although the aggregated labels near those states are consistent with one another
+  and far from zero. "It averages conflicting labels" was tested when the checkpoint was built and is not the
+  reason.
+
+So the two learners of this Part end in the same place: a hand that stops before the cube, at a state where the
+data do not say clearly enough how to go on.
+"""))
+
+CELLS += quiz_cells("16.3",
+    "You have 50 demonstrations of a dishwasher-loading task, recorded by a person through a teleoperation rig and "
+    "replayed into a dataset. You want to run DAgger. What do you need that you did not need to clone them?",
+    ["Someone who labels the states the learner itself reaches",
+     "A reward function, to tell which of the learner's rollouts were good enough to add to the dataset",
+     "A simulator that can be reset to the exact states of the 50 demonstrations, to replay and relabel them",
+     "More demonstrations up front, since DAgger retrains from scratch every round and needs a strong start"], "A",
+    "DAgger's new data are expert labels on the learner's own states, so the expert must be available while (or "
+    "after) the learner runs, and must answer in states it would never have entered itself. With a scripted expert "
+    "that reads the simulator this is free (relabel); with a person it is the expensive part, and people find it "
+    "hard to label a state they are not in control of (HG-DAgger, below, lets them take over instead). DAgger needs "
+    "no reward: it is still imitation. Relabelling the expert's own states adds nothing new, since the expert's "
+    "labels there are already in the data. And it starts from whatever cloning gives; round 0 can be weak.")
+
+# ------------------------------------------------------------------------------------------------------ 16.7
+CELLS.append(md(r"""
+## 16.7 What the action means
+
+The demonstrations could have been recorded with the action written differently, and the choice changes how hard
+the regression is. This task's action is a **delta** in **hand space**: "move the hand by this much", in metres
+(scaled by 2 cm), with inverse kinematics and the PD servos below. Two alternatives are common:
+
+* an **absolute target**: "put the hand at $(x, y, z)$", the commanded position itself;
+* **joint space**: joint angles or joint displacements, which skips the inverse kinematics but makes the
+  network learn the arm's geometry (the policy here does not even see the joint angles).
+
+The absolute target carries the same information as the delta (target = hand + 2 cm × delta), so in principle a
+network can learn either. In practice their scales differ: across the dataset the target varies by tens of
+centimetres, as much as the hand itself, while the part that matters, where to go *from here*, is at most 2 cm.
+After normalisation the regression spends its accuracy on the large part. The next cell trains both on the same
+40 demonstrations (three seeds) and scores each on 60 held-out episodes by the motion it implies, in action units.
+"""))
+
+CELLS.append(code(r"""
+train, held = demos["episode"] < 40, demos["episode"] >= 240           # 40 demonstrations; 60 held out, whole
+target = obs_all[:, :3] + 0.02 * act_all[:, :3]                         # where the delta sends the commanded hand
+for seed in range(3):                                                  # about 3 seconds per seed
+    delta_fn, *_ = bc_train(obs_all[train], act_all[train], scaled(30, 2), device=DEVICE, seed=seed)
+    target_fn, *_ = bc_train(obs_all[train], np.column_stack([target[train], act_all[train, 3]]), scaled(30, 2),
+                             device=DEVICE, seed=seed)
+    implied = (target_fn(obs_all[held])[:, :3] - obs_all[held, :3]) / 0.02       # the motion the target implies
+    print(f"seed {seed}: held-out error of the motion, delta {np.mean((delta_fn(obs_all[held])[:, :3] - act_all[held, :3]) ** 2):.3f}"
+          f",  absolute target {np.mean((implied - act_all[held, :3]) ** 2):.3f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** On every seed the delta's error is several times smaller. Nothing about the network changed,
+only what its output means. (This compares fitting errors, not success when run; the deltas are what every policy
+of this notebook uses.) Normalisation is part of the same story: it puts every input and output on a common scale,
+and it is the reason the absolute target's large spread swamps its small, important part.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ real robot
+CELLS.append(md(r"""
+## On a real robot
+
+> **The expert is a person.** Real demonstrations come from teleoperation (a joystick, a VR controller, or a
+> second "leader" arm that the robot copies) or from kinesthetic teaching (moving the robot by hand). Each episode
+> costs minutes of someone's time, so datasets for one task run to tens or hundreds of episodes, like the curve in
+> 16.3. And unlike `relabel`, a person cannot be queried in an arbitrary state for free: to label a state they have
+> to be put into it, and labelling a motion you are not in control of is hard. Practical variants of DAgger let the
+> person take over when the robot goes wrong and record the correction: HG-DAgger (Kelly, Sidrane,
+> Driggs-Campbell and Kochenderfer, *HG-DAgger: Interactive Imitation Learning with Human Experts*, arXiv 2018) is
+> one.
+>
+> **Noise during demonstrations.** Another way to put recovery into the data without querying the expert later is
+> to disturb the expert while it demonstrates, so the demonstrations themselves contain corrections back to the
+> path: DART (Laskey, Lee, Fox, Dragan and Goldberg, *DART: Noise Injection for Robust Imitation Learning*, CoRL
+> 2017). The demonstrations of this Part were recorded with noise 0.3 (per-episode heights, offsets and speed, and
+> Gaussian noise on free moves) and store the executed, noisy actions as labels; whether that noise helps cloning
+> here, against clean demonstrations of the same size, was not measured, so this Part makes no claim about it.
+>
+> **What the policy sees.** These policies read the simulator's true state: positions to a fraction of a
+> millimetre. A real robot gets them from perception (Part 13) with errors of millimetres to centimetres, or skips
+> them and reads camera images directly, which is what the policies of Part 19 do.
+>
+> **Underneath.** The policy commands hand displacements at 20 Hz; inverse kinematics and joint servos at a much
+> higher rate do the rest. That split (a learned policy at a few tens of hertz over a fast classical controller) is
+> how most learned manipulation policies are deployed.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ takeaways
+CELLS.append(md(r"""
+## Takeaways
+
+* **Behaviour cloning is supervised regression** from observations to the expert's actions. Split the data by
+  episode, normalise inputs and outputs, and score the policy by running it.
+* With enough demonstrations it works (the curve of 16.3). With few, the learner's small errors take it **out of
+  the demonstrations**, where nothing tells it how to recover: compounding error.
+* **DAgger** fixes the data, not the model: it asks the expert what to do in the states the learner reaches. Here
+  its labels brought the hand back over the cube, but did not make it grasp, and were worth less than fresh
+  demonstrations.
+* The failure that remains is a **stall just short of the cube**: the regressed motion rounds off the expert's
+  "descend, then stop and close" and comes to rest a few millimetres too high, with the fingers open. The hybrid
+  test (expert motion, learner grip) puts the blame on the motion.
+* In the loop of Part 1, this policy replaces **plan** and **control**: it decides where the hand goes next and
+  commands it. It does not sense or estimate; it is handed the true state by the simulator, as the RL policies of
+  Part 14 were.
+
+**Next: Part 17, action chunking and ACT.** Every policy here decides one small step at a time, from the current
+state alone, and its trouble is near-zero output exactly where the expert slowed down. What if the policy
+predicted a whole stretch of motion at once, a chunk of the next 16 actions, and executed it before deciding
+again? Part 17 measures whether that gets the hand past the stall, and what new problem chunks bring when the
+demonstrations disagree.
+"""))
