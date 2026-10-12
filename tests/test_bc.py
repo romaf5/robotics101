@@ -255,8 +255,11 @@ def test_bc_from_200_pick_demos_beats_bc_from_20(pick_demos_200, bc_200):
     policy_fn, *_ = bc_train(*pick_dataset(pick_demos_200, episodes=20), PICK_EPOCHS[20], device="cpu", seed=0)
     result = {20: evaluate_pick(policy_fn, 40, seed=0), 200: evaluate_pick(bc_200, 40, seed=0)}
     print({n: {s: r[s] for s in (*END, "fill_ins")} for n, r in result.items()})
-    # The raw flags (not filled in from later stages) come in order: 0 of 150 episodes broke it (seeds 0-2, 50 each)
-    assert all(e["raw"]["reached"] >= e["raw"]["lifted"] >= e["raw"]["success"] for e in result[200]["episodes"])
+    # A fill-in is a correction the evaluation applies so the stage rates are ordered: an episode that lifted the cube
+    # counts as having reached it. One can occur legitimately: a cloned hand may grasp the cube 2.17 cm off-centre,
+    # outside the 2 cm "reached" test, and lift it. Measured (training = evaluation seed, 40 episodes): from 200
+    # demonstrations 0 / 1 / 0 / 0 fill-ins on seeds 0-3, from 20 demonstrations 0 on each; at most 2 leaves room.
+    assert result[200]["fill_ins"] <= 2 and result[20]["fill_ins"] <= 2
     assert result[20]["success"] <= 0.15                                 # measured 0.0 (seeds 0-2: 0-5 %)
     assert result[200]["success"] >= result[20]["success"] + 0.4         # measured 0.725 (seeds 0-2: 70-82 %)
 
@@ -275,7 +278,8 @@ def test_cloning_stalls_by_how_it_moves_not_by_how_it_grips(bc_200):
 
 
 @pytest.mark.slow
-def test_dagger_from_20_pick_demos_stops_parking_the_hand_but_does_not_grasp(pick_demos_200):
+def test_dagger_from_20_pick_demos_parks_the_hand_less_often_but_does_not_grasp(pick_demos_200):
+    """With cloning given as many steps, DAgger parks less often and passes over the cube more often; neither grasps."""
     # Measured against the plan's prediction that DAgger from 20 demonstrations beats cloning them by 15 points of
     # success. Training seed = evaluation seed 0 / 1 / 2, 50 episodes, one thread. Cloning is trained for as many
     # Adam steps as DAgger's final network (about 1100 epochs, 6600 steps): that matters, since cloning for only 100
@@ -380,7 +384,7 @@ def test_pasted_sources_run_in_the_notebook_namespace(few_pick_demos, tmp_path):
     assert np.array_equal(loaded_fn(obs[:5]), policy_fn(obs[:5]))
 
 
-DEVICES = ["cpu"] +["cuda"] * torch.cuda.is_available() + ["mps"] * torch.backends.mps.is_available()
+DEVICES = ["cpu"] + ["cuda"] * torch.cuda.is_available() + ["mps"] * torch.backends.mps.is_available()
 
 
 @pytest.mark.parametrize("device", DEVICES)

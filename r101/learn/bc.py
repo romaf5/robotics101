@@ -5,11 +5,13 @@ weakness is compounding error: small mistakes carry the learner into states the 
 where it has no data. DAgger fixes the data, not the model: it runs the learner, asks the expert what it would have
 done in every state the learner visited, adds those labels to the dataset and retrains.
 
-What this looks like on pick-and-place (measured; the numbers are in tests/test_bc.py): cloned from 20
-demonstrations, the hand mostly drifts and ends parked on the table beside the cube. DAgger from those 20 parks it
-far less often and brings it over the cube, but rarely grasps. Cloned from 200 demonstrations, most failures stall,
-the hand still and the gripper open, close to the cube. evaluate_pick's expert and expert_dims arguments separate
-the causes: letting the expert decide the grip does not raise success, letting it move the hand does (to 98-100 %).
+What this looks like on pick-and-place (measured on four seeds; the numbers are in tests/test_bc.py): cloned from 20
+demonstrations, the hand often ends parked on the table away from the cube (about a third of episodes, with cloning
+trained for as many steps as DAgger). DAgger from those 20 parks it far less often (about a tenth) and makes the hand
+pass over the cube in most episodes, but neither grasps (success 0 to 0.02). Cloned from 200 demonstrations, most
+failures stall, the hand still and the gripper open, close to the cube. evaluate_pick's expert and expert_dims
+arguments tell the grip from the motion: letting the expert decide the grip does not raise success, letting it move
+the hand does (to 98-100 %).
 
 Conventions: data arrive as NumPy arrays; Normalizer works on NumPy; the network runs in float32 on any device
 (cuda, mps, cpu); a policy_fn takes and returns NumPy arrays (one observation or a batch) and clips actions to
@@ -280,7 +282,7 @@ def dagger(env_fn, expert, obs, act, rounds, episodes_per_round, epochs, beta=0.
 
 
 def save_bc(path, model, normalizers, config, metrics):
-    """Write a checkpoint {"state_dict", "config", "metrics"}: weights, normaliser statistics, the network's shape."""
+    """Write a checkpoint {"state_dict", "config", "metrics"}; it sets config["model"] (a different one raises)."""
     def plain(x):  # NumPy scalars and arrays as Python numbers and lists, which torch.load(weights_only=True) accepts
         if isinstance(x, dict):
             return {k: plain(v) for k, v in x.items()}
@@ -291,7 +293,8 @@ def save_bc(path, model, normalizers, config, metrics):
     shape = {"obs_dim": model.obs_dim, "act_dim": model.act_dim, "hidden": list(model.hidden)}
     given = config.get("model", shape)  # the network's shape goes into config["model"]; a different one is an error
     if not (isinstance(given, dict) and {**given, "hidden": list(given.get("hidden", ()))} == shape):
-        raise ValueError(f"config['model'] is {given!r}, but the network's shape is {shape}")
+        raise ValueError(f"config['model'] is {given!r}: save_bc stores the network's shape {shape} under that key, "
+                         "so leave 'model' out of the config")
     state = {"model": {k: v.detach().cpu() for k, v in model.state_dict().items()},
              "normalizers": {name: n.state_dict() for name, n in normalizers.items()}}
     pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
