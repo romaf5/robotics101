@@ -3,8 +3,9 @@
 Hook: a hand told to rest on a table that is higher than the robot believes.  Act 1: a force on the hand, its lever
 arm about each joint, and the two torques it causes; the force turns until its line passes through the elbow.
 Act 2: a virtual spring from the hand to a target pulls a simulated arm there; then the hand is pushed and gives way
-by force over stiffness, for a soft and a stiff spring.  Act 3: the Panda lowers a ball onto a table that is 3 cm
-higher than it believes, under stiff position control and under a soft impedance, with the two contact forces.
+by force over stiffness; pushed again, the spring is made ten times stiffer and the hand comes ten times closer.
+Act 3: the Panda lowers a ball onto a table that is 3 cm higher than it believes, under stiff position control and
+under a soft impedance, with the two contact forces.
 Act 4: the Panda's seven joints against the six numbers of the hand's pose: the elbow swings, the hand stays.
 
 Everything on screen is computed by r101 when the scene renders: the planar arm is integrated with r101.dynamics,
@@ -43,16 +44,20 @@ FPS = 30                                            # samples per second of ever
 
 def spring_arm(q0, goal, K, D, seconds, push=np.zeros(2)):
     """Joint angles, FPS per second, of the two-link arm whose tip is pulled to `goal` by a spring K and a damper D
-    (through Jᵀ, with gravity and Coriolis torques compensated) while the force `push` acts on the tip."""
+    (through Jᵀ, with gravity and Coriolis torques compensated) while the force `push` acts on the tip.
+    K may instead be a function of the time (s) that returns the pair (K, D), held for each sample."""
+    gains = K if callable(K) else (lambda t: (K, D))
+
     def f(x, u):
         q, qd = x[:2], x[2:]
         J = jacobian_planar(q, LEN)
-        F = K * (goal - fk_planar(q, LEN)[-1]) - D * (J @ qd)
+        F = k * (goal - fk_planar(q, LEN)[-1]) - d * (J @ qd)
         tau = J.T @ F + arm2_coriolis(q, qd, P2) + arm2_gravity(q, P2)
         return np.r_[qd, arm2_forward_dynamics(q, qd, tau + J.T @ u, P2)]
 
     x, out = np.r_[q0, 0.0, 0.0], [np.asarray(q0, float)]
-    for _ in range(round(seconds * FPS)):
+    for i in range(round(seconds * FPS)):
+        k, d = gains(i / FPS)
         for _ in range(8):
             x = rk4_step(f, x, push, 1 / (8 * FPS))
         out.append(x[:2].copy())
@@ -69,9 +74,22 @@ PUSH = np.array([5.0, 0.0])                                         # newtons
 REACH = spring_arm(ik_planar_2link(START, LEN, elbow=1), GOAL, K_SOFT, D_SOFT, 3.0)
 PUSHED_SOFT = spring_arm(REACH[-1], GOAL, K_SOFT, D_SOFT, 2.5, push=PUSH)
 BACK_SOFT = spring_arm(PUSHED_SOFT[-1], GOAL, K_SOFT, D_SOFT, 2.0)
-PUSHED_STIFF = spring_arm(BACK_SOFT[-1], GOAL, K_STIFF, D_STIFF, 1.5, push=PUSH)
+PUSHED_AGAIN = spring_arm(BACK_SOFT[-1], GOAL, K_SOFT, D_SOFT, 2.0, push=PUSH)
+RAMP = 3.0                                                          # s: the stiffness goes from soft to stiff
+
+
+def stiffness_at(t):
+    """Stiffness and damping at time t of the ramp: K grows by the same factor every second, D in step."""
+    s = min(t / RAMP, 1.0)
+    return K_SOFT * (K_STIFF / K_SOFT) ** s, D_SOFT * (D_STIFF / D_SOFT) ** s
+
+
+PUSHED_STIFF = spring_arm(PUSHED_AGAIN[-1], GOAL, stiffness_at, None, RAMP + 0.5, push=PUSH)   # pushed throughout
 GIVE_SOFT = np.linalg.norm(tip_of(PUSHED_SOFT[-1]) - GOAL)
 GIVE_STIFF = np.linalg.norm(tip_of(PUSHED_STIFF[-1]) - GOAL)
+assert np.isclose(np.linalg.norm(tip_of(PUSHED_AGAIN[-1]) - GOAL), GIVE_SOFT, rtol=0.02)   # "the same push"
+assert np.isclose(stiffness_at(RAMP)[0], K_STIFF) and np.isclose(stiffness_at(RAMP)[1], D_STIFF)
+assert f"{100 * GIVE_STIFF:.2g}" == f"{100 * 5.0 / K_STIFF:.2g}" == "2.5"                 # the row ends as force ÷ stiffness
 assert np.linalg.norm(tip_of(REACH[-1]) - GOAL) < 2e-3                       # "the hand is pulled to the target"
 assert np.linalg.norm(PUSH) == 5.0                                           # "five newtons"
 assert np.isclose(GIVE_SOFT, 5.0 / K_SOFT, rtol=0.02) and np.isclose(GIVE_STIFF, 5.0 / K_STIFF, rtol=0.02)   # F / K
@@ -342,10 +360,12 @@ class Part07(R101Scene):
 
         goal = at(GOAL)
 
-        def stage(q, coils=7, stroke=3, push=False):
-            """The arm at joint angles q with the spring from its tip to the target (and the pushing force)."""
+        def stage(q, coils=7, stroke=3, push=False, narrow=False):
+            """The arm at joint angles q with the spring from its tip to the target (and the pushing force);
+            `narrow`: the zigzag narrows with the spring's length, so that a short spring stays a spring."""
             arm = planar_arm(q, LEN, base=base, scale=s)
-            parts = VGroup(spring_shape(arm.joints[-1], goal, coils=coils, stroke_width=stroke), arm)
+            width = min(0.16, 0.4 * np.linalg.norm(arm.joints[-1] - goal)) if narrow else 0.16
+            parts = VGroup(spring_shape(arm.joints[-1], goal, coils=coils, width=width, stroke_width=stroke), arm)
             if push:
                 tip = arm.joints[-1]
                 parts.add(Arrow(tip + 0.42 * RIGHT, tip + 1.82 * RIGHT, buff=0, color=F_C, stroke_width=9, tip_length=0.3))
@@ -405,7 +425,6 @@ class Part07(R101Scene):
         heading = T("pushed, the hand gives way by", size=30, color=MUTED).move_to([3.3, 0.0, 0])
         formula = T("force ÷ stiffness", size=34, color=EMPH).next_to(heading, DOWN, buff=0.25)
         soft_row = row(K_SOFT, GIVE_SOFT).next_to(formula, DOWN, buff=0.45)
-        stiff_row = row(K_STIFF, GIVE_STIFF).next_to(soft_row, DOWN, buff=0.35)
         with self.say("And the spring is still there when the hand has arrived. Push the hand with five newtons, "
                       "and it gives way by the force divided by the stiffness. Let go, and it comes back.") as tr:
             self.play(FadeOut(trail), FadeOut(no_ik), run_time=0.5)
@@ -423,20 +442,35 @@ class Part07(R101Scene):
             play_motion(scene, BACK_SOFT, seconds=2.0)
 
         name = T("impedance control", size=40, color=EMPH).move_to([3.3, -3.1, 0])
+        last_stiff = len(PUSHED_STIFF) - 1
+
+        def stiffer(al):                                   # K and the hand at the same instant of the ramp
+            K = stiffness_at(int(round(al * last_stiff)) / FPS)[0]
+            return K, np.log(K / K_SOFT) / np.log(K_STIFF / K_SOFT)   # and how far it has come, from 0 to 1
+
+        def stiff_stage(al):
+            s = stiffer(al)[1]
+            return stage(PUSHED_STIFF[int(round(al * last_stiff))], coils=7 + int(round(6 * s)), stroke=3 + 3 * s, push=True,
+                         narrow=True)
+
+        def live_row(al):
+            K = stiffer(al)[0]
+            return row(K, np.linalg.norm(PUSH) / K).next_to(soft_row, DOWN, buff=0.35)
+
         with self.say("The stiffness is a number in our code. Make it ten times larger, and the same push moves "
                       "the hand ten times less. Choosing how the hand responds to a force is called impedance "
                       "control.") as tr:
             self.remove(scene)
-            scene = stage(BACK_SOFT[-1])
+            scene = stage(PUSHED_AGAIN[0], push=True)
             self.add(scene)
-            self.play(rebuild(scene, lambda al: stage(BACK_SOFT[-1], coils=7 + int(round(6 * al)), stroke=3 + 3 * al)),
-                      run_time=1.5)
-            self.wait(max(0.1, tr.get_remaining_duration() - 8.0))
-            self.remove(scene)
-            scene = stage(PUSHED_STIFF[0], coils=13, stroke=6, push=True)
-            self.add(scene)
-            play_motion(scene, PUSHED_STIFF, seconds=1.5, coils=13, stroke=6, push=True)
-            self.play(FadeIn(stiff_row), run_time=1.0)
+            last_again = len(PUSHED_AGAIN) - 1
+            self.play(rebuild(scene, lambda al: stage(PUSHED_AGAIN[int(round(al * last_again))], push=True),
+                              rate_func=linear),
+                      Indicate(soft_row[2], color=EMPH, scale_factor=1.2), run_time=last_again / FPS)
+            stiff_row = live_row(0.0)
+            self.play(TransformFromCopy(soft_row, stiff_row), run_time=0.6)
+            self.play(rebuild(scene, stiff_stage, rate_func=linear), rebuild(stiff_row, live_row, rate_func=linear),
+                      run_time=last_stiff / FPS)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.2))
             self.play(Write(name), run_time=1.4)
         self.wait(1.0)
