@@ -9,16 +9,18 @@ CELLS.append(md(r"""
 ---
 # Part 11 · State estimation
 
-Every controller and every planner in this course so far has been handed the state. The PD loop of Part 6 read
-the joint angles, LQR in Part 8 multiplied *the* state by a gain, and the planner of Part 10 started from *the*
-start configuration. In simulation that is free: the state is a variable you can print. A real robot has no
+Every controller and every planner in this course so far has been handed the state, apart from the loop of
+Part 1, which averaged its last five joint readings. The PD loop of Part 6 read the joint angles, LQR in Part 8
+multiplied *the* state by a gain, and the planner of Part 10 started from *the* start configuration. In
+simulation that is free: the state is a variable you can print. A real robot has no
 such variable. It has sensors, and sensors report something related to the state, late, and with noise: a wheel
 encoder that slips, a range finder that is off by a few centimetres, a camera that sees one landmark and not the
 next.
 
 So a robot never knows its state. What it can have is a **belief**: a probability distribution over the states
 it might be in. This Part is about keeping that belief up to date, which is the *estimate* box of the loop
-sense → estimate → plan → control → act.
+sense → estimate → plan → control → act. Part 1's average of readings was the crudest thing that box can hold;
+the filters below also know how the robot moves.
 
 You know the statistics already: a belief is a posterior, and Bayes' rule updates it. What is specific to
 robots is that the state *moves* between measurements, so the posterior is computed again and again, in two
@@ -41,7 +43,7 @@ Everything below is this one loop, with four different ways of storing the belie
 **Notation.** $x$ is the state, $u$ the command, $z$ a measurement. A Gaussian belief has mean $\mu$ and
 covariance $P$. Motion noise has covariance $Q$ and measurement noise has covariance $R$. (Part 8 used the
 letters $Q$ and $R$ for the cost weights of LQR. The clash is traditional, and 11.3 shows it is not an
-accident.) In the figures the **estimate is green**, the truth is dark grey and measurements are orange.
+accident.) In the figures the **estimate is green**, the truth is dark grey and measurements are a lighter grey.
 """))
 
 CELLS.append(video(11))
@@ -75,7 +77,7 @@ Multiply by the likelihood of the reading in each cell, then normalise.
 CELLS.append(src("estimation", "histogram_predict", "histogram_update"))
 
 CELLS.append(code(r"""
-EST, TRUTH, MEAS = PALETTE[2], INK2, PALETTE[1]      # the colours of this Part: estimate, truth, measurement
+EST, TRUTH, MEAS = PALETTE[2], INK2, MUTED          # the colours of this Part: estimate, truth, measurement
 
 N_CELLS = 20
 doors = np.zeros(N_CELLS, dtype=bool); doors[[1, 4, 5, 12]] = True
@@ -113,13 +115,13 @@ fig, axes = plt.subplots(5, 2, figsize=(10, 7.5), sharex=True, sharey=True)
 for row, (cell, z, predicted, updated) in enumerate(history):
     for ax, b, name in zip(axes[row], (predicted, updated), ("after moving (predict)", f"after sensing \"{'door' if z else 'wall'}\" (update)")):
         for d in np.flatnonzero(doors):
-            ax.axvspan(d - 0.5, d + 0.5, color=MEAS, alpha=0.18, lw=0)
+            ax.axvspan(d - 0.5, d + 0.5, color=AXIS, alpha=0.45, lw=0)
         ax.bar(np.arange(N_CELLS), b, color=EST, width=0.8)
         ax.plot(cell, 0.93, "v", color=TRUTH, ms=8)
         ax.set_ylim(0, 1); ax.set_xticks(range(0, N_CELLS, 2))
         ax.set_title(f"step {row + 1}: {name}" if row or ax is axes[0][1] else "step 1: before anything (uniform)", fontsize=10)
 axes[-1][0].set_xlabel("cell"); axes[-1][1].set_xlabel("cell"); axes[2][0].set_ylabel("belief")
-fig.suptitle("Green bars: the belief.  Triangle: where the robot really is.  Orange bands: doors", y=0.995)
+fig.suptitle("Green bars: the belief.  Triangle: where the robot really is.  Grey bands: doors", y=0.995)
 plt.tight_layout(); plt.show()
 """))
 
@@ -135,10 +137,10 @@ CELLS.append(md(r"""
   are what make the door pattern recognisable.
 * The filter never sees the triangle. From the second step on its tallest bar is under it anyway, and the
   height of that bar is the filter's own statement of how sure it is.
-* Not every reading is worth the same. In steps 3 to 5 the robot is in a long stretch without doors, and
-  "wall" is what most cells would say: those updates lower the entropy only a little, less than each move
-  raises it, and the peak slowly sinks (the printed `p`). A measurement helps only as far as it tells places
-  apart.
+* Not every reading is worth the same. From step 3 on the robot is in a long stretch without doors, and
+  "wall" is what most cells would say. In steps 4 and 5 those updates lower the entropy only a little, less
+  than each move raises it, and the peak slowly sinks (the printed `p`). A measurement helps only as far as it
+  tells places apart.
 * The belief can hold several peaks at once. Remember that when the next section replaces the array by a
   single bell curve.
 
@@ -284,7 +286,7 @@ plt.tight_layout(); plt.show()
 
 CELLS.append(md(r"""
 The filled curve is always between the two others, nearer to the narrower one, and narrower than both. $K$ is
-how far it has travelled from the dashed prediction to the orange measurement.
+how far it has travelled from the dashed prediction to the grey measurement.
 
 ### The same thing with matrices
 
@@ -790,6 +792,72 @@ CELLS.append(md(r"""
 average NEES is close to 3. Here the EKF is an honest filter, and the reason matters: its uncertainty stays
 small (centimetres to a couple of decimetres, a few degrees), and over so small a region the unicycle really is almost linear.
 
+### Checking without the truth: the innovation test
+
+NEES needs the true state, which a robot never has. There is a check that needs only what the filter itself
+has. Before it uses a reading, the filter makes a claim about its own surprise: the innovation $y = z - h(\mu)$
+should be a draw from $\mathcal N(0, S)$, with $S = H P H^\top + R$ from the update. Measure the actual $y$ in
+units of that claim:
+
+$$d^2 = y^\top S^{-1} y .$$
+
+This is the **squared Mahalanobis distance** of the innovation: the squared length of $y$ after its component
+along each principal axis of $S$ has been divided by the standard deviation $S$ claims along that axis (in 1-D
+it is $y^2 / S$, the surprise counted in sigmas, squared). NEES above is the same kind of number, for the estimation error instead of the innovation.
+In filtering, $d^2$ is called the **normalised innovation squared** (NIS), and unlike NEES it needs no ground
+truth: a robot can compute it for every reading it gets.
+
+If the filter is honest, $d^2$ follows a **chi-squared distribution with as many degrees of freedom as the
+measurement has components**: 2 here, a range and a bearing. So it averages 2, and for 2 degrees of freedom the
+chance of exceeding a value $c$ is $e^{-c/2}$, so only 1% of good readings score above
+$-2 \ln 0.01 \approx 9.2$. That is the standard defence against outliers, called **gating**: compute $d^2$
+before using a reading, and discard the reading if $d^2$ is above the threshold. The cell below scores every
+reading of the run above, then makes one reading wrong on purpose.
+"""))
+
+CELLS.append(code(r"""
+GATE = -2 * np.log(0.01)                     # chi-squared, 2 degrees of freedom: P(d² > GATE) = exp(-GATE / 2) = 1%
+OUTLIER_STEP = 200 + int(np.argmax(n_seen[200:] > 0))       # the first step after 20 s with a landmark in view
+OUTLIER = np.array([1.0, 0.0])                               # a reflection: that reading's range made 1 m too long
+
+def innovation(mu, P, z, landmark):
+    '''What ekf_update computes before it moves the estimate: the innovation y, its covariance S, and H.'''
+    H = range_bearing_jacobian(mu, landmark)                 # the same Jacobian the update uses
+    y = z - range_bearing(mu, landmark)
+    y[1] = wrap_angle(y[1])
+    return y, H @ P @ H.T + R_SENSOR, H
+
+mu, P, nis = X0.copy(), np.diag([0.01, 0.01, 0.01]), []      # the run of 11.5 again, scoring each reading first
+for k in range(STEPS):
+    mu, P = ekf_predict(mu, P, U[k], DT, M_INPUT)
+    for index, z in Z[k]:
+        y, S, H = innovation(mu, P, z, LANDMARKS[index])
+        nis.append(y @ np.linalg.solve(S, y))                # the squared Mahalanobis distance of the innovation
+        if k == OUTLIER_STEP and index == Z[k][0][0]:
+            y_bad, S_bad, _ = innovation(mu, P, z + OUTLIER, LANDMARKS[index])
+            outlier, honest = y_bad @ np.linalg.solve(S_bad, y_bad), nis[-1]
+            change = ekf_update(mu, P, z, LANDMARKS[index], R_SENSOR)[0] - mu
+            change[2] = wrap_angle(change[2])
+            same_step = np.allclose(change, P @ H.T @ np.linalg.solve(S, y))        # K y, with K = P Hᵀ S⁻¹
+        mu, P = ekf_update(mu, P, z, LANDMARKS[index], R_SENSOR)
+nis = np.array(nis)
+
+print("same run as 11.5:", np.allclose(mu, means[-1]), "| this y and S give ekf_update's own correction:", same_step)
+print(f"{len(nis)} readings: average NIS {nis.mean():.2f} (2 if honest); above the gate {GATE:.2f}: {np.mean(nis > GATE):.1%} (1% if honest)")
+print(f"step {OUTLIER_STEP + 1}: the real reading scores {honest:.2f}; with its range 1 m too long it scores {outlier:.0f}, "
+      f"so the gate {'rejects' if outlier > GATE else 'accepts'} it")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* The average NIS is close to 2, and about 1% of the honest readings land above the gate (second line): the
+  filter's claims about its own surprises hold up. It is the verdict NEES gave, reached this time without the
+  truth.
+* The corrupted reading scores far above 9.2 and is rejected (last line). Without the gate nothing would stop
+  it: `ekf_update` moves the estimate by $K y$ for whatever $z$ it is given. The threshold is a trade: a lower
+  gate catches smaller outliers and throws away more good readings.
+
 ### What linearisation costs
 
 The EKF pushes the covariance through a tangent, and a tangent is only good near the point where it touches.
@@ -924,6 +992,10 @@ The two steps of the Bayes filter become:
   Draw a new set of $N$ particles from the old one, each chosen with probability equal to its weight, and reset
   the weights to $1/N$. Likely particles are copied several times, unlikely ones vanish. It is survival of the
   fittest, and the next predict spreads the copies apart again.
+  The package does the drawing by **systematic resampling**: it lays $N$ evenly spaced pointers, all shifted by
+  one random offset, along the cumulative weights, and copies the particle each pointer lands on, which takes
+  $O(N)$ time. A particle of weight $w$ then gets $\lfloor N w \rfloor$ or $\lceil N w \rceil$ copies, so the
+  number of copies varies less than with $N$ independent draws.
 
 When to resample is judged by the **effective sample size** $1 / \sum_i w_i^2$: it equals $N$ when all weights
 are equal and 1 when a single particle holds all the weight. A common rule, used below, resamples when it drops
@@ -987,7 +1059,7 @@ CELLS.append(code(r"""
 fig, ax = plt.subplots(figsize=(4.8, 4.8), dpi=100)
 ax.plot(*LANDMARKS.T, "*", color=PALETTE[3], ms=12)
 dots = ax.scatter(*clouds[0][:, :2].T, s=5, color=EST, alpha=0.6, lw=0)
-sight, = ax.plot([], [], color=PALETTE[3], lw=1.2)
+sight, = ax.plot([], [], color=MEAS, lw=1.2)
 robot, = ax.plot([], [], "o", mfc="none", color=TRUTH, ms=13, mew=1.8)       # a hollow ring, so the particles inside show
 ax.set(xlim=(0, 10), ylim=(0, 10), aspect="equal", xticks=[], yticks=[])
 frames = []
@@ -1003,12 +1075,19 @@ show_video(frames + [frames[-1]] * 15, fps=15, width=480)
 """))
 
 CELLS.append(md(r"""
-**What to notice** (green dots: particles; dark ring: the true robot; a yellow line: a landmark being measured)
+**What to notice** (green dots: particles; dark ring: the true robot; a grey line: a landmark being measured)
 
 * While no landmark is in view, nothing happens to the weights. The cloud drives round in formation, every
   particle obeying the same commands, and stays as ignorant as it was (the printed spread does not shrink).
+* Ignore the small error of the mean at step 1. The mean of a uniform cloud is the centre of the room, and
+  this robot happens to start there; while the cloud stays put on average (its particles drive off in every
+  direction) the robot drives away, and the error grows to the 1.4 m of step 14. The spread of 4 m is the
+  honest figure.
 * The first measurement empties the room. Of 2000 particles only a handful of distinct poses survive the
-  first resampling (the last printed line), a few small clumps, and they are not all in one place.
+  first resampling (the last printed line), a few small clumps, and they are not all in one place. This loss
+  of variety is **particle depletion**: resampling copies the survivors, so where there were 2000 different
+  guesses there are now copies of a handful. The motion noise of the next predicts spreads the copies apart
+  again (the next two counts).
 * When a second landmark comes into view the clumps reduce to one, on the robot, and from then on the filter
   tracks it to within centimetres.
 
@@ -1075,19 +1154,30 @@ finish(ax, "Global localisation: position error", "time (s)", "m")
 plt.show()
 print(f"position error after 44 s:  particle filter {pf_error[-1]:.2f} m,  EKF {ekf_error[-1]:.2f} m")
 print(f"EKF's NEES, averaged over the first 5 s: {ekf_scores[:50].mean():.0f};  over the last 20 s: {ekf_scores[-200:].mean():.1f}  (honest: 3)")
+print(f"EKF's NEES while no landmark is in view (steps 1 to {first_seen}): {ekf_scores[:first_seen].min():.0f} to "
+      f"{ekf_scores[:first_seen].max():.0f};  just after the first update (step {first_seen + 1}): {ekf_scores[first_seen]:.0f}, "
+      f"with the position still {ekf_error[first_seen]:.1f} m off")
 """))
 
 CELLS.append(md(r"""
 **What to notice.** The EKF finds the robot as well. That is worth knowing, because the particle filter is
 often introduced as the only way to localise from scratch. In this room it is not: the landmarks here
 *identify themselves* (each measurement comes with the index of its landmark), and one range and bearing to a
-known point pins most of the pose down. Even a crude Gaussian is dragged to the right place. What the EKF
-does not give during those first seconds is an honest account of itself: compare its early NEES with 3.
+known point pins most of the pose down. Even a crude Gaussian is dragged to the right place. (The particle
+filter's curve starts low only because the mean of its uniform cloud is the room's centre, where this robot
+starts; see the notes on the clip above.)
+
+What the EKF does not give during those first seconds is an honest account of itself. A NEES of 166 means
+errors about $\sqrt{166/3} \approx 7$ times the size its covariance claims. It is not dishonest from the
+start: while it can only predict, its wide covariance covers its wrong guess and the NEES stays between 3 and 7
+(last line). At the first update the NEES jumps to several hundred while the position is still about 2 m off:
+the filter has become sure of a wrong answer, which is the error of linearising at a wrong estimate (quiz
+11.3). It takes many more updates to become honest again (2.5 over the last 20 s).
 
 The particle filter earns its cost when the belief takes a shape that matters and that no Gaussian has. The
-ring in the clip is one. The standard one is two or more rival hypotheses: when landmarks look alike (the four
-doors of 11.1), a measurement could have come from any of them, each choice implies a different pose, and a
-Gaussian has to bet on one. A cloud can keep them all until later measurements decide. And particles need no
+ring drawn with a million particles above is one. The standard one is two or more rival hypotheses: when
+landmarks look alike (the four doors of 11.1), a measurement could have come from any of them, each choice
+implies a different pose, and a Gaussian has to bet on one. A cloud can keep them all until later measurements decide. And particles need no
 Jacobians: any model that can be simulated and any measurement that can be scored will do.
 """))
 
@@ -1173,12 +1263,12 @@ can represent and what they cost.
 | Cost per step, state dimension $n$ | number of cells, exponential in $n$ | $n^3$ | $n^3$, plus Jacobians | $N$ model runs; the $N$ needed grows quickly with $n$ |
 | Exact? | up to the grid | yes: optimal for its model | no: a tangent approximation | in the limit of many particles |
 | Typical failure | too coarse or too slow | the model is wrong | overconfident after a bad linearisation | depletion: no particle near the truth |
-| Reach for it when | 1-D or 2-D, discrete | linear systems; inside other filters | tracking with a decent initial guess: most robots | global or ambiguous localisation in few dimensions |
+| Reach for it when | 1-D or 2-D, discrete | linear systems; inside other filters | tracking with a decent initial guess: most robots | global localisation with ambiguous or unidentified features, in few dimensions |
 
 Two rules of thumb. **Use the cheapest belief that can hold the shapes your problem produces**: a Gaussian
-when you start with a rough idea of the pose and measure often, particles when the belief can be spread out or
-have several peaks. And **check the filter's honesty**, with NEES in simulation or with the size of the
-innovations on a robot, before anything downstream relies on its covariance.
+when you start with a rough idea of the pose and measure often, particles when the belief can take a shape no
+Gaussian has, such as a ring or several peaks. And **check the filter's honesty**, with NEES in simulation or
+with the size of the innovations (NIS) on a robot, before anything downstream relies on its covariance.
 """))
 
 # ------------------------------------------------------------------------------------------------------ real robot
@@ -1197,8 +1287,9 @@ CELLS.append(md(r"""
 > model is better than it is makes it ignore its sensors.
 >
 > **Outliers.** Real sensors sometimes return nonsense: a reflection, a wrong marker. A single such reading,
-> believed, can wreck a Gaussian belief. Filters therefore **gate**: they compute the innovation's NEES,
-> $y^\top S^{-1} y$, and discard a measurement when it is implausibly large.
+> believed, can wreck a Gaussian belief. Filters therefore **gate**, as in 11.5: they compute the squared
+> Mahalanobis distance of the innovation (the NIS), $y^\top S^{-1} y$, and discard a measurement when it is
+> above a chi-squared threshold, about 9.2 for a two-component reading.
 >
 > **Time.** Measurements arrive late and at different rates. Real filters time-stamp everything, predict up to
 > each measurement's time stamp, and may have to rewind when a slow sensor's reading turns up after faster ones.
@@ -1227,11 +1318,12 @@ CELLS.append(md(r"""
   "my uncertainty over mine plus the sensor's": the fraction of each surprise the estimate adopts. It depends
   only on the ratio of $Q$ to $R$, and it lets a measurement correct states that are never measured.
 * The **EKF** runs the same equations on a tangent to a non-linear model. It is cheap and usually good, and it
-  is **overconfident** when its uncertainty is large compared with the curvature of the model. Check with NEES.
+  is **overconfident** when its uncertainty is large compared with the curvature of the model. Check with NEES,
+  or without the truth with the squared Mahalanobis distance of the innovation (NIS), which also gates outliers.
 * **Angles have a seam.** Wrap every difference of angles, and average directions, not numbers.
 * A **particle filter** stores the belief as samples, so it can hold a ring, a banana or two rival hypotheses.
   It pays in computation, and resampling can leave it with no particle near the truth.
-* Dead reckoning is predict without update: its error only grows.
+* Dead reckoning is predict without update: its uncertainty only grows.
 
 **Next: Part 12, SLAM.** Every filter in this Part was given a map: the door positions in the corridor, the
 six landmarks in the room. Take the map away. A robot in a new building has to work out where the landmarks

@@ -197,9 +197,9 @@ class Part11(R101Scene):
         rows = VGroup(*[VGroup(Dot(radius=0.13, color=c), T(text, size=32, color=c)).arrange(RIGHT, buff=0.25)
                         for c, text in [(REF_C, "where the robot is"), (EST_C, "where it thinks it is")]])
         rows.arrange(DOWN, buff=0.4, aligned_edge=LEFT).move_to([3.5, 1.6, 0])
-        with self.say("So far, every controller in this course was told exactly where the robot is. A real robot "
-                      "is told nothing. It can count its own wheel turns, but wheels slip, and the small errors "
-                      "add up.") as tr:
+        with self.say("So far, apart from a simple average in part one, every controller in this course was told "
+                      "exactly where the robot is. A real robot is told nothing. It can count its own wheel turns, "
+                      "but wheels slip, and the small errors add up.") as tr:
             self.play(FadeIn(wall), FadeIn(drawn), FadeIn(rows[0]), run_time=1.2)
             k_mid = int(0.35 * K_GAP)
             self.play(rebuild(drawn, lambda al: stage(1 + al * (k_mid - 1)), rate_func=linear),
@@ -246,6 +246,27 @@ class Part11(R101Scene):
         def blend(b0, b1, **kw):
             return rebuild(belief, lambda al: bars((1 - al) * b0 + al * b1), **kw)
 
+        def slid(b, al):
+            """The bars of b moved `al` of a cell to the right.  The corridor is a loop, so the part of the last bar
+            that passes the right end comes back in at the left end; nothing is drawn outside the corridor."""
+            g, left, right = VGroup(), cx(0) - W / 2, cx(N_CELLS - 1) + W / 2
+            for i, p in enumerate(list(b) + [b[-1]]):              # one extra bar: the last one, re-entering
+                h = max(S * p, 0.03)
+                c = cx(i if i < N_CELLS else -1) + al * W
+                lo, hi = max(c - 0.21, left), min(c + 0.21, right)
+                g.add(Rectangle(width=max(hi - lo, 1e-3), height=h).set_stroke(width=0)
+                      .set_fill(EST_C, 0.95 if hi - lo > 0.01 else 0.0).move_to([(lo + hi) / 2, base + h / 2, 0]))
+            return g
+
+        def move(b, run_time):
+            """The robot moves one cell to the right, and the belief b slides with it, round the loop."""
+            moving = slid(b, 0.0)
+            belief.set_fill(opacity=0.0)                             # hidden, not removed: its bars may be on stage on their own
+            self.add(moving)
+            self.play(robot.animate.shift(W * RIGHT), rebuild(moving, lambda al: slid(b, al)), run_time=run_time)
+            belief.become(bars(np.roll(b, 1)))                       # the slid bars, back in the 20-bar structure
+            self.remove(moving)
+
         belief = bars(B[0])
         robot = Dot([cx(ROBOT_CELLS[0]), y_cell, 0], radius=0.16, color=INK)
         belief_tag = T("belief", size=30, color=EST_C).move_to([-5.5, -0.4, 0])
@@ -274,7 +295,7 @@ class Part11(R101Scene):
         with self.say("Then the robot moves one cell to the right. The belief moves with it, and because wheels "
                       "slip, it also spreads out. This is the predict step.") as tr:
             self.play(FadeOut(says[True]), FadeOut(caption["update"]), run_time=0.5)
-            self.play(robot.animate.shift(W * RIGHT), belief.animate.shift(W * RIGHT), run_time=2.0)
+            move(B[1], 2.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.0))
             self.play(blend(np.roll(B[1], 1), B[2]), run_time=2.2)
             self.play(FadeIn(caption["predict"]), run_time=0.8)
@@ -287,7 +308,7 @@ class Part11(R101Scene):
             self.play(Indicate(belief[5], color=INK, scale_factor=1.1), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.6))
             self.play(FadeOut(says[True]), FadeIn(caption["both"]), run_time=0.8)
-            self.play(robot.animate.shift(W * RIGHT), belief.animate.shift(W * RIGHT), run_time=1.2)
+            move(B[3], 1.2)
             self.play(blend(np.roll(B[3], 1), B[4]), run_time=1.2)
             self.play(FadeIn(says[False]), run_time=0.5)
             self.play(blend(B[4], B[5]), run_time=1.5)
@@ -316,7 +337,7 @@ class Part11(R101Scene):
         width = DoubleArrow([MU_0[0] - sd0, half, 0], [MU_0[0] + sd0, half, 0], buff=0, color=INK, stroke_width=3, tip_length=0.15)
         width_tag = T("width", size=28).next_to(width, UP, buff=0.9)
         cells = VGroup(*[Rectangle(width=0.3, height=max(5.0 * q, 0.03)).set_stroke(width=0).set_fill(EST_C, 0.95)
-                         .move_to([MU_0[0] + 0.4 * (i - 6), self.AX_Y + max(5.0 * q, 0.03) / 2, 0]) for i, q in enumerate(B[5][:14])])
+                         .move_to([MU_0[0] + 0.4 * (i - 6), self.AX_Y + max(5.0 * q, 0.03) / 2, 0]) for i, q in enumerate(B[5])])
         count = T(f"{N_CELLS} numbers", size=34, color=MUTED).move_to([2.6, 0.2, 0])       # clear of the curve's own labels
         two = T("2 numbers", size=34, color=MUTED).move_to(count)
         with self.say("Storing a probability for every place is expensive. So assume the belief is a bell curve, and "
@@ -356,7 +377,8 @@ class Part11(R101Scene):
             self.remove(belief)
             self.wait(max(0.1, tr.get_remaining_duration() - 1.8))
             self.play(Write(name), run_time=1.2)
-        self.kf = dict(sensor=sensor, sensor_tag=sensor_tag, posterior=posterior, name=name, update_tag=update_tag)
+        self.kf = dict(sensor=sensor, sensor_tag=sensor_tag, posterior=posterior, name=name, update_tag=update_tag,
+                       prediction_tag=prediction_tag)
 
     def gain(self):
         kf = self.kf
@@ -389,7 +411,8 @@ class Part11(R101Scene):
                       "across is a single number, the Kalman gain. With a precise sensor the gain is near one, and "
                       "the estimate jumps to the measurement. With a poor sensor it is near zero, and the estimate "
                       "stays with the prediction. The gain is a dial for trust.") as tr:
-            self.play(FadeOut(kf["name"]), FadeOut(kf["update_tag"]), FadeOut(kf["sensor_tag"]), run_time=0.6)
+            self.play(FadeOut(kf["name"]), FadeOut(kf["update_tag"]), FadeOut(kf["sensor_tag"]),
+                      FadeOut(kf["prediction_tag"]), run_time=0.6)              # the gauge's ends carry the two names
             self.play(Create(gauge), FadeIn(ends), FadeIn(group[2], scale=2), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration() - 17.5))
             self.play(FadeIn(readout), run_time=1.0)
@@ -408,6 +431,7 @@ class Part11(R101Scene):
         wall, at = room(origin, s)
         marks = stars(at)
         circle = np.column_stack([np.cos(np.linspace(0, TAU, 41)), np.sin(np.linspace(0, TAU, 41))])
+        fine_circle = np.column_stack([np.cos(np.linspace(0, TAU, 91)), np.sin(np.linspace(0, TAU, 91))])
 
         def ellipse(mean, cov, n_sigma=3.0):
             values, vectors = np.linalg.eigh(cov)
@@ -417,7 +441,8 @@ class Part11(R101Scene):
         def stage(k):
             k = int(k)
             pose = X_EKF[k + 1]
-            reach = Circle(radius=EKF_RANGE * s, color=FAINT, stroke_width=2).move_to(at(pose))
+            # the sensor's reach, cut off at the walls (no landmark lies outside the room, and the stage ends there)
+            reach = polyline([at(p) for p in np.clip(pose[:2] + EKF_RANGE * fine_circle, 0.0, 10.0)], FAINT, 2)
             return VGroup(reach, polyline([at(p) for p in X_EKF[:k + 2]], REF_C, 2), sight_lines(at, pose, Z_EKF[k]),
                           robot_glyph(at(pose), pose[2], REF_C, r=0.08), ellipse(EKF_MU[k, :2], EKF_P[k, :2, :2]),
                           Dot(at(EKF_MU[k]), radius=0.04, color=EST_C))
@@ -497,18 +522,34 @@ class Part11(R101Scene):
         stage_tags = [fit(T(text, size=34, color=EMPH), 5.6).move_to([3.55, -1.6, 0])
                       for text in ("one landmark: a ring of places", "two landmarks: one place")]
 
-        def run(k0, k1, run_time):
+        def run(k0, k1, run_time, *also):
             self.play(rebuild(drawn, lambda al: stage(k0 + al * (k1 - k0)), rate_func=linear),
                       UpdateFromAlphaFunc(seen[1], lambda m, al: m.set_value(PF_SEEN[max(int(round(k0 + al * (k1 - k0))) - 1, 0)])
-                                          .next_to(seen[0], DOWN, buff=0.2), rate_func=linear), run_time=run_time)
+                                          .next_to(seen[0], DOWN, buff=0.2), rate_func=linear), *also, run_time=run_time)
 
-        with self.say("A bell curve has one peak. But suppose the robot wakes up with no idea where it is. For "
-                      "that, drop the formula and use samples: thousands of guesses, called particles, spread over "
-                      "the whole room.") as tr:
-            self.play(FadeIn(wall), FadeIn(marks), FadeIn(drawn[2]), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 10.0))
-            self.play(FadeIn(lost, shift=0.2 * UP), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 6.5))
+        # the reason for particles: a bell curve has one peak, and a belief can be a ring
+        base_line = Line([1.0, 0.6, 0], [3.4, 0.6, 0], color=MUTED, stroke_width=2)
+        peak = polyline([[2.2 + x, 0.6 + 1.5 * np.exp(-x**2 / (2 * 0.3**2)), 0] for x in np.linspace(-1.1, 1.1, 61)], EST_C, 4)
+        ring = VGroup(*[Dot([5.0 + 0.8 * np.cos(a), 1.3 + 0.8 * np.sin(a), 0], radius=0.05, color=EST_C)
+                        for a in np.linspace(0, TAU, 36, endpoint=False)])
+        shapes = VGroup(VGroup(base_line, peak, T("one peak", size=30, color=EST_C).next_to(base_line, DOWN, buff=0.3)),
+                        VGroup(ring, T("a ring", size=30, color=EST_C).next_to(ring, DOWN, buff=0.3)))
+        shapes[1][1].set_y(shapes[0][2].get_y())
+
+        with self.say("A bell curve has one peak, so it cannot take the shape of a ring. A cloud of samples can "
+                      "take any shape. Here the robot wakes up with no idea where it is, and its belief is "
+                      "thousands of guesses, called particles, spread over the whole room.") as tr:
+            def until(fraction):                       # wait until about this fraction of the line has been spoken
+                self.wait(max(0.1, tr.get_remaining_duration() - (1 - fraction) * tr.duration))
+
+            self.play(FadeIn(wall), FadeIn(marks), FadeIn(drawn[2]), FadeIn(shapes[0]), run_time=1.2)
+            until(0.2)
+            self.play(LaggedStart(*[FadeIn(d, scale=2) for d in ring], lag_ratio=0.03), FadeIn(shapes[1][1]), run_time=1.2)
+            until(0.33)
+            self.play(Indicate(ring, color=EST_C, scale_factor=1.15), run_time=1.2)
+            until(0.48)
+            self.play(FadeOut(shapes), FadeIn(lost, shift=0.2 * UP), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
             self.play(LaggedStart(*[FadeIn(d) for d in drawn[0]], lag_ratio=0.004), FadeIn(notes), FadeOut(lost), run_time=3.0)
         self.add(drawn)
         with self.say("Every particle moves as the robot moves. When a landmark is seen, the particles that explain "
@@ -520,7 +561,8 @@ class Part11(R101Scene):
             run(K_ONE, K_RING + 1, 3.5)
             self.play(FadeIn(stage_tags[0]), run_time=0.8)
         with self.say("A second landmark, and the cloud collapses onto the robot. This is a particle filter.") as tr:
-            run(K_RING + 1, K_TWO + 4, 1.6)
-            self.play(FadeOut(stage_tags[0]), FadeIn(stage_tags[1]), run_time=0.6)
+            run(K_RING + 1, K_TWO + 1, 0.7)                      # stage K_TWO + 1: the second landmark is measured
+            quick = lambda t: smooth(min(1.0, 3.0 * t))         # the tags swap in the first half second of the run
+            run(K_TWO + 1, K_TWO + 4, 1.5, FadeOut(stage_tags[0], rate_func=quick), FadeIn(stage_tags[1], rate_func=quick))
             run(K_TWO + 4, PF_STEPS, max(2.0, tr.get_remaining_duration() + 1.0))
         self.wait(0.8)
