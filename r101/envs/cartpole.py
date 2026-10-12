@@ -41,8 +41,11 @@ class BatchedCartPole:
     Observation (N, 5): [p, cos θ, sin θ, ṗ, θ̇], plus Gaussian noise of standard deviation `obs_noise`.
     Action (N, 1): a command in [-1, 1] (larger values are clipped); the cart feels a · max_force · gain,
     `delay` control steps later.
-    task="swingup": starts hanging down (θ = π ± 0.1); reward cos θ - 0.01 p² - 0.001 a² per step;
-    terminates when |p| > x_limit.
+    task="swingup": starts hanging down (θ = π ± 0.1); terminates when |p| > x_limit; reward per step
+    r = 0.04 + 0.96 · (1 + cos θ)/2 · max(0, 1 - (p / x_limit)²) · (1 - 0.001 a²), with a the clipped command.
+    Each factor lies in [0, 1], so r lies in [0.04, 1]: 1 upright at the centre with no push, 0.04 hanging still.
+    Never negative, so leaving the rail early can never pay; the 0.04 per step of staying on the rail is worth
+    more than the brief swing a run off the rail gives, and the position factor fades to 0 at the ends.
     task="balance": starts upright (θ = 0 ± 0.1); reward 1 per step; terminates when |p| > x_limit or |θ| > 0.4.
     Both are truncated after `episode_steps` steps.
     A state that turns NaN or infinite also terminates, with reward 0 and zeros in its final observation, and is
@@ -131,7 +134,9 @@ class BatchedCartPole:
         finite = torch.isfinite(self.state).all(-1)
         terminated = (p.abs() > self.x_limit) | ~finite  # off the end of the rail, or the physics broke down
         if self.task == "swingup":
-            reward = torch.cos(theta) - 0.01 * p**2 - 0.001 * a**2  # up is +1, down is -1; stay central, push gently
+            up = (1 + torch.cos(theta)) / 2  # 1 upright, 0 hanging
+            centred = (1 - (p / self.x_limit) ** 2).clamp(min=0.0)  # 1 at the centre, 0 at the ends of the rail
+            reward = 0.04 + 0.96 * up * centred * (1 - 0.001 * a**2)  # in [0.04, 1]: ending early never pays
         else:
             reward = torch.ones_like(p)
             terminated = terminated | (theta.abs() > 0.4)  # the pole has fallen

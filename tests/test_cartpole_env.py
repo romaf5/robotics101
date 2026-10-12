@@ -136,3 +136,27 @@ def test_device_matches_cpu(device):
     assert torch.allclose(on_device, on_cpu, atol=1e-4)
     env = BatchedCartPole(4, device=device)
     assert env.state.device.type == device and all(v.device.type == device for v in env.params.values())
+
+def test_swingup_reward_lies_in_zero_one_is_one_upright_and_near_zero_hanging():
+    env = BatchedCartPole(1000, task="swingup", episode_steps=1000)
+    g = torch.Generator().manual_seed(2)
+    env.state = (torch.rand(1000, 4, generator=g) * 2 - 1) * torch.tensor([2.4, np.pi, 5.0, 10.0])
+    _, r, *_ = env.step(torch.randn(1000, 1, generator=g) * 3)  # commands beyond ±1 too
+    assert r.min() >= 0 and r.max() <= 1
+    for theta, check in ((0.0, lambda r: abs(r - 1) < 1e-6), (np.pi, lambda r: r < 0.05)):
+        one = BatchedCartPole(1, task="swingup")
+        one.state = torch.tensor([[0.0, theta, 0.0, 0.0]])
+        assert check(one.step(torch.zeros(1, 1))[1].item()), theta
+
+def test_swingup_driving_off_the_rail_earns_less_than_hanging_still():
+    def first_episode(command):  # (return, terminated) of each environment's first episode
+        env = BatchedCartPole(32, task="swingup", seed=3)
+        ret, failed, done = torch.zeros(32), torch.zeros(32, dtype=torch.bool), torch.zeros(32, dtype=torch.bool)
+        for _ in range(env.episode_steps):
+            _, _, term, trunc, info = env.step(torch.full((32, 1), command))
+            first = (term | trunc) & ~done
+            ret, failed, done = torch.where(first, info["episode_return"], ret), failed | (first & term), done | first
+        return ret, failed
+    off, crashed = first_episode(1.0)
+    still, hung_on = first_episode(0.0)
+    assert crashed.all() and not hung_on.any() and off.max() < still.min(), (off.max(), still.min())

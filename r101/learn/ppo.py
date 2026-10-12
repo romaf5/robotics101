@@ -15,18 +15,17 @@
 # terminated (N,), truncated (N,), info), with ended environments reset inside step, info["final_obs"] the last
 # observation of the old episode and info["episode_return"], info["episode_length"] valid where an episode ended.
 # The environment exposes n or n_envs, obs_dim, act_dim and device. Every tensor on the device is float32.
+#
+# Pasting into a notebook: each class and function needs only np, torch, nn, F and seed_everything (from the setup
+# cell), plus what is pasted before it, in this order: RunningNorm; _mlp, then ActorCritic; gae; ppo_update;
+# _inputs and _n_envs, then ppo_train and evaluate; save_policy and load_policy.
 # ---------------------------------------------------------------------------------------------------------------
-import math
-from pathlib import Path
-
 import torch
 import torch.nn as nn
 
 from r101.core import seed_everything
 
 __all__ = ["RunningNorm", "ActorCritic", "gae", "ppo_update", "ppo_train", "evaluate", "save_policy", "load_policy"]
-
-STATS = ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction")
 
 
 class RunningNorm:
@@ -50,9 +49,15 @@ class RunningNorm:
         """Normalised x, clipped to ±10."""
         return ((x - self.mean) / torch.sqrt(self.var + 1e-8)).clamp(-10.0, 10.0)
 
+    def to(self, device):
+        """Move the statistics to device; returns self."""
+        self.mean, self.var = self.mean.to(device), self.var.to(device)
+        return self
+
     def state_dict(self):
-        """CPU copies of the statistics."""
-        return {"mean": self.mean.detach().cpu().clone(), "var": self.var.detach().cpu().clone(), "count": self.count}
+        """CPU tensors of the statistics (the count in float64: it is never used on a device)."""
+        return {"mean": self.mean.detach().cpu().clone(), "var": self.var.detach().cpu().clone(),
+                "count": torch.tensor(self.count, dtype=torch.float64)}
 
     def load_state_dict(self, state):
         """Take the statistics from state_dict(), onto this normaliser's device."""
@@ -65,7 +70,7 @@ def _mlp(sizes, out_gain):
     layers = []
     for i, (a, b) in enumerate(zip(sizes[:-1], sizes[1:])):
         linear, last = nn.Linear(a, b), i == len(sizes) - 2
-        nn.init.orthogonal_(linear.weight, out_gain if last else math.sqrt(2))
+        nn.init.orthogonal_(linear.weight, out_gain if last else 2**0.5)
         nn.init.zeros_(linear.bias)
         layers += [linear] if last else [linear, nn.Tanh()]
     return nn.Sequential(*layers)
@@ -119,12 +124,12 @@ def gae(rewards, values, next_values, terminated, truncated, gamma, lam):
 
 def ppo_update(model, optimizer, batch, clip=0.2, epochs=4, minibatches=4, vf_coef=0.5, ent_coef=0.0,
                max_grad_norm=0.5):
-    """Clipped-surrogate PPO epochs over a flat batch {obs, actions, log_probs, advantages, returns}; mean statistics."""
+    """Clipped-surrogate PPO epochs on a flat batch {obs, actions, log_probs, advantages, returns}; mean statistics."""
     obs, actions, old_log_probs, returns = batch["obs"], batch["actions"], batch["log_probs"], batch["returns"]
     # normalise the advantages over the batch: the step size no longer depends on the scale of the rewards
     adv = batch["advantages"]
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)
-    stats = {k: [] for k in STATS}
+    stats = {k: [] for k in ("policy_loss", "value_loss", "entropy", "approx_kl", "clip_fraction")}
     for _ in range(epochs):
         # a fresh random split into minibatches each epoch (drawn on the CPU so every device sees the same split)
         for idx in torch.randperm(len(obs)).to(obs.device).chunk(minibatches):
@@ -149,7 +154,7 @@ def ppo_update(model, optimizer, batch, clip=0.2, epochs=4, minibatches=4, vf_co
             with torch.no_grad():
                 approx_kl = (ratio - 1 - log_ratio).mean()
                 clip_fraction = ((ratio - 1).abs() > clip).float().mean()
-            for k, v in zip(STATS, (policy_loss, value_loss, entropy, approx_kl, clip_fraction)):
+            for k, v in zip(stats, (policy_loss, value_loss, entropy, approx_kl, clip_fraction)):
                 stats[k].append(v.detach())
     return {k: torch.stack(v).mean().item() for k, v in stats.items()}  # one synchronisation per statistic
 
@@ -167,7 +172,14 @@ def _n_envs(env):
 
 def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidden=(64, 64), seed=0, log_every=10,
               model=None, obs_norm=None, extra_obs=None, **update_kwargs):
-    """Train a Gaussian actor-critic with PPO on a vectorised environment; returns (model, obs_norm, log)."""
+    """Train a Gaussian actor-critic with PPO on a vectorised environment; returns (model, obs_norm, log).
+
+    The defaults are the standard PPO values; the cart-pole runs of this course pass a larger lr (balance: lr=2e-3;
+    swing-up: lr=1e-3 with 256 environments).
+    log holds, per entry (every log_every updates and after the last): "steps" taken so far, the mean "return" and
+    "length" of the episodes finished since the previous entry (NaN when none finished), and the mean of each
+    ppo_update statistic over those updates. A model or obs_norm passed in continues training on env's device.
+    """
     seed_everything(seed)
     n, device = _n_envs(env), torch.device(env.device)
     get_extra = (lambda: extra_obs(env)) if extra_obs is not None else (lambda: None)
@@ -176,12 +188,13 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
         k = 0 if extra is None else extra.shape[-1]  # extra observations widen the input, not the normaliser
         model = ActorCritic(env.obs_dim + k, env.act_dim, hidden)
     model = model.to(device)
-    obs_norm = RunningNorm(env.obs_dim, device) if obs_norm is None else obs_norm
+    obs_norm = RunningNorm(env.obs_dim, device) if obs_norm is None else obs_norm.to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=lr, eps=1e-5)
-    log = {k: [] for k in ("steps", "return", "length", *STATS)}
+    log = {k: [] for k in ("steps", "return", "length", "policy_loss", "value_loss", "entropy", "approx_kl",
+                           "clip_fraction")}
     finished = torch.zeros(3, device=device)  # [episodes, sum of returns, sum of lengths] since the last log entry
     update_stats = []
-    iterations = max(1, math.ceil(total_steps / (n * n_steps)))
+    iterations = max(1, -(-total_steps // (n * n_steps)))  # rounded up
     for it in range(1, iterations + 1):
         # 1. Collect n_steps transitions from every environment with the current policy.
         rollout = {k: [] for k in ("obs", "actions", "log_probs", "values", "rewards", "next_values",
@@ -225,7 +238,7 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
             log["steps"].append(it * n * n_steps)
             log["return"].append(return_sum / count if count else float("nan"))
             log["length"].append(length_sum / count if count else float("nan"))
-            for k in STATS:
+            for k in update_stats[0]:
                 log[k].append(sum(s[k] for s in update_stats) / len(update_stats))
             finished, update_stats = torch.zeros(3, device=device), []
     return model, obs_norm, log
@@ -256,23 +269,28 @@ def evaluate(env, model, obs_norm, episodes, deterministic=True, extra_obs=None)
 
 
 def save_policy(path, model, obs_norm, config, metrics):
-    """Write {state_dict, config, metrics, obs_norm} to path; config gains what rebuilding the network needs."""
+    """Write {state_dict, config, metrics} to path; the normaliser goes into state_dict as obs_norm.mean/var/count."""
+    from pathlib import Path
     config = {**config, "obs_dim": obs_norm.mean.shape[0], "act_dim": model.act_dim, "hidden": list(model.hidden),
               "extra_dim": model.obs_dim - obs_norm.mean.shape[0]}  # extra_dim 0: no extra observations
+    state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    state.update({f"obs_norm.{k}": v for k, v in obs_norm.state_dict().items()})
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    torch.save({"state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()}, "config": config,
-                "metrics": metrics, "obs_norm": obs_norm.state_dict()}, path)
+    torch.save({"state_dict": state, "config": config, "metrics": metrics}, path)
 
 
 def load_policy(path, device="cpu"):
     """(model, obs_norm, config, metrics) from a file written by save_policy, on device."""
+    from pathlib import Path
     path = Path(path)
     if not path.is_file():
         raise FileNotFoundError(f"{path} is missing; regenerate it with: python tools/train/nb4.py {path.stem}")
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     config = checkpoint["config"]
     model = ActorCritic(config["obs_dim"] + config["extra_dim"], config["act_dim"], tuple(config["hidden"]))
-    model.load_state_dict(checkpoint["state_dict"])
+    state = dict(checkpoint["state_dict"])
+    norm_state = {k.removeprefix("obs_norm."): state.pop(k) for k in list(state) if k.startswith("obs_norm.")}
+    model.load_state_dict(state)
     obs_norm = RunningNorm(config["obs_dim"], device)
-    obs_norm.load_state_dict(checkpoint["obs_norm"])
+    obs_norm.load_state_dict(norm_state)
     return model.to(device), obs_norm, config, checkpoint["metrics"]

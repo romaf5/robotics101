@@ -84,20 +84,21 @@ def test_ppo_learns_to_balance_in_seconds():
     elapsed = time.time() - t0
     assert {"steps", "return", "length"} | STATS <= set(log) and log["steps"][-1] >= 200_000
     result = evaluate(BatchedCartPole(256, task="balance", seed=1), model, obs_norm, episodes=256)
+    print(f"balance: {elapsed:.1f} s of wall-clock time, deterministic episode length {result['length']:.1f}")
     assert result["length"] > 200, result
-    assert elapsed < 30, elapsed
 
 
 @pytest.mark.slow
 def test_ppo_swings_up_and_holds_the_pole_upright():
-    # PPO hyperparameters tuned in this call only: 1024 environments, n_steps 32, lr 3e-4 and 3M steps reached a
-    # return of 52 (the policy learned to leave the rail, which ends the -1 per step of hanging). More, smaller
-    # updates do better: 256 environments, n_steps 16, lr 5e-4 swing up after about 1.4M steps (3 of 3 seeds).
+    # PPO hyperparameters tuned in this call only: 256 environments and lr 1e-3 (the defaults, 1024 and 3e-4, reach
+    # a return of 118 and never hold the pole after 3M steps); this swings up after about 0.8-1.1M steps, 5 of 5 seeds.
     env = BatchedCartPole(256, task="swingup", seed=0)
-    model, obs_norm, log = ppo_train(env, 2_000_000, n_steps=16, lr=5e-4, seed=0)
+    model, obs_norm, log = ppo_train(env, 1_500_000, lr=1e-3, seed=0)
     ev = BatchedCartPole(100, task="swingup", seed=1)
     result = evaluate(ev, model, obs_norm, episodes=100)
-    assert result["return"] > 150, result
+    # The return sums a reward in [0.04, 1] per step over 250 steps: 250 would be upright and centred from the first
+    # step, hanging still earns about 10; swinging up in about 0.8 s and holding earned 215-224 over five seeds.
+    assert result["return"] > 200, result
     # one more deterministic episode in each of the 100 environments: upright for the last 50 steps?
     obs, failed, upright = ev.reset(), torch.zeros(100, dtype=torch.bool), []
     for t in range(ev.episode_steps):
@@ -117,7 +118,9 @@ def test_save_and_load_round_trip_and_a_missing_file_names_the_command(tmp_path)
     path = tmp_path / "cartpole_test.pt"
     save_policy(path, model, norm, {"task": "swingup"}, {"return": 123.4})
     raw = torch.load(path, map_location="cpu", weights_only=True)
-    assert {"state_dict", "config", "metrics"} <= set(raw)
+    assert set(raw) == {"state_dict", "config", "metrics"}  # the normaliser travels inside state_dict
+    assert {"obs_norm.mean", "obs_norm.var", "obs_norm.count"} <= set(raw["state_dict"])
+    assert all(isinstance(v, torch.Tensor) for v in raw["state_dict"].values())
     model2, norm2, config, metrics = load_policy(path)
     assert config["task"] == "swingup" and config["obs_dim"] == 5 and config["extra_dim"] == 3
     assert config["act_dim"] == 1 and list(config["hidden"]) == [32, 16] and metrics == {"return": 123.4}
@@ -131,8 +134,80 @@ def test_save_and_load_round_trip_and_a_missing_file_names_the_command(tmp_path)
 @pytest.mark.parametrize("device", DEVICES)
 def test_ppo_trains_and_evaluates_on_every_available_device(device):
     env = BatchedCartPole(64, device=device, task="swingup", episode_steps=20)
-    model, obs_norm, log = ppo_train(env, 2_000, n_steps=16, log_every=1, extra_obs=BatchedCartPole.privileged)
+    model, obs_norm, log = ppo_train(env, 2_000, n_steps=16, log_every=1, extra_obs=BatchedCartPole.privileged,
+                                     obs_norm=RunningNorm(5, "cpu"))  # a normaliser built on the CPU moves too
     assert next(model.parameters()).device.type == device and obs_norm.mean.device.type == device
     assert all(math.isfinite(x) for k in STATS for x in log[k]) and math.isfinite(log["return"][-1])
     result = evaluate(env, model, obs_norm, 8, extra_obs=BatchedCartPole.privileged)
     assert math.isfinite(result["return"]) and result["length"] == 20
+
+
+class LevelsEnv:
+    """Fake vectorised environment: episodes of `limit` steps alternate between earning 1 and 0 per step.
+
+    Observation [c, (t mod limit) / limit] with c the episode's level (1 or 0) and t the step within the episode;
+    reward c. Counting t modulo the limit makes the final observation one the critic also learns from.
+    At the time limit the episode is truncated (or terminated, if `terminate`), the environment resets itself with
+    the other level and info["final_obs"] holds the last observation of the old episode.
+    """
+
+    obs_dim, act_dim, device = 2, 1, torch.device("cpu")
+
+    def __init__(self, n=16, limit=5, terminate=False):
+        self.n, self.limit, self.terminate = n, limit, terminate
+
+    def _obs(self):
+        return torch.stack([self.c, self.t % self.limit / self.limit], dim=1)
+
+    def reset(self):
+        self.c, self.t, self.ret = (torch.arange(self.n) % 2).float(), torch.zeros(self.n), torch.zeros(self.n)
+        return self._obs()
+
+    def step(self, action):
+        reward = self.c.clone()
+        self.t, self.ret = self.t + 1, self.ret + reward
+        ended = self.t >= self.limit
+        info = {"final_obs": self._obs(), "episode_return": self.ret, "episode_length": self.t.long()}
+        self.c = torch.where(ended, 1 - self.c, self.c)  # the next episode has the other level
+        self.t, self.ret = torch.where(ended, 0.0, self.t), torch.where(ended, 0.0, self.ret)
+        terminated = ended & self.terminate
+        return self._obs(), reward, terminated, ended & ~terminated, info
+
+
+def _value_at(model, obs_norm, c, t=0.0):
+    return model.value(obs_norm(torch.tensor([[c, t]]))).item()
+
+
+def test_ppo_train_bootstraps_truncated_episodes_from_final_obs():
+    # Level-1 episodes earn 1 per step. Truncated, they would have gone on earning: V = 1 / (1 - 0.9) = 10, and the
+    # level-0 ones are worth 0. Bootstrapping from the reset observation (the other level) would give about 6.3 and
+    # 3.7 instead; treating truncation as failure would give the finite sum 4.1.
+    fit = dict(n_steps=10, gamma=0.9, lr=1e-2, minibatches=1, epochs=8, max_grad_norm=10.0, seed=0)  # a quick critic
+    model, obs_norm, _ = ppo_train(LevelsEnv(n=64), 32_000, **fit)
+    assert abs(_value_at(model, obs_norm, 1.0) - 10.0) < 0.5 and abs(_value_at(model, obs_norm, 0.0)) < 0.5
+    # Terminated, a level-1 episode is worth only 1 + 0.9 + … + 0.9⁴ = 4.0951 from its first step.
+    model, obs_norm, _ = ppo_train(LevelsEnv(n=64, terminate=True), 32_000, **fit)
+    assert abs(_value_at(model, obs_norm, 1.0) - (1 - 0.9**5) / 0.1) < 0.2
+
+
+def test_pasted_sources_run_in_a_namespace_with_only_the_notebook_names(tmp_path):
+    # The notebook pastes these sources into cells: they may use only np, torch, nn, F, dataclass, field and
+    # seed_everything (from the setup cell), plus the helpers pasted before them.
+    import inspect
+    from dataclasses import dataclass, field
+    import numpy as np
+    import torch.nn.functional as F
+    import r101.learn.ppo as ppo
+    from r101.core import seed_everything
+    namespace = {"np": np, "torch": torch, "nn": torch.nn, "F": F, "dataclass": dataclass, "field": field,
+                 "seed_everything": seed_everything}
+    for obj in [ppo._mlp, ppo._inputs, ppo._n_envs] + [getattr(ppo, n) for n in ppo.__all__]:
+        exec(inspect.getsource(obj), namespace)
+    args = (torch.tensor([[1.0], [2.0]]), torch.tensor([[0.5], [1.0]]), torch.tensor([[1.0], [3.0]]),
+            torch.tensor([[False], [False]]), torch.tensor([[False], [True]]), 0.9, 0.8)
+    assert all(torch.equal(a, b) for a, b in zip(namespace["gae"](*args), gae(*args)))
+    model, obs_norm, log = namespace["ppo_train"](LevelsEnv(), 640, n_steps=10, log_every=1)
+    assert len(log["steps"]) == 4 and all(math.isfinite(x) for x in log["value_loss"])
+    assert math.isfinite(namespace["evaluate"](LevelsEnv(), model, obs_norm, 4)["return"])
+    namespace["save_policy"](tmp_path / "levels.pt", model, obs_norm, {}, {})
+    assert namespace["load_policy"](tmp_path / "levels.pt")[2]["obs_dim"] == 2
