@@ -153,50 +153,50 @@ almost nothing changes. Near them the steps stay small, and the arm
 settles as close to the target as it can get.
 
 39
-00:02:45.450 --> 00:02:49.848
+00:02:45.466 --> 00:02:49.864
 The same loop drives a real arm. The Panda has seven joints, and
 
 40
-00:02:49.948 --> 00:02:54.908
+00:02:49.964 --> 00:02:54.925
 its hand has a position and an orientation: six numbers. So the Jacobian
 
 41
-00:02:55.008 --> 00:02:59.126
+00:02:55.025 --> 00:02:59.142
 has six rows and seven columns, and the error has six parts.
 
 42
-00:02:59.216 --> 00:03:03.501
+00:02:59.233 --> 00:03:03.518
 Seven joints for six numbers leaves one freedom to spare. The elbow
 
 43
-00:03:03.601 --> 00:03:07.755
+00:03:03.618 --> 00:03:07.772
 can swing while the hand stays exactly where it is. These motions
 
 44
-00:03:07.855 --> 00:03:11.485
+00:03:07.872 --> 00:03:11.502
 are the null space of the Jacobian, and a robot uses them
 
 45
-00:03:11.585 --> 00:03:14.692
+00:03:11.602 --> 00:03:14.709
 to stay comfortable while its hand does the work.
 
 46
-00:03:16.383 --> 00:03:19.999
+00:03:16.400 --> 00:03:20.016
 The Jacobian tells you how the hand moves when the joints
 
 47
-00:03:20.099 --> 00:03:24.563
+00:03:20.116 --> 00:03:24.580
 move. Inverse kinematics follows it backwards, in small, damped steps.
 
 48
-00:03:25.463 --> 00:03:29.651
+00:03:25.466 --> 00:03:29.655
 Kinematics completes the geometric model of the robot, and this
 
 49
-00:03:29.751 --> 00:03:33.804
+00:03:29.755 --> 00:03:33.807
 solver will return later as the teacher for learned policies.
 
 50
-00:03:33.904 --> 00:03:37.003
+00:03:33.907 --> 00:03:37.006
 Next, the model gets mass and forces: dynamics.
 
