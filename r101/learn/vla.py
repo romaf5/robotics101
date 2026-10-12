@@ -10,7 +10,7 @@ TinyVLA has the anatomy of the large systems at a size that trains from scratch 
 Images are (B, 3, S, S) float32 in [0, 1] (see image_tensor), instructions are (B, max_text) int64 from tokenize,
 the hand state is the first four numbers of PickPlace's state, and actions are chunks (B, horizon, 4) in [-1, 1].
 """
-import os
+import pathlib
 import time
 
 import numpy as np
@@ -28,23 +28,29 @@ __all__ = ["VOCAB", "tokenize", "ActionTokenizer", "dct_matrix", "compress_chunk
            "evaluate_vla", "cube_patches", "attention_on_cubes", "save_vla", "load_vla"]
 
 VOCAB = ["<pad>", "put", "the", "cube", "in", "zone", *CUBE_COLOURS, *ZONE_COLOURS]  # word-level: 11 entries
-EVAL_SEED_BASE = 2 ** 31  # evaluation layouts use seeds from here up; collect_pick_demos draws its seeds below it
+# Evaluation layouts use seeds from here up; collect_pick_demos draws its seeds below it. The functions that use it
+# take it as an argument with this value as the default (seed_base=2 ** 31), as tokenize takes the vocabulary.
+EVAL_SEED_BASE = 2 ** 31
 
 
 # ---------------------------------------------------------------------------------------------------------------
 # Language tokens and action tokens
 # ---------------------------------------------------------------------------------------------------------------
 
-def tokenize(text, max_len=8):
-    """Word indices (max_len,) int64 of a lower-cased sentence, padded with 0; ValueError on an unknown word."""
+def tokenize(text, max_len=8, vocab=("<pad>", "put", "the", "cube", "in", "zone", "red", "green", "blue", "yellow",
+                                     "purple")):
+    """Word indices (max_len,) int64 of a lower-cased sentence, padded with 0; ValueError on an unknown word.
+
+    vocab is VOCAB: entry 0 is the padding, so a word's index is its position in the list.
+    """
     words = text.lower().split()
     for w in words:
-        if w not in VOCAB[1:]:
-            raise ValueError(f"unknown word {w!r}; the vocabulary is {', '.join(VOCAB[1:])}")
+        if w not in vocab[1:]:
+            raise ValueError(f"unknown word {w!r}; the vocabulary is {', '.join(vocab[1:])}")
     if len(words) > max_len:
         raise ValueError(f"an instruction has at most {max_len} words; this one has {len(words)}")
     tokens = np.zeros(max_len, dtype=np.int64)
-    tokens[:len(words)] = [VOCAB.index(w) for w in words]
+    tokens[:len(words)] = [vocab.index(w) for w in words]
     return tokens
 
 
@@ -218,7 +224,7 @@ class TinyVLA(nn.Module):
     """
 
     def __init__(self, image_size=96, patch=8, d_model=192, n_layers=4, n_heads=4, horizon=8, act_dim=4,
-                 proprio_dim=4, head="flow", n_bins=64, max_text=8):
+                 proprio_dim=4, head="flow", n_bins=64, max_text=8, n_words=11):
         super().__init__()
         if head not in ("flow", "tokens"):
             raise ValueError(f"unknown head {head!r}; choose 'flow' or 'tokens'")
@@ -227,7 +233,7 @@ class TinyVLA(nn.Module):
                              f"must be a multiple of 4 * n_heads ({d_model}, {n_heads})")
         self.config = dict(image_size=image_size, patch=patch, d_model=d_model, n_layers=n_layers, n_heads=n_heads,
                            horizon=horizon, act_dim=act_dim, proprio_dim=proprio_dim, head=head, n_bins=n_bins,
-                           max_text=max_text)
+                           max_text=max_text, n_words=n_words)
         self.image_size, self.grid, self.head = image_size, image_size // patch, head
         self.horizon, self.act_dim, self.n_actions = horizon, act_dim, horizon * act_dim
         self.n_prefix = self.grid ** 2 + max_text + 2
@@ -242,7 +248,7 @@ class TinyVLA(nn.Module):
         self.stem = nn.Sequential(*stem, nn.Conv2d(widths[-1], widths[-1], kernel_size=3, padding=1), nn.GELU())
         self.projector = nn.Linear(widths[-1], d_model)
         # Language tokens, the state projector, and the read-out query.
-        self.words = nn.Embedding(len(VOCAB), d_model)
+        self.words = nn.Embedding(n_words, d_model)  # one vector per entry of VOCAB
         self.state = nn.Linear(proprio_dim, d_model)
         self.readout = nn.Parameter(torch.zeros(1, 1, d_model))
         self.register_buffer("proprio_mean", torch.zeros(proprio_dim))  # set from the training data by vla_train
@@ -299,7 +305,11 @@ class TinyVLA(nn.Module):
         return self.backbone(self.embed(image, text, proprio))
 
     def attention_to_patches(self, image, text, proprio):
-        """(B, G, G): the share of the read-out token's last-layer attention on each image patch, mean over heads."""
+        """(B, G, G): how the read-out token's last-layer attention on the image spreads over the patches.
+
+        Each number is a patch's share of the read-out's attention on the image (mean over heads, renormalised over
+        the patches so that each map sums to 1), not of all its attention: the words and the state take the rest.
+        """
         last = self.blocks[-1]
         last.keep_attention = True
         try:
@@ -420,13 +430,19 @@ def make_chunk_index(episode, horizon):
 
 
 def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=True, device=None, seed=0,
-              weight_decay=1e-4, progress=0, labels="expert", shift=4, **model_kwargs):
+              weight_decay=1e-4, progress=0, labels="expert", shift=4, checkpoint=None, resume=None, **model_kwargs):
     """Train a TinyVLA on rendered demonstrations (render_episodes' dict): (model in eval mode, log).
 
     tasks restricts training to the listed (cube colour, zone colour) pairs. labels="expert" learns the expert's
     clean actions, "executed" the noisy actions that were run. augment shifts each image by up to `shift` pixels
     (shift=0 is no augmentation). The learning rate warms up, then follows a cosine to zero. log holds "loss" (one
-    number per step), "seconds", "samples", "steps", "labels" and "shift"; progress=n prints the loss every n steps.
+    number per step), "seconds", "samples", "steps", "labels", "shift" and "resumed_at"; progress=n prints the loss
+    every n steps.
+    Long runs: checkpoint(step, state) is called after every step, and state() gives a snapshot of everything the
+    run needs to go on (model, optimiser, schedule, the random generators, the settings and the log so far; it holds
+    the live tensors, so save it at once). If checkpoint returns True, training stops after that step. resume=a saved
+    snapshot continues the run: on the CPU the result is bit-identical to a run that never stopped, and
+    log["resumed_at"] lists the steps it was resumed from.
     """
     if labels not in ("expert", "executed"):
         raise ValueError(f"unknown labels {labels!r}; choose 'expert' (clean) or 'executed' (with the noise)")
@@ -446,6 +462,13 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
     with torch.no_grad():
         model.proprio_mean.copy_(torch.from_numpy(data["proprio"][allowed].mean(0)))
         model.proprio_std.copy_(torch.from_numpy(data["proprio"][allowed].std(0) + 1e-6))
+    # what a snapshot must match to be continued: everything that changes the numbers
+    settings = dict(model=dict(model.config), steps=steps, batch_size=batch_size, lr=lr, weight_decay=weight_decay,
+                    seed=seed, labels=labels, shift=shift, frames=len(data["proprio"]), samples=int(allowed.sum()),
+                    tasks=None if tasks is None else [list(t) for t in tasks])
+    if resume is not None and resume["settings"] != settings:
+        changed = sorted(k for k in settings if resume["settings"].get(k) != settings[k])
+        raise ValueError(f"the snapshot was made with other settings ({', '.join(changed)}): it cannot be continued")
 
     # The whole dataset lives on the device: images as uint8 (45,000 frames of 96 x 96 are 1.2 GB).
     chunk_rows, chunk_pad = make_chunk_index(data["episode"], model.horizon)
@@ -459,13 +482,37 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
 
     optimiser = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
     warmup = max(1, min(500, steps // 10))
+    # float(): the learning rate goes into snapshots, which hold only tensors, numbers, strings and lists
     schedule = torch.optim.lr_scheduler.LambdaLR(
-        optimiser, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + np.cos(np.pi * s / steps)))
+        optimiser, lambda s: min(1.0, (s + 1) / warmup) * 0.5 * (1 + float(np.cos(np.pi * s / steps))))
     generator = torch.Generator().manual_seed(seed)  # on the CPU: batches and shifts are the same on every device
-    log = {"loss": [], "samples": int(allowed.sum()), "steps": steps, "labels": labels, "shift": shift}
-    start = time.time()
+    log = {"loss": [], "samples": int(allowed.sum()), "steps": steps, "labels": labels, "shift": shift,
+           "resumed_at": [], "seconds": 0.0}
+    # A step draws from two generators: `generator` (batches, shifts) and torch's global one of the device, which
+    # gives the flow head its noise and times (on the CPU torch's own; CUDA and MPS have theirs). Restoring both,
+    # with the optimiser and the schedule, makes a resumed run exact.
+    accelerator = {"cuda": torch.cuda, "mps": torch.mps}.get(device.type)
+    if resume is not None:
+        model.load_state_dict(resume["model"])
+        optimiser.load_state_dict(resume["optimiser"])
+        schedule.load_state_dict(resume["schedule"])
+        generator.set_state(resume["generator"])
+        torch.set_rng_state(resume["torch_rng"])
+        if accelerator is not None and resume["device"] == device.type:
+            accelerator.set_rng_state(resume["device_rng"], device)
+        log = {**resume["log"], "loss": list(resume["log"]["loss"]),
+               "resumed_at": [*resume["log"]["resumed_at"], resume["step"]]}
+    first, earlier, start = len(log["loss"]), log["seconds"], time.time()
+
+    def state():
+        return {"step": len(log["loss"]), "settings": settings, "model": model.state_dict(),
+                "optimiser": optimiser.state_dict(), "schedule": schedule.state_dict(),
+                "generator": generator.get_state(), "torch_rng": torch.get_rng_state(), "device": device.type,
+                "device_rng": None if accelerator is None else accelerator.get_rng_state(device),
+                "log": {**log, "seconds": earlier + time.time() - start}}
+
     model.train()
-    for step in range(steps):
+    for step in range(first, steps):
         i = rows[torch.randint(len(rows), (batch_size,), generator=generator)].to(device)
         frames = random_shift(image[i], shift, generator) if shift > 0 else image[i]
         with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):  # half the time on CUDA
@@ -477,17 +524,22 @@ def vla_train(data, head, steps, batch_size=128, lr=3e-4, tasks=None, augment=Tr
         schedule.step()
         log["loss"].append(loss.item())
         if progress and (step + 1) % progress == 0:
-            print(f"  step {step + 1:6d}  loss {np.mean(log['loss'][-progress:]):.4f}  {time.time() - start:6.0f} s",
-                  flush=True)
-    log["seconds"] = time.time() - start
+            print(f"  step {step + 1:6d}  loss {np.mean(log['loss'][-progress:]):.4f}  "
+                  f"{earlier + time.time() - start:6.0f} s", flush=True)
+        if checkpoint is not None and checkpoint(step + 1, state):
+            break
+    log["seconds"] = earlier + time.time() - start
     return model.eval(), log
 
 
-def evaluate_vla(model, episodes_per_task, tasks, seed=0, device=None, execute=4, record=False, max_steps=None):
+def evaluate_vla(model, episodes_per_task, tasks, seed=0, device=None, execute=4, record=False, max_steps=None,
+                 seed_base=2 ** 31):
     """Run the model in PickPlace on fresh layouts: a dict with "success", "per_task" and "episodes".
 
-    Every task gets the same episodes_per_task layouts, from seeds no demonstration set uses. The model plans a
-    chunk, the first `execute` actions run, and it plans again (receding horizon, as ChunkExecutor in Part 17).
+    Every task gets the same episodes_per_task layouts, from seeds no demonstration set uses: episode k of evaluation
+    seed s resets with seed_base + 1000 s + k (seed_base is EVAL_SEED_BASE; demonstrations use seeds below it). The
+    model plans a chunk, the first `execute` actions run, and it plans again (receding horizon, as ChunkExecutor in
+    Part 17).
     "per_task" maps (cube, zone) to its success rate; "episodes" lists task, instruction, seed, success, reason and
     steps of each episode; record=True adds "frames", per episode the (T, S, S, 3) uint8 images the model saw.
     device=None leaves the model where it is.
@@ -505,7 +557,7 @@ def evaluate_vla(model, episodes_per_task, tasks, seed=0, device=None, execute=4
         text = torch.from_numpy(tokenize(instruction(task), model.config["max_text"]))[None].to(device)
         wins = 0
         for k in range(episodes_per_task):
-            episode_seed = EVAL_SEED_BASE + 1000 * seed + k
+            episode_seed = seed_base + 1000 * seed + k
             # The flow head starts from noise, drawn reproducibly; the token head takes the most likely token.
             generator = torch.Generator().manual_seed(episode_seed) if model.head == "flow" else None
             obs, done, frames = env.reset(seed=episode_seed, task=task), False, []
@@ -548,20 +600,23 @@ def cube_patches(env, colour, grid):
     return mask
 
 
-def attention_on_cubes(model, tasks, scenes=50, seed=0):
-    """How much of the read-out's last-layer attention falls on the named cube, and how much on the others.
+def attention_on_cubes(model, tasks, scenes=50, seed=0, seed_base=2 ** 31):
+    """Of the read-out's last-layer attention on the image, how much falls on the named cube and on the others.
 
     For each of `scenes` fresh layouts and each task, the share of attention_to_patches on the patches of each cube
-    (cube_patches). Returns "share" (len(tasks), 3) the mean share per task on the red, green and blue cube's
-    patches; "named" the mean share on the cube the instruction names, "other" on each of the other two; "uniform"
-    the share a cube's patches would get from attention spread evenly; and "tasks", "scenes".
+    (cube_patches). Every share is of its attention on the image (renormalised over the patches), not of all its
+    attention: 0.2 is a fifth of what it reads from the image. Returns "share" (len(tasks), 3) the mean share per
+    task on the red, green and blue cube's patches; "named" the mean share on the cube the instruction names,
+    "other" on each of the other two; "uniform" the share a cube's patches would get from attention spread evenly
+    over the image; and "tasks", "scenes". Scene k of evaluation seed s uses the layout of seed
+    seed_base + 1000 s + 500 + k, apart from the episodes of evaluate_vla.
     """
     device = next(model.parameters()).device
     env = PickPlace(image_size=model.image_size)
     text = torch.from_numpy(np.stack([tokenize(instruction(t), model.config["max_text"]) for t in tasks])).to(device)
     share, uniform = np.zeros((len(tasks), len(CUBE_COLOURS))), []
     for k in range(scenes):
-        obs = env.reset(seed=EVAL_SEED_BASE + 1000 * seed + 500 + k, task=tasks[0])  # the layout: from the seed only
+        obs = env.reset(seed=seed_base + 1000 * seed + 500 + k, task=tasks[0])  # the layout: from the seed only
         masks = torch.from_numpy(np.stack([cube_patches(env, c, model.grid) for c in CUBE_COLOURS])).to(device)
         image = image_tensor(obs["image"], device).expand(len(tasks), -1, -1, -1)
         proprio = torch.from_numpy(obs["state"][PROPRIO])[None].expand(len(tasks), -1).to(device)
@@ -583,7 +638,7 @@ def save_vla(model, path, metrics=None):
 
 def load_vla(path, device=None):
     """(model in eval mode, metrics) from a checkpoint written by save_vla; device=None means the CPU."""
-    if not os.path.exists(path):
+    if not pathlib.Path(path).exists():
         raise FileNotFoundError(f"the checkpoint {path} is missing; rebuild it with "
                                 f"`python tools/train/nb5_vla.py --head flow` (or `--head tokens`)")
     saved = torch.load(path, map_location="cpu", weights_only=True)

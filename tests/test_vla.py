@@ -1,6 +1,10 @@
 import importlib.util
+import json
 import os
 import pathlib
+import signal
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -434,6 +438,161 @@ def test_train_restricts_tasks_and_is_deterministic():
         vla_train(data, "flow", tasks=[("blue", "yellow")], **kwargs)
 
 
+# Recorded from vla_train at commit fd87f05, before snapshots and resuming existed: fake_data(64), 6 steps, batch 8,
+# seed 4, SMALL, the default shift of 4 and learning rate, one CPU thread.
+BEFORE_SNAPSHOTS = {
+    "flow": dict(loss=[1.235658049583435, 1.4524909257888794, 1.5275688171386719, 1.4754201173782349,
+                       1.3334983587265015, 1.5038875341415405],
+                 weight_sum=192.78399282317582, weight_abs_sum=16078.988032265397),
+    "tokens": dict(loss=[4.248471736907959, 4.300894737243652, 4.269525051116943, 4.263141632080078,
+                         4.226902484893799, 4.2146501541137695],
+                   weight_sum=223.86333201836578, weight_abs_sum=8840.053845166603),
+}
+
+
+@pytest.mark.parametrize("head", HEADS)
+def test_an_uninterrupted_run_gives_the_numbers_recorded_before_snapshots_existed(head):
+    model, log = vla_train(fake_data(64), head, steps=6, batch_size=8, device="cpu", seed=4, **SMALL)
+    state = model.state_dict().values()
+    expected = BEFORE_SNAPSHOTS[head]
+    assert log["loss"] == pytest.approx(expected["loss"], rel=1e-6)  # bit-identical on the machine they came from
+    assert float(sum(v.double().sum() for v in state)) == pytest.approx(expected["weight_sum"], rel=1e-7)
+    assert float(sum(v.double().abs().sum() for v in state)) == pytest.approx(expected["weight_abs_sum"], rel=1e-7)
+    assert log["resumed_at"] == []
+
+
+def snapshot_through_a_file(path):
+    """A checkpoint hook that writes every snapshot to path, as torch.save does, and stops after step 3."""
+    def hook(step, state):
+        torch.save(state(), path)
+        return step == 3
+    return hook
+
+
+@pytest.mark.parametrize("head", HEADS)
+def test_a_stopped_and_resumed_run_is_bit_identical_to_an_uninterrupted_one(head, tmp_path):
+    data, kwargs = fake_data(64), dict(steps=6, batch_size=8, device="cpu", seed=4, **SMALL)
+    straight, straight_log = vla_train(data, head, **kwargs)
+    path = tmp_path / "snapshot.pt"
+    stopped, stopped_log = vla_train(data, head, checkpoint=snapshot_through_a_file(path), **kwargs)
+    assert len(stopped_log["loss"]) == 3  # the hook said stop after step 3
+    snapshot = torch.load(path, map_location="cpu", weights_only=True)  # only tensors, numbers, strings and lists
+    assert snapshot["step"] == 3 and snapshot["log"]["loss"] == straight_log["loss"][:3]
+    resumed, resumed_log = vla_train(data, head, resume=snapshot, **kwargs)
+    assert resumed_log["loss"] == straight_log["loss"]  # every one of the six losses, exactly
+    for (name, a), b in zip(straight.state_dict().items(), resumed.state_dict().values()):
+        assert torch.equal(a, b), name
+    assert resumed_log["resumed_at"] == [3] and straight_log["resumed_at"] == []
+    assert resumed_log["seconds"] >= snapshot["log"]["seconds"]  # the time of both sessions
+
+
+def test_the_checkpoint_hook_sees_every_step_and_a_snapshot_holds_everything_needed(tmp_path):
+    seen = []
+
+    def hook(step, state):
+        seen.append(step)
+        if step == 2:
+            snapshot = state()
+            assert set(snapshot) >= {"step", "settings", "model", "optimiser", "schedule", "generator", "torch_rng",
+                                     "device", "device_rng", "log"}
+            assert snapshot["settings"]["steps"] == 4 and snapshot["settings"]["model"]["head"] == "flow"
+        return False
+
+    _, log = vla_train(fake_data(64), "flow", steps=4, batch_size=8, device="cpu", seed=4, checkpoint=hook, **SMALL)
+    assert seen == [1, 2, 3, 4] and len(log["loss"]) == 4
+
+
+def test_resume_refuses_a_snapshot_made_with_other_settings(tmp_path):
+    data, kwargs = fake_data(64), dict(steps=6, batch_size=8, device="cpu", seed=4, **SMALL)
+    path = tmp_path / "snapshot.pt"
+    vla_train(data, "flow", checkpoint=snapshot_through_a_file(path), **kwargs)
+    snapshot = torch.load(path, map_location="cpu", weights_only=True)
+    for change in (dict(lr=1e-3), dict(steps=8), dict(seed=5), dict(shift=1), dict(labels="executed")):
+        with pytest.raises(ValueError, match="other settings"):
+            vla_train(data, "flow", resume=snapshot, **{**kwargs, **change})
+    with pytest.raises(ValueError, match="other settings"):
+        vla_train(data, "tokens", resume=snapshot, **kwargs)
+
+
+def test_pasted_sources_run_in_the_notebooks_namespace(demos, tmp_path):
+    # The notebook pastes the source of these functions and classes into cells. Its namespace holds np, torch, nn,
+    # F, dataclass, time, pathlib, r101.core's helpers and the names earlier cells import from the environment, the
+    # expert and perception, nothing else: no shown function may read a module-level name of r101.learn.vla.
+    import builtins
+    import dataclasses
+    import dis
+    import inspect
+    import time
+    import r101.core as core
+    import r101.envs.tabletop as tabletop
+    import r101.expert as expert
+    import r101.learn.vla as vla
+    import r101.perception as perception
+    namespace = {"np": np, "torch": torch, "nn": torch.nn, "F": torch.nn.functional,
+                 "dataclass": dataclasses.dataclass, "time": time, "pathlib": pathlib}
+    for module in (core, tabletop, expert, perception):
+        namespace.update({name: getattr(module, name) for name in module.__all__})
+    shown = [name for name in vla.__all__
+             if inspect.isfunction(getattr(vla, name)) or inspect.isclass(getattr(vla, name))]
+    assert set(vla.__all__) - set(shown) == {"VOCAB"}
+
+    def codes(obj):
+        found = []
+        members = vars(obj).values() if inspect.isclass(obj) else [obj]
+        for member in members:
+            member = getattr(member, "__func__", member)
+            if inspect.isfunction(member):
+                stack = [inspect.unwrap(member).__code__]
+                while stack:
+                    code = stack.pop()
+                    found.append(code)
+                    stack += [c for c in code.co_consts if inspect.iscode(c)]
+        return found
+
+    pasted_names = set(namespace) | set(shown) | set(dir(builtins))
+    for name in shown:
+        read = {ins.argval for code in codes(getattr(vla, name)) for ins in dis.get_instructions(code)
+                if ins.opname in ("LOAD_GLOBAL", "LOAD_NAME")}
+        assert read <= pasted_names, f"{name} reads {sorted(read - pasted_names)}, which a notebook cell lacks"
+    for name in shown:
+        exec(inspect.getsource(getattr(vla, name)), namespace)
+    assert inspect.signature(namespace["tokenize"]).parameters["vocab"].default == tuple(VOCAB)
+    assert inspect.signature(namespace["TinyVLA"]).parameters["n_words"].default == len(VOCAB)
+
+    # and the pasted versions compute what the module's do
+    assert np.array_equal(namespace["tokenize"]("put the red cube in the yellow zone"),
+                          tokenize("put the red cube in the yellow zone"))
+    data = fake_data(32)
+    pasted, pasted_log = namespace["vla_train"](data, "flow", steps=2, batch_size=8, device="cpu", seed=0, **SMALL)
+    module, module_log = vla_train(data, "flow", steps=2, batch_size=8, device="cpu", seed=0, **SMALL)
+    assert pasted_log["loss"] == module_log["loss"]
+    tasks = [("red", "yellow")]
+    a = namespace["evaluate_vla"](pasted, 1, tasks, device="cpu", max_steps=4)
+    b = evaluate_vla(module, 1, tasks, device="cpu", max_steps=4)
+    assert a["episodes"] == b["episodes"]
+    shares = namespace["attention_on_cubes"](pasted, tasks, scenes=1)["share"]
+    assert np.allclose(shares, attention_on_cubes(module, tasks, scenes=1)["share"])
+    replay = namespace["render_episodes"](demos, [0], image_size=None)
+    assert np.array_equal(replay["expert"], render_episodes(demos, [0], image_size=None)["expert"])
+    namespace["save_vla"](pasted, tmp_path / "pasted.pt", {"steps": 2})
+    assert namespace["load_vla"](tmp_path / "pasted.pt")[1] == {"steps": 2}
+
+
+def test_evaluation_seeds_are_a_parameter_with_the_documented_default():
+    import inspect
+    for function in (evaluate_vla, attention_on_cubes):
+        assert inspect.signature(function).parameters["seed_base"].default == EVAL_SEED_BASE == 2 ** 31
+    torch.manual_seed(0)
+    model = TinyVLA(head="flow", **SMALL)
+    result = evaluate_vla(model, 1, [("red", "yellow")], seed=1, device="cpu", max_steps=2, seed_base=10)
+    assert result["episodes"][0]["seed"] == 10 + 1000
+
+
+def test_attention_shares_are_named_as_shares_of_the_attention_on_the_image():
+    for function in (attention_on_cubes, TinyVLA.attention_to_patches):
+        assert "attention on the image" in " ".join(function.__doc__.split())
+
+
 @pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("head", HEADS)
 def test_runs_on_every_device(head, device):
@@ -525,11 +684,285 @@ def test_attention_on_cubes_reports_shares_on_the_named_and_the_other_cubes():
 
 # ---- the training script ----
 
-def test_script_writes_on_the_success_bar_alone(script):
-    assert script.may_write(script.THRESHOLD, force=False) == (True, "")
-    assert script.may_write(script.THRESHOLD - 0.01, force=False)[0] is False
-    assert script.may_write(0.0, force=True) == (True, "  [FORCED: below threshold]")
-    assert not hasattr(script, "ATTENTION_THRESHOLD")
+def test_only_a_final_seed_evaluation_at_the_bar_writes_into_checkpoints(script, tmp_path):
+    bar, below, out = script.THRESHOLD, script.THRESHOLD - 0.01, str(tmp_path / "model.pt")
+    course = os.path.join(script.CHECKPOINTS, "tinyvla_flow.pt")
+    assert script.CHECKPOINTS == os.path.join(script.ROOT, "checkpoints")
+    # (where to write, whether the write is forced): the success bar alone decides, never the attention
+    assert script.destination("flow", 0, bar, force=False, out=None) == (course, False)
+    assert script.destination("flow", 0, below, force=False, out=None) == (None, False)
+    assert script.destination("flow", 1, bar, force=False, out=None) == (None, False)  # development: report only
+    assert script.destination("flow", 1, 1.0, force=False, out=out) == (out, False)
+    assert script.destination("flow", 0, bar, force=False, out=out) == (out, False)  # --out wins: never checkpoints/
+    assert script.destination("flow", 1, below, force=False, out=out) == (None, False)
+    assert script.destination("flow", 1, below, force=True, out=out) == (out, True)
+    assert script.destination("flow", 0, below, force=True, out=out) == (out, True)
+    with pytest.raises(ValueError, match="--out"):
+        script.destination("flow", 0, below, force=True, out=None)
+    assert not hasattr(script, "ATTENTION_THRESHOLD") and not hasattr(script, "may_write")
+
+
+def test_the_command_line_refuses_force_without_out_and_out_into_checkpoints(script, tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(script.ROOT)  # where the course's commands run: a relative --out starts from here
+    for argv in (["--head", "flow", "--force"],
+                 ["--head", "flow", "--force", "--out", os.path.join(script.CHECKPOINTS, "x.pt")],
+                 ["--head", "flow", "--out", os.path.join(script.ROOT, "scratch", "..", "checkpoints", "x.pt")],
+                 ["--head", "flow", "--out", "checkpoints/tinyvla_flow.pt"],
+                 ["--evaluate", "model.pt", "--out", script.CHECKPOINTS],
+                 ["--head", "flow", "--run-dir", os.path.join(script.CHECKPOINTS, "run")],
+                 ["--head", "flow", "--data-dir", script.CHECKPOINTS],
+                 ["--resume", str(tmp_path), "--evaluate", "model.pt"],
+                 ["--head", "flow", "--threads", "0"]):
+        with pytest.raises(SystemExit) as stop:
+            script.parse_args(argv)
+        assert stop.value.code == 2, argv
+    assert "--force needs --out" in capsys.readouterr().err
+    args = script.parse_args(["--head", "flow", "--force", "--out", str(tmp_path / "model.pt")])
+    assert args.force and args.eval_seed == 0  # the final seeds unless --eval-seed says otherwise
+
+
+def test_every_result_line_names_the_kind_of_evaluation_seed(script):
+    assert script.seed_kind(0) == "final" and script.seed_kind(1) == script.seed_kind(7) == "development"
+    per_task = {task: 0.5 for task in TASKS}
+    for eval_seed, words in ((0, "final evaluation seeds"), (1, "development seeds")):
+        lines = script.describe_success(per_task, 20, eval_seed)
+        assert len(lines) == 2 and all(words in line and f"eval seed {eval_seed}" in line for line in lines)
+    attention = {"named": 0.2, "other": 0.1, "uniform": 0.05, "scenes": 50, "tasks": [TASKS[0]],
+                 "share": np.ones((1, 3))}
+    lines = script.describe_attention(attention, 1)
+    assert "of its attention on the image" in lines[0] and "development seeds" in lines[0]
+    doc = " ".join(script.__doc__.split())
+    assert "--baseline --eval-seed 1" in doc and "--eval-seed 1" in doc and "--resume" in doc and "--evaluate" in doc
+
+
+def test_snapshots_are_written_atomically_and_only_the_latest_two_are_kept(script, tmp_path, monkeypatch):
+    run = tmp_path / "run"
+    run.mkdir()
+    for step in (2, 4, 6):
+        path = script.write_snapshot(str(run), {"step": step, "weights": torch.full((3,), float(step))})
+        assert path == str(run / f"snapshot-{step:07d}.pt")
+    assert sorted(p.name for p in run.iterdir()) == ["snapshot-0000004.pt", "snapshot-0000006.pt"]
+    assert script.latest_snapshot(str(run)) == str(run / "snapshot-0000006.pt")
+    # a write that fails half-way leaves the earlier snapshots as they were and no file under the final name
+    real_save = torch.save
+
+    def broken_save(obj, path):
+        with open(path, "wb") as f:
+            f.write(b"half a snapshot")
+        raise OSError("disk full")
+    monkeypatch.setattr(script.torch, "save", broken_save)
+    with pytest.raises(OSError, match="disk full"):
+        script.write_snapshot(str(run), {"step": 8})
+    monkeypatch.setattr(script.torch, "save", real_save)
+    assert sorted(p.name for p in run.iterdir()) == ["snapshot-0000004.pt", "snapshot-0000006.pt"]
+    assert torch.load(script.latest_snapshot(str(run)), weights_only=True)["step"] == 6
+    (run / "snapshot-0000010.pt.tmp-123").write_bytes(b"left by a killed process")  # never taken for a snapshot
+    assert script.latest_snapshot(str(run)) == str(run / "snapshot-0000006.pt")
+    assert script.latest_snapshot(str(tmp_path / "empty")) is None
+
+
+# A tiny run of the script itself: four demonstrations of 16 random frames, one per training task, in a cache file.
+TINY = ["--image-size", "32", "--patch", "8", "--d-model", "32", "--n-layers", "2", "--n-heads", "2",
+        "--demos", "4", "--batch-size", "8", "--workers", "1", "--episodes", "1", "--max-steps", "3", "--scenes", "1",
+        "--threads", "1", "--device", "cpu"]
+
+
+@pytest.fixture
+def tiny_cache(script, tmp_path):
+    """A data directory holding a cache file in build_dataset's format, under the name the script looks for."""
+    rng = np.random.default_rng(0)
+    tasks = [[CUBE_COLOURS.index(cube), ZONE_COLOURS.index(zone)] for cube, zone in script.TRAIN_TASKS]
+    m = 16 * len(tasks)
+    action = rng.uniform(-1, 1, size=(m, 4)).astype(np.float32)
+    perturbed = rng.random(m) < 0.5
+    data = {"image": rng.integers(0, 256, size=(m, 32, 32, 3), dtype=np.uint8),
+            "proprio": rng.uniform(0, 0.5, size=(m, 4)).astype(np.float32), "action": action,
+            "expert": np.where(perturbed[:, None], 0.5 * action, action).astype(np.float32), "perturbed": perturbed,
+            "episode": np.repeat(np.arange(len(tasks)), 16), "task": np.repeat(tasks, 16, axis=0),
+            "seed": np.arange(len(tasks)), "state": np.zeros((m, 15), np.float32),
+            "layout": np.zeros((len(tasks), 5, 3))}
+    directory = tmp_path / "data"
+    directory.mkdir()
+    np.savez(directory / script.cache_name(len(tasks), 0, 32, script.NOISE, script.TRAIN_TASKS), **data)
+    return directory, data
+
+
+@pytest.fixture
+def run_script(script, tmp_path, monkeypatch):
+    """main(argv) in this process, with checkpoints/ redirected to a temporary folder; restores threads and
+    determinism afterwards. Returns main's exit code."""
+    monkeypatch.setattr(script, "CHECKPOINTS", str(tmp_path / "checkpoints"))
+
+    def run(argv):
+        threads = torch.get_num_threads()
+        try:
+            return script.main([str(a) for a in argv])
+        finally:
+            torch.set_num_threads(threads)
+            script.set_determinism(False)
+    return run
+
+
+def load_saved(path):
+    saved = torch.load(path, map_location="cpu", weights_only=True)
+    return saved["state_dict"], saved["metrics"]
+
+
+def test_a_run_always_saves_its_model_and_writes_checkpoints_only_from_final_seeds_at_the_bar(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
+    data_dir, data = tiny_cache
+    run = tmp_path / "run"
+    seen_threads = []
+    real = script.vla_train
+
+    def watching(*args, **kwargs):
+        seen_threads.append(torch.get_num_threads())
+        return real(*args, **kwargs)
+    monkeypatch.setattr(script, "vla_train", watching)
+    code = run_script(["--head", "flow", "--steps", "6", "--snapshot-every", "2", "--data-dir", data_dir,
+                       "--run-dir", run, *TINY, "--threads", "2"])
+    assert seen_threads == [2]
+    # an untrained model misses the bar on the final seeds: exit code 1, nothing in checkpoints/, the model saved
+    assert code == 1 and not (tmp_path / "checkpoints").exists()
+    assert sorted(p.name for p in run.iterdir()) == ["model.pt", "run.json", "snapshot-0000004.pt",
+                                                    "snapshot-0000006.pt", "train.log"]
+    state, metrics = load_saved(run / "model.pt")
+    assert metrics["steps"] == 6 and metrics["threads"] == 2 and metrics["resumed_at"] == []
+    assert metrics["head"] == "flow" and metrics["labels"] == "expert" and metrics["shift"] == 4
+    assert "success" not in metrics  # training metrics only: the evaluation is not part of the saved run
+    # the same weights as vla_train called directly with the same settings (the snapshots change nothing)
+    torch.set_num_threads(2)
+    direct, log = real(data, "flow", 6, batch_size=8, lr=script.LR, tasks=script.TRAIN_TASKS, device="cpu", seed=0,
+                       labels="expert", shift=4, image_size=32, patch=8, d_model=32, n_layers=2, n_heads=2, horizon=8)
+    torch.set_num_threads(1)
+    for (name, a), b in zip(direct.state_dict().items(), state.values()):
+        assert torch.equal(a, b), name
+    assert metrics["final_loss"] == pytest.approx(np.mean(log["loss"]))
+    out = capsys.readouterr().out
+    assert "success on the final evaluation seeds (eval seed 0" in out and "NOT written" in out
+    assert "of its attention on the image" in out
+    assert "snapshot at step 6" in (run / "train.log").read_text()
+
+    # --evaluate: the same evaluation of the saved model, with the writing rule; nothing else is written
+    monkeypatch.setattr(script, "THRESHOLD", 0.0)  # now even this model is "at the bar"
+    assert run_script(["--evaluate", run / "model.pt", "--eval-seed", "1", *TINY]) == 0
+    assert not (tmp_path / "checkpoints").exists()  # development seeds: report only
+    assert "success on the development seeds (eval seed 1" in capsys.readouterr().out
+    assert run_script(["--evaluate", run / "model.pt", "--eval-seed", "1", "--out", tmp_path / "dev.pt", *TINY]) == 0
+    _, dev = load_saved(tmp_path / "dev.pt")
+    assert dev["eval_seed_kind"] == "development" and dev["eval_seed"] == 1 and dev["forced"] is False
+    assert run_script(["--evaluate", run / "model.pt", *TINY]) == 0
+    written, final = load_saved(tmp_path / "checkpoints" / "tinyvla_flow.pt")
+    assert final["eval_seed_kind"] == "final" and final["forced"] is False and final["steps"] == 6
+    assert set(final["attention_on_image"]) >= {"named", "other", "uniform", "scenes", "share", "measures"}
+    assert final["threads"] == 2 and final["eval_threads"] == 1 and final["inference"]["cpu"]["threads"] == 1
+    assert all(torch.equal(a, b) for a, b in zip(written.values(), state.values()))
+    monkeypatch.setattr(script, "THRESHOLD", 1.1)  # out of reach: --force with --out writes, and says so
+    assert run_script(["--evaluate", run / "model.pt", "--force", "--out", tmp_path / "forced.pt", *TINY]) == 0
+    assert load_saved(tmp_path / "forced.pt")[1]["forced"] is True
+    assert run_script(["--evaluate", run / "model.pt", *TINY]) == 1  # below the bar on the final seeds
+
+
+def test_a_fresh_run_refuses_a_run_directory_that_holds_a_run(script, tiny_cache, run_script, tmp_path):
+    run = tmp_path / "run"
+    argv = ["--head", "flow", "--steps", "2", "--data-dir", tiny_cache[0], "--run-dir", run, "--eval-seed", "1", *TINY]
+    assert run_script(argv) == 0
+    with pytest.raises(SystemExit) as stop:
+        run_script(argv)
+    assert stop.value.code == 2
+    with pytest.raises(SystemExit):  # resuming keeps the run's training settings
+        run_script(["--resume", run, "--lr", "0.01"])
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_during_training_leaves_a_snapshot_and_the_resumed_run_is_bit_identical(
+        script, tiny_cache, run_script, tmp_path, monkeypatch, signum):
+    argv = ["--head", "flow", "--steps", "6", "--snapshot-every", "2", "--data-dir", tiny_cache[0], "--eval-seed", "1",
+            *TINY]
+    assert run_script([*argv, "--run-dir", tmp_path / "straight"]) == 0
+    real = script.vla_train
+
+    def interrupted(*args, checkpoint=None, **kwargs):
+        def hook(step, state):
+            if step == 3:  # the signal arrives during step 3; the handler only takes note of it
+                signal.raise_signal(signum)
+            return checkpoint(step, state)
+        return real(*args, checkpoint=hook, **kwargs)
+    monkeypatch.setattr(script, "vla_train", interrupted)
+    stopped, handlers = tmp_path / "stopped", (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT))
+    assert run_script([*argv, "--run-dir", stopped]) == 128 + signum
+    assert sorted(p.name for p in stopped.iterdir() if p.suffix == ".pt") == ["snapshot-0000002.pt",
+                                                                             "snapshot-0000003.pt"]
+    assert (signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)) == handlers  # put back
+    monkeypatch.setattr(script, "vla_train", real)
+    assert run_script(["--resume", stopped, "--threads", "1"]) == 0
+    straight_state, straight = load_saved(tmp_path / "straight" / "model.pt")
+    resumed_state, resumed = load_saved(stopped / "model.pt")
+    for (name, a), b in zip(straight_state.items(), resumed_state.values()):
+        assert torch.equal(a, b), name
+    assert resumed["loss_curve"] == straight["loss_curve"] and resumed["final_loss"] == straight["final_loss"]
+    assert resumed["resumed_at"] == [3] and straight["resumed_at"] == []
+    log = (stopped / "train.log").read_text()
+    assert "stopped after step 3" in log and "resuming" in log and "from step 3" in log
+
+
+def test_evaluation_starts_no_more_processes_than_the_workers_flag_allows(script, monkeypatch):
+    pools = []
+
+    class InlinePool:  # records the size asked for, runs the jobs here
+        def __init__(self, processes):
+            pools.append(processes)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def map(self, function, jobs):
+            return [function(job) for job in jobs]
+
+    class Context:
+        Pool = InlinePool
+    monkeypatch.setattr(script.multiprocessing, "get_context", lambda method: Context())
+    torch.manual_seed(0)
+    model = TinyVLA(head="flow", **SMALL)
+    threads = torch.get_num_threads()
+    try:
+        for workers, expected in ((2, [2]), (16, [6]), (1, [])):
+            pools.clear()
+            result = script.evaluate_parallel(model, 1, TASKS, 1, torch.device("cpu"), workers=workers, max_steps=2)
+            assert pools == expected and len(result["episodes"]) == len(TASKS)
+    finally:
+        torch.set_num_threads(threads)
+        script.set_determinism(False)
+
+
+@pytest.mark.slow  # three runs of the script in their own processes: about a minute
+def test_sigterm_from_outside_and_resume_through_the_command_line(script, tiny_cache, tmp_path):
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
+    argv = [sys.executable, str(SCRIPT), "--head", "flow", "--steps", "400", "--snapshot-every", "100",
+            "--progress", "10", "--data-dir", str(tiny_cache[0]), "--eval-seed", "1", *TINY]
+    stopped = tmp_path / "stopped"
+    process = subprocess.Popen([*argv, "--run-dir", str(stopped)], env=env, stdout=subprocess.PIPE, text=True)
+    for line in process.stdout:
+        if "step     50" in line:
+            process.send_signal(signal.SIGTERM)
+            break
+    process.stdout.read()
+    assert process.wait(timeout=120) == 128 + signal.SIGTERM
+    latest = script.latest_snapshot(str(stopped))
+    step = int(pathlib.Path(latest).stem.split("-")[1])
+    assert 50 <= step < 400 and not (stopped / "model.pt").exists()
+    subprocess.run([sys.executable, str(SCRIPT), "--resume", str(stopped)], env=env, check=True, timeout=300,
+                   stdout=subprocess.DEVNULL)
+    subprocess.run([*argv, "--run-dir", str(tmp_path / "straight")], env=env, check=True, timeout=300,
+                   stdout=subprocess.DEVNULL)
+    straight_state, straight = load_saved(tmp_path / "straight" / "model.pt")
+    resumed_state, resumed = load_saved(stopped / "model.pt")
+    assert all(torch.equal(a, b) for a, b in zip(straight_state.values(), resumed_state.values()))
+    assert resumed["loss_curve"] == straight["loss_curve"] and resumed["resumed_at"] == [step]
+    assert json.loads((stopped / "run.json").read_text())["steps"] == 400
 
 
 def test_target_state_features_hold_the_grounding_the_simulator_did(script):

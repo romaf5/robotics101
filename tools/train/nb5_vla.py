@@ -1,24 +1,48 @@
 """Train and measure the small vision-language-action model of Part 19, and write its checkpoint.
 
-    python tools/train/nb5_vla.py --head flow|tokens [--labels expert|executed] [--shift N] [--fast] [--device D]
-                                  [--seed S] [--out PATH] [--force] [--no-deterministic]
-    python tools/train/nb5_vla.py --baseline [target-state|full-state]   # state-based reference policies, no checkpoint
+    python tools/train/nb5_vla.py --head flow|tokens [--demos N] [--threads T] [--run-dir DIR] [--snapshot-every N]
+                                  [--data-dir DIR] [--labels expert|executed] [--shift N] [--device D] [--seed S]
+                                  [--eval-seed K] [--out PATH] [--force] [--workers W] [--fast] [--no-deterministic]
+    python tools/train/nb5_vla.py --resume DIR [--threads T]    # go on with a stopped run from its latest snapshot
+    python tools/train/nb5_vla.py --evaluate DIR/model.pt [--eval-seed K] [--out PATH] [--force]   # no training
+    python tools/train/nb5_vla.py --baseline [target-state|full-state] [--eval-seed K]   # state-based references
 
 Demonstrations of the four training tasks come from the scripted expert, with noise on its moves through free space
 so that they cover more states. Their images are rendered by replaying them (in worker processes) and are kept in
-memory, and in scratch/ between runs. The same replay records the expert's clean action for every step: by default
-the model learns those (--labels expert), not the noisy actions that were executed (--labels executed). The model is
-evaluated on fresh layouts on the four training tasks and the two held-out ones; how much of its attention falls on
-the named cube is measured and reported. The checkpoint is written only when the mean success on the training tasks
-reaches THRESHOLD, unless --force is given.
+memory, and in a cache file in --data-dir (default scratch/) between runs. The same replay records the expert's clean
+action for every step: by default the model learns those (--labels expert), not the noisy actions that were executed
+(--labels executed).
+
+A run trains in its run directory (--run-dir, default scratch/runs/<head>-<date>-<time>/; scratch/ is git-ignored),
+which holds the run's settings (run.json), everything it prints (train.log), a snapshot every --snapshot-every steps
+(2,000; the latest two are kept, written under a temporary name and then renamed) and at the end the model, model.pt,
+saved with its training metrics whatever the evaluation says. SIGTERM or Ctrl-C stops training after the step it is
+in, with a snapshot. --resume DIR goes on from the latest snapshot; on the CPU the result is bit-identical to a run
+that never stopped. After training the model is evaluated exactly as --evaluate DIR/model.pt does: success per task
+on the four training tasks and the two held-out ones on fresh layouts, how the read-out's attention on the image
+falls on the cubes, and the inference time per chunk.
+
+Evaluation seeds: --eval-seed 0, the default in every mode, gives the final evaluation seeds; --eval-seed 1 (or any
+other) development seeds. Development work passes --eval-seed 1, and every printed result and every stored metric
+names the kind. The baseline numbers of the task report (600 demonstrations, clean labels, development seeds) come
+from `python tools/train/nb5_vla.py --baseline --eval-seed 1`.
+
+Writing rule: checkpoints/tinyvla_<head>.pt is written only by an evaluation on the final seeds whose mean success on
+the training tasks reaches THRESHOLD, and only without --out. --out PATH (never inside checkpoints/) receives the model
+when it reaches THRESHOLD on any seeds, or below it with --force, which needs --out. The written metrics record the
+seed kind and whether the write was forced. Otherwise nothing is written: the result is only reported.
 
 The baselines are small MLPs trained on the same demonstrations and labels, on simulator state instead of images.
 What each one sees is in BASELINES and is printed with its results: the target-state baseline is handed the
 instruction already grounded by the simulator, the full-state baseline has to ground it as the image model does.
 """
 import argparse
+import contextlib
+import json
 import multiprocessing
 import os
+import re
+import signal
 import sys
 import time
 
@@ -38,7 +62,11 @@ from r101.learn.vla import render_episodes, save_vla, tokenize, vla_train  # noq
 
 HELD_OUT = [("red", "purple"), ("blue", "yellow")]
 TRAIN_TASKS = [task for task in TASKS if task not in HELD_OUT]
-THRESHOLD = 0.6  # mean success on the training tasks: the only condition for writing the checkpoint
+THRESHOLD = 0.6  # mean success on the training tasks, on the final evaluation seeds: the bar for checkpoints/
+CHECKPOINTS = os.path.join(ROOT, "checkpoints")  # written only by a final-seed evaluation at the bar
+SNAPSHOT_EVERY = 2000
+ATTENTION_MEASURES = ("shares of the read-out token's last-layer attention on the image (mean over heads, renormalised "
+                      "over the image patches), not of all its attention")
 LR = 1e-3  # 3e-4 was too slow to find the cubes within the budget (see the task report)
 STEPS = {"flow": 24000, "tokens": 24000}
 MODEL = dict(image_size=96, patch=8, d_model=192, n_layers=4, n_heads=4, horizon=8)
@@ -115,7 +143,11 @@ def build_dataset(n_demos, seed, image_size=96, workers=16, cache_dir=None, nois
           f"{time.time() - start:.0f} s with {workers} processes; images hold {data['image'].nbytes / 2**20:.0f} MB")
     if cache:
         os.makedirs(cache_dir, exist_ok=True)
-        np.savez(cache, **data)
+
+        def save(path):
+            with open(path, "wb") as f:  # a file object: np.savez would append ".npz" to a temporary name
+                np.savez(f, **data)
+        write_atomic(save, cache)
     return data
 
 
@@ -140,19 +172,32 @@ def set_determinism(on):
 
 def _evaluate_one_task(job):
     """Worker: one task's evaluation episodes, with the model rebuilt in this process."""
-    config, state_dict, device, task, episodes, seed, record, deterministic = job
-    set_determinism(deterministic)
-    model = TinyVLA(**config)
-    model.load_state_dict(state_dict)
-    return evaluate_vla(model, episodes, [task], seed=seed, device=device, record=record)
+    set_determinism(job["deterministic"])
+    torch.set_num_threads(job["threads"])
+    model = TinyVLA(**job["config"])
+    model.load_state_dict(job["state"])
+    return evaluate_vla(model, job["episodes"], [job["task"]], seed=job["seed"], device=job["device"],
+                        record=job["record"], max_steps=job["max_steps"])
 
 
-def evaluate_parallel(model, episodes, tasks, seed, device, record=False, deterministic=True):
-    """evaluate_vla with one process per task (the episodes and seeds are the same as in a single call)."""
-    state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-    jobs = [(model.config, state, str(device), task, episodes, seed, record, deterministic) for task in tasks]
-    with multiprocessing.get_context("spawn").Pool(len(tasks)) as pool:
-        parts = pool.map(_evaluate_one_task, jobs)
+def evaluate_parallel(model, episodes, tasks, seed, device, record=False, deterministic=True, workers=6,
+                      max_steps=None):
+    """evaluate_vla task by task in at most `workers` processes (workers=1: here, in this process).
+
+    The episodes and seeds are those of a single evaluate_vla call. The processes share this one's thread count.
+    """
+    workers = min(workers, len(tasks))
+    if workers <= 1:
+        parts = [evaluate_vla(model, episodes, [task], seed=seed, device=device, record=record, max_steps=max_steps)
+                 for task in tasks]
+    else:
+        state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+        threads = max(1, torch.get_num_threads() // workers)
+        jobs = [dict(config=model.config, state=state, device=str(device), task=task, episodes=episodes, seed=seed,
+                     record=record, deterministic=deterministic, threads=threads, max_steps=max_steps)
+                for task in tasks]
+        with multiprocessing.get_context("spawn").Pool(workers) as pool:
+            parts = pool.map(_evaluate_one_task, jobs)
     result = {"per_task": {}, "episodes": []}
     for part in parts:
         result["per_task"].update(part["per_task"])
@@ -186,11 +231,157 @@ def inference_time(model, device, repeats=20, threads=1):
     return {"seconds": float(np.median(times[2:])), "threads": threads, "load": list(os.getloadavg())}
 
 
-def may_write(success, force):
-    """(write the checkpoint?, note): the success bar alone decides; --force writes anyway, with a note."""
-    if success >= THRESHOLD:
-        return True, ""
-    return force, "  [FORCED: below threshold]" if force else ""
+def seed_kind(eval_seed):
+    """"final" for the final evaluation seeds (eval seed 0), "development" for every other eval seed."""
+    return "final" if eval_seed == 0 else "development"
+
+
+def seed_words(eval_seed):
+    return "final evaluation seeds" if seed_kind(eval_seed) == "final" else "development seeds"
+
+
+def inside_checkpoints(path):
+    """True if path is checkpoints/ or anything in it (after resolving "..", links and the working directory)."""
+    path, folder = os.path.realpath(path), os.path.realpath(CHECKPOINTS)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+def destination(head, eval_seed, success, force, out):
+    """(where to write the model or None, whether the write is forced): the success bar alone decides.
+
+    Without --out only an evaluation on the final seeds at THRESHOLD writes, to checkpoints/tinyvla_<head>.pt.
+    With --out the model goes there at THRESHOLD on any seeds, or below it with --force. Never into checkpoints/
+    otherwise.
+    """
+    if force and not out:
+        raise ValueError("--force needs --out: a model below the bar never goes into checkpoints/")
+    if out and inside_checkpoints(out):
+        raise ValueError(f"--out may not point into {CHECKPOINTS}: only a final-seed evaluation at the bar "
+                         f"writes there")
+    at_bar = success >= THRESHOLD
+    if out:
+        return (out, not at_bar) if at_bar or force else (None, False)
+    if seed_kind(eval_seed) == "final" and at_bar:
+        return os.path.join(CHECKPOINTS, f"tinyvla_{head}.pt"), False
+    return None, False
+
+
+def describe_success(per_task, episodes, eval_seed):
+    """Two printed lines of success rates, each naming the kind of evaluation seed they come from."""
+    kind = f"{seed_words(eval_seed)}, eval seed {eval_seed}"
+    return [f"success on the {seed_words(eval_seed)} (eval seed {eval_seed}, {episodes} episodes per task, "
+            f"* = held out): {show(per_task)}",
+            f"  training tasks {np.mean([per_task[t] for t in TRAIN_TASKS]):.3f}   "
+            f"held-out {np.mean([per_task[t] for t in HELD_OUT]):.3f}   ({kind})"]
+
+
+def describe_attention(attention, eval_seed):
+    """Printed lines of attention_on_cubes' result: shares of the read-out's attention on the image."""
+    lines = [f"attention of the read-out (last layer) over {attention['scenes']} scenes of the {seed_words(eval_seed)} "
+             f"(eval seed {eval_seed}): of its attention on the image, a share of {attention['named']:.3f} falls on "
+             f"the named cube's patches and {attention['other']:.3f} on each other cube's; an even spread over the "
+             f"image would give a cube {attention['uniform']:.3f}"]
+    for task, row in zip(attention["tasks"], attention["share"]):
+        lines.append(f"  {instruction(task)}: " + "  ".join(f"{c} {s:.3f}" for c, s in zip(CUBE_COLOURS, row)))
+    return lines
+
+
+# ---- long runs: snapshots, interruptions, resuming ----
+
+def write_atomic(save, path):
+    """save(temporary path), then rename it to path: a reader, or a crash, never sees half a file."""
+    temporary = f"{path}.tmp-{os.getpid()}"
+    try:
+        save(temporary)
+        with open(temporary, "rb") as f:
+            os.fsync(f.fileno())  # on the disk before the rename, so that a restart finds a whole file
+        os.replace(temporary, path)
+    except BaseException:
+        if os.path.exists(temporary):
+            os.remove(temporary)
+        raise
+    folder = os.open(os.path.dirname(os.path.abspath(path)), os.O_RDONLY)
+    try:
+        os.fsync(folder)  # and the rename itself
+    finally:
+        os.close(folder)
+
+
+def snapshots(run_dir):
+    """The run's snapshot files, oldest first (leftover temporary files are not snapshots)."""
+    if not os.path.isdir(run_dir):
+        return []
+    found = [(int(m.group(1)), name) for name in os.listdir(run_dir)
+             if (m := re.fullmatch(r"snapshot-(\d+)\.pt", name))]
+    return [os.path.join(run_dir, name) for _, name in sorted(found)]
+
+
+def latest_snapshot(run_dir):
+    """The run's latest snapshot file, or None."""
+    found = snapshots(run_dir)
+    return found[-1] if found else None
+
+
+def write_snapshot(run_dir, state, keep=2):
+    """Write a snapshot (vla_train's state()) as run_dir/snapshot-<step>.pt, atomically; keep the latest `keep`."""
+    path = os.path.join(run_dir, f"snapshot-{state['step']:07d}.pt")
+    write_atomic(lambda p: torch.save(state, p), path)
+    for old in snapshots(run_dir)[:-keep]:
+        os.remove(old)
+    return path
+
+
+class StopRequest:
+    """While active, SIGTERM and a first Ctrl-C (SIGINT) only take note; training stops after the step it is in.
+
+    A KeyboardInterrupt raised in the middle of a step could leave the model, the optimiser and the schedule out of
+    step with each other, and no snapshot taken then could be trusted; at a step's end everything agrees. A second
+    Ctrl-C interrupts at once, and the run goes on from its latest periodic snapshot.
+    """
+
+    def __init__(self):
+        self.signal, self.previous = None, {}
+
+    def __enter__(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            self.previous[number] = signal.signal(number, self.note)
+        return self
+
+    def note(self, number, frame):
+        if self.signal is not None and number == signal.SIGINT:
+            raise KeyboardInterrupt
+        self.signal = number  # nothing else here: a handler that printed could collide with a print in progress
+
+    def __exit__(self, *exc):
+        for number, handler in self.previous.items():
+            signal.signal(number, handler)
+        return False
+
+
+def snapshot_hook(run_dir, every, steps, stop):
+    """vla_train's checkpoint: a snapshot every `every` steps, at the last step and when a stop was requested."""
+    def hook(step, state):
+        if stop.signal is not None or step % every == 0 or step == steps:
+            path = write_snapshot(run_dir, state())
+            print(f"  snapshot at step {step}: {path}", flush=True)
+        return stop.signal is not None
+    return hook
+
+
+class Tee:
+    """Sends what is printed to the terminal and to the run's log file."""
+
+    def __init__(self, *streams):
+        self.streams = streams
+
+    def write(self, text):
+        for stream in self.streams:
+            stream.write(text)
+        return len(text)
+
+    def flush(self):
+        for stream in self.streams:
+            stream.flush()
 
 
 # ---- the two state-based baselines ----
@@ -291,11 +482,19 @@ def show(per_task):
                      for (cube, zone), rate in per_task.items())
 
 
-def main():
+# ---- the command line ----
+
+FIXED_ON_RESUME = ("head", "labels", "shift", "seed", "demos", "steps", "lr", "batch_size", "weight_decay",
+                   "deterministic", "fast", *MODEL)  # they change the numbers: a resumed run keeps the run's own
+
+
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--head", choices=["flow", "tokens"])
     parser.add_argument("--baseline", nargs="?", const="both", choices=[*BASELINES, "both"],
                         help="train and evaluate the state-based reference policies instead (default: both)")
+    parser.add_argument("--resume", metavar="DIR", help="go on with the run in DIR from its latest snapshot")
+    parser.add_argument("--evaluate", metavar="PATH", help="evaluate a saved model (a run's model.pt), no training")
     parser.add_argument("--labels", choices=["expert", "executed"], default="expert",
                         help="learn the expert's clean actions (default) or the noisy actions that were executed")
     parser.add_argument("--shift", type=int, default=4, help="largest random image shift in pixels (0: none)")
@@ -303,111 +502,277 @@ def main():
                         help="ask PyTorch for deterministic algorithms (default on)")
     parser.add_argument("--fast", action="store_true", help="a smoke run: few demonstrations, steps and episodes")
     parser.add_argument("--device", default=None)
+    parser.add_argument("--threads", type=int, default=None,
+                        help="CPU threads for torch (default: torch's own choice); recorded in the metrics")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--out", default=None)
-    parser.add_argument("--force", action="store_true", help="write the checkpoint even below the success bar")
+    parser.add_argument("--out", default=None,
+                        help="write the evaluated model here (never inside checkpoints/) when it reaches the bar")
+    parser.add_argument("--force", action="store_true", help="with --out: write the model there even below the bar")
     parser.add_argument("--demos", type=int, default=600)
     parser.add_argument("--steps", type=int, default=None)
     parser.add_argument("--lr", type=float, default=LR)
     parser.add_argument("--batch-size", type=int, default=128)
     parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--episodes", type=int, default=20, help="evaluation episodes per task")
-    parser.add_argument("--eval-seed", type=int, default=0, help="0: the final evaluation; 1: development")
-    parser.add_argument("--workers", type=int, default=16)
-    parser.add_argument("--evaluate", default=None, metavar="PATH",
-                        help="skip training: measure this saved model (same head and seed) and write it to --out")
-    parser.add_argument("--no-cache", action="store_true", help="do not keep the rendered dataset in scratch/")
+    parser.add_argument("--eval-seed", type=int, default=0,
+                        help="0: the final evaluation seeds (the default, in every mode); 1: development seeds, "
+                             "for all development work")
+    parser.add_argument("--max-steps", type=int, default=None,
+                        help="time limit of an evaluation episode (default: the environment's); for smoke tests")
+    parser.add_argument("--scenes", type=int, default=50, help="scenes of the attention measurement")
+    parser.add_argument("--workers", type=int, default=16,
+                        help="at most this many processes render the data or run the evaluation (1: none)")
+    parser.add_argument("--data-dir", default=None, help="folder of the rendered-data cache files (default scratch/)")
+    parser.add_argument("--no-cache", action="store_true", help="do not keep the rendered dataset in --data-dir")
+    parser.add_argument("--run-dir", default=None,
+                        help="the run's folder: settings, log, snapshots, model (default scratch/runs/<head>-<time>)")
+    parser.add_argument("--snapshot-every", type=int, default=SNAPSHOT_EVERY, help="steps between snapshots")
+    parser.add_argument("--progress", type=int, default=None, help="print the loss every N steps (default steps/240)")
     for name, value in MODEL.items():
         parser.add_argument(f"--{name.replace('_', '-')}", type=int, default=value)
-    args = parser.parse_args()
-    if not args.baseline and args.head is None:
-        parser.error("give --head flow, --head tokens or --baseline")
-    set_determinism(args.deterministic)  # before anything touches CUDA
-    device = pick_device(args.device)
-    demos = 16 if args.fast else args.demos
-    episodes = 1 if args.fast else args.episodes
+    return parser
 
-    data = build_dataset(demos, args.seed, args.image_size, args.workers,
-                         None if args.no_cache or args.fast else os.path.join(ROOT, "scratch"))
+
+def parse_args(argv=None):
+    """The command line, checked: one mode, --force only with --out, --out never into checkpoints/."""
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    modes = [name for name in ("resume", "evaluate", "baseline") if getattr(args, name)]
+    if len(modes) > 1:
+        parser.error(f"--{' and --'.join(modes)} exclude each other")
+    if not modes and args.head is None:
+        parser.error("give --head flow, --head tokens, --resume DIR, --evaluate PATH or --baseline")
+    if args.force and not args.out:
+        parser.error("--force needs --out: a model below the bar never goes into checkpoints/")
+    for name in ("out", "run_dir", "data_dir", "resume"):
+        if getattr(args, name) and inside_checkpoints(getattr(args, name)):
+            parser.error(f"--{name.replace('_', '-')} may not point into {CHECKPOINTS}: only an evaluation on the "
+                         f"final seeds at the bar writes there")
+    for name in ("threads", "workers", "snapshot_every", "episodes", "scenes", "progress", "steps", "max_steps"):
+        if getattr(args, name) is not None and getattr(args, name) < 1:
+            parser.error(f"--{name.replace('_', '-')} must be at least 1")
+    if args.fast:
+        args.episodes, args.scenes = 1, 5
+    return args
+
+
+def resolve(args):
+    """A fresh run's settings with every default filled in, as its run.json keeps them."""
+    if args.fast:
+        args.demos, args.steps = 16, 30
+    args.steps = args.steps or STEPS[args.head]
+    args.progress = args.progress or max(1, args.steps // 240)
+    args.data_dir = os.path.abspath(args.data_dir or os.path.join(ROOT, "scratch"))
+    args.run_dir = os.path.abspath(args.run_dir or os.path.join(
+        ROOT, "scratch", "runs", f"{args.head}-{time.strftime('%Y%m%d-%H%M%S')}"))
+    return args
+
+
+def resumed_args(args):
+    """The settings of the run in args.resume; the command line may change those that leave the numbers alone."""
+    parser = build_parser()
+    path = os.path.join(args.resume, "run.json")
+    if not os.path.exists(path):
+        parser.error(f"{args.resume} holds no run.json: it is not a run directory of this script")
+    with open(path) as f:
+        stored = json.load(f)
+    merged = dict(stored)
+    for key, value in vars(args).items():
+        if key in ("resume", "run_dir") or value == parser.get_default(key):
+            continue  # not given
+        if key in FIXED_ON_RESUME and value != stored[key]:
+            parser.error(f"--{key.replace('_', '-')} {value} differs from the run's {stored[key]}: a resumed run "
+                         f"keeps its training settings")
+        merged[key] = value
+    merged.update(resume=os.path.abspath(args.resume), run_dir=os.path.abspath(args.resume))
+    return argparse.Namespace(**merged)
+
+
+def save_json(value, path):
+    with open(path, "w") as f:
+        json.dump(value, f, indent=1)
+
+
+def load_data(args, device):
+    """The rendered demonstrations of the training tasks, checked, with a description of them printed."""
+    cache = None if args.no_cache or args.fast else os.path.abspath(args.data_dir or os.path.join(ROOT, "scratch"))
+    data = build_dataset(16 if args.fast else args.demos, args.seed, args.image_size, args.workers, cache)
     eval_seeds = EVAL_SEED_BASE + 1000 * args.eval_seed + np.arange(1000)
     assert not np.isin(eval_seeds, data["seed"]).any(), "an evaluation seed was used for a demonstration"
     trained_on = {(CUBE_COLOURS[c], ZONE_COLOURS[z]) for c, z in np.unique(data["task"], axis=0)}
     assert trained_on == set(TRAIN_TASKS), "the demonstrations must cover the training tasks and only those"
     print(f"{len(np.unique(data['episode']))} demonstrations, {len(data['image'])} frames, device {device}, "
-          f"deterministic algorithms {'on' if args.deterministic else 'off'}")
+          f"{torch.get_num_threads()} CPU threads, deterministic algorithms {'on' if args.deterministic else 'off'}")
     print(describe_labels(data))
     learnt = "the expert's clean actions" if args.labels == "expert" else "the executed, noisy actions"
     print(f"training labels: {args.labels} ({learnt})")
+    return data
 
-    if args.baseline:
-        for kind in BASELINES if args.baseline == "both" else [args.baseline]:
-            per_task, loss = run_baseline(data, kind, args.labels, episodes, args.eval_seed, args.seed, device,
-                                          300 if args.fast else 20000)
-            print(f"{kind} baseline: {BASELINES[kind]}")
-            print(f"  final loss {loss:.4f}; success ({episodes} episodes per task, eval seed {args.eval_seed}, "
-                  f"* = held out): {show(per_task)}")
-            print(f"  training tasks {np.mean([per_task[t] for t in TRAIN_TASKS]):.3f}   "
-                  f"held-out {np.mean([per_task[t] for t in HELD_OUT]):.3f}", flush=True)
-        return
 
-    steps = 30 if args.fast else (args.steps or STEPS[args.head])
+def run_baselines(args):
+    """Train and evaluate the state-based baselines; their results are only printed."""
+    set_determinism(args.deterministic)  # before anything touches CUDA
+    device = pick_device(args.device)
+    data = load_data(args, device)
+    for kind in BASELINES if args.baseline == "both" else [args.baseline]:
+        per_task, loss = run_baseline(data, kind, args.labels, args.episodes, args.eval_seed, args.seed, device,
+                                      300 if args.fast else 20000)
+        print(f"{kind} baseline: {BASELINES[kind]}")
+        print(f"  final loss {loss:.4f}")
+        for line in describe_success(per_task, args.episodes, args.eval_seed):
+            print(line, flush=True)
+    return 0
+
+
+def training_metrics(args, data, model, log, device):
+    """What model.pt keeps about its training (the evaluation adds its own when a model is written elsewhere)."""
+    loss = np.array(log["loss"])
+    return {"head": args.head, "seed": args.seed, "demonstrations": int(len(np.unique(data["episode"]))),
+            "frames": int(len(data["proprio"])), "steps": args.steps, "labels": args.labels, "shift": args.shift,
+            "lr": args.lr, "batch_size": args.batch_size, "weight_decay": args.weight_decay,
+            "deterministic": args.deterministic, "threads": torch.get_num_threads(), "device": device.type,
+            "train_seconds": float(log["seconds"]), "final_loss": float(loss[-200:].mean()),
+            "loss_curve": [float(loss[i:i + 100].mean()) for i in range(0, len(loss), 100)],  # means of 100 steps
+            "parameters": sum(p.numel() for p in model.parameters()), "resumed_at": list(log["resumed_at"]),
+            "run_dir": args.run_dir}
+
+
+def train_and_evaluate(args):
+    """Train (or go on training) in args.run_dir, save the model there, then evaluate it as --evaluate does."""
+    set_determinism(args.deterministic)  # before anything touches CUDA
+    device = pick_device(args.device)
+    data = load_data(args, device)
+    resume = None
+    if args.resume:
+        for name in os.listdir(args.run_dir):
+            if ".tmp-" in name:  # half-written by a process that was killed while writing
+                os.remove(os.path.join(args.run_dir, name))
+        latest = latest_snapshot(args.run_dir)
+        if latest is None:
+            print("resuming: no snapshot yet, so from step 0")
+        else:
+            resume = torch.load(latest, map_location="cpu", weights_only=True)
+            print(f"resuming from step {resume['step']} of {args.steps} ({latest})")
+            if resume["device"] != device.type:
+                print(f"  note: the snapshot was made on {resume['device']} and this session runs on {device.type}: "
+                      f"the result will not be bit-identical to an uninterrupted run")
     model_kwargs = {name: getattr(args, name) for name in MODEL}
-    if args.evaluate:  # a model this script trained earlier: measure it again without repeating the training
-        model, old = load_vla(args.evaluate, device)
-        assert model.head == args.head and old["seed"] == args.seed and old["demonstrations"] == args.demos
-        assert old.get("labels", "executed") == args.labels and old.get("shift", 4) == args.shift
-        steps, log = old["steps"], {"seconds": old["train_seconds"], "loss": [old["final_loss"]]}
-        print(f"loaded {args.evaluate}: {steps} steps, trained in {log['seconds']:.0f} s")
-    else:
-        print(f"training head {args.head!r} for {steps} steps, image shifts up to {args.shift} px: {model_kwargs}")
-        model, log = vla_train(data, args.head, steps, tasks=TRAIN_TASKS, device=device, seed=args.seed, lr=args.lr,
-                               batch_size=args.batch_size, weight_decay=args.weight_decay, labels=args.labels,
-                               shift=args.shift, progress=max(1, steps // 30), **model_kwargs)
-    parameters = sum(p.numel() for p in model.parameters())
-    print(f"trained in {log['seconds']:.0f} s; {parameters / 1e6:.2f} M parameters; "
-          f"final loss {np.mean(log['loss'][-200:]):.4f}")
+    print(f"training head {args.head!r} for {args.steps} steps, image shifts up to {args.shift} px, a snapshot every "
+          f"{args.snapshot_every} steps in {args.run_dir}: {model_kwargs}", flush=True)
+    stop = StopRequest()
+    try:
+        with stop:
+            model, log = vla_train(data, args.head, args.steps, tasks=TRAIN_TASKS, device=device, seed=args.seed,
+                                   lr=args.lr, batch_size=args.batch_size, weight_decay=args.weight_decay,
+                                   labels=args.labels, shift=args.shift, progress=args.progress, resume=resume,
+                                   checkpoint=snapshot_hook(args.run_dir, args.snapshot_every, args.steps, stop),
+                                   **model_kwargs)
+    except KeyboardInterrupt:
+        print(f"interrupted in the middle of a step, where no snapshot can be trusted; the latest is "
+              f"{latest_snapshot(args.run_dir)}. Go on with: python tools/train/nb5_vla.py --resume {args.run_dir}")
+        return 128 + signal.SIGINT
+    done = len(log["loss"])
+    if done < args.steps:
+        print(f"stopped after step {done} ({signal.Signals(stop.signal).name}); its snapshot is in {args.run_dir}. "
+              f"Go on with: python tools/train/nb5_vla.py --resume {args.run_dir}", flush=True)
+        return 128 + stop.signal
+    metrics = training_metrics(args, data, model, log, device)
+    path = os.path.join(args.run_dir, "model.pt")
+    write_atomic(lambda p: save_vla(model, p, metrics), path)
+    resumed = f", resumed at steps {metrics['resumed_at']}" if metrics["resumed_at"] else ""
+    print(f"trained in {metrics['train_seconds']:.0f} s{resumed}; {metrics['parameters'] / 1e6:.2f} M parameters; "
+          f"final loss {metrics['final_loss']:.4f}")
+    print(f"saved {path} with its training metrics", flush=True)
+    if stop.signal is not None:
+        print(f"{signal.Signals(stop.signal).name} after the last step: evaluate the saved model with "
+              f"python tools/train/nb5_vla.py --evaluate {path}")
+        return 128 + stop.signal
+    return evaluate_saved(path, args, device)
 
-    result = evaluate_parallel(model, episodes, TASKS, args.eval_seed, device, deterministic=args.deterministic)
-    train_success = float(np.mean([result["per_task"][t] for t in TRAIN_TASKS]))
-    held_out_success = float(np.mean([result["per_task"][t] for t in HELD_OUT]))
-    attention = attention_on_cubes(model, TRAIN_TASKS, 5 if args.fast else 50, args.eval_seed)
+
+def evaluate_saved(path, args, device):
+    """Evaluate a saved model on the seeds of args.eval_seed and apply the writing rule; returns the exit code.
+
+    1 when a write was asked for (final seeds, or --out) and the model missed the bar; 0 otherwise.
+    """
+    model, trained = load_vla(path, device)
+    kind = seed_kind(args.eval_seed)
+    print(f"evaluating {path} ({model.head} head, {trained.get('steps', '?')} training steps) on the "
+          f"{seed_words(args.eval_seed)} (eval seed {args.eval_seed})", flush=True)
+    result = evaluate_parallel(model, args.episodes, TASKS, args.eval_seed, device, deterministic=args.deterministic,
+                               workers=args.workers, max_steps=args.max_steps)
+    per_task = result["per_task"]
+    success = float(np.mean([per_task[t] for t in TRAIN_TASKS]))
+    held_out = float(np.mean([per_task[t] for t in HELD_OUT]))
+    attention = attention_on_cubes(model, TRAIN_TASKS, args.scenes, args.eval_seed)
     times = {"cpu": inference_time(model, torch.device("cpu"))}
     if device.type != "cpu":
         times[device.type] = inference_time(model, device)
-    print(f"success ({episodes} episodes per task, eval seed {args.eval_seed}, * = held out): "
-          f"{show(result['per_task'])}")
-    print(f"  training tasks {train_success:.3f}   held-out {held_out_success:.3f}")
-    print(f"attention of the read-out (last layer) over {attention['scenes']} scenes: share on the named cube's "
-          f"patches {attention['named']:.3f}, on each other cube's {attention['other']:.3f}, an even spread would "
-          f"give {attention['uniform']:.3f}")
-    for task, row in zip(attention["tasks"], attention["share"]):
-        print(f"  {instruction(task)}: " + "  ".join(f"{c} {s:.3f}" for c, s in zip(CUBE_COLOURS, row)))
+    for line in describe_success(per_task, args.episodes, args.eval_seed) + describe_attention(attention,
+                                                                                               args.eval_seed):
+        print(line)
     print("inference per chunk: " + ", ".join(
         f"{name} {1000 * t['seconds']:.1f} ms ({t['threads']} CPU thread{'s' * (t['threads'] > 1)}, "
-        f"load {t['load'][0]:.0f})" for name, t in times.items()))
-
-    metrics = {"success": train_success, "held_out_success": held_out_success,
-               "per_task": {instruction(t): r for t, r in result["per_task"].items()},
-               "attention": {"named": attention["named"], "other": attention["other"],
-                             "uniform": attention["uniform"], "scenes": attention["scenes"],
-                             "share": {instruction(t): row.tolist() for t, row in
-                                       zip(attention["tasks"], attention["share"])}},
-               "episodes_per_task": episodes, "eval_seed": args.eval_seed, "seed": args.seed, "steps": steps,
-               "labels": args.labels, "shift": args.shift, "deterministic": args.deterministic,
-               "demonstrations": int(len(np.unique(data["episode"]))), "train_seconds": log["seconds"],
-               "parameters": parameters, "inference": times, "final_loss": float(np.mean(log["loss"][-200:]))}
-    write, note = may_write(train_success, args.force)
+        f"load {t['load'][0]:.0f})" for name, t in times.items()), flush=True)
+    metrics = {**trained, "success": success, "held_out_success": held_out,
+               "per_task": {instruction(t): r for t, r in per_task.items()},
+               "attention_on_image": {"measures": ATTENTION_MEASURES, "named": attention["named"],
+                                      "other": attention["other"], "uniform": attention["uniform"],
+                                      "scenes": attention["scenes"],
+                                      "share": {instruction(t): row.tolist() for t, row in
+                                                zip(attention["tasks"], attention["share"])}},
+               "episodes_per_task": args.episodes, "eval_seed": args.eval_seed, "eval_seed_kind": kind,
+               "eval_max_steps": args.max_steps, "eval_threads": torch.get_num_threads(),
+               "eval_workers": min(args.workers, len(TASKS)), "inference": times, "evaluated": os.path.abspath(path)}
     if args.fast:
-        print("fast mode: no checkpoint written")
-    elif write:
-        out = args.out or os.path.join(ROOT, "checkpoints", f"tinyvla_{args.head}.pt")
-        os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
-        save_vla(model, out, metrics)
-        print(f"wrote {out} ({os.path.getsize(out) / 2**20:.1f} MB){note}")
+        print("fast mode: nothing is written outside the run directory")
+        return 0
+    target, forced = destination(model.head, args.eval_seed, success, args.force, args.out)
+    if target is not None:
+        os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
+        write_atomic(lambda p: save_vla(model, p, {**metrics, "forced": forced}), target)
+        note = f"; FORCED: below the bar of {THRESHOLD}" if forced else ""
+        print(f"wrote {target} ({os.path.getsize(target) / 2**20:.1f} MB; {seed_words(args.eval_seed)}, "
+              f"training-task success {success:.3f}{note})")
+        return 0
+    if args.out:
+        why = f"success {success:.3f} on the {seed_words(args.eval_seed)} is below {THRESHOLD}; --force writes it"
+    elif kind == "final":
+        why = f"success {success:.3f} on the final evaluation seeds is below {THRESHOLD}"
     else:
-        print(f"NOT written: success {train_success:.3f} (needs {THRESHOLD}); pass --force to save it anyway")
-        sys.exit(1)
+        why = "an evaluation on development seeds only reports (--out PATH would keep the model there)"
+    print(f"NOT written: {why}")
+    return 1 if args.out or kind == "final" else 0
+
+
+def main(argv=None):
+    """Run the command line; returns the exit code (128 + the signal's number when a signal stopped training)."""
+    args = parse_args(argv)
+    if args.threads:
+        torch.set_num_threads(args.threads)
+    if args.evaluate:
+        set_determinism(args.deterministic)  # before anything touches CUDA
+        return evaluate_saved(args.evaluate, args, pick_device(args.device))
+    if args.baseline:
+        return run_baselines(args)
+    if args.resume:
+        args = resumed_args(args)
+        if args.threads:
+            torch.set_num_threads(args.threads)
+    else:
+        args = resolve(args)
+        if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
+                os.path.exists(os.path.join(args.run_dir, "model.pt")):
+            build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume {args.run_dir}, "
+                                 f"or choose another --run-dir")
+        os.makedirs(args.run_dir, exist_ok=True)
+        write_atomic(lambda p: save_json(vars(args), p), os.path.join(args.run_dir, "run.json"))
+    with open(os.path.join(args.run_dir, "train.log"), "a", buffering=1) as log_file, \
+            contextlib.redirect_stdout(Tee(sys.stdout, log_file)):
+        print(f"== {time.strftime('%Y-%m-%d %H:%M:%S')}: {'resuming' if args.resume else 'starting'} the run in "
+              f"{args.run_dir} (python tools/train/nb5_vla.py {' '.join(argv if argv is not None else sys.argv[1:])})")
+        return train_and_evaluate(args)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
