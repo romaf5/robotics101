@@ -52,7 +52,7 @@ class WalkerParams:
 
     mass_scale: float = 1.0   # every body's mass and inertia times this
     friction: float = 1.0     # sliding friction coefficient of floor and robot
-    motor_scale: float = 1.0  # every motor's torque (torque mode: per unit of command; PD mode: of the PD law) times this
+    motor_scale: float = 1.0  # every motor's torque times this (per unit of command, or of the PD law in PD mode)
     delay: int = 0            # control steps between sending a command and the motor applying it
     obs_noise: float = 0.0    # standard deviation of Gaussian noise added to each observation entry
 
@@ -60,12 +60,15 @@ class WalkerParams:
 class VecWalker:
     """n_envs planar walkers stepped together, each with its own WalkerParams.
 
-    Observation (N, 17), float32: qpos without the forward position x, that is [torso height z (m), torso pitch
+    Observation (N, 19), float32: qpos without the forward position x, that is [torso height z (m), torso pitch
     (rad, positive = leaning forward: the top of the torso ahead of the hips), right hip, knee, ankle, left hip,
     knee, ankle (rad)], then all nine velocities [ẋ, ż, pitch rate, six joint rates] clipped to ±10 (m/s, rad/s);
-    plus N(0, obs_noise²) noise per entry. With a gait clock (gait_period in seconds, None for none) two more
-    numbers follow, sin and cos of 2π · phase, where the phase runs from 0 to 1 once per gait_period: a metronome
-    the policy can step in time with (each episode starts at a random phase; no noise is added to it).
+    plus N(0, obs_noise²) noise per entry; then the gait clock, sin and cos of 2π · phase, where the phase runs
+    from 0 to 1 once per gait_period (0.8 s): a metronome the policy can step in time with, and the reward's
+    "clock" term asks it to (right foot down in the first half of each cycle, left in the second). Without it every
+    policy trained here settled into a hop on one leg or a lunge with one leg always in front: nothing in a
+    speed-and-effort reward tells the two legs to take turns. Each episode starts at a random phase; the clock gets
+    no noise. gait_period=None removes the clock (17 numbers; the clock weight must then be 0).
     Action (N, 6) in [-1, 1] (larger values are clipped, NaN means 0), for [right hip, knee, ankle, left ...]:
       action_mode="torque": the motor torque as a fraction of its limit, TORQUE_LIMIT · motor_scale, held for the
         control step;
@@ -103,13 +106,14 @@ class VecWalker:
     #                     hip -0.9 to 0.5, knee -0.08 to 0.88, ankle -0.78 to 0.38, each inside its joint's range
     KP = np.array([200.0, 200.0, 150.0, 200.0, 200.0, 150.0])  # N m / rad
     KD = np.array([10.0, 10.0, 5.0, 10.0, 10.0, 5.0])  # N m s / rad
-    REWARD_WEIGHTS = {"forward": 0.0, "speed": 2.0, "alive": 0.5, "effort": 0.1, "flight": 1.0, "clock": 0.0}
+    REWARD_WEIGHTS = {"forward": 0.0, "speed": 2.0, "alive": 0.5, "effort": 0.1, "flight": 0.5, "upright": 5.0,
+                      "clock": 1.0}  # the walking specification; {"forward": 1.0, others 0} is velocity-only
     SPEED_TOLERANCE = 0.4  # m/s: how far from the commanded speed the speed term has fallen to 1/e of its best
     _UNSTABLE = [int(w) for w in (mujoco.mjtWarning.mjWARN_BADQPOS, mujoco.mjtWarning.mjWARN_BADQVEL,
                                    mujoco.mjtWarning.mjWARN_BADQACC)]  # MuJoCo resets a state it finds unstable
 
     def __init__(self, n_envs, params=None, frame_skip=4, episode_steps=1000, reward_weights=None,
-                 action_mode="torque", command_speed=1.2, gait_period=None, seed=0):
+                 action_mode="torque", command_speed=1.2, gait_period=0.8, seed=0):
         if action_mode not in ("torque", "pd"):
             raise ValueError(f"action_mode must be 'torque' or 'pd', not {action_mode!r}")
         if set(reward_weights or {}) - set(self.REWARD_WEIGHTS):
@@ -120,7 +124,7 @@ class VecWalker:
             raise ValueError("the clock reward needs a gait clock: pass gait_period")
         self.n_envs, self.frame_skip, self.episode_steps = n_envs, frame_skip, episode_steps
         self.action_mode, self.command_speed, self.gait_period = action_mode, command_speed, gait_period
-        self.obs_dim = 17 if gait_period is None else 19
+        self.obs_dim = 17 if gait_period is None else 19  # the clock's sin and cos, when there is one
         # one generator per environment for its start states and one for its sensor noise
         seeds = np.random.SeedSequence(seed).spawn(2 * n_envs)
         self.start_rngs = [np.random.default_rng(s) for s in seeds[:n_envs]]
@@ -249,11 +253,12 @@ class VecWalker:
         z, pitch = state[:, 1], state[:, 2]
         return (z > self.HEALTHY_Z[0]) & (z < self.HEALTHY_Z[1]) & (np.abs(pitch) < self.HEALTHY_PITCH)
 
-    def reward(self, speed, healthy, torque, contact, phase):
+    def reward(self, speed, healthy, pitch, torque, contact, phase):
         """Reward (N,) and its weighted terms {name: (N,)}: what the walker is asked to do, one term per line.
 
-        speed (N,): torso forward speed over the step (m/s); healthy (N,) bool; torque (N, 6): joint torques
-        (N m); contact (N, 2) bool: [right, left] foot on the floor; phase (N,): the gait clock's phase in [0, 1).
+        speed (N,): torso forward speed over the step (m/s); healthy (N,) bool; pitch (N,): torso pitch (rad);
+        torque (N, 6): joint torques (N m); contact (N, 2) bool: [right, left] foot on the floor; phase (N,):
+        the gait clock's phase in [0, 1).
         """
         w, v = self.reward_weights, self.command_speed
         terms = {
@@ -267,6 +272,8 @@ class VecWalker:
             "effort": -w["effort"] * ((torque / self.TORQUE_LIMIT) ** 2).sum(axis=1),
             # keep a foot on the ground: no flight phases
             "flight": -w["flight"] * ~contact.any(axis=1),
+            # hold the torso upright
+            "upright": -w["upright"] * pitch**2,
             # step in time with the clock: right foot down in the first half of its cycle, left in the second
             "clock": w["clock"] * (contact == np.stack([phase < 0.5, phase >= 0.5], axis=1)).mean(axis=1),
         }
@@ -289,7 +296,7 @@ class VecWalker:
         healthy = self._healthy(state) & stable
         speed = np.where(stable, x_after - x_before, 0.0) / self.dt
         torque = np.nan_to_num(np.array([d.qfrc_actuator[3:] for d in self.datas]))
-        reward, self.last_terms = self.reward(speed, healthy, torque, self.foot_contacts(), self.phase)
+        reward, self.last_terms = self.reward(speed, healthy, state[:, 2], torque, self.foot_contacts(), self.phase)
         reward = np.where(stable, reward, 0.0)  # a broken state earns nothing
         self.t += 1
         self.episode_return += reward
@@ -417,7 +424,7 @@ def record_gait(env, policy, steps=1000):
     return {**rec, "fell": fell, "dt": env.dt, "mass": mass}
 
 
-def gait_measures(rec, skip=125, min_air=3):
+def gait_measures(rec, skip=125, min_air=8):
     """Numbers about a gait from record_gait's record, over the steps after the first `skip` (125: one second) of
     each episode until it ended. Shares of time: flight (no foot down), single_right, single_left, double (both
     down); lr_ratio = single_left / single_right. Means: speed (m/s), pitch_abs (|pitch|, rad), hip_height (m;

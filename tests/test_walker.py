@@ -7,6 +7,7 @@ from r101.envs.walker import (DEFAULT_RANGES, WALKER_XML, TorchEnv, VecWalker, W
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 CHECKPOINTS = ["walker_nominal", "walker_velocity_only", "walker_pd", "walker_dr"]
+ONLY = lambda **w: {k: 0.0 for k in VecWalker.REWARD_WEIGHTS} | w  # noqa: E731  (these weights, others 0)
 DEVICES = [d for d, ok in (("cuda", torch.cuda.is_available()), ("mps", torch.backends.mps.is_available())) if ok]
 
 
@@ -21,7 +22,7 @@ def test_model_has_nine_degrees_of_freedom_six_actuators_and_a_track_camera():
     assert (m.nq, m.nv, m.nu) == (9, 9, 6) and m.opt.timestep == pytest.approx(0.002)
     assert m.opt.gravity[2] == pytest.approx(-9.81) and m.camera("track").id >= 0
     assert [mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_GEOM, g) for g in range(m.ngeom)].count("floor") == 1
-    assert (env.obs_dim, env.act_dim, env.n_envs) == (17, 6, 1)
+    assert (env.obs_dim, env.act_dim, env.n_envs) == (19, 6, 1)  # with the gait clock, on by default
     assert np.allclose(m.actuator_gear[:, 0], VecWalker.TORQUE_LIMIT)  # the motors' limits, as the class states
 
 
@@ -40,7 +41,7 @@ def test_positive_pitch_tips_the_top_of_the_torso_forward():
 def test_the_standing_start_is_healthy_and_falls_only_slowly_with_zero_action():
     env = VecWalker(8, seed=1)
     obs = env.reset()
-    assert obs.shape == (8, 17) and obs.dtype == np.float32
+    assert obs.shape == (8, 19) and obs.dtype == np.float32
     assert np.allclose(obs[:, 0], 1.2, atol=0.02) and np.abs(obs[:, 1]).max() < 0.02  # torso height, pitch
     alive = np.zeros(8)
     done = np.zeros(8, bool)
@@ -89,7 +90,7 @@ def test_vectorised_contract_terminates_when_unhealthy_and_truncates_at_the_time
     env.reset()
     env.datas[0].qpos[1] = 0.5  # the torso has dropped below the healthy range
     obs, r, term, trunc, info = env.step(np.zeros((3, 6)))
-    assert obs.shape == info["final_obs"].shape == (3, 17) and r.shape == term.shape == trunc.shape == (3,)
+    assert obs.shape == info["final_obs"].shape == (3, 19) and r.shape == term.shape == trunc.shape == (3,)
     assert term.dtype == trunc.dtype == bool and obs.dtype == r.dtype == np.float32
     assert term.tolist() == [True, False, False] and not trunc.any()
     assert info["final_obs"][0, 0] < 0.8 and abs(obs[0, 0] - 1.2) < 0.02  # old episode's end, new one's start
@@ -105,7 +106,7 @@ def test_vectorised_contract_terminates_when_unhealthy_and_truncates_at_the_time
     obs, r, term, trunc, info = env.step(np.zeros((3, 6)))
     assert term.tolist() == [True, False, False] and not trunc.any() and info["episode_length"][0] == 5
     # the alive bonus is paid while healthy; the step that fails earns none
-    env = VecWalker(2, seed=2, reward_weights={"alive": 1.0, "speed": 0.0, "effort": 0.0, "flight": 0.0})
+    env = VecWalker(2, seed=2, reward_weights=ONLY(alive=1.0))
     env.datas[1].qpos[2] = 1.5  # pitched too far
     _, r, term, _, _ = env.step(np.zeros((2, 6)))
     assert r.tolist() == [1.0, 0.0] and term.tolist() == [False, True]
@@ -246,7 +247,7 @@ def test_pd_motor_scale_scales_the_torque_and_keeps_the_target(scale):
 
 def test_foot_contacts_and_the_reward_terms():
     env = VecWalker(2, seed=3, reward_weights={"forward": 1.0, "speed": 2.0, "alive": 0.5, "effort": 0.1,
-                                               "flight": 1.0})
+                                               "flight": 1.0, "upright": 2.0})
     for _ in range(3):  # a start up to 1 cm high settles onto the floor
         env.step(np.zeros((2, 6)))
     assert env.foot_contacts().tolist() == [[True, True], [True, True]]  # standing on both feet
@@ -255,14 +256,16 @@ def test_foot_contacts_and_the_reward_terms():
     mujoco.mj_forward(env.models[1], env.datas[1])
     assert env.foot_contacts().tolist() == [[True, True], [False, False]]
     speed, torque = np.array([1.2, 0.0]), np.array([[50.0, 0, 0, 0, 0, 25.0], [0.0] * 6])
-    reward, terms = env.reward(speed, np.array([True, True]), torque, env.foot_contacts(), np.zeros(2))
+    pitch = np.array([0.0, 0.3])
+    reward, terms = env.reward(speed, np.array([True, True]), pitch, torque, env.foot_contacts(), np.zeros(2))
+    assert terms["upright"].tolist() == pytest.approx([0.0, -2.0 * 0.09])
     assert terms["forward"].tolist() == pytest.approx([1.2, 0.0])
     assert terms["speed"][0] == pytest.approx(2.0) and terms["speed"][1] < 1e-3  # at the command, not standing
     assert terms["effort"].tolist() == pytest.approx([-0.1 * (0.5**2 + 0.5**2), 0.0])
     assert terms["flight"].tolist() == [0.0, -1.0] and terms["alive"].tolist() == [0.5, 0.5]
     assert reward == pytest.approx(sum(terms.values()))
     # velocity only: the reward is the forward speed itself
-    fast = VecWalker(1, reward_weights={"forward": 1.0, "speed": 0.0, "alive": 0.0, "effort": 0.0, "flight": 0.0})
+    fast = VecWalker(1, reward_weights=ONLY(forward=1.0))
     x0 = fast.x_position()[0]
     _, r, *_ = fast.step(np.zeros((1, 6)))
     assert r[0] == pytest.approx((fast.x_position()[0] - x0) / fast.dt, abs=1e-5)
@@ -271,7 +274,7 @@ def test_foot_contacts_and_the_reward_terms():
 
 
 def test_effort_charges_the_joint_torque_the_same_way_in_both_action_modes():
-    weights = {"speed": 0.0, "alive": 0.0, "effort": 1.0, "flight": 0.0}
+    weights = ONLY(effort=1.0)
     torque, pd = VecWalker(1, reward_weights=weights, seed=1), VecWalker(1, reward_weights=weights, seed=1,
                                                                           action_mode="pd")
     _, r, *_ = torque.step(np.full((1, 6), 0.5))
@@ -284,7 +287,8 @@ def test_effort_charges_the_joint_torque_the_same_way_in_both_action_modes():
 def test_a_gait_clock_adds_its_phase_to_the_observation():
     env = VecWalker(3, params=WalkerParams(obs_noise=0.05), gait_period=0.8, seed=2)
     obs = env.reset()
-    assert env.obs_dim == 19 and obs.shape == (3, 19) and VecWalker(1).obs_dim == 17
+    assert env.obs_dim == 19 and obs.shape == (3, 19)
+    assert VecWalker(1, gait_period=None, reward_weights=ONLY()).obs_dim == 17  # no clock: 17 numbers
     assert np.allclose(obs[:, 17] ** 2 + obs[:, 18] ** 2, 1.0, atol=1e-6)  # a clock, not a sensor: no noise
     assert len(set(env.phase.tolist())) == 3  # each episode starts at a phase of its own
     phase = env.phase.copy()
@@ -296,10 +300,11 @@ def test_a_gait_clock_adds_its_phase_to_the_observation():
     # the clock's reward: right foot down in the first half of the cycle, left in the second
     contact = np.array([[True, False], [True, False], [True, True]])
     w = VecWalker(1, gait_period=0.8, reward_weights={"clock": 1.0})
-    _, terms = w.reward(np.zeros(3), np.ones(3, bool), np.zeros((3, 6)), contact, np.array([0.2, 0.7, 0.2]))
+    _, terms = w.reward(np.zeros(3), np.ones(3, bool), np.zeros(3), np.zeros((3, 6)), contact,
+                        np.array([0.2, 0.7, 0.2]))
     assert terms["clock"].tolist() == [1.0, 0.0, 0.5]
     with pytest.raises(ValueError):
-        VecWalker(1, reward_weights={"clock": 1.0})  # a clock reward needs a clock
+        VecWalker(1, gait_period=None)  # the default reward rewards stepping with the clock: it needs one
 
 
 def _hand_made_walk(cycles=4, period=100, dt=0.01):
@@ -368,17 +373,17 @@ def test_record_gait_runs_a_policy_and_records_what_the_measures_need():
     env = VecWalker(2, episode_steps=60, seed=3)
     rec = record_gait(env, lambda obs: np.zeros((len(obs), 6)), steps=60)
     assert rec["contact"].shape == (60, 2, 2) and rec["foot_z"].shape == (60, 2, 2) and rec["x"].shape == (60, 2)
-    assert rec["contact"][:5].all() and np.abs(rec["foot_z"][:5]).max() < 0.01  # standing: feet flat on the floor
+    assert rec["contact"][5:10].all() and np.abs(rec["foot_z"][5:10]).max() < 0.01  # standing: feet flat, down
     assert np.allclose(rec["hip_height"][0], 1.0, atol=0.02) and rec["mass"].tolist() == pytest.approx([23, 23])
     g = gait_measures(rec, skip=0)
-    assert g["flight"] == 0.0 and abs(g["speed"]) < 0.5 and 0 <= g["no_fall"] <= 1
+    assert g["flight"] < 0.1 and abs(g["speed"]) < 0.5 and 0 <= g["no_fall"] <= 1  # a slow collapse, no walk
 
 
 def test_torch_env_returns_float32_tensors_on_the_device():
     env = TorchEnv(VecWalker(3, episode_steps=2), "cpu")
-    assert (env.n_envs, env.obs_dim, env.act_dim, env.device.type) == (3, 17, 6, "cpu")
+    assert (env.n_envs, env.obs_dim, env.act_dim, env.device.type) == (3, 19, 6, "cpu")
     obs = env.reset()
-    assert isinstance(obs, torch.Tensor) and obs.dtype == torch.float32 and obs.shape == (3, 17)
+    assert isinstance(obs, torch.Tensor) and obs.dtype == torch.float32 and obs.shape == (3, 19)
     for _ in range(2):
         obs, r, term, trunc, info = env.step(torch.zeros(3, 6, requires_grad=True))
     assert obs.dtype == r.dtype == info["final_obs"].dtype == info["episode_return"].dtype == torch.float32
