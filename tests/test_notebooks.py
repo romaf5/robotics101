@@ -125,20 +125,74 @@ def _outputs(cell, kind):
     return [o.data.get(kind) for o in cell.outputs if "data" in o and kind in o.data]
 
 
-_TIME = re.compile(r"\d+(?:\.\d+)?(?:e[-+]?\d+)?\s?(?:ms|s|sec|seconds|minutes|min)\b|\d+(?:\.\d+)?\s?x real time")
+# What a cell that reads a clock prints differently on every run: a number with a unit of time ("0.05 s",
+# "66 microseconds", "1,200 years"), "N x real time", and the one number Part 10's timing cell prints without its unit
+# ("... per call instead of 66").
+_TIME = re.compile(r"\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?\s?"
+                   r"(?:µs|us|ms|microseconds?|sec|seconds?|min|minutes?|hours?|days?|years?|s)\b"
+                   r"|\d+(?:\.\d+)?\s?x real time|(?<=instead of )\d+")
+_CLOCK = re.compile(r"perf_counter|time\.time\(\)|process_time|Timer\(|timeit")
 
 
 def _without_times(text):
-    """`text` with each time value (a number and its unit, or "N x real time") replaced by "#": the one thing a cell
-    that times itself prints differently on every run."""
-    return _TIME.sub("#", text)
+    """`text` with each time value replaced by "#" and runs of blanks by one (columns are padded to a time's width)."""
+    return re.sub(r"[ \t]+", " ", _TIME.sub("#", text))
+
+
+def _printed(cell, source):
+    """What `cell` printed, as the re-run test compares it: whole, unless `source` reads a clock; then its time values
+    are masked and everything else is still compared.  (A simulated "settles after 1.2 s" in a cell that reads no clock
+    is a result, and is compared.)"""
+    text = _outputs(cell, "text")
+    return _without_times(text) if _CLOCK.search(source) else text
 
 
 def test_a_time_is_masked_and_a_count_a_cost_and_a_state_are_not():
     assert _without_times("solved in 1.52 s (3.4x real time)") == "solved in # (#)"
     assert _without_times("12800 model steps in 40 ms") == "12800 model steps in #"
+    assert _without_times("1,200 years;  8 microseconds per call instead of 66") == "#; # per call instead of #"
     line = "7 iterations, cost 123.45 -> 6.78e+01, converged True, x = [0.01 -0.2 3.14 0.]; 2 steps, u max 19.9 N"
     assert _without_times(line) == line            # "2 steps" and "19.9 N" are not times
+
+
+def test_only_a_cell_that_reads_a_clock_has_its_times_masked():
+    said = lambda text: [nbformat.v4.new_output("stream", text=text)]
+    timed = nbformat.v4.new_code_cell("t0 = time.perf_counter()", outputs=said("took 0.31 s, cost 4.2\n"))
+    plain = nbformat.v4.new_code_cell("print(settle)", outputs=said("settles after 1.2 s\n"))
+    assert _printed(timed, timed.source) == "took #, cost 4.2\n"
+    assert _printed(plain, plain.source) == "settles after 1.2 s\n"
+
+
+def _nearly_the_same_picture(png_a, png_b, levels=24, share=0.01):
+    """Two base64 PNGs of one size in which fewer than `share` of the pixels differ by more than `levels` (of 255) in
+    any channel.  MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
+    warm-up: many pixels move by one or two levels), so a figure of rendered frames is never equal byte for byte;
+    a robot drawn in another pose moves far more pixels by far more."""
+    import base64, io
+    import numpy as np
+    from PIL import Image
+    a, b = (np.asarray(Image.open(io.BytesIO(base64.b64decode(x))).convert("RGB"), dtype=np.int16)
+            for x in (png_a, png_b))
+    return a.shape == b.shape and float((np.abs(a - b).max(axis=2) > levels).mean()) < share
+
+
+def test_rendered_pictures_are_compared_with_a_tolerance_for_the_renderers_warm_up():
+    import base64, io
+    import numpy as np
+    from PIL import Image
+
+    def png(array):
+        buffer = io.BytesIO()
+        Image.fromarray(array).save(buffer, format="PNG")
+        return base64.b64encode(buffer.getvalue()).decode()
+    rng = np.random.default_rng(0)
+    frame = rng.integers(40, 200, (60, 80, 3)).astype(np.uint8)
+    warm = (frame.astype(int) + rng.integers(-2, 3, frame.shape)).astype(np.uint8)   # every pixel a level or two off
+    moved = frame.copy()
+    moved[20:40, 30:50] = 255 - moved[20:40, 30:50]                                  # an object somewhere else
+    assert _nearly_the_same_picture(png(frame), png(warm))
+    assert not _nearly_the_same_picture(png(frame), png(moved))
+    assert not _nearly_the_same_picture(png(frame), png(frame[:, :70]))
 
 
 def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
@@ -150,8 +204,12 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
     assert not errors, f"re-running cells of Parts {parts} after Run All raised: {errors}"
 
     def same(i, c, kind):
+        if kind == "text":
+            return _printed(c, cells[i].source) == _printed(cells[i], cells[i].source)
         a, b = _outputs(c, kind), _outputs(cells[i], kind)
-        return _without_times(a) == _without_times(b) if kind == "text" else a == b
+        if kind == "image/png" and "render(" in cells[i].source:      # a figure that shows frames MuJoCo rendered
+            return len(a) == len(b) and all(_nearly_the_same_picture(x, y) for x, y in zip(a, b))
+        return a == b
 
     changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
                if not same(i, c, kind)
@@ -162,14 +220,12 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
 
 
 @pytest.mark.slow
-def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
-    # A learner goes back after Run All and re-runs a cell of an earlier Part (quiz 1.1 invites exactly that). The
-    # static check of the same property is tests/test_cross_part_names.py; this one executes it.
-    _assert_cells_can_be_rerun_after_run_all(1, parts=(1, 2, 3))
-
-
-@pytest.mark.slow
-def test_notebook_2_cells_of_every_part_can_be_rerun_after_run_all():
-    # As for notebook 1, and for the last Part too: a cell must also survive what the later cells of its own Part
-    # did (a MuJoCo state stepped further, a name bound again). Fast mode: the names and the order are the same.
-    _assert_cells_can_be_rerun_after_run_all(2, parts=(5, 6, 7, 8, 9), fast=True)
+@pytest.mark.parametrize("n, parts, fast", [(1, (1, 2, 3, 4), False), (2, (5, 6, 7, 8, 9), True),
+                                            (3, (10, 11, 12, 13), False)])
+def test_every_code_cell_can_be_rerun_alone_after_run_all(n, parts, fast):
+    # A learner goes back after Run All and re-runs one cell (quiz 1.1 invites exactly that): it must not fail, and it
+    # must print and draw what it did the first time, whatever the later cells of its own Part and the other Parts
+    # did since (a name bound again, a MuJoCo state stepped further, a random generator advanced). The static checks
+    # of names are in tests/test_cross_part_names.py; this one executes every code cell of every Part. Notebook 2
+    # runs in fast mode (the names and the order of its cells are the same, and its Panda simulations are long).
+    _assert_cells_can_be_rerun_after_run_all(n, parts, fast)

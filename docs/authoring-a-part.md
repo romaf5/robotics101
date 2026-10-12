@@ -108,7 +108,10 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   cell assigns before it reads it (`fig`, `ax`, a loop variable) is safe; a name it reads from an earlier cell,
   directly or inside a function it calls, must belong to its own Part (`arm_lengths`, `q_arm`, `panda_model`).
   Imports of one package object and `src(...)` cells bind the same function every time, so they are no
-  rebinding. `tests/test_cross_part_names.py` checks this for every notebook.
+  rebinding. `tests/test_cross_part_names.py` checks it statically: for every notebook, that no cell reads a name
+  that a later Part rebinds; and for the notebooks in its `_STRICT` list (a notebook joins when it is assembled),
+  the stricter rule that no cell reads a name that another Part, or a later cell of its own Part, binds to
+  another object. Write a new Part to the stricter rule.
 - **Cells are small and fast.** One idea per cell, each under about 5 seconds.
 - **Print checks as sentences:** `print("R(a) R(b) == R(a + b):", np.allclose(...))`.
 - **No "-0." in printed arrays:** write `.round(2) + 0.0`.
@@ -251,12 +254,16 @@ Notebook
 3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
 4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
    `python -m pytest -q tests/test_cross_part_names.py` passes: no cell reads a name that a later Part rebinds
-   (the test lists each cell, name and rebinding cell). Every notebook has two checks: a static test of names in
-   both directions (`tests/test_cross_part_names.py`) and an executed re-run test over all its Parts
-   (`tests/test_notebooks.py`, slow: after Run All it re-runs every code cell, alone and then Part by Part, and
-   expects no error and the same outputs). The static test cannot see one rule, so check it by hand: a cell must
-   not continue mutable state that another cell left behind (a simulation's data, a list it appends to, a random
-   generator advanced elsewhere); a cell that needs such state restores it from a snapshot first.
+   (the test lists each cell, name and rebinding cell). Every assembled notebook has two checks: the static test
+   of names (`tests/test_cross_part_names.py`, with the stricter rule for the notebooks in `_STRICT`) and an
+   executed re-run test over all its Parts
+   (`tests/test_notebooks.py::test_every_code_cell_can_be_rerun_alone_after_run_all`, slow: after Run All it
+   re-runs every code cell alone and expects no error and the same printed text and figures; only the time
+   values of a cell that reads a clock are masked, and a clip that MuJoCo renders is not compared byte for
+   byte, because a renderer's first frames differ by a few colour levels). The static test cannot see one
+   rule, so check it by hand: a cell must not continue mutable state that another cell left behind (a
+   simulation's data, a list it appends to, a random generator advanced elsewhere); a cell that needs such state
+   restores it from a snapshot first, and a cell that draws random numbers creates its own generator.
 5. No quiz has its correct option as the longest; no quiz repeats the example just worked; no exercise can be
    answered by copying a cell above it. The exercise tests were run against wrong solutions.
 

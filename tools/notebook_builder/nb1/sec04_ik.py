@@ -846,7 +846,7 @@ The first remedy is the one you would use for any local optimiser: start again f
 """))
 
 CELLS.append(code(r"""
-restart_rng = np.random.default_rng(1)                                     # its own generator: the same result however often the cell runs
+restart_rng = np.random.default_rng(1)                                     # its own generator: the same line every run
 rescued, attempts = 0, []
 for T_goal, _ in failures:
     for attempt in range(1, 6):                                            # up to five restarts from random joint angles

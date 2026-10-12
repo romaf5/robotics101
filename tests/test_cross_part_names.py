@@ -388,9 +388,7 @@ def test_hazards_also_see_earlier_parts_and_later_cells_of_the_same_part():
 
 
 # ------------------------------------------------------------------------------------------- the notebooks
-_KNOWN = {      # notebooks whose sections are fixed by their own integration task, not by the notebook 1 round
-    3: "notebook 3's integration task removes these collisions (see the list in the notebook 1 final-fix report)",
-}
+_KNOWN = {}     # {notebook: reason} for a notebook that is known to fail and waits for its fix (none at present)
 
 
 @pytest.mark.parametrize("n", [pytest.param(n, marks=pytest.mark.xfail(strict=True, reason=_KNOWN[n]))
@@ -403,9 +401,10 @@ def test_no_cell_reads_a_name_that_a_later_part_rebinds(n):
                        + _describe(cells, found))
 
 
-# Notebooks held to hazards() as well: their integration task removed every one. Notebook 1 is not listed: it has six
-# rebindings to equal values, to be removed in the whole-course pass. Notebook 3 joins with its own integration.
-_STRICT = [2]
+# Notebooks held to hazards() as well: their integration task removed every one. Notebook 1 is not listed yet: it
+# keeps a few rebindings within a Part (to equal values; its executed re-run test passes), to be removed in the
+# whole-course pass.
+_STRICT = [2, 3]
 
 
 @pytest.mark.parametrize("n", _STRICT)
