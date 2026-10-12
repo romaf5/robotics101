@@ -37,7 +37,8 @@ behave like any spring and damper you care to design.
 (N·m), six numbers, written in the world frame's axes, like the twist $v = J\dot q$ of Part 4 (linear velocity,
 then angular velocity). $K$ is a stiffness (N/m for position, N·m/rad for orientation) and $D$ a damping
 (N·s/m, N·m·s/rad). The arm obeys the manipulator equation of Part 5, $M(q)\,\ddot q + \text{bias} = \tau$, where
-bias collects the Coriolis, centrifugal and gravity torques.
+bias collects the Coriolis, centrifugal and gravity torques (plus the joints' friction, which we ignore until
+7.3).
 """))
 
 CELLS.append(video(7))
@@ -158,7 +159,7 @@ CELLS += quiz_cells("7.1",
     "The force's line of action is the horizontal line y = 0.5. The shoulder at (0, 0) and the elbow at (0.5, 0) are "
     "both 0.5 m away from it, and the force turns the tip clockwise about either: -0.5 x 10 = -5 N·m for both. "
     "With the formula: J = [[-0.5, -0.5], [0.5, 0]], so J.T @ F = (-5, -5). "
-    "(-5, 0) would be right for a vertical push, whose line passes through the elbow. (5, 5) has the size right and "
+    "(-5, 0) would be right for a downward push of 10 N, whose line passes through the elbow. (5, 5) has the size right and "
     "the sense wrong: positive torques are counter-clockwise, and this push turns the arm clockwise. (-7.1, -5) "
     "uses the shoulder's distance to the tip (0.71 m) where the distance to the force's line is needed. "
     "Check with jacobian_planar([0, np.pi / 2], [0.5, 0.5]).T @ [10, 0].")
@@ -332,8 +333,8 @@ is not the straight line a spring between two points suggests. It bulges to one 
 centimetres.
 
 The spring does pull straight at the target. What it pulls on is not a point mass. The hand is the end of a chain
-of heavy links, and a chain of links does not accelerate in the direction it is pulled. The next section
-measures that, and removes it.
+of heavy links, and a chain of links does not accelerate in the direction it is pulled. That inertia is the
+largest cause of the bend, though not the only one. The next section measures it, cancels it, and finds the rest.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 7.3
@@ -407,6 +408,12 @@ CELLS.append(md(r"""
 The `damping` argument does for $\Lambda$ what it did for inverse kinematics in Part 4: near a singularity
 $J M^{-1} J^\top$ loses rank and its inverse blows up, and adding $\lambda^2 I$ keeps it finite.
 
+Be clear about what this function does before running it. It implements the law exactly as written above: the
+wrench $\Lambda a$, sent through $J^\top$, plus whatever bias torques it is handed. We will hand it `mj_bias`. Two
+things are therefore *not* in it, and the experiment below is about them: a term $\dot J \dot q$ that the complete
+law has (derived after the run; the package function leaves it out and says so in a comment), and any force
+of the model that `mj_bias` does not contain.
+
 First, at the Panda's home pose: how heavy does the hand feel, and in which direction would it start to move
 under each controller?
 """))
@@ -456,46 +463,70 @@ printed angle, and operational-space control accelerates it straight at the targ
 cancelled exactly. But look at the whole motion. The path is different, and it is hardly straighter: both
 controllers leave the line by about two centimetres.
 
-So the promise of a straight line was not kept, and the reason is worth being exact about, because every
-model-based controller has a version of it. It is in the last comment of `operational_space_torque`. The
-derivation above was for an arm *at rest*. Once the arm moves, two things are no longer cancelled:
+So the promise of a straight line was not kept. There are two separate reasons, and they are of different
+kinds.
 
-* $\dot J \dot q$. The hand's acceleration is $a = J \ddot q + \dot J \dot q$: the Jacobian itself changes as the arm
-  moves, and that contributes an acceleration no torque asked for.
-* The joints' own damping. This Panda model has 1 N·m·s/rad of viscous friction in every joint. It is not part of
-  MuJoCo's bias forces, so nothing compensates it.
+**1. A term of the law that our function leaves out.** The derivation above was for an arm *at rest*. For a moving
+arm, differentiate $v = J \dot q$: the hand's acceleration is $a = J \ddot q + \dot J \dot q$. The Jacobian itself
+changes as the arm moves, and that contributes an acceleration no torque asked for. The complete
+operational-space law accounts for it,
 
-Both can be added in two lines: subtract $\dot J \dot q$ from the commanded acceleration (a finite difference of
-`jacobian` along the motion), and add the damping torque the model declares.
+$$\tau = J^\top \Lambda\,(a - \dot J \dot q) + \text{bias},$$
+
+and this is how textbooks state it. The package's `operational_space_torque` drops $\dot J \dot q$ to stay one line
+long. This is not a model error: the model is perfect here, the law was incomplete. We can add the term from
+outside, by subtracting $\dot J \dot q$ (a finite difference of `jacobian` along the motion) from the acceleration we
+ask for.
+
+**2. A force the model has that `mj_bias` does not report.** This Panda model has joint damping,
+`model.dof_damping`, 1 N·m·s/rad in every joint: a passive force in `qfrc_passive`, not part of `qfrc_bias` /
+`mj_bias`. MuJoCo's equation of motion is $M \ddot q + \texttt{qfrc\_bias} = \texttt{qfrc\_passive} +
+\texttt{qfrc\_actuator}$ (plus constraint forces), and "cancel the bias" cancels only the second term. Part 6
+found the same for computed torque in joint space, where the cure is to add `dof_damping * qvel` to the bias.
+
+Here that cure needs one refinement. Adding $D \dot q$ in *every* joint direction would also cancel the damping of
+the elbow's spare motion, which no part of this controller looks after: the arm would never come to rest. So we
+compensate only the part of the damping torque that reaches the hand, $J^\top \Lambda\, J M^{-1} D \dot q$ (the
+wrench that cancels the hand acceleration $J M^{-1} D \dot q$ which the damping causes), and leave the rest of the
+damping to do its work. Section 7.4 gives this split a name.
 """))
 
 CELLS.append(code(r"""
 def operational_space_full(kp, kd, T_goal):
-    '''Operational-space control that also accounts for J̇ q̇ and for the joints' viscous friction.'''
+    '''Operational-space control that also accounts for J̇ q̇ and for the joint damping that reaches the hand.'''
     def controller(model, data, t):
         q, qd = data.qpos[:7], data.qvel[:7]
         J, M = jacobian(chain, q), mj_mass_matrix(model, data)[:7, :7]
         Jdot_qd = (jacobian(chain, q + 1e-6 * qd) - J) @ qd / 1e-6            # J̇ q̇: how J changes along the motion
         a = kp * pose_error(fk(chain, q)[1], T_goal) - kd * (J @ qd) - Jdot_qd
-        friction = model.dof_damping[:7] * qd                                 # what the joints' damping takes away
-        return operational_space_torque(J, M, mj_bias(model, data)[:7], a) + friction
+        damping = model.dof_damping[:7] * qd                                  # D q̇: what the joints' damping takes away
+        at_hand = J.T @ task_inertia(J, M) @ J @ np.linalg.solve(M, damping)  # Jᵀ Λ J M⁻¹ D q̇: its part that moves the hand
+        return operational_space_torque(J, M, mj_bias(model, data)[:7], a) + at_hand
     return controller
 
 model, data = load_panda(torque_control=True)
-log_full = simulate(model, data, operational_space_full(omega**2, 2 * omega, T_goal), 2.5)
+log_full = simulate(model, data, operational_space_full(omega**2, 2 * omega, T_goal), 5.0)
 path_full = hand_path(log_full)
-print(f"with both terms, the hand leaves the straight line by up to {1000 * bend(path_full, T_home[:3, 3], T_goal[:3, 3]):.1f} mm")
+print(f"with both terms, the hand leaves the straight line by up to {1000 * bend(path_full, T_home[:3, 3], T_goal[:3, 3]):.2f} mm")
+for t_check in [2.5, 5.0]:
+    k = np.searchsorted(log_full["t"], t_check - 1e-9, side="right") - 1
+    print(f"joint speed |q̇| at t = {log_full['t'][k]:.1f} s: {np.linalg.norm(log_full['qd'][k]):.4f} rad/s")
 plot_paths({"spring at the hand (J.T)": path_pd, "operational-space control": path_osc,
             "the same, with both terms added": path_full}, "Hand paths")
 """))
 
 CELLS.append(md(r"""
 **What to notice.** With the two terms the path is straight to within the printed fraction of a millimetre:
-the hand now does move like a unit mass on a spring. The lesson is not that these two terms are special.
-Operational-space control is exactly as good as its model. Cancelling most of the dynamics bought almost nothing
-here; cancelling all of it bought a straight line. In simulation the model can be made perfect. On a real arm the
-friction, the payload and the link inertias are known to a few percent, so some bend always remains and the
-feedback gains have to absorb it.
+the hand now does move like a unit mass on a spring. And the printed joint speeds show that the whole arm has
+come to rest, elbow included, because the damping of the spare motion was left alone. (Try
+`+ damping` in place of `+ at_hand`: the hand's path is as straight, and the joints keep drifting for as long
+as you simulate.)
+
+Two lessons, one for each cause. First, know what a library function computes: this one leaves out
+$\dot J \dot q$, and `mj_bias` is not every force in the model. Second, cancelling dynamics is all or nothing in
+its effect: cancelling most of them bought almost nothing here, cancelling all of them bought a straight line.
+In simulation everything can be cancelled. On a real arm the friction, the payload and the link inertias are
+known to a few percent, so some bend always remains and the feedback gains have to absorb it.
 
 The spring of 7.2 used no model of the inertia at all, and what it produced was a bent path, not a failure.
 That robustness is why the simple law stays in use; it returns in 7.5 under its proper name.
@@ -508,7 +539,8 @@ CELLS.append(md(r"""
 The hand's pose is six numbers and the Panda has seven joints. Part 4 met the consequence for velocities: there
 is a one-parameter family of joint motions that leave the hand where it is (the elbow swings around the line
 from shoulder to wrist), and the projector $I - J^+ J$ produced them. The controllers of 7.2 and 7.3 say nothing
-about that spare motion. Whatever the elbow does is left to the joints' friction.
+about that spare motion. Whatever the elbow does is left to the joints' damping, which is why 7.3 took care not
+to cancel all of it.
 
 The same idea works for torques. Take any joint torque $\tau_0$, say a PD controller pulling the joints towards
 a preferred posture, and remove from it the part that would accelerate the hand:
@@ -519,7 +551,8 @@ Why this $N$: a torque $\tau_0$ accelerates the hand by $J M^{-1} \tau_0$. Apply
 $J M^{-1} N \tau_0 = (J M^{-1} - J M^{-1} J^\top \Lambda\, J M^{-1})\,\tau_0 = 0$, because
 $J M^{-1} J^\top \Lambda = I$. The mass matrix appears because the question is about *accelerations*: which
 torques leave the hand alone depends on how inertia spreads a torque through the arm. $N$ is called the
-dynamically consistent null-space projector.
+dynamically consistent null-space projector. Its complement, $I - N = J^\top \Lambda\, J M^{-1}$, keeps exactly the
+part of a torque that does accelerate the hand: 7.3 applied it to the damping torque.
 """))
 
 CELLS.append(src("control", "nullspace_projector"))
@@ -769,8 +802,11 @@ gripper holds a ball of 2 cm radius as a wiping pad, so that the contact is a si
 the hand's tool point. A touch sensor on the slab reports the force with which it is being pressed.
 
 Two simplifications, both stated in the code: the slab is frictionless (`condim=1`, a wet table), and the force
-is read from a simulated sensor that no real table has. (With friction switched on, `condim=3`, the sliding ball
-chatters against the slab in this simulation; try it after the section.)
+is read from a simulated sensor that no real table has. With friction switched on (`condim=3`) the sliding ball
+chatters against the slab, hopping on and off it. A lone block pressed down and dragged sideways hops the same
+way, so this comes from MuJoCo's soft-contact model (the hops of Part 5.6), not from the arm or from impedance
+control, and nothing below depends on it. With real friction $\mu$ the sliding hand would also trail its target,
+by $\mu N / K$ for a normal force $N$.
 """))
 
 CELLS.append(code(r"""
@@ -1019,7 +1055,8 @@ CELLS.append(md(r"""
   inverse kinematics. The path bends, because the hand's apparent inertia $\Lambda = (J M^{-1} J^\top)^{-1}$
   differs from direction to direction.
 * **Operational-space control** multiplies the desired acceleration by $\Lambda$ and makes the hand move like a
-  unit mass, as far as the model is right.
+  unit mass, provided everything is cancelled: the complete law includes $-\dot J \dot q$, and every force of the
+  model has to be in the bias (joint damping is not in `mj_bias`).
 * Spare joints carry a second task: $\tau = \tau_\text{task} + N \tau_0$ with $N = I - J^\top \Lambda J M^{-1}$ moves
   the elbow without accelerating the hand.
 * **Impedance control** is a change of goal: design how the hand responds to forces. At rest it gives way by
@@ -1031,7 +1068,7 @@ CELLS.append(md(r"""
 |---|---|---|---|
 | Joint PD + gravity (Part 6) | $k_p(q_\text{des} - q) - k_d \dot q + g$ | inverse kinematics | free motion to joint targets |
 | Cartesian PD / impedance | $J^\top (K e - D v) + \text{bias}$ | $J$ | contact, compliance, safe interaction |
-| Operational space | $J^\top \Lambda (k_p e - k_d v) + \text{bias}$ | $J$, $M$ | accurate, straight hand motion |
+| Operational space | $J^\top \Lambda (k_p e - k_d v - \dot J \dot q) + \text{bias} + \text{joint damping at the hand}$ | $J$, $M$ | accurate, straight hand motion |
 | + null-space posture | $\ldots + N \tau_0$ | $J$, $M$ | redundant arms: elbow, joint limits |
 | Hybrid force/motion | $J^\top(K e - D v + F_\text{des}) + \text{bias}$, $K = 0$ along the normal | $J$ | wiping, polishing, insertion |
 

@@ -175,8 +175,9 @@ def skeleton(q):
 _model, _data = load_panda(torque_control=True)
 _log = simulate(_model, _data, hold_hand_swing_elbow, 2 * SWING_PERIOD)
 SWING = np.array([skeleton(q) for q in _log["q"][::round(1 / (FPS * _model.opt.timestep))]])
-HAND_DRIFT = np.linalg.norm(SWING[:, -1] - T_HOME[:3, 3], axis=1).max()
-ELBOW_TRAVEL = np.ptp(SWING[:, 4, 1])
+_first = round(SWING_PERIOD * FPS) + 1               # the numbers shown are those of the first swing, as in the notebook
+HAND_DRIFT = np.linalg.norm(SWING[:_first, -1] - T_HOME[:3, 3], axis=1).max()
+ELBOW_TRAVEL = np.ptp(SWING[:_first, 4, 1])
 assert HAND_DRIFT < 0.01 and ELBOW_TRAVEL > 0.2                        # "the elbow moves, the hand stays"
 assert BALL == 0.02 and DEPTH == 0.03                                  # "two centimeters in radius", "three centimeters"
 assert MODEL.nu - 1 == 7 and len(pose_error(T_HOME, T_HOME)) == 6      # "seven joints", "six numbers"
@@ -320,8 +321,8 @@ class Part07(R101Scene):
         rows = VGroup(VGroup(vel, T("velocities: joints → hand", size=28, color=MUTED)).arrange(DOWN, buff=0.2),
                       VGroup(frc, T("forces: hand → joints", size=28, color=MUTED)).arrange(DOWN, buff=0.2))
         rows.arrange(DOWN, buff=0.6).move_to([3.8, -1.6, 0])
-        with self.say("Collect the lever arms of every joint in one matrix, and you have the transpose of the "
-                      "Jacobian. In part four, the Jacobian carried joint velocities out to the hand. Its transpose "
+        with self.say("Write the lever arm rule for every joint and every direction of the force as one matrix, "
+                      "and you have the transpose of the Jacobian. In part four, the Jacobian carried joint velocities out to the hand. Its transpose "
                       "carries a force at the hand back to the joints.") as tr:
             self.play(Indicate(levers, color=INK, scale_factor=1.05), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
@@ -347,7 +348,7 @@ class Part07(R101Scene):
             parts = VGroup(spring_shape(arm.joints[-1], goal, coils=coils, stroke_width=stroke), arm)
             if push:
                 tip = arm.joints[-1]
-                parts.add(Arrow(tip + 1.5 * LEFT, tip + 0.14 * LEFT, buff=0, color=F_C, stroke_width=9, tip_length=0.3))
+                parts.add(Arrow(tip + 1.75 * LEFT, tip + 0.36 * LEFT, buff=0, color=F_C, stroke_width=9, tip_length=0.3))
             return parts
 
         def play_motion(mob, Q, seconds=None, **kw):
@@ -574,8 +575,9 @@ class Part07(R101Scene):
 
         law = MathTex(r"\tau", "=", r"J^{\top} F", "+", "N", r"\,\tau_{0}", font_size=50).move_to([3.2, -0.9, 0])
         law[0].set_color(F_C)
-        law_tags = VGroup(T("hold the hand", size=28, color=MUTED).next_to(law[2], DOWN, buff=0.3).shift(0.5 * LEFT),
-                          T("swing the elbow", size=28, color=MUTED).next_to(law[4:], DOWN, buff=0.3).shift(0.7 * RIGHT))
+        law_tags = VGroup(T("hold the hand", size=28, color=MUTED), T("swing the elbow", size=28, color=MUTED))
+        law_tags[0].move_to([law[2].get_x() - 0.5, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)
+        law_tags[1].move_to([law[4:].get_x() + 0.7, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)
         result = T(f"hand moves {1000 * HAND_DRIFT:.0f} mm,  elbow {100 * ELBOW_TRAVEL:.0f} cm", size=30, color=EMPH)
         result.move_to([3.2, -2.8, 0])
         last = len(SWING) - 1
@@ -587,6 +589,7 @@ class Part07(R101Scene):
             self.play(FadeIn(law_tags), run_time=0.8)
             self.play(Indicate(law[4], color=EMPH, scale_factor=1.5), run_time=1.2)
             self.play(rebuild(robot, lambda al: arm(int(round(al * last))), rate_func=linear),
-                      run_time=max(6.0, tr.get_remaining_duration() - 1.2))
+                      run_time=max(6.0, tr.get_remaining_duration() - 4.5))
             self.play(FadeIn(result), run_time=1.0)
-        self.wait(1.2)
+        self.play(Indicate(result, color=INK, scale_factor=1.06), run_time=1.5)
+        self.wait(2.5)
