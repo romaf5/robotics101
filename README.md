@@ -97,15 +97,20 @@ ones that render short video clips.
   `MUJOCO_GL` yourself, unset it.
 * Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
   `imageio-ffmpeg` package.
-* The test workflow `.github/workflows/mac-smoke.yml` runs the doctor and the two test commands of "Tests"
-  below (the long one executes every notebook) on GitHub's Apple Silicon runner. Whether that runner exposes
-  MPS is not recorded yet; until it is, `python -m r101.doctor` on your MacBook is the check of the MPS path.
+* The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's Apple Silicon runner and only when you start
+  it by hand: from the repository's Actions tab ("Run workflow"), or with `gh workflow run mac-smoke.yml`
+  (add `-f long=true` for the long job). Its quick job (limit 30 minutes, always run) is the doctor, a line that
+  prints whether PyTorch sees MPS, and the quick test command of "Tests" below; its long job (limit 60 minutes,
+  only when the input `long` is true, false by default) is the long tests command, which executes every notebook.
+  It does not run on every push because macOS minutes count tenfold on a private repository. How long the first run
+  took and whether the runner exposes MPS are not recorded yet; until someone records them,
+  `python -m r101.doctor` on your MacBook is the check of the MPS path.
 
 ## Devices
 
 `r101.core.pick_device()` returns `cuda` if an NVIDIA GPU is available, else `mps` on an Apple Silicon Mac, else
 `cpu`. The environment variable `R101_DEVICE` (`cuda`, `mps` or `cpu`) overrides the choice; asking for a device
-that is not there is an error that says so. The first cell of every notebook sets
+that is not there is an error that says so. The first code cell of every notebook sets
 `PYTORCH_ENABLE_MPS_FALLBACK=1` before PyTorch is imported (`r101.core` and the doctor do the same), so an
 operation that MPS lacks runs on the CPU instead of failing: the result is the same, it is only slower. Tensors
 on a device are float32 (MPS has no float64); the classical Parts do their linear algebra in NumPy in float64.
@@ -146,15 +151,15 @@ plain text, so do not read them before you have done the quizzes.
 
 ```bash
 python tools/notebook_builder/assemble.py 1                                     # 01_geometry.ipynb, without outputs
-python tools/notebook_builder/assemble.py 1 --out 01_geometry.fresh.ipynb       # the same, under another name
+python tools/notebook_builder/assemble.py 1 --out 01_geometry.fresh.ipynb       # the same, under another name (git ignores *.fresh.ipynb)
 python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb   # with the solutions filled in
 python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb     # execute it and keep the outputs
 python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fast --device cpu   # quick, on the CPU
 ```
 
 **`assemble.py 1` replaces `01_geometry.ipynb`**, which is also your working copy: your answers and your own
-cells in it are lost. To build a notebook elsewhere, give `--out` a new name, in the repository folder so that
-the lesson cells find `videos/`. `assemble.py 2` and `assemble.py 3` build notebooks 2 and 3 with the Parts
+cells in it are lost. To keep a build apart from it, give `--out` another name, still in the repository folder so that
+the relative video paths of the lesson cells work. `assemble.py 2` and `assemble.py 3` build notebooks 2 and 3 with the Parts
 written so far (they print the sections they skip). `run_nb.py` prints the number of cells that raised an error and
 exits with status 1 if there were any.
 

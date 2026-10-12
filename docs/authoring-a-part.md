@@ -34,7 +34,8 @@ grep -c "PASS - all tests passed" scratch/nbN.sol.out.ipynb
 .venv/bin/python tools/manim_scenes/preview.py --final P --frames 16 --start 60 --end 120   # -> partPP_final_60-120.png
 ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size -of compact videos/partPP.mp4
 
-# tests: the quick run (everything except the tests marked slow)
+# tests: the quick run (everything except the tests marked slow; authors have the development packages installed,
+# so the learner's quick run in the README, which also excludes the video tests, is a smaller one)
 .venv/bin/python -m pytest -q tests -m "not slow"
 ```
 
@@ -255,6 +256,7 @@ Video
 
 Everything
 
-12. `.venv/bin/python -m pytest -q tests -m "not slow"` passes with no warnings.
+12. `.venv/bin/python -m pytest -q tests -m "not slow"` passes with no warnings (authors have the development packages
+    installed; the learner's quick run in the README also excludes the `video` tests).
 13. Shared files (`r101/core.py`, `r101/quiz.py`, `r101/viz.py`, `common.py`, `voice.py` apart from
     `PRONUNCIATION`) are unchanged; anything you need in them is in your report.

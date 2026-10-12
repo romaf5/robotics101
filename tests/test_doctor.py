@@ -50,7 +50,10 @@ def test_render_check_fails_without_viz_with_a_hint_about_the_installation(monke
     assert "ModuleNotFoundError: import of r101.viz halted" in out, "print the exception"
     hint_lines = [line for line in out.splitlines() if line.lstrip().startswith("hint")]
     assert len(hint_lines) == 1, out
-    assert "pip install -r requirements.txt" in hint_lines[0] and "environment" in hint_lines[0], out
+    h = hint_lines[0]
+    assert "environment" in h and "pip install -r requirements.txt" in h and "r101.doctor again" in h, out
+    assert h.index("activate") < h.index("pip install") < h.index("r101.doctor again"), "the steps in their order"
+    assert "repository folder" in h, out
     assert not any(gl in hint_lines[0] for gl in ("OpenGL", "EGL", "MUJOCO_GL")), "an import failure is not a GL problem"
 
 def test_a_package_that_cannot_be_imported_gets_the_installation_hint(monkeypatch, capsys):

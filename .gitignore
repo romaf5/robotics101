@@ -12,3 +12,4 @@ MUJOCO_LOG.TXT
 .worktrees/
 .claude/
 *.solutions.ipynb
+*.fresh.ipynb

@@ -72,8 +72,9 @@ def _render_hint():
 
 
 def _install_hint():
-    return (f"hint: run the doctor in the course's environment (source .venv/bin/activate; this Python is "
-            f"{sys.executable}), then from the repository folder: pip install -r requirements.txt")
+    return (f"hint: activate the course's environment (source .venv/bin/activate; this Python is {sys.executable}), "
+            f"install the requirements from the repository folder (pip install -r requirements.txt), "
+            f"then run python -m r101.doctor again")
 
 
 def check_render():

@@ -12,7 +12,7 @@ Don't read them if you want to take the quizzes honestly.
 
 ```bash
 python tools/notebook_builder/assemble.py 1                                     # build 01_geometry.ipynb in the repo root (no outputs)
-python tools/notebook_builder/assemble.py 1 --solutions --out solutions.ipynb   # variant with reference solutions
+python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb   # variant with reference solutions
 python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fast --device cpu   # execute in place
 ```
 

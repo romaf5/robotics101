@@ -42,7 +42,7 @@ CELLS.append(video(3))
 
 CELLS.append(code(r"""
 from r101.geometry import wrap_angle, rot2, exp_so3, log_so3, R_from_quat, make_T, transform_points   # Parts 1, 2
-from r101.plot3d import XYZ, axes_3d, draw_frame                                           # x red, y green, z blue
+from r101.plot3d import XYZ, axes_3d, draw_frame                                                      # x red, y green, z blue
 """))
 
 # ------------------------------------------------------------------------------------------------------ 3.1
@@ -344,7 +344,8 @@ the base), $T_{i-1,i} = T_{\text{base},i-1}^{-1}\,T_{\text{base},i}$, is the fac
 in 3.2, and its rotation is the turn $q_i$ alone. In the plane the turns simply add, so the joint angles are also the
 differences of the links' directions, wrapped; `fk_planar` uses the same fact the other way round
 (`angle += q_i`). Once the joint axes point in different directions, as on any real arm, the turns no longer
-add, and only the product survives.
+add, and only the product survives. This exercise was easy because every link's frame was given, so each angle could
+be read off its own transform; given only the hand's pose, the problem of Part 4, it cannot.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 3.3
