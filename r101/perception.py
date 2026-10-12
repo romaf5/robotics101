@@ -45,10 +45,13 @@ def camera_pose(model, data, camera):
 
 
 def project(K, T_world_cam, points_world):
-    """Pixel coordinates (N, 2) as (u right, v down) and depths (N,) of world points; behind the camera depth < 0."""
+    """Pixel coordinates (N, 2) as (u right, v down) and depths (N,) of world points; behind the camera depth < 0,
+    and a point on the camera plane (depth 0) has no pixel: its u and v are nan."""
     p = transform_points(inv_T(T_world_cam), points_world)  # world -> camera frame (x right, y down, z forward)
     depth = p[:, 2]  # distance along the viewing axis
-    uv = (p @ K.T)[:, :2] / depth[:, None]  # K p = z [u, v, 1]: divide by z (behind the camera, z < 0: check depth)
+    with np.errstate(divide="ignore", invalid="ignore"):  # depth 0 gives x / 0: set to nan below
+        uv = (p @ K.T)[:, :2] / depth[:, None]  # K p = z [u, v, 1]: divide by z (behind the camera, z < 0: check depth)
+    uv[depth == 0] = np.nan  # on the camera plane: the ray to the point is parallel to the image, which it never meets
     return uv, depth
 
 
@@ -131,7 +134,9 @@ def euclidean_clusters(points, radius, min_points):
 
 
 def box_pose_from_points(points):
-    """(4, 4) centre and yaw of the object's top face, z axis up; its centre of mass is half its height lower."""
+    """(4, 4) centre and yaw of the object's top face, z axis up; its centre of mass is half its height lower.
+    Not robust to stray points: one or two more than 2 mm above the top make it fit all the points (the top then
+    reads too high), and three or more close together are taken for the top."""
     # The top: points within 2 mm of the highest one. Slivers of side face, seen at an angle, lie lower and are left
     # out, so they shift neither the height nor the rectangle. (Fewer than 3 such points: use them all.)
     top = points[points[:, 2] > points[:, 2].max() - 0.002]

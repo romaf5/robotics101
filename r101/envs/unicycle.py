@@ -59,10 +59,10 @@ def observe(x, landmarks, meas_noise, rng, max_range=np.inf):
     return measurements
 
 
-def figure_eight(T, dt):
-    """(T, 2) inputs [v, omega] that, from the centre heading 0, loop left then right around two 1.75 m circles."""
-    n = round(2 * np.pi * 1.75 / dt)  # steps for one loop at about 1 m/s
+def figure_eight(T, dt, radius=1.75):
+    """(T, 2) inputs [v, omega] that, from the centre heading 0, loop left then right around two circles of radius."""
+    n = round(2 * np.pi * radius / dt)  # steps for one loop at about 1 m/s
     omega = 2 * np.pi / (n * dt)  # turn rate that closes a loop in exactly n steps
-    v = 1.75 * omega  # speed that makes the radius v / omega = 1.75 m
+    v = radius * omega  # speed that makes the loop's radius v / omega equal to radius
     left = (np.arange(T) // n) % 2 == 0  # alternate loops: left (counter-clockwise), then right
     return np.column_stack([np.full(T, v), np.where(left, omega, -omega)])

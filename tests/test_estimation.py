@@ -99,6 +99,18 @@ def test_particle_helpers_handle_depletion_wrap_and_resampling():
     q = systematic_resample(np.arange(12.0).reshape(4, 3), np.array([0.0, 0.0, 1.0, 0.0]), np.random.default_rng(0))
     assert np.allclose(q, np.arange(12.0).reshape(4, 3)[2]) and effective_sample_size(np.array([0.25] * 4)) == pytest.approx(4.0)
 
+def test_pf_weights_stay_finite_with_zero_incoming_weights_and_likelihoods_near_the_floor():
+    # Particles 1 and 2 are 0.30 and 0.31 m short in range: log-likelihoods of about -450 and -480, above the floor of
+    # -500, so the update is used; particle 0 explains z perfectly but already has weight 0, and must keep it.
+    lm, R = np.array([5.0, 0.0]), np.diag([1e-4, 1e-4])
+    particles = np.array([[0.0, 0.0, 0.0], [0.30, 0.0, 0.0], [0.31, 0.0, 0.0]])
+    z = range_bearing(particles[0], lm)
+    w, depleted = pf_weights(particles, np.array([0.0, 0.5, 0.5]), z, lm, R)
+    assert not depleted and np.all(np.isfinite(w)) and w.sum() == pytest.approx(1.0)
+    assert w[0] == 0.0 and w[1] > w[2] > 0.0 and w[1] / w[2] == pytest.approx(np.exp(0.5 * (0.31**2 - 0.30**2) / 1e-4))
+    w, depleted = pf_weights(particles, np.array([0.0, 1.0, 0.0]), z, lm, R)     # a single particle left with weight
+    assert not depleted and np.array_equal(w, [0.0, 1.0, 0.0])
+
 def test_heading_near_pi_is_corrected_the_short_way():
     # A robot believed to face pi - 0.05 whose measurement implies -pi + 0.05 turns by 0.1 rad, not by 6.18.
     lm, x_true = np.array([-5.0, 0.0]), np.array([0.0, 0.0, -np.pi + 0.05])     # the landmark is straight ahead
@@ -120,6 +132,9 @@ def test_figure_eight_stays_inside_the_world():
         X = drive(np.array([5.0, 5.0, 0.0]), figure_eight(round(60 / dt), dt), dt, np.zeros(2), np.random.default_rng(0))
         assert np.all(X[:, :2] >= 1.0) and np.all(X[:, :2] <= 9.0)
         assert X[:, 0].max() - X[:, 0].min() > 2.0 and X[:, 1].max() > 6.0 and X[:, 1].min() < 4.0     # it goes round both loops
+    U = figure_eight(126, 0.05, radius=1.0)                                  # one loop of radius 1 m takes 126 steps
+    X = drive(np.array([5.0, 5.0, 0.0]), U, 0.05, np.zeros(2), np.random.default_rng(0))
+    assert np.allclose(X[-1], X[0], atol=1e-9) and np.allclose(X[:, 1].max() - X[:, 1].min(), 2.0, atol=1e-3)
 
 def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
     # The notebooks paste these functions' source into cells: they must not need any other module-level name.

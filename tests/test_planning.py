@@ -127,3 +127,23 @@ def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_dataclass_and_hea
     p_pasted, _ = namespace["rrt"](START, GOAL, box_sample, pasted_free, 0.3, 5000, np.random.default_rng(1))
     p_module, _ = rrt(START, GOAL, box_sample, is_free, 0.3, 5000, np.random.default_rng(1))
     assert np.array_equal(p_pasted, p_module)
+
+def test_rrt_connect_and_rrt_star_report_a_start_or_goal_in_collision():
+    inside = np.array([np.arctan2(0.9, 1.2), 0.0])                          # link 1 through the first obstacle
+    assert not is_free(inside)
+    for plan in (lambda a, b: rrt_connect(a, b, box_sample, is_free, 0.3, 300, np.random.default_rng(0)),
+                 lambda a, b: rrt_star(a, b, box_sample, is_free, 0.3, 300, np.random.default_rng(0), radius=0.8)):
+        path, info = plan(inside, GOAL)
+        assert path is None and info["reason"] == "start in collision"
+        path, info = plan(START, inside)
+        assert path is None and info["reason"] == "goal in collision"
+
+def test_a_point_is_never_its_own_neighbour_even_when_another_point_coincides_with_it():
+    # Two nodes at the same place: each must be joined to the other, never to itself (an argsort that is sliced from
+    # 1 assumes the point itself sorts first, which a tie at distance 0 does not guarantee).
+    duplicates = iter([np.array([-1.0, -2.0])] * 2 + [np.array([-2.0, -2.0]), np.array([-1.5, -2.5])])
+    nodes, edges = prm(lambda rng: next(duplicates), is_free, 4, 1, np.random.default_rng(0))
+    assert len(nodes) == 4 and all(i != j for i, j in edges) and (0, 1) in edges
+    # A start that coincides with a roadmap node is joined to that node (k = 1: its only neighbour), not to itself.
+    path, info = prm_query(nodes, edges, nodes[3].copy(), nodes[2].copy(), is_free, k=1)
+    assert path is not None and info["cost"] == pytest.approx(np.linalg.norm(nodes[3] - nodes[2]))

@@ -290,9 +290,12 @@ def test_render_depth_survives_cache_evictions_on_glfw():
     import os
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         pytest.skip("GLFW needs a display (neither DISPLAY nor WAYLAND_DISPLAY is set)")
-    r = subprocess.run([sys.executable, "-c", EVICTION_SCRIPT], capture_output=True, text=True,
-                       env={**os.environ, "MUJOCO_GL": "glfw"},
-                       cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]))
+    try:                                   # a GL driver that hangs must fail this test, not stall the whole suite
+        r = subprocess.run([sys.executable, "-c", EVICTION_SCRIPT], capture_output=True, text=True,
+                           env={**os.environ, "MUJOCO_GL": "glfw"},
+                           cwd=str(__import__("pathlib").Path(__file__).resolve().parents[1]), timeout=300)
+    except subprocess.TimeoutExpired as e:
+        pytest.fail(f"the GLFW subprocess did not finish within {e.timeout:.0f} s (killed); output so far: {e.stdout!r}")
     if r.returncode == 77:
         pytest.skip(r.stdout.strip())
     assert r.returncode == 0, r.stdout + r.stderr

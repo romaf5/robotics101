@@ -106,8 +106,8 @@ def prm(sample, is_free, n_nodes, k, rng, step=0.05):
     nodes = np.array(nodes, dtype=float)
     edges, tried = [], set()
     for i in range(len(nodes)):
-        distances = np.linalg.norm(nodes - nodes[i], axis=1)
-        for j in np.argsort(distances)[1:k + 1]:  # the k nearest, skipping the node itself (first in the order)
+        order = np.argsort(np.linalg.norm(nodes - nodes[i], axis=1))
+        for j in order[order != i][:k]:  # the k nearest, skipping the node itself (wherever a tie at 0 puts it)
             pair = (min(i, int(j)), max(i, int(j)))
             if pair not in tried:  # each pair is checked once, whichever of the two found the other
                 tried.add(pair)
@@ -126,7 +126,8 @@ def prm_query(nodes, edges, start, goal, is_free, k=10, step=0.05):
     s, g = len(nodes), len(nodes) + 1  # indices of the start and the goal in points
     edges = list(edges)
     for new in (s, g):  # join the start and the goal to their k nearest points by free edges
-        nearest = np.argsort(np.linalg.norm(points - points[new], axis=1))[1:k + 1]
+        order = np.argsort(np.linalg.norm(points - points[new], axis=1))
+        nearest = order[order != new][:k]  # skip the point itself, even if another point lies on it
         edges += [(new, int(j)) for j in nearest if edge_free(points[new], points[j], is_free, step)]
     neighbours = {i: [] for i in range(len(points))}
     for i, j in edges:
@@ -183,7 +184,7 @@ def rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=0.05,
 
 
 def rrt_connect(start, goal, sample, is_free, step_size, max_iters, rng, step=0.05):
-    """RRT-Connect: trees from start and goal take turns to grow; each new node, the other tree reaches straight for."""
+    """RRT-Connect: trees from start and goal grow in turn; the other tree then reaches straight for each new node."""
     start, goal = np.asarray(start, dtype=float), np.asarray(goal, dtype=float)
     trees = [{"nodes": np.zeros((max_iters + 1, len(start))), "parent": np.full(max_iters + 1, -1), "n": 1}
              for _ in range(2)]

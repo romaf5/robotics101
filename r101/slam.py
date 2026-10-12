@@ -33,10 +33,13 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from r101.envs.unicycle import range_bearing, unicycle_step
+from r101.estimation import range_bearing_jacobian, unicycle_jacobians
 from r101.geometry import wrap_angle
 
-__all__ = ["v2t", "t2v", "relative_pose", "Edge", "edge_error", "graph_error", "connected_poses", "optimize_pose_graph",
-           "make_loop", "absolute_trajectory_error", "icp_2d", "ekf_slam_predict", "ekf_slam_update"]
+__all__ = ["v2t", "t2v", "relative_pose", "Edge", "edge_error", "graph_error", "connected_poses", "check_graph",
+           "optimize_pose_graph", "make_loop", "absolute_trajectory_error", "icp_2d", "ekf_slam_predict",
+           "ekf_slam_update"]
 
 
 def v2t(v):
@@ -95,10 +98,8 @@ def connected_poses(edges, start):
     return reached
 
 
-def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
-    """Gauss-Newton holding pose `fixed`; Jacobians by central differences of edge_error, with the heading wrapped."""
-    poses, N = np.array(poses, dtype=float), len(poses)
-    # check the graph is constrained: one pose must fix the gauge, and every pose must be tied to it by edges
+def check_graph(edges, N, fixed):
+    """Raise ValueError unless the graph of N poses can be optimised: one pose fixed, every pose tied to it by edges."""
     if fixed is None:
         raise ValueError("no pose is fixed")
     if not 0 <= fixed < N:
@@ -114,6 +115,12 @@ def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
     for k in range(N):
         if k not in reached:
             raise ValueError(f"pose {k} is not connected to the fixed pose")
+
+
+def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
+    """Gauss-Newton holding pose `fixed`; Jacobians by central differences of edge_error, with the heading wrapped."""
+    poses, N = np.array(poses, dtype=float), len(poses)
+    check_graph(edges, N, fixed)  # one pose must fix the gauge, and every pose must be tied to it by edges
     chi2, H, eps = [graph_error(poses, edges)], None, 1e-6
     for _ in range(iters):
         H, b = np.zeros((3 * N, 3 * N)), np.zeros(3 * N)
@@ -194,7 +201,8 @@ def absolute_trajectory_error(poses, truth):
 
 
 def icp_2d(source, target, iters=30, T0=None):
-    """ICP: the (3, 3) T mapping source onto target. A local method: along walls, start T0 within a point spacing.
+    """ICP: the (3, 3) T mapping source onto target. A local method: it converges only from a start where most nearest
+    neighbours already point the right way (on evenly sampled straight walls it can settle one point spacing off).
 
     info["rmse"][k] is the RMS distance to the nearest target point under the guess after k updates, measured
     before update k + 1: the list lags the returned T by one update (which is negligible once ICP has converged)."""
@@ -225,20 +233,12 @@ def icp_2d(source, target, iters=30, T0=None):
 
 
 def ekf_slam_predict(mu, P, u, dt, M):
-    """EKF-SLAM prediction: drive the pose with u = [v, omega] for dt (input noise covariance M); landmarks stay."""
-    def move(pose, u):
-        # exact unicycle arc: a chord of length v·dt·sinc(ω·dt/2π) along the heading halfway through the turn
-        # (np.sinc(x) = sin(πx)/(πx), so ω = 0 gives the straight line of length v·dt)
-        chord, mid = u[0] * dt * np.sinc(u[1] * dt / (2 * np.pi)), pose[2] + u[1] * dt / 2
-        return np.array([pose[0] + chord * np.cos(mid), pose[1] + chord * np.sin(mid), pose[2] + u[1] * dt])
-    # Jacobians of the motion with respect to the pose (G) and the input (V), by central differences
-    eps = 1e-6
-    G = np.column_stack([(move(mu[:3] + d, u) - move(mu[:3] - d, u)) / (2 * eps) for d in eps * np.eye(3)])
-    V = np.column_stack([(move(mu[:3], u + d) - move(mu[:3], u - d)) / (2 * eps) for d in eps * np.eye(2)])
+    """EKF-SLAM prediction: drive the pose with u = [v, omega] for dt (input noise covariance M); landmarks stay.
+    Part 11's ekf_predict, with the landmarks' rows and columns carried along unchanged."""
+    G, V = unicycle_jacobians(mu[:3], u, dt)  # Jacobians of the motion with respect to the pose and the input
     # mean: only the pose moves
     mu = np.array(mu, dtype=float)
-    mu[:3] = move(mu[:3], u)
-    mu[2] = wrap_angle(mu[2])
+    mu[:3] = unicycle_step(mu[:3], u, dt)
     # covariance: the pose rows and columns go through G, and the input noise enters the pose block
     F = np.eye(len(mu))
     F[:3, :3] = G
@@ -248,7 +248,8 @@ def ekf_slam_predict(mu, P, u, dt, M):
 
 
 def ekf_slam_update(mu, P, z, index, R, seen):
-    """EKF-SLAM update with a range-bearing measurement z = [r, beta] of landmark `index` (noise covariance R)."""
+    """EKF-SLAM update with a range-bearing measurement z = [r, beta] of landmark `index` (noise covariance R).
+    A first sighting places the landmark; a later one is Part 11's ekf_update, with the landmark in the state."""
     mu, P, seen = np.array(mu, dtype=float), np.array(P, dtype=float), np.array(seen, dtype=bool)
     j = 3 + 2 * index  # the landmark's slot in the state
     if not seen[index]:
@@ -264,15 +265,12 @@ def ekf_slam_update(mu, P, z, index, R, seen):
         P[j:j + 2, j:j + 2] = Gx @ P[:3, :3] @ Gx.T + Gz @ R @ Gz.T
         seen[index] = True
         return mu, (P + P.T) / 2, seen
-    # predicted measurement: range and bearing from the pose to the landmark
-    d = mu[j:j + 2] - mu[:2]
-    q = d @ d
-    r = np.sqrt(q)
-    z_hat = np.array([r, wrap_angle(np.arctan2(d[1], d[0]) - mu[2])])
-    # Jacobian H: nonzero only in the pose's and this landmark's columns
+    # predicted measurement: range and bearing from the pose to the landmark's current estimate
+    z_hat = range_bearing(mu[:3], mu[j:j + 2])
+    # Jacobian H: nonzero only in the pose's columns (Part 11's) and this landmark's (minus the pose's x and y columns)
     H = np.zeros((2, len(mu)))
-    H[:, :3] = [[-d[0] / r, -d[1] / r, 0.0], [d[1] / q, -d[0] / q, -1.0]]
-    H[:, j:j + 2] = [[d[0] / r, d[1] / r], [-d[1] / q, d[0] / q]]
+    H[:, :3] = range_bearing_jacobian(mu[:3], mu[j:j + 2])
+    H[:, j:j + 2] = -H[:, :2]
     # innovation, with the bearing wrapped
     nu = z - z_hat
     nu[1] = wrap_angle(nu[1])

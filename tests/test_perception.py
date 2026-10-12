@@ -27,7 +27,7 @@ def test_camera_pose_convention_against_a_rendered_image(scene):
     centre = cube_pose(model, data, "red")[:3, 3] + [0, 0, CUBE_SIZE / 2]   # top face centre
     uv, depth = project(K, T, centre[None])
     rgb = viz.render(model, data, camera="overhead", width=W, height=H); dimg = viz.render_depth(model, data, camera="overhead", width=W, height=H)
-    u, v = np.round(uv[0]).astype(int)
+    u, v = np.floor(uv[0]).astype(int)                                      # pixel (c, r) covers [c, c+1) x [r, r+1)
     assert rgb[v, u, 0] > 150 and rgb[v, u, 1] < 90                          # that pixel is red
     assert dimg[v, u] == pytest.approx(depth[0], abs=3e-3)
 
@@ -97,13 +97,38 @@ def test_invalid_depth_and_degenerate_inputs():
 def test_voxel_downsample_and_clusters():
     a, b = rng.normal(0, 0.005, (200, 3)), rng.normal(0, 0.005, (80, 3)) + [0.3, 0, 0]
     pts = np.concatenate([a, b]); small = voxel_downsample(pts, 0.01)
-    # one point per voxel evens out the density, so compare each blob's mean, not the whole cloud's (200 vs 80 points)
-    assert len(small) < len(pts) and np.allclose(small[small[:, 0] < 0.15].mean(0), a.mean(0), atol=0.02)
-    assert np.allclose(small[small[:, 0] >= 0.15].mean(0), b.mean(0), atol=0.02)
+    # one point per voxel evens out the density, so compare each blob's mean, not the whole cloud's (200 vs 80 points);
+    # within half a voxel (measured: at most 2.7 mm over eight seeds)
+    assert len(small) < len(pts) and np.allclose(small[small[:, 0] < 0.15].mean(0), a.mean(0), atol=0.005)
+    assert np.allclose(small[small[:, 0] >= 0.15].mean(0), b.mean(0), atol=0.005)
     two = voxel_downsample(np.array([[0.001, 0.002, 0.003], [0.005, 0.006, 0.009], [0.5, 0.5, 0.5]]), 0.01)
     assert np.allclose(sorted(two.tolist()), [[0.003, 0.004, 0.006], [0.5, 0.5, 0.5]])           # the mean per voxel
     clusters = euclidean_clusters(pts, 0.03, 10)
     assert [len(c) for c in clusters] == [200, 80]
+
+def test_a_point_on_the_camera_plane_has_no_pixel():
+    import warnings
+    K, T = camera_intrinsics(np.deg2rad(60), W, H), make_T(rotx(np.pi), [0.2, -0.1, 2.0])     # 2 m up, looking down
+    points = np.array([[0.2, -0.1, 0.5], [0.5, 0.3, 2.0], [0.0, 0.0, 2.0]])          # in front; two on the camera plane
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                                       # no division-by-zero warning either
+        uv, depth = project(K, T, points)
+    assert depth == pytest.approx([1.5, 0.0, 0.0]) and np.all(np.isfinite(uv[0]))
+    assert np.all(np.isnan(uv[1:]))                                          # no pixel: nan, as the docstring says
+    assert "nan" in project.__doc__
+
+
+def test_box_pose_with_one_stray_high_point_falls_back_to_all_the_points():
+    # Documented behaviour, not robustness: fewer than 3 points within 2 mm of the highest one make
+    # box_pose_from_points fit all the points, stray point included.
+    top = np.column_stack([rng.uniform(-0.02, 0.02, (100, 2)), np.full(100, 0.04)])
+    assert box_pose_from_points(top)[2, 3] == pytest.approx(0.04)
+    stray = np.concatenate([top, [[0.0, 0.0, 0.07]]])                     # one point 3 cm above the top face
+    T_stray = box_pose_from_points(stray)
+    assert T_stray[2, 3] == pytest.approx(stray[:, 2].mean())                 # the mean height of all 101 points
+    assert T_stray[2, 3] > 0.04 + 1e-4                                       # so the top reads too high
+    assert "stray" in box_pose_from_points.__doc__
+
 
 def test_triangulation_from_two_views():
     K = camera_intrinsics(np.deg2rad(60), W, H); p = np.array([0.1, -0.2, 0.3])

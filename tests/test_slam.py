@@ -142,9 +142,12 @@ def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
     # The notebooks paste these functions' source into cells: they must not need any other module-level name.
     import inspect
     from dataclasses import dataclass, field
-    import r101.geometry as geometry, r101.slam as slam
+    import r101.envs.unicycle as unicycle, r101.estimation as estimation, r101.geometry as geometry, r101.slam as slam
     namespace = {"np": np, "mujoco": mujoco, "dataclass": dataclass, "field": field}
-    for obj in [getattr(geometry, n) for n in geometry.__all__] + [getattr(slam, n) for n in slam.__all__]:
+    objects = [getattr(geometry, n) for n in geometry.__all__]
+    objects += [getattr(unicycle, n) for n in unicycle.__all__ if callable(getattr(unicycle, n))]   # EKF-SLAM reuses
+    objects += [getattr(estimation, n) for n in estimation.__all__]                                 # Part 11's filter
+    for obj in objects + [getattr(slam, n) for n in slam.__all__]:
         exec(inspect.getsource(obj), namespace)
     truth, odom, edges = namespace["make_loop"](n=12, closures=((0, 11), (2, 8)), rng=np.random.default_rng(3))
     truth2, odom2, edges2 = make_loop(n=12, closures=((0, 11), (2, 8)), rng=np.random.default_rng(3))
@@ -159,3 +162,26 @@ def test_pasted_sources_run_in_a_namespace_with_only_np_mujoco_and_dataclass():
     a = namespace["ekf_slam_update"](mu, P, np.array([2.0, 0.4]), 0, np.eye(2) * 1e-3, np.zeros(1, bool))
     b = ekf_slam_update(mu, P, np.array([2.0, 0.4]), 0, np.eye(2) * 1e-3, np.zeros(1, bool))
     assert all(np.allclose(x, y) for x, y in zip(a, b))
+    a = namespace["ekf_slam_update"](*a[:2], np.array([2.1, 0.35]), 0, np.eye(2) * 1e-3, a[2])        # a second sighting
+    b = ekf_slam_update(*b[:2], np.array([2.1, 0.35]), 0, np.eye(2) * 1e-3, b[2])
+    assert all(np.allclose(x, y) for x, y in zip(a, b))
+    a = namespace["ekf_slam_predict"](a[0], a[1], np.array([0.5, 0.2]), 0.1, np.eye(2) * 1e-2)
+    b = ekf_slam_predict(b[0], b[1], np.array([0.5, 0.2]), 0.1, np.eye(2) * 1e-2)
+    assert all(np.allclose(x, y) for x, y in zip(a, b))
+    # check_graph, pasted, refuses the same graphs with the same messages as the package's
+    _, odom, edges = make_loop(n=10, closures=(), rng=np.random.default_rng(0))
+    for bad_edges, fixed, message in [(edges, None, "no pose is fixed"), (edges, 10, "fixed pose index out of range"),
+                                      (edges + [Edge(3, 10, np.zeros(3), np.eye(3))], 0, r"edge \(3, 10\) joins"),
+                                      (edges[:-1], 0, "pose 9 has no edge"),
+                                      ([e for e in edges if (e.i, e.j) != (4, 5)], 0, "pose 5 is not connected")]:
+        for check in (namespace["check_graph"], check_graph):
+            with pytest.raises(ValueError, match=message):
+                check(bad_edges, 10, fixed)
+    assert namespace["check_graph"](edges, 10, 0) is None
+
+
+def test_optimize_pose_graph_leaves_its_input_checks_to_check_graph():
+    # The notebook shows optimize_pose_graph as the algorithm: the input checks live in check_graph, which it calls.
+    import inspect
+    source = inspect.getsource(optimize_pose_graph)
+    assert "check_graph(edges, N, fixed)" in source and "raise ValueError" not in source
