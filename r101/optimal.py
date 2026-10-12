@@ -108,7 +108,8 @@ def lqr_finite(A, B, Q, R, Qf, N):
 
 
 def rollout(F, x0, U):
-    """States X (N+1, n) visited from x0 under controls U (N, m); a batch U (K, N, m) gives X (K, N+1, n)."""
+    """States X (N+1, n) visited from x0 under controls U (N, m); a batch of plans U (..., N, m) gives
+    X (..., N+1, n)."""
     U = np.asarray(U, dtype=float)
     X = [np.broadcast_to(np.asarray(x0, dtype=float), U.shape[:-2] + np.shape(x0))]  # every sample starts at x0
     for t in range(U.shape[-2]):
@@ -124,7 +125,8 @@ def state_error(X, x_goal, angle_indices=()):
 
 
 def quadratic_cost(X, U, Q, R, Qf, x_goal, angle_indices=()):
-    """Σ ½eᵀQe + ½uᵀRu + ½e_NᵀQf e_N of one trajectory, or (K,) costs for a batch X (K, N+1, n), U (K, N, m)."""
+    """Σ ½eᵀQe + ½uᵀRu + ½e_NᵀQf e_N of one trajectory, or one cost per plan for a batch X (..., N+1, n),
+    U (..., N, m)."""
     E = state_error(X, x_goal, angle_indices)
     running = 0.5 * np.sum((E[..., :-1, :] @ Q) * E[..., :-1, :], axis=(-2, -1))  # state cost at steps 0..N-1
     effort = 0.5 * np.sum((U @ R) * U, axis=(-2, -1))  # control cost
@@ -132,25 +134,10 @@ def quadratic_cost(X, U, Q, R, Qf, x_goal, angle_indices=()):
     return running + effort + final
 
 
-def linearize_trajectory(F, X, U, eps=1e-5):
-    """Jacobians A (N, n, n) and B (N, n, m) of F at every step (X[t], U[t]) of a trajectory: the central differences
-    of `linearize`, with all the nudged states of all N steps sent through F as one batch."""
-    X, U = np.asarray(X, dtype=float)[:-1], np.asarray(U, dtype=float)
-    (N, n), m = X.shape, U.shape[1]
-    # per step, 2(n + m) rows: x nudged by +eps along each state, then by -eps, then u nudged by +eps, then by -eps
-    Xs = np.concatenate([X[:, None] + eps * np.eye(n), X[:, None] - eps * np.eye(n),
-                         np.repeat(X[:, None], 2 * m, axis=1)], axis=1)
-    Us = np.concatenate([np.repeat(U[:, None], 2 * n, axis=1), U[:, None] + eps * np.eye(m),
-                         U[:, None] - eps * np.eye(m)], axis=1)
-    try:
-        Y = np.asarray(F(Xs.reshape(-1, n), Us.reshape(-1, m)), dtype=float).reshape(N, 2 * (n + m), n)
-    except (ValueError, TypeError) as error:
-        raise ValueError("linearize_trajectory steps every nudged state at once: F must accept a batch of states "
-                         "(K, n) and controls (K, m) and return (K, n), as the planners' step functions do (a linear "
-                         "model x -> A x + B u is written x @ A.T + u @ B.T)") from error
-    A = (Y[:, :n] - Y[:, n:2 * n]).transpose(0, 2, 1) / (2 * eps)  # column j: the change of F along state j
-    B = (Y[:, 2 * n:2 * n + m] - Y[:, 2 * n + m:]).transpose(0, 2, 1) / (2 * eps)
-    return A, B
+def linearize_trajectory(F, X, U):
+    """Jacobians A (N, n, n) and B (N, n, m) of F at every step (X[t], U[t]) of a trajectory."""
+    AB = [linearize(F, x, u) for x, u in zip(X[:-1], U)]
+    return np.array([A for A, _ in AB]), np.array([B for _, B in AB])
 
 
 def ilqr_backward(A, B, E, U, Q, R, Qf, reg):
@@ -285,7 +272,7 @@ def mppi_weights(costs, lam):
 
 
 def mppi(F_batch, cost, x0, U_nominal, n_samples, sigma, lam, rng, u_limit=None):
-    """One MPPI update: perturb the plan U_nominal (N, m), roll out every sample, average the noise by weight."""
+    """One MPPI update: perturb the plan U_nominal (H, m), roll out every sample, average the noise by weight."""
     eps = sigma * rng.standard_normal((n_samples,) + U_nominal.shape)  # 1. noise around the plan
     U = U_nominal + eps
     if u_limit is not None:

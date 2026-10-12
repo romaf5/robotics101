@@ -52,29 +52,10 @@ def test_lqr_balances_the_nonlinear_cartpole():
         x = F1(x, -K @ x)
     assert np.abs(x).max() < 1e-2
 
-def test_linearize_trajectory_takes_the_same_differences_as_linearize_in_one_batch():
-    U = 5.0 * rng.normal(size=(60, 1))
-    X = rollout(F1, np.array([0.0, np.pi, 0.0, 0.0]), U)
-    A, B = linearize_trajectory(F1, X, U)
-    assert A.shape == (60, 4, 4) and B.shape == (60, 4, 1)
-    for t in (0, 17, 59):
-        A_t, B_t = linearize(F1, X[t], U[t])
-        assert np.allclose(A[t], A_t, rtol=0, atol=1e-9) and np.allclose(B[t], B_t, rtol=0, atol=1e-9)
-
-def test_linearize_trajectory_says_that_f_must_take_a_batch():
-    A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
-    one_at_a_time = lambda x, u: A @ x + B @ u                           # fine for one state, wrong for a batch
-    X, U = rollout(one_at_a_time, np.array([1.0, 0.0]), np.zeros((5, 1))), np.zeros((5, 1))
-    with pytest.raises(ValueError, match=r"F must accept a batch of states \(K, n\) and controls \(K, m\)"):
-        linearize_trajectory(one_at_a_time, X, U)
-    A_t, B_t = linearize_trajectory(lambda x, u: x @ A.T + u @ B.T, X, U)  # the same model, written for a batch
-    assert np.allclose(A_t, A) and np.allclose(B_t, B)
-
 def test_ilqr_matches_lqr_on_a_linear_problem():
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, N = np.eye(2), np.eye(1), 50
     x0 = np.array([1.0, 0.0]); K, P = lqr_finite(A, B, Q, R, Q, N)
-    F_lin = lambda x, u: x @ A.T + u @ B.T                                   # written for a batch, as ilqr needs
-    X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Q, np.zeros(2))
+    X, U, info = ilqr(lambda x, u: A @ x + B @ u, x0, np.zeros((N, 1)), Q, R, Q, np.zeros(2))
     assert info["costs"][-1] == pytest.approx(0.5 * x0 @ P[0] @ x0, rel=1e-6) and len(info["costs"]) <= 4
 
 def test_ilqr_swings_the_cartpole_up():
@@ -119,7 +100,7 @@ def test_ilqr_with_active_limits_never_reports_a_false_convergence(u_limit, reg)
     # optimum", whatever the limit and the starting regularisation.
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
     Q, R, Qf, N, x0 = np.eye(2), np.array([[0.01]]), 10 * np.eye(2), 40, np.array([5.0, 0.0])
-    F_lin = lambda x, u: x @ A.T + u @ B.T                                   # written for a batch, as ilqr needs
+    F_lin = lambda x, u: A @ x + B @ u
     J_opt = double_integrator_optimum(F_lin, A, B, x0, Q, R, Qf, N, u_limit)
     assert J_opt == pytest.approx({1.0: 257.2603, 0.5: 340.9334}.get(u_limit, J_opt), abs=1e-3)   # checked with FISTA
     X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Qf, np.zeros(2), iters=200, reg=reg, u_limit=u_limit)
