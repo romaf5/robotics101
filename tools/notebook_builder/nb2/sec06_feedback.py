@@ -595,8 +595,19 @@ The two-link arm lives in our own simulator. The Panda lives in MuJoCo, and the 
 `load_panda(torque_control=True)` gives the arm motors that take a torque in N·m (limited to 87 N·m on the four
 large joints and 12 N·m on the three wrist joints). `mj_bias` from Part 5 returns MuJoCo's $C\dot q + g$ for all
 seven joints at once, so gravity compensation is one function call. `simulate` from the course package runs a
-controller on the arm: it steps MuJoCo, calls `controller(model, data, t)` at every step of 2 ms, clips the
-torques it returns to the motors' limits, and logs time, angles, velocities and torques.
+controller on the arm. At every step of 2 ms it does four things:
+
+1. It runs the first half of a MuJoCo step (`mj_step1`), which computes everything that depends on the current
+   state. So when the controller is called, `data` already holds the mass matrix and the bias forces at the
+   current $q, \dot q$, and the controllers below can call `mj_bias` and `mj_mass_matrix` without the
+   `mj_forward` those functions otherwise ask for.
+2. It calls `controller(model, data, t)` and clips the seven torques it returns to the motors' limits.
+3. It finishes the step (`mj_step2`) with that torque held constant for the whole 2 ms. The controller therefore
+   runs at the rate of the physics, 500 Hz, and holds its output in between, as a digital controller does.
+4. It logs the time, angles, velocities and torques.
+
+It returns the log as a dictionary: `t`, `q`, `qd`, `tau`, the rendered `frames` when `record_fps` is given (that
+is where the clips below come from), and `diverged` with `t_diverged` in case the controller blew up.
 
 First, hold the home pose with the same gains as above, without and with the model term.
 """))
@@ -727,7 +738,7 @@ CELLS.append(md(r"""
 A fast test on the two-link arm: both joints follow sine waves of different periods, and the arm starts 0.2 rad
 (11.5°) away from the reference on both joints. Both controllers get "$k_p = 100$, $k_d = 20$", which for
 computed torque means $\omega_n = 10$ rad/s and $\zeta = 1$. Because the error equation is now known exactly,
-its solution can be drawn before running anything: from a standstill offset $e_0$,
+its solution can be drawn before running anything: from an offset $e_0$ with $\dot e_0 = 0$ (the arm starts with the reference's velocity),
 $e(t) = e_0\,(1 + \omega_n t)\,e^{-\omega_n t}$.
 """))
 
@@ -756,8 +767,8 @@ def track(controller, offset=0.0, p_true=ARM, duration=2.5):
     log["e"] = np.array([reference(t)[0] for t in log["t"]]) - log["q"]
     return log
 
-def worst(log, after=1.0):
-    '''Largest tracking error of either joint after the first second, in degrees.'''
+def worst(log, after=0.0):
+    '''Largest tracking error of either joint from time `after` on, in degrees.'''
     return np.rad2deg(np.abs(log["e"][log["t"] >= after]).max())
 
 logs = {"PD + gravity": track(pd_gravity_tracker(100.0, 20.0), offset=0.2),
@@ -768,7 +779,7 @@ for ax, (name, log) in zip(axes, logs.items()):
     for j in range(2):
         ax.plot(log["t"], np.rad2deg(log["e"][:, j]), color=PALETTE[j], label=f"joint {j + 1}")
     finish(ax, f"Tracking error: {name}", "time (s)", "error (degrees)" if name.startswith("PD") else None)
-    print(f"{name:16s}: largest error after the first second = {worst(log):6.2f}°,  largest torque = {np.abs(log['tau']).max():.0f} N m")
+    print(f"{name:16s}: largest error after the first second = {worst(log, after=1.0):6.2f}°,  largest torque = {np.abs(log['tau']).max():.0f} N m")
 t = logs["computed torque"]["t"]
 axes[1].plot(t, np.rad2deg(0.2 * (1 + 10 * t) * np.exp(-10 * t)), color=INK, ls=":", lw=1.5, label="predicted")
 axes[1].legend()
@@ -809,8 +820,8 @@ def panda_computed_torque(model, data, t):
     return computed_torque(data.qpos[:7], data.qvel[:7], *panda_reference(t), 100.0, 20.0,
                            mj_mass_matrix(model, data)[:7, :7], mj_bias(model, data)[:7])
 
-def panda_computed_torque_damped(model, data, t):                           # the same, with the joints' damping in the model
-    bias = mj_bias(model, data)[:7] + model.dof_damping[:7] * data.qvel[:7]
+def panda_computed_torque_damped(model, data, t):                           # the same, with joint damping added to the bias
+    bias = mj_bias(model, data)[:7] + model.dof_damping[:7] * data.qvel[:7]   # dof_damping * qvel = -qfrc_passive here
     return computed_torque(data.qpos[:7], data.qvel[:7], *panda_reference(t), 100.0, 20.0,
                            mj_mass_matrix(model, data)[:7, :7], bias)
 
@@ -820,7 +831,13 @@ for name, controller in [("PD + gravity", panda_pd_gravity), ("computed torque",
     log = panda_run(controller, 1.5)
     error = np.array([panda_reference(t)[0] for t in log["t"]]) - log["q"]
     print(f"  {name:26s}", np.rad2deg(np.abs(error).max(axis=0)).round(2))
-print("\njoint damping in the MuJoCo model (N m s/rad):", PANDA.dof_damping[:7])
+panda_reset()
+PANDA_DATA.qvel[:7] = 1.0                                                   # every joint at 1 rad/s, to read the passive force
+mujoco.mj_forward(PANDA, PANDA_DATA)
+print("\njoint damping, model.dof_damping (N m s/rad):  ", PANDA.dof_damping[:7])
+print("qfrc_passive with every joint at 1 rad/s (N m): ", PANDA_DATA.qfrc_passive[:7].round(3))
+print("armature, model.dof_armature (kg m^2):         ", PANDA.dof_armature[:7])
+print("diagonal of the mass matrix at home (kg m^2):  ", np.diag(mj_mass_matrix(PANDA, PANDA_DATA))[:7].round(3))
 """))
 
 CELLS.append(md(r"""
@@ -828,14 +845,23 @@ CELLS.append(md(r"""
 
 * Computed torque brings the four large joints from errors of a few degrees to well under one degree. On the
   three wrist joints (the last three numbers) it is *worse* than plain PD.
-* The reason is in the last printed line. The simulated Panda has viscous damping in every joint, a torque
-  $-d\,\dot q$ that slows it down, as a real gearbox does. That torque is not part of $M$, $C$ or $g$, so our
-  "model" does not contain it. For computed torque it is an unmodelled disturbance.
-* Why the wrists? Computed torque multiplies the feedback by $M(q)$. A wrist joint has an inertia of about
-  0.1 kg·m², so its feedback is a soft spring of roughly $0.1 \times 100 = 10$ N·m per radian, and a damping
+* The reason is in the printed rows below the table. The simulated Panda has viscous damping in every joint, a
+  torque $-d\,\dot q$ that slows it down, as a real gearbox does. MuJoCo's equation of motion is
+  $M\ddot q + \texttt{qfrc\_bias} = \texttt{qfrc\_passive} + \texttt{qfrc\_actuator}$ (plus constraint forces).
+  The missing term is **joint damping, `model.dof_damping`, a passive force in `qfrc_passive`, not part of
+  `qfrc_bias`/`mj_bias`; add `dof_damping * qvel` to the bias**. (`qfrc_passive` also holds joint springs and
+  MuJoCo's own gravity compensation, where a model has them; this one has only the damping, as the row with
+  every joint at 1 rad/s shows.) For a computed-torque controller that uses `mj_bias` alone, it is an unmodelled
+  disturbance.
+* Why the wrists? Computed torque multiplies the feedback by $M(q)$. A wrist joint has an inertia of little more
+  than 0.1 kg·m², so its feedback is a soft spring of roughly $0.1 \times 100 = 10$ N·m per radian, and a damping
   torque of 1 N·m per rad/s stretches it by degrees. The PD controller's 100 N·m per radian shrugs the same
   torque off.
-* Put the missing term into the model (third row) and all seven joints track to a few hundredths of a degree.
+* That wrist inertia is almost all **armature**: the inertia of the motor's rotor as the joint feels it through
+  the gearbox, 0.1 kg·m² per joint in this model (compare the last two rows). Armature is *not* a missing term:
+  `mj_fullM`, and so `mj_mass_matrix`, already includes it.
+* Put the missing term into the bias (third row of the table) and all seven joints track to a few hundredths of
+  a degree.
 
 **Computed torque is exactly as good as the model it cancels with**, and where the model is wrong, its
 well-proportioned feedback can be weaker than a crude stiff spring. Real arms have friction that is much harder
@@ -924,8 +950,14 @@ for k, wn in enumerate([10.0, 20.0, 40.0]):
     log = track(with_delay(computed_torque_tracker(wn**2, 2 * wn), steps=10))
     survived = log["t"][-1] > 2.4
     ax.plot(log["t"], np.rad2deg(log["e"][:, 0]), color=PALETTE[k], label=f"ω = {wn:g} rad/s")
-    print(f"natural frequency {wn:2.0f} rad/s (kp = {wn**2:4.0f}), 20 ms late: " +
-          (f"largest error = {worst(log):.1f}°" if survived else f"unstable, stopped at t = {log['t'][-1]:.2f} s"))
+    if survived:
+        shoulder, elbow = np.rad2deg(np.abs(log["e"]).max(axis=0))
+        qd_ref = np.array([reference(t)[1] for t in log["t"]])
+        lead = -np.sum(log["e"] * qd_ref) / np.sum(qd_ref**2)        # least squares fit of  e = -lead * (reference velocity)
+        print(f"natural frequency {wn:2.0f} rad/s (omega x delay = {wn * 0.02:.1f}): largest error {shoulder:.1f}° at the shoulder, "
+              f"{elbow:.1f}° at the elbow; the arm runs {1000 * lead:.0f} ms ahead of the reference")
+    else:
+        print(f"natural frequency {wn:2.0f} rad/s (omega x delay = {wn * 0.02:.1f}): unstable, stopped at t = {log['t'][-1]:.2f} s")
 ax.set_ylim(-25, 25)
 finish(ax, "Shoulder tracking error with a 20 ms delay", "time (s)", "error (degrees)")
 plt.show()
@@ -935,16 +967,18 @@ CELLS.append(md(r"""
 **What to notice**
 
 * The two moderate controllers are stable, and their error has grown from a tenth of a degree to several
-  degrees. Their curves nearly coincide: quadrupling the stiffness no longer helps. The controller is steering
-  the arm it *sees*, which is the arm of 20 ms ago, onto the reference. This motion reaches 2 rad/s at the
-  shoulder and 4 rad/s at the elbow, so in 20 ms the arm travels a few degrees, and that staleness is the bulk
-  of the error, whatever the gains.
+  degrees (the plot shows the shoulder; the elbow, which moves faster, is worse). Their curves nearly coincide:
+  quadrupling the stiffness no longer helps. The controller is steering the arm it *sees*, which is the arm of
+  20 ms ago, onto the reference. So the real arm runs ahead of the reference, by the delay and a little more,
+  as the fitted lead in each printed line says. This motion reaches 2 rad/s at the shoulder and 4 rad/s at the
+  elbow, so a lead of a few hundredths of a second is an error of a few degrees, whatever the gains.
 * The stiffest controller destroys itself: its error grows in swings until the simulation is stopped. A
   controller acting on old information pushes towards where the arm *was*. If the arm's own time scale
   $1/\omega_n$ is long compared with the delay, that is nearly the same place. If it is not, the push arrives
   when the arm is already on its way back, and adds to the swing where it should oppose it.
 
-The rule of thumb: keep $\omega_n \times \text{delay}$ well below 1. Here it is 0.2, 0.4 and 0.8. **Delay, not
+The rule of thumb: keep $\omega_n \times \text{delay}$ well below 1. Here it is 0.2, 0.4 and 0.8, and for a
+critically damped loop like these the edge of stability is at about 0.6. **Delay, not
 motor power, is what usually limits how stiff a controller can be**, and it is why control loops run at 1 kHz
 on dedicated hardware.
 
@@ -993,7 +1027,7 @@ Last, the model itself. Tell both tracking controllers that every link is 20% li
 CELLS.append(code(r"""
 LIGHT = Arm2Params(m1=0.8, m2=0.8, I1=0.8 / 12, I2=0.8 / 12)             # the model thinks the links weigh 0.8 kg
 
-print("largest tracking error after the first second")
+print("largest tracking error of either joint over the whole run (2.5 s, started on the reference)")
 for name, make in [("PD + gravity", pd_gravity_tracker), ("computed torque", computed_torque_tracker)]:
     for kp, kd in [(100.0, 20.0), (400.0, 40.0)]:
         exact, wrong = track(make(kp, kd)), track(make(kp, kd, model=LIGHT))
@@ -1009,7 +1043,10 @@ CELLS.append(md(r"""
   compensation at the same gains, because cancelling most of the dynamics leaves the spring much less to do.
 * PD with gravity compensation hardly notices the wrong model. Gravity was a small part of what it was fighting
   on this fast motion; the inertial torques it never modelled are the large part.
-* Raising the gains fourfold shrinks the error about threefold, for both controllers and both models.
+* Raising the gains fourfold shrinks the error three- to fourfold, for both controllers and both models.
+
+(The rows with $k_p = 100$ are the runs the video shows in its computed-torque act, with the same measure: the
+largest error of either joint over the whole 2.5 s.)
 
 That is the whole Part in one table: **feedforward from the model removes most of the error; feedback removes
 most of the rest, and it is the part that does not need the model to be right.**
@@ -1022,8 +1059,9 @@ CELLS += quiz_cells("6.3",
     ["About 4 times larger", "About 4 times smaller", "About 2 times larger", "It stays the same"], "A",
     "The velocity estimate is (q_k - q_(k-1)) / dt. The noise in the numerator does not depend on the rate, and "
     "dt went from 2 ms to 0.5 ms, so the velocity noise, and with it kd times that noise, grows fourfold. "
-    "'4 times smaller' would be right if the extra readings were averaged, which is what a filter does and plain "
-    "differencing does not. '2 times larger' is the square-root rule for adding independent noise, which does "
+    "'4 times smaller' is the hope that more readings mean less noise. They do not reduce the noise in each "
+    "difference; even averaging the four differences per 2 ms only brings it back to the 500 Hz level, and "
+    "anything lower needs a longer filter window, which is delay. '2 times larger' is the square-root rule for adding independent noise, which does "
     "not apply to a division by dt. 'The same' is true of the proportional term, which uses the angle "
     "directly. A faster loop reduces delay, but it needs a velocity filter to go with it.")
 
@@ -1034,8 +1072,9 @@ CELLS.append(md(r"""
 > **Loops inside loops.** A real joint runs a cascade. Innermost, the motor driver controls *current* (which is
 > torque) at tens of kilohertz. Around it sits a joint loop at about 1 kHz, the PD or computed-torque law of this
 > Part. Around that, something slower supplies targets: a trajectory generator, a planner, or a learned policy at
-> 20 to 50 Hz. Research arms such as the Panda let you command torque at 1 kHz and add gravity compensation
-> themselves. Hobby servos and most industrial arms accept only position targets; the PD loop is inside,
+> 20 to 50 Hz. Research arms such as the real Panda accept torque commands at 1 kHz, and the robot itself
+> compensates gravity and friction: the torque you send is added on top of that, so sending zero makes the arm
+> float. The simulated Panda of this Part has no such layer, which is why we add `mj_bias` ourselves. Hobby servos and most industrial arms accept only position targets; the PD loop is inside,
 > with gains you may not be able to change.
 >
 > **PD underneath.** From Part 14 on, policies output joint position targets, and

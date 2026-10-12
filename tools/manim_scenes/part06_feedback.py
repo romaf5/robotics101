@@ -122,9 +122,9 @@ def computed(model):
     return controller
 
 
-T_TRACK, Q_PD = arm_run(pd_gravity, reference(0.0)[0], reference(0.0)[1], ARM, 3.2)
-_, Q_CT = arm_run(computed(ARM), reference(0.0)[0], reference(0.0)[1], ARM, 3.2)
-_, Q_CT_OFF = arm_run(computed(LIGHT), reference(0.0)[0], reference(0.0)[1], ARM, 3.2)
+T_TRACK, Q_PD = arm_run(pd_gravity, reference(0.0)[0], reference(0.0)[1], ARM, 2.5)
+_, Q_CT = arm_run(computed(ARM), reference(0.0)[0], reference(0.0)[1], ARM, 2.5)
+_, Q_CT_OFF = arm_run(computed(LIGHT), reference(0.0)[0], reference(0.0)[1], ARM, 2.5)
 Q_REF = np.array([reference(t)[0] for t in T_TRACK])
 WORST = {k: np.maximum.accumulate(np.abs(Q_REF - q).max(axis=1)) * DEG for k, q in
          [("pd", Q_PD), ("ct", Q_CT), ("off", Q_CT_OFF)]}             # largest error so far, in degrees
@@ -147,10 +147,13 @@ def link_pic(angle, pivot, length):
     return VGroup(rod, mass, ring)
 
 
-def spring_pic(a, b, pivot, radius, teeth=9, amp=0.14):
-    """A spring along the arc of `radius` about `pivot`, from screen angle a to screen angle b."""
-    n = 2 * teeth
-    amp = amp * min(1.0, abs(b - a) / 0.2)                 # a relaxed spring is drawn flat
+def spring_pic(a, b, pivot, radius, pitch=0.11, amp=0.14):
+    """A spring along the arc of `radius` about `pivot`, from screen angle a to screen angle b.
+
+    The number of teeth follows the arc length (one per `pitch` units, between 3 and 9), so a short spring is
+    still a zigzag."""
+    n = 2 * int(np.clip(round(radius * abs(b - a) / pitch), 3, 9))
+    amp = amp * min(1.0, abs(b - a) / 0.12)                # a relaxed spring is drawn flat
     radii = radius + amp * np.array([0.0] + [(-1.0) ** k for k in range(1, n)] + [0.0])
     path = VMobject(color=F_C, stroke_width=4)
     return path.set_points_as_corners([pivot + r * unit(t) for t, r in zip(np.linspace(a, b, n + 1), radii)])
@@ -237,7 +240,7 @@ class Part06(R101Scene):
 
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
-        bases = [np.array([-4.3, 0.4, 0]), np.array([2.5, 0.4, 0])]
+        bases = [np.array([-4.3, 0.4, 0]), np.array([2.2, 0.4, 0])]
         heavier = 100 * (HEAVY.m1 / ARM.m1 - 1)
         titles = [T("the arm in the model", size=32), T(f"a real arm, {heavier:.0f}% heavier", size=32)]
         for title, base in zip(titles, bases):
@@ -321,13 +324,14 @@ class Part06(R101Scene):
 
         q_now = Q_SPRING[-1]
         damper = Arc(radius=0.42, start_angle=-0.3, angle=STEP + 0.6, arc_center=pivot, color=F_C, stroke_width=9)
+        arc_tag = label("damper", size=26, color=F_C).move_to(pivot + [1.0, -0.45, 0])
         name = T("a PD controller", size=38, color=EMPH).move_to([3.0, -3.15, 0])
         damped = curve(ax, T_J, RESP["critical"] * DEG, 1, color=EMPH)
         with self.say("So add a brake: a second torque, against the velocity. That is a damper, and its strength "
                       "is the derivative gain. A spring and a damper on the error: this is a PD controller.") as tr:
             self.play(rebuild(moving, lambda al: stage((1 - al) * q_now)), trace.animate.set_stroke(opacity=0.35),
                       run_time=1.2)
-            self.play(Write(law[4:]), FadeIn(damper_tag), FadeIn(damper), run_time=1.6)
+            self.play(Write(law[4:]), FadeIn(damper_tag), FadeIn(damper), FadeIn(arc_tag), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration() - 7.4))
             self.add(damped)
             self.play(rebuild(moving, lambda al: stage(RESP["critical"][at(al, n)]), rate_func=linear),
@@ -354,8 +358,8 @@ class Part06(R101Scene):
         fast = curve(ax, T_J, Q_FAST * DEG, color=EMPH)
         fast_tag = label(f"spring × {KP_FAST / KP:.0f}", size=28, color=EMPH).move_to(ax.c2p(0.42, 98))
         with self.say("Two numbers describe everything this joint will do. The natural frequency, set by the "
-                      "spring against the inertia, says how fast. The damping ratio, set by the damper, says what "
-                      "shape.") as tr:
+                      "spring against the inertia, says how fast. The damping ratio, set by the damper against the "
+                      "spring and the inertia, says what shape.") as tr:
             self.play(FadeIn(axes), FadeIn(level), FadeIn(level_tag), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
             self.play(FadeIn(rows[0]), Create(slow), run_time=1.8)
@@ -384,7 +388,7 @@ class Part06(R101Scene):
     # ------------------------------------------------------------------------------------- act 3: gravity
     def sag(self):
         pivot, length = np.array([-4.3, 1.0, 0]), 2.5
-        r_spring = 0.7 * length
+        r_spring = 0.85 * length
         screen = lambda q: q - np.pi / 2                       # q = 0 hangs straight down; the target is level
 
         def stage(q, push=0.0):
@@ -471,7 +475,7 @@ class Part06(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 4: computed torque
     def computed(self):
-        bases = [np.array([-5.6, -0.9, 0]), np.array([1.2, -0.9, 0])]
+        bases = [np.array([-5.3, -0.2, 0]), np.array([1.2, -0.2, 0])]
         s = 1.15
         n = len(T_TRACK)
 
@@ -480,7 +484,7 @@ class Part06(R101Scene):
 
         def readout(k):
             row = VGroup(label("largest error", size=28), DecimalNumber(0, num_decimal_places=1, unit=r"^\circ", font_size=46))
-            return row.arrange(RIGHT, buff=0.3).move_to([bases[k][0] + 1.4, -2.05, 0])
+            return row.arrange(RIGHT, buff=0.3).move_to([bases[k][0] + 1.4, -1.45, 0])
 
         def run(k, q, worst, row, **kw):
             return [rebuild(stations[k], lambda al: station(k, q, at(al, n)), rate_func=linear, **kw),
@@ -500,11 +504,11 @@ class Part06(R101Scene):
             self.play(*run(0, Q_PD, WORST["pd"], rows[0]), run_time=max(6.0, tr.get_remaining_duration()))
 
         law = MathTex(r"\tau", "=", "M(q)", r"\big(\ddot q_{\rm des} + k_p e + k_d \dot e\big)", "+", r"C\dot q + g(q)",
-                      font_size=44).move_to([0, -3.05, 0])
+                      font_size=44).move_to([0, -2.75, 0])
         law[0].set_color(F_C)
         result = VGroup(MathTex(r"\ddot e + k_d \dot e + k_p e = 0", font_size=44),
                         T("each joint: a unit mass on a spring and a damper", size=30, color=EMPH)).arrange(RIGHT, buff=0.5)
-        fit(result, 12.6).move_to([0, -3.05, 0])
+        fit(result, 12.6).move_to([0, -2.75, 0])
         with self.say("Computed torque goes all the way. It cancels every term the model knows, and scales the "
                       "feedback by the mass matrix. What is left of each joint is a unit mass on a spring and a "
                       "damper, and the arm stays on its target.") as tr:
@@ -536,7 +540,7 @@ class Part06(R101Scene):
         add = Circle(radius=0.28, color=INK, stroke_width=3).move_to([0.6, y, 0])
         plus = T("+", size=30).move_to(add)
         model = box("model", "gravity, inertia").move_to([0.6, 1.85, 0])
-        robot = box("robot", width=2.0).move_to([3.1, y, 0])
+        robot = box("robot", width=2.0).move_to([3.4, y, 0])
         w_target = wire(target.get_right() + 0.12 * RIGHT, compare.get_left())
         w_error = wire(compare.get_right(), feedback.get_left())
         w_fb = wire(feedback.get_right(), add.get_left(), color=F_C)
@@ -549,22 +553,28 @@ class Part06(R101Scene):
         torque_tag = label("torque", size=28, color=F_C).next_to(w_torque, UP, buff=0.15)
         angle_tag = label("angle", size=28, color=Q_C).move_to([5.6, y + 0.4, 0])
         back_tag = label("measured angle", size=28, color=Q_C).move_to([0.2, -2.9, 0])
-        with self.say("Every controller here has the same shape. A target comes in. The measured angle is "
+        w_scale = DashedVMobject(VMobject(color=MUTED, stroke_width=3).set_points_as_corners(
+            [model.get_left(), [feedback.get_x(), model.get_y(), 0], feedback.get_top()]), num_dashes=24)
+        scale_tag = MathTex(r"\times M(q)", font_size=36, color=MUTED).next_to(w_scale, LEFT, buff=0.15).shift(0.25 * DOWN)
+        with self.say("Every controller here has this shape. A target comes in. The measured angle is "
                       "subtracted from it, and that is the error. Feedback turns the error into torque. The model "
-                      "adds the torque it can predict. The robot moves, and is measured again.") as tr:
+                      "adds the torque it can predict, and in computed torque it also scales the feedback. The "
+                      "robot moves, and is measured again.") as tr:
             total = tr.duration
             self.play(FadeIn(robot), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 0.85 * total))
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.87 * total))
             self.play(FadeIn(target), Create(w_target), Create(compare), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 0.74 * total))
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.77 * total))
             self.play(Create(w_out), FadeIn(tap), FadeIn(angle_tag), run_time=1.0)
             self.play(Create(w_back), FadeIn(back_tag), FadeIn(minus), run_time=1.6)
             self.play(Create(w_error), FadeIn(error_tag), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 0.45 * total))
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.52 * total))
             self.play(FadeIn(feedback), Create(w_fb), Create(add), FadeIn(plus), run_time=1.4)
-            self.wait(max(0.1, tr.get_remaining_duration() - 0.30 * total))
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.40 * total))
             self.play(FadeIn(model), Create(w_model), run_time=1.4)
-            self.wait(max(0.1, tr.get_remaining_duration() - 0.15 * total))
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.24 * total))
+            self.play(Create(w_scale), FadeIn(scale_tag), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 0.12 * total))
             self.play(Create(w_torque), FadeIn(torque_tag), run_time=1.0)
             self.play(ShowPassingFlash(VGroup(w_out.path.copy(), w_back.path.copy()).set_color(EMPH).set_stroke(width=7), time_width=0.5),
                       run_time=max(1.0, tr.get_remaining_duration()))
