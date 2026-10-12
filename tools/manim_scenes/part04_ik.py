@@ -71,6 +71,7 @@ Q_START = np.deg2rad([20.0, 30.0])
 TARGET_IN = np.array([-0.4, 1.1])
 IN_Q, IN_E = iterate(damped_step(0.1), Q_START, TARGET_IN, iters=6, max_error=0.5)
 assert IN_E[-1] < 1e-3 and IN_E[2] > 0.5                                                    # "a few more steps": on target after six
+assert len(IN_Q) == 7 and IN_E[3] > 0.3                    # steps 4 to 6 are taken on "a few more steps": still 0.4 m to go
 
 # ---- Act 4: a target just out of reach
 TARGET_OUT = np.array([1.9, 0.6])
@@ -185,6 +186,13 @@ class Part04(R101Scene):
         down = Arrow([3.5, 1.2, 0], [3.5, 0.3, 0], buff=0, color=INK, stroke_width=4, tip_length=0.22)
         fk_tag = label("forward kinematics", size=28).next_to(down, LEFT, buff=0.25)     # on the left: 3.5 - 0.25 - width stays inside
         readout = VGroup(angle_tag, angles, down, fk_tag, hand_tag, hand)
+        stage = VGroup(arm, readout)                   # everything that changes while the arm moves, in one group
+
+        def drive(q, run_time):
+            """Move the arm and rewrite the readout's digits, as one animation on the whole stage (so the digits
+            are redrawn on every frame, whatever the order in which things were added)."""
+            move = arm_to(arm, q).update_function
+            self.play(UpdateFromAlphaFunc(stage, lambda m, alpha: (move(arm, alpha), refresh())), run_time=run_time)
 
         goal = at(base, TARGET_HOOK, s)
         mark = target_mark(goal)
@@ -193,14 +201,10 @@ class Part04(R101Scene):
         with self.say("Forward kinematics answers one question: the joints are at these angles, so where is the "
                       "hand? A robot that wants to pick up a cup needs the opposite. The cup is there. Which joint "
                       "angles put the hand on it?") as tr:
-            self.play(FadeIn(arm), FadeIn(readout), run_time=1.2)
-            driver = Mobject().add_updater(refresh)            # after the fade-in: it rewrites the digits
-            self.add(driver)
-            self.play(arm_to(arm, Q_FK[1]), run_time=2.6)
-            self.play(arm_to(arm, Q_FK[2]), run_time=2.4)
+            self.play(FadeIn(stage), run_time=1.2)
+            drive(Q_FK[1], 2.6)
+            drive(Q_FK[2], 2.4)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.6))
-            driver.clear_updaters()
-            self.remove(driver)
             self.play(FadeOut(readout), FadeIn(mark, scale=1.5), FadeIn(mark_tag), run_time=1.4)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
             self.play(Write(question), run_time=1.8)
@@ -452,10 +456,14 @@ class Part04(R101Scene):
         with self.say("Each step uses a fresh Jacobian, because the old one is out of date as soon as the arm "
                       "moves. A few more steps, and the hand is on the target. This is inverse kinematics as "
                       "iteration, and it applies to any arm.") as tr:
-            self.wait(1.0)
-            for i in range(3, len(IN_Q)):
-                advance(i, 1.0)
-                self.wait(0.25)
+            self.wait(0.4)
+            self.play(Indicate(rows[1], color=EMPH, scale_factor=1.05), run_time=1.6)    # "a fresh Jacobian"
+            self.wait(max(0.1, tr.get_remaining_duration() - 10.8))
+            advance(3, 1.4)                                                            # "as soon as the arm moves"
+            self.wait(max(0.1, tr.get_remaining_duration() - 8.0))
+            for i, t in zip(range(4, len(IN_Q)), [1.0, 0.8, 0.6]):                    # "a few more steps, and the hand
+                advance(i, t)                                                          # is on the target"
+                self.wait(0.15)
             self.remove(e_arrow)
             self.play(Flash(goal, color=X_C, flash_radius=0.45), FadeOut(mark_tag), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.2))
