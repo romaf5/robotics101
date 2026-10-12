@@ -1,0 +1,139 @@
+"""The shipped files of notebook 4 against the training registry tools/train/nb4.py, and the registry's mechanism."""
+import importlib.util
+import os
+import subprocess
+import sys
+
+import pytest
+import torch
+
+from r101.learn import hub
+
+ROOT = hub.ROOT
+_spec = importlib.util.spec_from_file_location("nb4_registry", ROOT / "tools" / "train" / "nb4.py")
+nb4 = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(nb4)
+REGISTRY = nb4.REGISTRY
+
+
+def _cpu_env():
+    """The environment of a training subprocess: no GPU, two threads, the normal (not FAST) sizes unless asked."""
+    env = {k: v for k, v in os.environ.items() if k != "R101_FAST"}
+    env.update(CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2")
+    return env
+
+
+def _snapshot(directory):
+    return {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in directory.iterdir()} if directory.exists() else {}
+
+
+@pytest.mark.parametrize("name", list(REGISTRY))
+def test_registry_output_exists_loads_safely_and_meets_its_thresholds(name):
+    entry = REGISTRY[name]
+    path = hub.require(entry.output)
+    assert path.stat().st_size <= entry.size_limit, f"{entry.output}: {path.stat().st_size / 1e6:.2f} MB"
+    config, metrics = nb4.read_file(path)  # weights_only=True for .pt, allow_pickle=False for .npz
+    assert config["entry"] == name and config["seed"] == entry.seed and metrics["fast"] is False
+    context = nb4.Context(entry.seed, "cpu", False, hub.CHECKPOINTS)  # for bounds relative to another shipped file
+    for key, op, value, bound, ok in nb4.check(entry, metrics, context):
+        assert ok, f"{name}: {key} = {value} misses {op} {bound}"
+    if path.suffix == ".pt":
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        assert set(checkpoint) == {"state_dict", "config", "metrics"}
+        assert all(isinstance(v, torch.Tensor) and v.device.type == "cpu" for v in checkpoint["state_dict"].values())
+
+
+def test_the_notebooks_files_total_under_the_limit():
+    total = sum(hub.checkpoint_path(e.output).stat().st_size for e in REGISTRY.values()
+                if hub.checkpoint_path(e.output).is_file())
+    assert total <= nb4.TOTAL_LIMIT, f"{total / 1e6:.1f} MB"
+
+
+def test_every_entry_names_its_output_metric_thresholds_and_trainer():
+    for name, e in REGISTRY.items():
+        assert e.name == name and e.output.startswith(name + ".") and e.output.endswith((".pt", ".npz"))
+        assert e.metric and e.thresholds and callable(e.train)
+        assert all(op in (">=", "<=") for _, op, _ in e.thresholds)
+
+
+def test_require_on_a_missing_name_raises_the_rebuild_message():
+    with pytest.raises(FileNotFoundError) as e:
+        hub.require("cartpole_nowhere.pt")
+    assert str(e.value) == ("checkpoints/cartpole_nowhere.pt is missing; rebuild it with: "
+                            "python tools/train/nb4.py cartpole_nowhere")
+
+
+def test_a_stale_checkpoint_is_reported_with_the_differing_keys():
+    # Review Focus 2: a file from an older configuration is reported, not silently loaded
+    config, _ = nb4.read_file(hub.require("cartpole_dr.pt"))
+    hub.check_config(config, {"task": "swingup", "ranges": nb4.TEST_RANGE})
+    with pytest.raises(ValueError, match=r"'ranges'.*'lr'.*rebuild it with: python tools/train/nb4\.py cartpole_dr"):
+        hub.check_config(config, {"ranges": {"l": (0.5, 0.5)}, "lr": 3e-4, "task": "swingup"}, "cartpole_dr.pt")
+
+
+def test_the_student_was_built_on_the_shipped_teacher():
+    student_config, _ = nb4.read_file(hub.require("cartpole_student.pt"))
+    teacher = hub.load_checkpoint("cartpole_teacher.pt")
+    assert student_config["teacher_fingerprint"] == hub.fingerprint(teacher["state_dict"])
+
+
+def test_the_nominal_policy_is_the_swing_up_policy():
+    # the same training setting and seed, so the same weights: Part 15 loads the policy Part 14 trained
+    swingup, nominal = (hub.load_checkpoint(n)["state_dict"] for n in ("cartpole_swingup.pt", "cartpole_nominal.pt"))
+    assert hub.fingerprint(swingup) == hub.fingerprint(nominal)
+
+
+def test_an_entry_that_misses_its_threshold_writes_nothing_and_says_by_how_much(tmp_path, capsys):
+    written = []
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.9), ("cost", "<=", 1.0)],
+                      lambda ctx: nb4.Built({}, {"score": 0.75, "cost": 0.5}, lambda p, c, m: written.append(p)))
+    assert nb4.run_entry(entry, out=tmp_path) is False
+    out = capsys.readouterr().out
+    assert "NOT written: score 0.75 is 0.15 below the threshold 0.9" in out and not written
+    assert not any(tmp_path.iterdir())
+
+
+def test_an_entry_that_passes_writes_its_file_with_config_and_metrics(tmp_path):
+    def train(ctx):
+        return nb4.Built({"k": 1}, {"score": 0.95}, lambda p, c, m: torch.save({"state_dict": {}, "config": c,
+                                                                                  "metrics": m}, p))
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.9)], train, seed=3)
+    assert nb4.run_entry(entry, out=tmp_path) is True
+    config, metrics = nb4.read_file(tmp_path / "fake.pt")
+    assert config == {"entry": "fake", "seed": 3, "k": 1} and metrics["score"] == 0.95 and metrics["seed"] == 3
+    assert {"wall_seconds", "cpu_seconds", "threads", "device"} <= set(metrics)
+    assert [p.name for p in tmp_path.iterdir()] == ["fake.pt"]  # no partial file left behind
+
+
+def test_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path):
+    before = _snapshot(hub.CHECKPOINTS)
+    out = tmp_path / "out"
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), "--fast", "cartpole_swingup",
+                             "--out", str(out)], env=_cpu_env(), capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "thresholds not checked" in result.stdout
+    assert [p.name for p in out.iterdir()] == ["cartpole_swingup.pt"]
+    config, metrics = nb4.read_file(out / "cartpole_swingup.pt")
+    assert metrics["fast"] is True and config["entry"] == "cartpole_swingup"
+    assert _snapshot(hub.CHECKPOINTS) == before
+
+
+def test_listing_names_every_entry():
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py")], env=_cpu_env(),
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and all(name in result.stdout for name in REGISTRY)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", ["cartpole_swingup", "cartpole_dr"])
+def test_the_live_trained_policies_rebuild_and_pass_their_thresholds(name, tmp_path):
+    # what the learner runs: python tools/train/nb4.py <name>, here into a temporary directory
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), name, "--out", str(tmp_path)],
+                            env=_cpu_env(), capture_output=True, text=True, timeout=1800)
+    print(result.stdout)
+    assert result.returncode == 0, result.stdout + result.stderr
+    config, metrics = nb4.read_file(tmp_path / REGISTRY[name].output)
+    shipped_config, shipped_metrics = nb4.read_file(hub.require(REGISTRY[name].output))
+    assert config == shipped_config
+    for key in ("upright", "return"):  # deterministic for a seed, a device type and a thread count
+        assert metrics[key] == pytest.approx(shipped_metrics[key], abs=0.02 if key == "upright" else 2.0)
