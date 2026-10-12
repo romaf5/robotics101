@@ -307,18 +307,31 @@ class Stopped(Exception):
         self.signum = signum
 
 
+_STOPPING = []                   # the first signal's status once a shutdown has begun
+
+
 def _stop(signum, frame):
+    if _STOPPING:                                      # a second signal that landed before the handlers below were set
+        _stop_again(_STOPPING[0])
+    _STOPPING.append(128 + signum)
     for s in (signal.SIGTERM, signal.SIGHUP):          # a second signal must not interrupt the clean-up below
-        signal.signal(s, lambda *_: _stop_again(128 + signum))
+        signal.signal(s, lambda *_: _stop_again(_STOPPING[0]))
     raise Stopped(signum)
 
 
 def _stop_again(code):
     """SIGTERM or SIGHUP again while the first is being handled (the pool shutting down): kill the jobs once more and
-    exit at once, quietly, with the first signal's status."""
-    kill_all()
-    sys.stdout.flush()
-    sys.stderr.flush()
+    exit at once, quietly, with the first signal's status.  It runs at any moment, even inside a print or while another
+    thread holds _LIVE_LOCK, so it touches no buffered stream, takes no lock and writes nothing: it copies _LIVE (one
+    C call, atomic under the GIL), sends SIGKILL to each group, ignores every error, and leaves with os._exit."""
+    try:
+        for proc in list(_LIVE):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except Exception:
+                pass
+    except Exception:
+        pass
     os._exit(code)
 
 
@@ -333,23 +346,43 @@ def kill_all():
             pass
 
 
+def _wait_for(futures, tick=0.2):
+    """Wait until every future is done, in short steps.  A signal can be delivered to any thread, and Python runs its
+    handler only in the main thread, which is not woken from an untimed wait (Future.result, Thread.join) by a signal
+    that landed elsewhere; a timed wait gives the pending handler its turn within `tick` seconds."""
+    while not all(f.done() for f in futures):
+        time.sleep(tick)
+
+
 def run_all(nums, job, jobs):
     """job(n) for every n, on `jobs` threads; returns the results.  Ctrl-C, SIGTERM and SIGHUP kill every running
     Manim group first (the workers then see their Manim exit and return); SIGTERM and SIGHUP then exit with status
-    128 + the signal number (at once, with no traceback, if a second one arrives during the shutdown).  Call from the main thread (signal handlers can only be installed there)."""
+    128 + the signal number (at once, with no traceback, if a second one arrives during the shutdown).  Call from the
+    main thread (signal handlers can only be installed there)."""
     for s in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, _stop)
-    with ThreadPoolExecutor(jobs) as ex:
+    ex = ThreadPoolExecutor(jobs)
+    futures = []
+    try:
         try:
-            return list(ex.map(job, nums))
+            futures = [ex.submit(job, n) for n in nums]
+            _wait_for(futures)
+            return [f.result() for f in futures]
         except KeyboardInterrupt:
+            for f in futures:
+                f.cancel()
             kill_all()
             raise
         except Stopped as e:
+            for f in futures:
+                f.cancel()                 # jobs that have not started do not start
             kill_all()
             print(f"render.py: stopped by {e}; killed the running Manim jobs", file=sys.stderr, flush=True)
             exit_code = 128 + e.signum
-    sys.exit(exit_code)        # after the pool has shut down, so the workers' reports are printed first
+            _wait_for(futures)             # the running workers return and report first
+    finally:
+        ex.shutdown(wait=False)
+    sys.exit(exit_code)
 
 
 if __name__ == "__main__":

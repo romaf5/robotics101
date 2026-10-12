@@ -445,17 +445,44 @@ render.run_all([1], job, 2)
 '''
 
 
-def test_a_second_sigterm_during_the_shutdown_exits_quietly(tmp_path):
+# Two signals of the same kind sent back to back can reach the process as one (the kernel keeps one pending signal
+# of a kind), so the cases that cannot wait for the "stopped by" line send different signals; Python runs pending
+# handlers in the order of the signal numbers, so for those either signal may count as the first.
+@pytest.mark.parametrize("first, second, delay", [
+    ("SIGTERM", "SIGHUP", 0.0),              # back to back: the second lands while the first is being handled
+    ("SIGHUP", "SIGTERM", 0.0),
+    ("SIGTERM", "SIGHUP", 0.005),
+    ("SIGHUP", "SIGTERM", 0.05),
+    ("SIGTERM", "SIGTERM", None),            # after the "stopped by" line has been read
+    ("SIGHUP", "SIGHUP", None),
+    ("SIGTERM", "SIGHUP", None),             # either signal as the second; the status is the first one's
+    ("SIGHUP", "SIGTERM", None),
+])
+def test_a_second_signal_during_the_shutdown_exits_quietly(tmp_path, first, second, delay):
+    """Whenever the second signal lands (a handler can run inside a print, inside a lock), render.py leaves at once
+    with the first signal's status, no traceback, no job left.  The pool waits 30 s for the slow worker otherwise."""
     import signal, time
     proc, manim = _start_batch(tmp_path, SLOW_BATCH_SCRIPT)
-    proc.send_signal(signal.SIGTERM)
-    first = proc.stderr.readline()                  # printed once the jobs are killed, before the pool shuts down
-    assert "stopped by SIGTERM" in first, first
+    proc.send_signal(getattr(signal, first))
+    head = ""
+    if delay is None:
+        head = proc.stderr.readline()               # printed once the jobs are killed, before the pool shuts down
+        assert f"stopped by {first}" in head, head
+    elif delay:
+        time.sleep(delay)
     t0 = time.monotonic()
-    proc.send_signal(signal.SIGTERM)                # while the pool waits for the slow worker
-    _, err = proc.communicate(timeout=30)
-    assert time.monotonic() - t0 < 20               # at once, not after the worker's 30 s
-    assert proc.returncode == 128 + signal.SIGTERM and "Traceback" not in err, err
+    proc.send_signal(getattr(signal, second))
+    try:
+        _, err = proc.communicate(timeout=25)
+    except Exception:
+        proc.kill()
+        proc.communicate()
+        raise
+    err = head + err
+    assert time.monotonic() - t0 < 15, err          # at once, not after the worker's 30 s
+    statuses = {128 + getattr(signal, first)} | ({128 + getattr(signal, second)} if delay is not None else set())
+    assert proc.returncode in statuses, (proc.returncode, err)
+    assert "Traceback" not in err and "RuntimeError" not in err, err
     assert _gone(manim)
 
 
