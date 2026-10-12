@@ -431,13 +431,29 @@ class Part13(R101Scene):
         ray = dashed(at(TD[:3, 3]), at(P_WORLD))
         from_cam = VGroup(T("measured from the camera", size=28, color=MUTED), T(vec(P_CAM), size=38, color=X_C)).arrange(DOWN, buff=0.15)
         from_cam.move_to([-3.6, 1.9, 0])
+        # The triad is seen from the side, so its arrows do not point where the words say on screen: the camera's
+        # image beside it carries x (right) and y (down) as the image's own axes, and z is drawn on along the view.
+        shot = picture(RGB_D, 1.8).move_to([-4.6, -0.2, 0])
+        corner = shot.get_corner(UL) + 0.15 * (LEFT + UP)
+        image_axes = VGroup(*[Arrow(corner, corner + d, buff=0, color=AXIS_COLORS[i], stroke_width=5, tip_length=0.2,
+                                    max_tip_length_to_length_ratio=0.35, max_stroke_width_to_length_ratio=12)
+                              for i, d in enumerate([1.2 * RIGHT, 1.2 * DOWN])])
+        image_letters = VGroup(T("x", size=26, color=AXIS_COLORS[0], slant=ITALIC).next_to(image_axes[0], RIGHT, buff=0.12),
+                               T("y", size=26, color=AXIS_COLORS[1], slant=ITALIC).next_to(image_axes[1], DOWN, buff=0.12))
+        shot_tag = label("the camera's image", size=26).next_to(shot, DOWN, buff=0.2)
+        z_dir = normalize(cam_frame.axes[2].get_end() - cam_frame.axes[2].get_start())
+        view = DashedLine(cam_frame.axes[2].get_end() + 0.5 * z_dir, cam_frame.axes[2].get_end() + 1.5 * z_dir,
+                          color=AXIS_COLORS[2], stroke_width=3, dash_length=0.1)      # past the letter z, above the cloud
         with self.say("These points are measured from the camera: x to the right of the image, y down, and z "
                       "straight out of the lens.") as tr:
             self.play(FadeIn(point, scale=2), Create(ray), FadeIn(from_cam), run_time=1.5)
-            self.play(FadeIn(cam_frame.labels), run_time=0.6)
+            self.play(FadeIn(cam_frame.labels), FadeIn(shot), FadeIn(shot_tag), run_time=0.6)
+            along = [[GrowArrow(image_axes[0]), FadeIn(image_letters[0])],
+                     [GrowArrow(image_axes[1]), FadeIn(image_letters[1])],
+                     [Create(view)]]
             for i in range(3):
                 self.play(Indicate(cam_frame.axes[i], color=AXIS_COLORS[i], scale_factor=1.25),
-                          Indicate(cam_frame.labels[i], color=AXIS_COLORS[i], scale_factor=1.6),
+                          Indicate(cam_frame.labels[i], color=AXIS_COLORS[i], scale_factor=1.6), *along[i],
                           run_time=max(0.9, tr.get_remaining_duration() / (3 - i)))
 
         world = triad(np.eye(3), length=0.95, labels=True).shift(at([0, 0, 0]))
@@ -453,7 +469,10 @@ class Part13(R101Scene):
         with self.say("The arm needs them measured from its base. Between the two frames is one rigid transform "
                       "from part two: the pose of the camera in the world. Multiply every point by it, and each "
                       "pixel now has a position in the robot's own frame.") as tr:
-            self.play(FadeIn(world), FadeIn(world_tag), run_time=1.2)
+            # The image's place is wanted by the base's triad: it goes first, and the triad comes in after it.
+            self.play(FadeOut(Group(shot, shot_tag, image_axes, image_letters, view), rate_func=lambda t: smooth(min(1.0, t / 0.4))),
+                      *[FadeIn(m, rate_func=lambda t: smooth(max(0.0, (t - 0.4) / 0.6))) for m in (world, world_tag)],
+                      run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 10.5))
             self.play(GrowArrow(link), FadeIn(link_name), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.5))
