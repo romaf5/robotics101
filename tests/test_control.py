@@ -76,7 +76,10 @@ def test_panda_spec_is_not_compiled_yet_and_has_the_tcp_site():
 def test_simulate_survives_a_violent_controller_and_reports_a_broken_one(capfd):
     model, data = load_panda(torque_control=True)
     wild = simulate(model, data, lambda m, d, t: 1e6 * (d.qpos[:7] - PANDA_HOME) + 1e5 * d.qvel[:7], 1.0)   # positive feedback
-    assert np.all(np.isfinite(wild["q"])) and np.abs(wild["tau"]).max() <= max(PANDA_TORQUE_LIMITS) + 1e-9
+    assert np.all(np.isfinite(wild["q"]))
+    # every motor is clipped to its own limit: 87 N·m for the four large joints, 12 N·m for the three wrist joints
+    assert np.all(np.abs(wild["tau"]) <= PANDA_TORQUE_LIMITS + 1e-9)
+    assert np.allclose(np.abs(wild["tau"]).max(axis=0), PANDA_TORQUE_LIMITS)     # and the controller drove each to it
     model, data = load_panda(torque_control=True)
     broken = simulate(model, data, lambda m, d, t: np.full(7, np.nan) if t > 0.1 else np.zeros(7), 1.0)
     assert broken["diverged"] and broken["t_diverged"] == pytest.approx(0.1, abs=0.01)
@@ -140,7 +143,7 @@ def test_operational_space_torque_produces_the_commanded_task_acceleration():
     assert np.allclose(J @ np.linalg.solve(M, tau - bias), a_task, atol=1e-6)          # at rest, J̇ q̇ = 0
 
 def test_task_space_functions_stay_finite_at_a_singularity():
-    J = np.vstack([jacobian_planar([0.3, 0.0], [1, 1]), np.zeros((0, 2))])                # straight arm: rank 1
+    J = jacobian_planar([0.3, 0.0], [1, 1])                                                # straight arm: rank 1
     M = arm2_mass_matrix(np.array([0.3, 0.0]), Arm2Params())
     assert np.all(np.isfinite(task_inertia(J, M))) and np.all(np.isfinite(operational_space_torque(J, M, np.zeros(2), np.array([1.0, 1.0]))))
     # The finite values come from the damping: (J M⁻¹ Jᵀ + λ² I)⁻¹ cannot exceed 1/λ², whatever J does.

@@ -22,8 +22,23 @@ def test_lqr_infinite_solves_the_riccati_equation_and_stabilises():
 def test_lqr_rejects_problems_it_cannot_solve():
     with pytest.raises(ValueError, match="positive definite"):
         lqr_infinite(np.eye(2), np.ones((2, 1)), np.eye(2), np.array([[0.0]]))
-    with pytest.raises(ValueError, match="did not converge"):
-        lqr_infinite(np.diag([2.0, 0.5]), np.array([[0.0], [1.0]]), np.eye(2), np.eye(1), max_iters=2000)   # unstable mode not controllable
+    # an unstable mode (eigenvalue 2) that B cannot move: the cost-to-go grows without bound, and the message says so
+    with pytest.raises(ValueError, match=r"grew without bound: an unstable mode of A cannot be moved by B, "
+                                         r"so \(A, B\) is not stabilisable"):
+        lqr_infinite(np.diag([2.0, 0.5]), np.array([[0.0], [1.0]]), np.eye(2), np.eye(1), max_iters=2000)
+    # a mode on the unit circle that B cannot move: P grows by Q at every step and never settles, and never overflows
+    with pytest.raises(ValueError, match=r"did not converge in 2000 iterations: P was still changing\. "
+                                         r"Either a mode of A with \|eigenvalue\| = 1 cannot be moved by B"):
+        lqr_infinite(np.diag([1.0, 0.5]), np.array([[0.0], [1.0]]), np.eye(2), np.eye(1), max_iters=2000)
+
+@pytest.mark.filterwarnings("error")
+def test_lqr_infinite_raises_no_numpy_warning_on_the_way_to_a_gain_or_to_its_error():
+    # A diverging P overflows on its way to the error; that must reach the caller as the ValueError alone.
+    A, B = linearize(F1, np.zeros(4), np.zeros(1))
+    K, P = lqr_infinite(A, B, np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.1]]))
+    assert np.all(np.isfinite(K)) and np.all(np.isfinite(P))
+    with pytest.raises(ValueError, match="not stabilisable"):
+        lqr_infinite(np.diag([2.0, 0.5]), np.array([[0.0], [1.0]]), np.eye(2), np.eye(1))
 
 def test_finite_horizon_gain_approaches_the_infinite_horizon_gain():
     A, B = linearize(F1, np.zeros(4), np.zeros(1)); Q, R = np.eye(4), np.eye(1)
@@ -37,10 +52,29 @@ def test_lqr_balances_the_nonlinear_cartpole():
         x = F1(x, -K @ x)
     assert np.abs(x).max() < 1e-2
 
+def test_linearize_trajectory_takes_the_same_differences_as_linearize_in_one_batch():
+    U = 5.0 * rng.normal(size=(60, 1))
+    X = rollout(F1, np.array([0.0, np.pi, 0.0, 0.0]), U)
+    A, B = linearize_trajectory(F1, X, U)
+    assert A.shape == (60, 4, 4) and B.shape == (60, 4, 1)
+    for t in (0, 17, 59):
+        A_t, B_t = linearize(F1, X[t], U[t])
+        assert np.allclose(A[t], A_t, rtol=0, atol=1e-9) and np.allclose(B[t], B_t, rtol=0, atol=1e-9)
+
+def test_linearize_trajectory_says_that_f_must_take_a_batch():
+    A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
+    one_at_a_time = lambda x, u: A @ x + B @ u                           # fine for one state, wrong for a batch
+    X, U = rollout(one_at_a_time, np.array([1.0, 0.0]), np.zeros((5, 1))), np.zeros((5, 1))
+    with pytest.raises(ValueError, match=r"F must accept a batch of states \(K, n\) and controls \(K, m\)"):
+        linearize_trajectory(one_at_a_time, X, U)
+    A_t, B_t = linearize_trajectory(lambda x, u: x @ A.T + u @ B.T, X, U)  # the same model, written for a batch
+    assert np.allclose(A_t, A) and np.allclose(B_t, B)
+
 def test_ilqr_matches_lqr_on_a_linear_problem():
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, N = np.eye(2), np.eye(1), 50
     x0 = np.array([1.0, 0.0]); K, P = lqr_finite(A, B, Q, R, Q, N)
-    X, U, info = ilqr(lambda x, u: A @ x + B @ u, x0, np.zeros((N, 1)), Q, R, Q, np.zeros(2))
+    F_lin = lambda x, u: x @ A.T + u @ B.T                                   # written for a batch, as ilqr needs
+    X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Q, np.zeros(2))
     assert info["costs"][-1] == pytest.approx(0.5 * x0 @ P[0] @ x0, rel=1e-6) and len(info["costs"]) <= 4
 
 def test_ilqr_swings_the_cartpole_up():
@@ -64,17 +98,19 @@ def test_ilqr_does_not_claim_convergence_when_the_line_search_keeps_failing_away
     X, U, info = ilqr(F1, np.array([0.0, 0.3, 0.0, 0.0]), np.zeros((50, 1)), Q, R, Q, np.zeros(4), angle_indices=(1,))
     assert not info["converged"] and len(info["costs"]) == 1
 
-DI_OPTIMA = {}                                                               # u_limit -> cost of the box-constrained optimum
+DI_OPTIMA = {}                             # every argument that shapes the problem -> cost of its constrained optimum
 
 def double_integrator_optimum(F_lin, A, B, x0, Q, R, Qf, N, u_limit):
-    if u_limit not in DI_OPTIMA:
+    # F_lin is the model x -> A x + B u, so A and B stand for it in the key
+    key = (u_limit, N) + tuple(np.asarray(M, dtype=float).tobytes() for M in (A, B, x0, Q, R, Qf))
+    if key not in DI_OPTIMA:
         U = V = np.zeros((N, 1)); t = 1.0
         for _ in range(1000):                                                # projected gradient descent, step 1/L, with Nesterov momentum (FISTA)
             g = cost_gradient(np.array([A] * N), np.array([B] * N), rollout(F_lin, x0, V), V, Q, R, Qf)
             U_new, t_new = np.clip(V - 0.02 * g, -u_limit, u_limit), (1 + np.sqrt(1 + 4 * t * t)) / 2
             V = U_new + (t - 1) / t_new * (U_new - U); U, t = U_new, t_new
-        DI_OPTIMA[u_limit] = quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
-    return DI_OPTIMA[u_limit]
+        DI_OPTIMA[key] = quadratic_cost(rollout(F_lin, x0, U), U, Q, R, Qf, np.zeros(2))
+    return DI_OPTIMA[key]
 
 @pytest.mark.parametrize("u_limit, reg", [(1.0, 1e-3), (0.5, 1e-3), (1.0, 1e3), (1.0, 1e6), (2.0, 1e-3)])
 def test_ilqr_with_active_limits_never_reports_a_false_convergence(u_limit, reg):
@@ -83,7 +119,7 @@ def test_ilqr_with_active_limits_never_reports_a_false_convergence(u_limit, reg)
     # optimum", whatever the limit and the starting regularisation.
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]])
     Q, R, Qf, N, x0 = np.eye(2), np.array([[0.01]]), 10 * np.eye(2), 40, np.array([5.0, 0.0])
-    F_lin = lambda x, u: A @ x + B @ u
+    F_lin = lambda x, u: x @ A.T + u @ B.T                                   # written for a batch, as ilqr needs
     J_opt = double_integrator_optimum(F_lin, A, B, x0, Q, R, Qf, N, u_limit)
     assert J_opt == pytest.approx({1.0: 257.2603, 0.5: 340.9334}.get(u_limit, J_opt), abs=1e-3)   # checked with FISTA
     X, U, info = ilqr(F_lin, x0, np.zeros((N, 1)), Q, R, Qf, np.zeros(2), iters=200, reg=reg, u_limit=u_limit)

@@ -15,6 +15,23 @@ def test_wrap_angle_stays_in_the_half_open_interval_and_keeps_the_shape():
     assert np.allclose(np.cos(w), np.cos(a)) and np.allclose(np.sin(w), np.sin(a))
     assert np.shape(wrap_angle(0.5)) == () and np.isclose(wrap_angle(0.5 + 4 * np.pi), 0.5)
 
+def test_wrap_angle_near_pi_is_the_same_direction_to_rounding_and_the_float_below_pi_becomes_minus_pi():
+    # What the comment above wrap_angle in r101/geometry.py says, exactly: the result is always in [-π, π) and is
+    # the input's direction up to rounding. Adding π loses the input's last bit near ±π, so a float a few ulps below
+    # π can come back as its neighbour, and the float just below π lands on +π and comes back as -π: one ulp of
+    # direction away, inside the half-open interval.
+    below = [np.pi]
+    for _ in range(8):
+        below.append(np.nextafter(below[-1], 0.0))
+    below = np.array(below[1:])                                               # the 8 floats just below π
+    w = wrap_angle(below)
+    assert np.all(w >= -np.pi) and np.all(w < np.pi)
+    assert np.abs(np.angle(np.exp(1j * (w - below)))).max() < 2e-15           # the same direction, to an ulp or two
+    assert wrap_angle(below[0]) == -np.pi                                     # the one float that crosses over
+    assert np.all(np.abs(w[1:] - below[1:]) < 1e-15)                          # the others stay just below π
+    inside = np.random.default_rng(1).uniform(-np.pi, np.pi, 10000)
+    assert np.abs(wrap_angle(inside) - inside).max() < 1e-15                   # away from π: unchanged, to rounding
+
 def _error_after_one_second(step, dt):
     f = lambda x, u: np.array([x[1], -x[0]])                 # harmonic oscillator
     x = np.array([1.0, 0.0])

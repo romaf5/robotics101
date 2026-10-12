@@ -8,6 +8,9 @@ __all__ = ["wrap_angle", "rot2", "rotx", "roty", "rotz", "skew", "exp_so3", "log
            "quat_from_R", "R_from_quat", "quat_mul", "slerp", "make_T", "inv_T", "transform_points"]
 
 
+# wrap_angle's result is always in [-π, π) and is the input's direction up to rounding: adding π drops the input's
+# last bit near ±π, so a float a few ulps below π can come back as its neighbour, and the float just below π lands
+# on +π and comes back as -π, one ulp of direction away (tests/test_dynamics.py checks exactly this).
 def wrap_angle(a):
     """Angle(s) a mapped to [-π, π): the same direction, so theta and theta + 2π give the same result."""
     w = (np.asarray(a, dtype=float) + np.pi) % (2 * np.pi) - np.pi
