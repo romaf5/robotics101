@@ -41,178 +41,178 @@ Turn the force, and the torques change. When the line of the
 force passes through the elbow, the elbow feels nothing at all.
 
 11
-00:00:42.000 --> 00:00:45.536
-Collect the lever arms of every joint in one matrix, and
+00:00:42.000 --> 00:00:46.210
+Write the lever arm rule for every joint and every direction of the
 
 12
-00:00:45.636 --> 00:00:49.236
-you have the transpose of the Jacobian. In part four, the
+00:00:46.310 --> 00:00:50.521
+force as one matrix, and you have the transpose of the Jacobian. In
 
 13
-00:00:49.336 --> 00:00:53.911
-Jacobian carried joint velocities out to the hand. Its transpose carries
+00:00:50.621 --> 00:00:55.604
+part four, the Jacobian carried joint velocities out to the hand. Its transpose
 
 14
-00:00:54.011 --> 00:00:56.444
-a force at the hand back to the joints.
+00:00:55.704 --> 00:00:58.628
+carries a force at the hand back to the joints.
 
 15
-00:00:58.133 --> 00:01:01.627
+00:01:00.300 --> 00:01:03.793
 Now run it the other way. The motors can make the hand push
 
 16
-00:01:01.727 --> 00:01:05.464
+00:01:03.893 --> 00:01:07.631
 with any force we like. So choose the force that a spring would
 
 17
-00:01:05.564 --> 00:01:08.449
+00:01:07.731 --> 00:01:10.616
 make: one end on the hand, the other on a target.
 
 18
-00:01:08.533 --> 00:01:12.098
+00:01:10.700 --> 00:01:14.264
 Add a damper, and send the force through the transpose. One
 
 19
-00:01:12.198 --> 00:01:15.825
+00:01:14.364 --> 00:01:17.992
 more term, from the last part, carries the arm's own weight.
 
 20
-00:01:15.900 --> 00:01:20.434
+00:01:18.066 --> 00:01:22.601
 Now the hand is pulled to the target. Nobody solved inverse kinematics.
 
 21
-00:01:20.534 --> 00:01:23.960
+00:01:22.701 --> 00:01:26.126
 The spring only needs to know which way the target is.
 
 22
-00:01:24.033 --> 00:01:27.722
+00:01:26.193 --> 00:01:29.882
 And the spring is still there when the hand has arrived. Push
 
 23
-00:01:27.822 --> 00:01:31.263
+00:01:29.982 --> 00:01:33.423
 the hand with five newtons, and it gives way by the force
 
 24
-00:01:31.363 --> 00:01:34.493
+00:01:33.523 --> 00:01:36.653
 divided by the stiffness. Let go, and it comes back.
 
 25
-00:01:34.566 --> 00:01:38.092
+00:01:36.726 --> 00:01:40.252
 The stiffness is a number in our code. Make it ten times
 
 26
-00:01:38.192 --> 00:01:42.301
+00:01:40.352 --> 00:01:44.461
 larger, and the same push moves the hand ten times less. Choosing
 
 27
-00:01:42.401 --> 00:01:46.250
+00:01:44.561 --> 00:01:48.410
 how the hand responds to a force is called impedance control.
 
 28
-00:01:48.133 --> 00:01:51.210
+00:01:50.310 --> 00:01:53.387
 Back to the table, this time with a real arm in
 
 29
-00:01:51.310 --> 00:01:55.401
+00:01:53.487 --> 00:01:57.578
 a simulator. Its hand holds a ball, two centimeters in radius.
 
 30
-00:01:55.501 --> 00:01:59.254
+00:01:57.678 --> 00:02:01.431
 The robot lowers its target, the yellow ring, to where it
 
 31
-00:01:59.354 --> 00:02:03.513
+00:02:01.531 --> 00:02:05.690
 believes the surface is: three centimeters inside the real one.
 
 32
-00:02:03.600 --> 00:02:07.189
+00:02:05.777 --> 00:02:09.367
 On the left, a stiff position controller, like the one from
 
 33
-00:02:07.289 --> 00:02:10.629
+00:02:09.467 --> 00:02:12.807
 part six. The hand stops at the table, the target keeps
 
 34
-00:02:10.729 --> 00:02:14.132
+00:02:12.907 --> 00:02:16.309
 going, and the force climbs to more than eighty newtons.
 
 35
-00:02:14.200 --> 00:02:16.562
+00:02:16.377 --> 00:02:18.740
 On the right, the soft spring. The same
 
 36
-00:02:16.662 --> 00:02:19.467
+00:02:18.840 --> 00:02:21.644
 table, the same mistake, and the force settles
 
 37
-00:02:19.567 --> 00:02:23.004
+00:02:21.744 --> 00:02:25.181
 at nine newtons: the stiffness, times three centimeters.
 
 38
-00:02:23.100 --> 00:02:26.101
+00:02:25.277 --> 00:02:28.278
 A stiff hand turns every error in what the robot
 
 39
-00:02:26.201 --> 00:02:29.849
+00:02:28.378 --> 00:02:32.026
 believes about the world into force. A soft hand forgives.
 
 40
-00:02:29.949 --> 00:02:33.855
+00:02:32.126 --> 00:02:36.032
 And the stiffness can be chosen separately for each direction:
 
 41
-00:02:33.955 --> 00:02:36.440
+00:02:36.132 --> 00:02:38.617
 firm along the table, gentle against it.
 
 42
-00:02:38.133 --> 00:02:41.525
+00:02:40.310 --> 00:02:43.702
 One more thing. The pose of the hand is six numbers,
 
 43
-00:02:41.625 --> 00:02:44.681
+00:02:43.802 --> 00:02:46.858
 and this arm has seven joints. One is to spare.
 
 44
-00:02:44.766 --> 00:02:48.396
+00:02:46.944 --> 00:02:50.573
 So a second controller can ask for something else, here a
 
 45
-00:02:48.496 --> 00:02:52.518
+00:02:50.673 --> 00:02:54.695
 swinging elbow. Its torques go through a filter, the null space
 
 46
-00:02:52.618 --> 00:02:57.360
+00:02:54.795 --> 00:02:59.537
 projector, which removes whatever would disturb the hand. The elbow moves.
 
 47
-00:02:57.460 --> 00:03:00.697
+00:02:59.637 --> 00:03:02.874
 The hand stays. A robot uses this to keep its elbow
 
 48
-00:03:00.797 --> 00:03:03.314
+00:03:02.974 --> 00:03:05.492
 clear of obstacles while the hand works.
 
 49
-00:03:05.400 --> 00:03:08.442
+00:03:10.377 --> 00:03:13.420
 The transpose of the Jacobian turns a force at the
 
 50
-00:03:08.542 --> 00:03:11.585
+00:03:13.520 --> 00:03:16.563
 hand into torques at the joints. So the motors can
 
 51
-00:03:11.685 --> 00:03:14.540
+00:03:16.663 --> 00:03:19.517
 make the hand behave like any spring we design.
 
 52
-00:03:15.433 --> 00:03:18.808
+00:03:20.417 --> 00:03:23.792
 This is the control box of the loop, for a robot that
 
 53
-00:03:18.908 --> 00:03:22.807
+00:03:23.892 --> 00:03:27.791
 touches the world. Every gain here was chosen by hand. In the
 
 54
-00:03:22.907 --> 00:03:26.085
+00:03:27.891 --> 00:03:31.069
 next part, we choose a cost, and the gains follow.
 
