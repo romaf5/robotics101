@@ -123,9 +123,9 @@ point of a centred lens is exactly $(W/2, H/2)$.
 CELLS.append(src("perception", "camera_intrinsics"))
 
 CELLS.append(code(r"""
-W, H = 640, 480                                          # the image size used in the whole Part
-K = camera_intrinsics(np.deg2rad(30), W, H)              # a lens with a 30° vertical field of view
-print("K =\n", K.round(1))
+WIDTH, HEIGHT = 640, 480                                 # the image size used in the whole Part
+K_cam = camera_intrinsics(np.deg2rad(30), WIDTH, HEIGHT)  # a lens with a 30° vertical field of view
+print("K =\n", K_cam.round(1))
 
 def pinhole(K, p_cam):
     '''Pixel (u, v) of the point p_cam = (x, y, z), given in the camera frame.'''
@@ -134,8 +134,8 @@ def pinhole(K, p_cam):
 
 a = np.array([0.10, 0.05, 1.0])
 for name, p_cam in [("a", a), ("2 a (same ray, twice as far)", 2 * a), ("a pushed back to z = 2", np.array([0.10, 0.05, 2.0]))]:
-    print(f"{name:30s} p_cam = {p_cam}  ->  pixel {pinhole(K, p_cam).round(1)}")
-print(f"\na 4 cm cube seen from 1.26 m is {K[0, 0] * 0.04 / 1.26:.1f} pixels wide")
+    print(f"{name:30s} p_cam = {p_cam}  ->  pixel {pinhole(K_cam, p_cam).round(1)}")
+print(f"\na 4 cm cube seen from 1.26 m is {K_cam[0, 0] * 0.04 / 1.26:.1f} pixels wide")
 """))
 
 CELLS.append(md(r"""
@@ -236,11 +236,11 @@ model, data = make_tabletop(arm_q=PANDA_ASIDE)
 set_cube_pose(model, data, "red", (0.52, -0.17), yaw=np.deg2rad(25))
 set_cube_pose(model, data, "blue", (0.42, 0.16), yaw=np.deg2rad(-15))
 
-rgb = render(model, data, camera="overhead", width=W, height=H)            # (H, W, 3) uint8
-rgb_front = render(model, data, camera="front", width=W, height=H)
+rgb = render(model, data, camera="overhead", width=WIDTH, height=HEIGHT)   # (H, W, 3) uint8
+rgb_front = render(model, data, camera="front", width=WIDTH, height=HEIGHT)
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.9))
 for ax, image, title in zip(axes, [rgb, rgb_front], ['camera "overhead"', 'camera "front"']):
-    ax.imshow(image); ax.grid(False); ax.set_xticks([0, W]); ax.set_yticks([0, H])
+    ax.imshow(image); ax.grid(False); ax.set_xticks([0, WIDTH]); ax.set_yticks([0, HEIGHT])
     finish(ax, title, "u (columns)", "v (rows)")
 plt.tight_layout(); plt.show()
 """))
@@ -303,12 +303,12 @@ both cameras.
 """))
 
 CELLS.append(code(r"""
-K_front = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("front").id]), W, H)     # a wider lens: its own K
+K_front = camera_intrinsics(np.deg2rad(model.cam_fovy[model.camera("front").id]), WIDTH, HEIGHT)  # a wider lens: its own K
 signs = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)])
 corners_cube = signs * CUBE_SIZE / 2                                     # the 8 corners, in the cube's own frame
 
 fig, axes = plt.subplots(1, 2, figsize=(10, 3.9))
-for ax, image, K_view, T_view, window in [(axes[0], rgb, K, T_world_cam, (360, 520, 320, 200)),
+for ax, image, K_view, T_view, window in [(axes[0], rgb, K_cam, T_world_cam, (360, 520, 320, 200)),
                                            (axes[1], rgb_front, K_front, T_world_front, (228, 308, 377, 317))]:
     ax.imshow(image); ax.grid(False)
     for colour in CUBE_RGBA:
@@ -321,7 +321,7 @@ finish(axes[1], "front: projected corners of the red cube", "u", "v")
 plt.tight_layout(); plt.show()
 
 top_red = cube_pose(model, data, "red") @ np.array([0, 0, CUBE_SIZE / 2, 1])              # centre of its top face
-uv, depth_of_top = project(K, T_world_cam, top_red[None, :3])
+uv, depth_of_top = project(K_cam, T_world_cam, top_red[None, :3])
 print(f"red cube, centre of the top face: world {top_red[:3].round(3)} -> pixel {uv[0].round(1)}, depth {depth_of_top[0]:.3f} m")
 print("colour of the image at that pixel (r, g, b):", rgb[int(uv[0, 1]), int(uv[0, 0])])
 """))
@@ -368,17 +368,17 @@ pulses; a simulator simply reads it from the renderer. An image with colour *and
 CELLS.append(code(r"""
 from r101.viz import render_depth
 
-depth = render_depth(model, data, camera="overhead", width=W, height=H)    # (H, W) float32, metres
+depth = render_depth(model, data, camera="overhead", width=WIDTH, height=HEIGHT)  # (H, W) float32, metres
 fig, ax = plt.subplots(figsize=(6.2, 3.9))
 shown = ax.imshow(depth, cmap="viridis_r", vmin=1.25, vmax=1.30); ax.grid(False)
 fig.colorbar(shown, ax=ax, label="depth (m)")
 finish(ax, "The overhead camera's depth image", "u", "v")
 plt.show()
 
-print(f"depth at the centre of the image (on the green cube): {depth[H // 2, W // 2]:.3f} m")
-print(f"depth of the table at the centre-left of the image:   {depth[H // 2, 5]:.3f} m")
+print(f"depth at the centre of the image (on the green cube): {depth[HEIGHT // 2, WIDTH // 2]:.3f} m")
+print(f"depth of the table at the centre-left of the image:   {depth[HEIGHT // 2, 5]:.3f} m")
 print(f"depth of the table in the corner of the image:        {depth[0, 0]:.3f} m")
-to_corner = depth[0, 0] * np.linalg.norm([(0.5 - K[0, 2]) / K[0, 0], (0.5 - K[1, 2]) / K[1, 1], 1.0])
+to_corner = depth[0, 0] * np.linalg.norm([(0.5 - K_cam[0, 2]) / K_cam[0, 0], (0.5 - K_cam[1, 2]) / K_cam[1, 1], 1.0])
 print(f"distance from the lens to that corner, along the ray:  {to_corner:.3f} m")
 """))
 
@@ -485,11 +485,11 @@ pixel's *centre*, the half pixel of 13.1.
 CELLS.append(src("perception", "backproject", "depth_to_world"))
 
 CELLS.append(code(r"""
-points_cam, pixels = backproject(K, depth)                    # camera frame; pixels[i] = (column, row) of point i
+points_cam, pixels = backproject(K_cam, depth)                # camera frame; pixels[i] = (column, row) of point i
 points = transform_points(T_world_cam, points_cam)            # world frame: these two lines are depth_to_world
 colours = rgb[pixels[:, 1], pixels[:, 0]] / 255               # the colour image, sampled at the same pixels
-print(f"{len(points)} points, one per pixel of the {W} x {H} depth image")
-print("same as depth_to_world:", np.allclose(points, depth_to_world(K, T_world_cam, depth)))
+print(f"{len(points)} points, one per pixel of the {WIDTH} x {HEIGHT} depth image")
+print("same as depth_to_world:", np.allclose(points, depth_to_world(K_cam, T_world_cam, depth)))
 print("lowest and highest point: z =", points[:, 2].min().round(4), "and", points[:, 2].max().round(4), "m")
 print("spacing of neighbouring points on the table:", (1000 * np.linalg.norm(points[1] - points[0])).round(2), "mm")
 
@@ -626,8 +626,8 @@ def height_at(n, d, x, y):
     return -(n[0] * x + n[1] * y + d) / n[2]
 
 model_home, data_home = make_tabletop()                       # the same scene, default cube poses, arm at PANDA_HOME
-depth_front = render_depth(model_home, data_home, camera="front", width=W // 2, height=H // 2)
-K_front_small = camera_intrinsics(np.deg2rad(model_home.cam_fovy[model_home.camera("front").id]), W // 2, H // 2)
+depth_front = render_depth(model_home, data_home, camera="front", width=WIDTH // 2, height=HEIGHT // 2)
+K_front_small = camera_intrinsics(np.deg2rad(model_home.cam_fovy[model_home.camera("front").id]), WIDTH // 2, HEIGHT // 2)
 points_front = depth_to_world(K_front_small, camera_pose(model_home, data_home, "front"), depth_front)
 
 fits = {}
@@ -729,7 +729,7 @@ def quarter_turn_difference(a, b):
 found = {}
 for members in clusters:
     T_world_top = box_pose_from_points(above[members])        # pose of the top face
-    uv, _ = project(K, T_world_cam, T_world_top[:3, 3][None]) # where is that in the image?
+    uv, _ = project(K_cam, T_world_cam, T_world_top[:3, 3][None]) # where is that in the image?
     column, row = np.floor(uv[0]).astype(int)
     found[colour_name(rgb[row, column])] = T_world_top        # the image names the cluster
 
@@ -750,7 +750,7 @@ fig, ax = plt.subplots(figsize=(6.4, 4.4))
 ax.imshow(rgb); ax.grid(False)
 for name, T_world_top in found.items():
     axes_world = transform_points(T_world_top, 0.035 * np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]]))   # origin, x tip, y tip
-    uv, _ = project(K, T_world_cam, axes_world)
+    uv, _ = project(K_cam, T_world_cam, axes_world)
     for tip, colour in [(uv[1], XYZ[0]), (uv[2], XYZ[1])]:
         ax.annotate("", xy=tip, xytext=uv[0], arrowprops=dict(arrowstyle="->", color="white", lw=3.5))
         ax.annotate("", xy=tip, xytext=uv[0], arrowprops=dict(arrowstyle="->", color=colour, lw=1.8))
@@ -803,7 +803,7 @@ def detect_cubes(depth, rgb, K, T_world_cam, rng, threshold=0.004):
         found[colour_name(rgb[row, column])] = T_world_top
     return found
 
-def pose_errors(found):
+def cube_errors(found):
     '''Per cube: (horizontal error in mm, height error in mm with its sign, yaw error in degrees) against the truth.'''
     errors = []
     for name, T_world_top in found.items():
@@ -819,8 +819,8 @@ for sigma in [0.0005, 0.001, 0.002]:                          # standard deviati
     errors, n_found = [], []
     for trial in range(4):                                    # four noisy images per level: 12 cube poses
         noisy = depth + rng.normal(0, sigma, depth.shape).astype(np.float32)
-        found_noisy = detect_cubes(noisy, rgb, K, T_world_cam, rng, threshold=max(0.004, 3 * sigma))
-        errors += pose_errors(found_noisy); n_found.append(len(found_noisy))
+        found_noisy = detect_cubes(noisy, rgb, K_cam, T_world_cam, rng, threshold=max(0.004, 3 * sigma))
+        errors += cube_errors(found_noisy); n_found.append(len(found_noisy))
     horizontal, height_error, yaw_error = np.array(errors).T
     print(f"noise {1000 * sigma:3.1f} mm: cubes found {n_found}  horizontal error: median {np.median(horizontal):4.2f}, worst {horizontal.max():5.2f} mm"
           f"   height: {height_error.mean():+5.2f} mm on average ({height_error.mean() / (1000 * sigma):+.1f} sigma),"
@@ -877,18 +877,18 @@ above the cube, and one with the hand point 12 mm *below* the top face, so that 
 """))
 
 CELLS.append(code(r"""
-found = detect_cubes(depth, rgb, K, T_world_cam, np.random.default_rng(0))     # perception: one RGB-D image in, poses out
-T_world_top = found["red"]
-print("perception says the red cube's top face is at", T_world_top[:3, 3].round(4))
+detected = detect_cubes(depth, rgb, K_cam, T_world_cam, np.random.default_rng(0))  # perception: one RGB-D image in, poses out
+T_world_red = detected["red"]
+print("perception says the red cube's top face is at", T_world_red[:3, 3].round(4))
 
 def hand_pose_above(T_world_top, h):
     '''Hand pose for a grasp from above: palm down, fingers parallel to the faces, hand point h above the top face.'''
     T_top_hand = make_T(rotx(np.pi), [0.0, 0.0, h])
     return T_world_top @ T_top_hand                                            # world <- top face <- hand
 
-chain = panda_chain(model)
-q_hover, info_hover = ik_dls(chain, hand_pose_above(T_world_top, 0.10), PANDA_ASIDE, q_posture=PANDA_HOME)
-q_grasp, info_grasp = ik_dls(chain, hand_pose_above(T_world_top, -0.012), q_hover, q_posture=PANDA_HOME)
+arm_chain = panda_chain(model)
+q_hover, info_hover = ik_dls(arm_chain, hand_pose_above(T_world_red, 0.10), PANDA_ASIDE, q_posture=PANDA_HOME)
+q_grasp, info_grasp = ik_dls(arm_chain, hand_pose_above(T_world_red, -0.012), q_hover, q_posture=PANDA_HOME)
 for name, info in [("hover", info_hover), ("grasp", info_grasp)]:
     print(f"IK for the {name} pose: converged = {info['converged']} after {info['iters']} iterations, pose error {info['error']:.1e}")
 """))
@@ -901,9 +901,13 @@ records the `front` camera's view.
 """))
 
 CELLS.append(code(r"""
+import copy
+
 kp = model.actuator_gainprm[:7, 0].copy()                      # stiffness of the seven joint servos
 tcp = model.site("tcp").id                                     # the hand point, between the fingertips
-clip = []
+# The reach runs on a copy of the scene, so that `data` keeps the cubes where the camera saw them (the cells above
+# read their true poses from it), and running this cell again starts the reach again.
+reach_data, clip = copy.copy(data), []
 
 def move(q_from, q_to, seconds, gripper_open=True):
     '''Slide the joint targets from q_from to q_to over `seconds`, stepping the simulator; record 20 frames a second.'''
@@ -911,26 +915,26 @@ def move(q_from, q_to, seconds, gripper_open=True):
     for k in range(steps):
         s = (k + 1) / steps
         s = 3 * s ** 2 - 2 * s ** 3                            # smooth start and stop
-        data.ctrl[:7] = q_from + s * (q_to - q_from) + data.qfrc_bias[:7] / kp     # servo target, with gravity compensated
-        data.ctrl[7] = 255 if gripper_open else 0
-        mujoco.mj_step(model, data)
+        reach_data.ctrl[:7] = q_from + s * (q_to - q_from) + reach_data.qfrc_bias[:7] / kp  # target, gravity compensated
+        reach_data.ctrl[7] = 255 if gripper_open else 0
+        mujoco.mj_step(model, reach_data)
         if k % 25 == 0:                                        # 25 steps of 2 ms: 20 frames a second
-            clip.append(render(model, data, camera="front", width=W, height=H)[170:410, 140:460])   # the work area
+            clip.append(render(model, reach_data, camera="front", width=WIDTH, height=HEIGHT)[170:410, 140:460])  # the work area
 
-z_before = cube_pose(model, data, "red")[2, 3]
+z_before = cube_pose(model, reach_data, "red")[2, 3]
 move(PANDA_ASIDE, q_hover, 1.6)                                # swing over the cube
 move(q_hover, q_grasp, 0.9)                                    # descend
-true_centre = cube_pose(model, data, "red")[:3, 3]
-print("hand point after the descent:", data.site_xpos[tcp].round(4), f"  (its target height was {1000 * (T_world_top[2, 3] - 0.012):.0f} mm)")
+true_centre = cube_pose(model, reach_data, "red")[:3, 3]
+print("hand point after the descent:", reach_data.site_xpos[tcp].round(4), f"  (its target height was {1000 * (T_world_red[2, 3] - 0.012):.0f} mm)")
 print("true centre of the red cube: ", true_centre.round(4))
-print(f"horizontal distance between them: {1000 * np.linalg.norm(data.site_xpos[tcp][:2] - true_centre[:2]):.1f} mm")
+print(f"horizontal distance between them: {1000 * np.linalg.norm(reach_data.site_xpos[tcp][:2] - true_centre[:2]):.1f} mm")
 """))
 
 CELLS.append(code(r"""
 move(q_grasp, q_grasp, 0.5, gripper_open=False)                # close the fingers
 move(q_grasp, q_hover, 1.0, gripper_open=False)                # lift
 move(q_hover, q_hover, 0.4, gripper_open=False)                # hold
-print(f"the red cube has been lifted by {100 * (cube_pose(model, data, 'red')[2, 3] - z_before):.1f} cm")
+print(f"the red cube has been lifted by {100 * (cube_pose(model, reach_data, 'red')[2, 3] - z_before):.1f} cm")
 show_video(clip, fps=20, width=480)
 """))
 
@@ -962,7 +966,7 @@ its eyes shut ("look, then move"). And look at what the overhead camera sees now
 
 CELLS.append(code(r"""
 fig, ax = plt.subplots(figsize=(5.6, 3.9))
-ax.imshow(render(model, data, camera="overhead", width=W, height=H)); ax.grid(False)
+ax.imshow(render(model, reach_data, camera="overhead", width=WIDTH, height=HEIGHT)); ax.grid(False)
 finish(ax, "The overhead camera's view with the arm at work", "u", "v")
 plt.show()
 """))
@@ -980,10 +984,10 @@ a small rotation about the camera's $x$ axis.
 """))
 
 CELLS.append(code(r"""
-true_top = found["red"][:3, 3]
+true_top = detected["red"][:3, 3]
 for tilt_deg in [0.5, 1.0, 2.0]:
     T_believed = T_world_cam @ make_T(rotx(np.deg2rad(tilt_deg)), np.zeros(3))      # what the calibration file says
-    shifted = detect_cubes(depth, rgb, K, T_believed, np.random.default_rng(0))["red"][:3, 3]
+    shifted = detect_cubes(depth, rgb, K_cam, T_believed, np.random.default_rng(0))["red"][:3, 3]
     print(f"camera pose wrong by {tilt_deg:.1f}°:  red cube placed {1000 * np.linalg.norm(shifted - true_top):5.1f} mm away"
           f"   (depth x tan(angle) = {1000 * 1.26 * np.tan(np.deg2rad(tilt_deg)):.1f} mm)")
 print(f"\nfor scale: the open gripper leaves {1000 * (0.08 - CUBE_SIZE) / 2:.0f} mm of clearance on each side of a cube")
@@ -1045,19 +1049,19 @@ set_cube_pose(model_two, data_two, "red", (0.52, -0.17), yaw=np.deg2rad(25))
 set_cube_pose(model_two, data_two, "blue", (0.42, 0.16), yaw=np.deg2rad(-15))
 cam = model_two.camera("overhead").id
 home = model_two.cam_pos[cam].copy()
-top_true = (cube_pose(model_two, data_two, "red") @ [0, 0, CUBE_SIZE / 2, 1])[:3]
+red_top_true = (cube_pose(model_two, data_two, "red") @ [0, 0, CUBE_SIZE / 2, 1])[:3]
 
 T_1 = camera_pose(model_two, data_two, "overhead")
-uv_1 = red_centre(render(model_two, data_two, camera="overhead", width=W, height=H))
-print("red cube, true centre of the top face:", top_true.round(4), "\n")
+uv_1 = red_centre(render(model_two, data_two, camera="overhead", width=WIDTH, height=HEIGHT))
+print("red cube, true centre of the top face:", red_top_true.round(4), "\n")
 for baseline in [0.02, 0.05, 0.10, 0.20, 0.40]:
     model_two.cam_pos[cam] = home + [0.0, -baseline, 0.0]             # slide the camera along the world's -y
     mujoco.mj_forward(model_two, data_two)
     T_2 = camera_pose(model_two, data_two, "overhead")
-    uv_2 = red_centre(render(model_two, data_two, camera="overhead", width=W, height=H))
-    p = triangulate(K, T_1, T_2, uv_1, uv_2)
+    uv_2 = red_centre(render(model_two, data_two, camera="overhead", width=WIDTH, height=HEIGHT))
+    p = triangulate(K_cam, T_1, T_2, uv_1, uv_2)
     print(f"baseline {100 * baseline:4.0f} cm: the cube moved {uv_2[0] - uv_1[0]:6.1f} pixels in the image;  triangulated {p.round(4)}"
-          f"  error (x, y, z) = {(1000 * (p - top_true)).round(1)} mm")
+          f"  error (x, y, z) = {(1000 * (p - red_top_true)).round(1)} mm")
 model_two.cam_pos[cam] = home; mujoco.mj_forward(model_two, data_two)  # put the camera back
 """))
 
@@ -1083,12 +1087,12 @@ pixel of random error added to each.
 CELLS.append(code(r"""
 rng = np.random.default_rng(0)
 baselines = np.array([0.02, 0.05, 0.1, 0.2, 0.4, 0.8])
-z, f_pixels, pixel_noise = T_1[2, 3] - top_true[2], K[0, 0], 0.5
+z, f_pixels, pixel_noise = T_1[2, 3] - red_top_true[2], K_cam[0, 0], 0.5
 depth_rms = []
 for b in baselines:
     T_2 = T_1.copy(); T_2[1, 3] -= b                                 # the second camera, b to the side
-    uv_a, _ = project(K, T_1, top_true[None]); uv_b, _ = project(K, T_2, top_true[None])
-    errors = [triangulate(K, T_1, T_2, uv_a[0] + rng.normal(0, pixel_noise, 2), uv_b[0] + rng.normal(0, pixel_noise, 2)) - top_true
+    uv_a, _ = project(K_cam, T_1, red_top_true[None]); uv_b, _ = project(K_cam, T_2, red_top_true[None])
+    errors = [triangulate(K_cam, T_1, T_2, uv_a[0] + rng.normal(0, pixel_noise, 2), uv_b[0] + rng.normal(0, pixel_noise, 2)) - red_top_true
               for _ in range(300)]
     depth_rms.append(1000 * np.sqrt(np.mean(np.square(errors)[:, 2])))
 predicted = 1000 * z ** 2 / (f_pixels * baselines) * np.sqrt(2) * pixel_noise     # two noisy pixels: sqrt(2) x 0.5 in the disparity

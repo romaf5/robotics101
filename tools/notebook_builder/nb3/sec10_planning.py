@@ -106,14 +106,14 @@ CELLS.append(src("planning", "arm_collides", "cspace_grid"))
 CELLS.append(code(r"""
 from matplotlib.colors import to_rgb
 
-N = 120                                                    # grid cells per joint: 360° / 120 = 3° each
-BLOBS = [cspace_grid(LENGTHS, OBSTACLES[k:k + 1], n=N) for k in range(2)]    # one map per disc, to colour them apart
+GRID_N = 120                                               # grid cells per joint: 360° / 120 = 3° each
+BLOBS = [cspace_grid(LENGTHS, OBSTACLES[k:k + 1], n=GRID_N) for k in range(2)]  # one map per disc, to colour them apart
 OCCUPIED = BLOBS[0] | BLOBS[1]                             # [i, j] is True if q = (-pi + i * 3°, -pi + j * 3°) collides
 
-CSPACE_RGB = np.ones((N, N, 3))                            # the map as a picture: white where the arm is free
+CSPACE_RGB = np.ones((GRID_N, GRID_N, 3))                  # the map as a picture: white where the arm is free
 for blob, colour in zip(BLOBS, DISC_COLORS):
     CSPACE_RGB[blob] = to_rgb(colour)
-HALF = np.pi / N                                           # half a cell: cell i is centred on the angle -pi + 2 pi i / N
+HALF = np.pi / GRID_N                                      # half a cell: cell i is centred on -pi + 2 pi i / GRID_N
 EXTENT = (-np.pi - HALF, np.pi - HALF, -np.pi - HALF, np.pi - HALF)
 
 def draw_cspace(ax, title=None, image=CSPACE_RGB):
@@ -132,8 +132,8 @@ draw_cspace(right, "Configuration space: a point among stripes")
 right.plot(*np.array([Q_START, Q_GOAL]).T, "--", color=MUTED, lw=1.5, label="the steady motion")
 right.plot(*Q_START, "o", color=BLUE, ms=9, label="start"); right.plot(*Q_GOAL, "o", color=GREEN, ms=9, label="goal")
 right.legend(loc="lower left"); plt.tight_layout(); plt.show()
-print(f"{OCCUPIED.sum()} of {N * N} configurations collide ({100 * OCCUPIED.mean():.1f}%)")
-print(f"shoulder angles q1 at which every elbow angle q2 collides: {OCCUPIED.all(axis=1).sum()} of {N}")
+print(f"{OCCUPIED.sum()} of {GRID_N * GRID_N} configurations collide ({100 * OCCUPIED.mean():.1f}%)")
+print(f"shoulder angles q1 at which every elbow angle q2 collides: {OCCUPIED.all(axis=1).sum()} of {GRID_N}")
 """))
 
 CELLS.append(md(r"""
@@ -306,13 +306,13 @@ CELLS.append(src("planning", "astar"))
 CELLS.append(code(r"""
 def to_cell(q):
     '''Grid cell (i, j) nearest to the configuration q.'''
-    return tuple(int(c) for c in np.round((np.asarray(q) + np.pi) / (2 * np.pi / N)).astype(int) % N)
+    return tuple(int(c) for c in np.round((np.asarray(q) + np.pi) / (2 * np.pi / GRID_N)).astype(int) % GRID_N)
 
 def to_q(cells):
     '''Configurations (m, 2) at the centres of grid cells (m, 2).'''
-    return -np.pi + 2 * np.pi * np.asarray(cells, dtype=float) / N
+    return -np.pi + 2 * np.pi * np.asarray(cells, dtype=float) / GRID_N
 
-CELL = 2 * np.pi / N                                       # the width of one cell, in radians
+CELL = 2 * np.pi / GRID_N                                  # the width of one cell, in radians
 start_cell, goal_cell = to_cell(Q_START), to_cell(Q_GOAL)
 searches = {"Dijkstra (weight 0)": astar(OCCUPIED, start_cell, goal_cell, weight=0.0),
             "A* (weight 1)": astar(OCCUPIED, start_cell, goal_cell),
@@ -329,7 +329,7 @@ def expansion_clip(names, per_frame=350):
     images, ranks = [], []
     for ax, name in zip(axes, names):
         expanded = np.array(searches[name][1]["expanded"])
-        rank = np.full((N, N), np.inf)
+        rank = np.full((GRID_N, GRID_N), np.inf)
         rank[expanded[:, 0], expanded[:, 1]] = np.arange(len(expanded))       # when each cell was expanded
         images.append(draw_cspace(ax, name.split(" (")[0])); ranks.append(rank)
         ax.plot(*Q_START, "o", color=BLUE); ax.plot(*Q_GOAL, "o", color=GREEN)
@@ -378,8 +378,8 @@ show_video(replay(astar_path, "the A* path"), fps=15, width=480)
 CELLS.append(code(r"""
 path, info = astar(OCCUPIED, start_cell, goal_cell, wrap=True)
 print(f"with the edges glued together: expanded {len(info['expanded'])} cells, path cost {info['cost'] * CELL:.3f} rad")
-print("first and last cells:", path[0], path[-1], " cells whose q1 index is 0 or N - 1:",
-      sum(c[0] in (0, N - 1) for c in path))
+print("first and last cells:", path[0], path[-1], f" cells whose q1 index is 0 or {GRID_N - 1}:",
+      sum(c[0] in (0, GRID_N - 1) for c in path))
 """))
 
 CELLS.append(md(r"""
@@ -435,13 +435,13 @@ def human(seconds):
     return f"{seconds:.1f} seconds"
 
 UNITS = {"kB": 1e3, "MB": 1e6, "GB": 1e9, "TB": 1e12}
-print(f"one collision check takes about {1e6 * per_check:.0f} microseconds here;  {N} cells per joint (3°)\n")
+print(f"one collision check takes about {1e6 * per_check:.0f} microseconds here;  {GRID_N} cells per joint (3°)\n")
 print(f"{'joints':>6} {'cells':>12} {'memory at 1 bit per cell':>26} {'time to check every cell':>28}")
-for d in [2, 3, 6, 7]:
-    cells = float(N) ** d
+for joints in [2, 3, 6, 7]:
+    cells = float(GRID_N) ** joints
     size = cells / 8                                        # bytes
     unit = next(u for u in ["TB", "GB", "MB", "kB"] if size >= UNITS[u] or u == "kB")
-    print(f"{d:>6} {cells:>12.1e} {f'{size / UNITS[unit]:,.0f} {unit}':>26} {human(cells * per_check):>28}")
+    print(f"{joints:>6} {cells:>12.1e} {f'{size / UNITS[unit]:,.0f} {unit}':>26} {human(cells * per_check):>28}")
 """))
 
 CELLS.append(md(r"""
@@ -520,24 +520,24 @@ def draw_edges(ax, segments, color=MUTED, lw=0.6, **style):
     return ax.add_collection(LineCollection(segments, colors=color, linewidths=lw, **style))
 
 is_free.calls = 0
-nodes, edges = prm(sample, is_free, n_nodes=200, k=8, rng=np.random.default_rng(0))
+prm_nodes, prm_edges = prm(sample, is_free, n_nodes=200, k=8, rng=np.random.default_rng(0))
 checks_build = is_free.calls
-prm_path, info = prm_query(nodes, edges, Q_START, Q_GOAL, is_free)
+prm_path, info = prm_query(prm_nodes, prm_edges, Q_START, Q_GOAL, is_free)
 checks_query = is_free.calls - checks_build
-print(f"roadmap: {len(nodes)} nodes, {len(edges)} edges, built with {checks_build} collision checks "
-      f"(the grid needed {N * N})")
+print(f"roadmap: {len(prm_nodes)} nodes, {len(prm_edges)} edges, built with {checks_build} collision checks "
+      f"(the grid needed {GRID_N * GRID_N})")
 print(f"query:   {checks_query} more checks, a path of {len(prm_path)} waypoints, length {info['cost']:.2f} rad "
       f"(the A* path: {searches['A* (weight 1)'][1]['cost'] * CELL:.2f} rad)")
 
 other_start, other_goal = np.array([-2.5, -2.0]), np.array([1.0, 2.5])
 is_free.calls = 0
-other_path, other_info = prm_query(nodes, edges, other_start, other_goal, is_free)
+other_path, other_info = prm_query(prm_nodes, prm_edges, other_start, other_goal, is_free)
 print(f"a second query on the same roadmap: {is_free.calls} checks, length {other_info['cost']:.2f} rad")
 
 fig, ax = plt.subplots(figsize=(5.4, 5.4))
 draw_cspace(ax, "A probabilistic roadmap, and two queries answered on it")
-draw_edges(ax, [nodes[[i, j]] for i, j in edges])
-ax.plot(*nodes.T, ".", color=INK2, ms=3)
+draw_edges(ax, [prm_nodes[[i, j]] for i, j in prm_edges])
+ax.plot(*prm_nodes.T, ".", color=INK2, ms=3)
 ax.plot(*prm_path.T, color=BLUE, lw=2.5, label="start to goal")
 ax.plot(*other_path.T, color=PALETTE[4], lw=2.5, label="a second query")
 ax.plot(*Q_START, "o", color=BLUE, ms=9); ax.plot(*Q_GOAL, "o", color=GREEN, ms=9)
@@ -888,11 +888,11 @@ short_path = shortcut(raw_path, is_safe, iters=200, rng=np.random.default_rng(0)
 print(f"RRT-Connect:    {len(raw_path):2d} waypoints, length {path_length(raw_path):.2f} rad")
 print(f"after shortcut: {len(short_path):2d} waypoints, length {path_length(short_path):.2f} rad")
 
-DT = 0.001                                                 # the controller's time step (s)
-t_ref, q_ref, qd_ref = time_parametrize(short_path, v_max=1.5, a_max=3.0, dt=DT)
+CONTROL_DT = 0.001                                         # the controller's time step (s)
+t_ref, q_ref, qd_ref = time_parametrize(short_path, v_max=1.5, a_max=3.0, dt=CONTROL_DT)
 print(f"timed: {t_ref[-1]:.2f} s at up to 1.5 rad/s along the path")
 speed = np.linalg.norm(qd_ref, axis=1)                     # the speed along the path (rad/s)
-accel = np.abs(np.diff(speed)) / DT                         # how fast that speed changes (rad/s²)
+accel = np.abs(np.diff(speed)) / CONTROL_DT                 # how fast that speed changes (rad/s²)
 print(f"speed along the path: peak {speed.max():.3f} rad/s, within v_max = 1.5: {speed.max() <= 1.5 + 1e-9};  "
       f"each joint's peak: {abs(qd_ref).max():.3f} rad/s, within 1.5: {abs(qd_ref).max() <= 1.5 + 1e-9}")
 print(f"acceleration along the path: peak {accel.max():.3f} rad/s², within a_max = 3.0: {accel.max() <= 3.0 + 1e-6}")
@@ -929,7 +929,7 @@ from r101.dynamics import Arm2Params, arm2_mass_matrix, arm2_coriolis, arm2_grav
 
 params = Arm2Params(l1=LENGTHS[0], l2=LENGTHS[1], lc2=LENGTHS[1] / 2, I2=LENGTHS[1]**2 / 12)   # link 2: a 0.8 m rod
 arm_model, arm_data = load_arm2(params)
-assert np.isclose(arm_model.opt.timestep, DT)
+assert np.isclose(arm_model.opt.timestep, CONTROL_DT)
 arm_data.qpos[:] = Q_START
 q_log, tau_log = [], []
 for k in range(len(t_ref) + 500):                          # the timed path, then half a second holding the goal

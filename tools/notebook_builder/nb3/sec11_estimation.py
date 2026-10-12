@@ -114,8 +114,8 @@ CELLS.append(code(r"""
 fig, axes = plt.subplots(5, 2, figsize=(10, 7.5), sharex=True, sharey=True)
 for row, (cell, z, predicted, updated) in enumerate(history):
     for ax, b, name in zip(axes[row], (predicted, updated), ("after moving (predict)", f"after sensing \"{'door' if z else 'wall'}\" (update)")):
-        for d in np.flatnonzero(doors):
-            ax.axvspan(d - 0.5, d + 0.5, color=AXIS, alpha=0.45, lw=0)
+        for door in np.flatnonzero(doors):
+            ax.axvspan(door - 0.5, door + 0.5, color=AXIS, alpha=0.45, lw=0)
         ax.bar(np.arange(N_CELLS), b, color=EST, width=0.8)
         ax.plot(cell, 0.93, "v", color=TRUTH, ms=8)
         ax.set_ylim(0, 1); ax.set_xticks(range(0, N_CELLS, 2))
@@ -419,33 +419,33 @@ deviation of half a metre. The velocity is never measured.
 
 CELLS.append(code(r"""
 dt = 0.1
-A = np.array([[1.0, dt], [0.0, 1.0]])
-H = np.array([[1.0, 0.0]])
+A_cart = np.array([[1.0, dt], [0.0, 1.0]])
+H_cart = np.array([[1.0, 0.0]])
 G = np.array([dt**2 / 2, dt])                       # what a random acceleration held for dt does to (position, velocity)
 SIGMA_A, SIGMA_Z = 0.5, 0.5                         # acceleration noise (m/s²) and position-sensor noise (m)
-Q, R = SIGMA_A**2 * np.outer(G, G), np.array([[SIGMA_Z**2]])
+Q_cart, R_cart = SIGMA_A**2 * np.outer(G, G), np.array([[SIGMA_Z**2]])
 
 rng = np.random.default_rng(0)
 x = np.array([0.0, 1.0])                            # the true cart: at 0 m, rolling at 1 m/s
 mu, P = np.zeros(2), np.diag([1.0, 4.0])            # the filter's first belief: near 0 m, velocity anyone's guess
-truth, readings, means, sigmas, gains = [], [], [], [], []
+true_states, readings, estimates, sigmas, gains = [], [], [], [], []
 for k in range(150):
-    x = A @ x + G * rng.normal(0.0, SIGMA_A)                    # the world
-    z = H @ x + rng.normal(0.0, SIGMA_Z, size=1)
-    mu, P = kf_predict(mu, P, A, Q)                             # the filter
-    mu, P, K = kf_update(mu, P, z, H, R)
-    truth.append(x); readings.append(z[0]); means.append(mu); sigmas.append(np.sqrt(np.diag(P))); gains.append(K[:, 0])
-truth, readings, means, sigmas, gains = map(np.array, (truth, readings, means, sigmas, gains))
+    x = A_cart @ x + G * rng.normal(0.0, SIGMA_A)               # the world
+    z = H_cart @ x + rng.normal(0.0, SIGMA_Z, size=1)
+    mu, P = kf_predict(mu, P, A_cart, Q_cart)                   # the filter
+    mu, P, K = kf_update(mu, P, z, H_cart, R_cart)
+    true_states.append(x); readings.append(z[0]); estimates.append(mu); sigmas.append(np.sqrt(np.diag(P))); gains.append(K[:, 0])
+true_states, readings, estimates, sigmas, gains = map(np.array, (true_states, readings, estimates, sigmas, gains))
 t = dt * np.arange(1, 151)
 
 fig, axes = plt.subplots(1, 3, figsize=(13, 3.6))
 axes[0].plot(t, readings, ".", color=MEAS, ms=4, label="position readings")
-axes[0].plot(t, truth[:, 0], color=TRUTH, label="truth")
-axes[0].plot(t, means[:, 0], color=EST, label="estimate")
+axes[0].plot(t, true_states[:, 0], color=TRUTH, label="truth")
+axes[0].plot(t, estimates[:, 0], color=EST, label="estimate")
 finish(axes[0], "Position", "time (s)", "m")
-axes[1].plot(t, truth[:, 1], color=TRUTH, label="truth")
-axes[1].plot(t, means[:, 1], color=EST, label="estimate")
-axes[1].fill_between(t, means[:, 1] - 2 * sigmas[:, 1], means[:, 1] + 2 * sigmas[:, 1], color=EST, alpha=0.2, label="± 2 sigma")
+axes[1].plot(t, true_states[:, 1], color=TRUTH, label="truth")
+axes[1].plot(t, estimates[:, 1], color=EST, label="estimate")
+axes[1].fill_between(t, estimates[:, 1] - 2 * sigmas[:, 1], estimates[:, 1] + 2 * sigmas[:, 1], color=EST, alpha=0.2, label="± 2 sigma")
 axes[1].set_ylim(-1.5, 3.5)
 finish(axes[1], "Velocity (never measured)", "time (s)", "m/s")
 axes[2].plot(t, gains[:, 0], color=PALETTE[0], label="K[0]: position per metre of surprise")
@@ -454,8 +454,8 @@ finish(axes[2], "The gain settles", "time (s)", "gain")
 plt.tight_layout(); plt.show()
 
 rms = lambda e: float(np.sqrt(np.mean(e**2)))
-print(f"position error (rms, after 2 s):  raw readings {rms(readings[20:] - truth[20:, 0]):.2f} m,  estimate {rms(means[20:, 0] - truth[20:, 0]):.2f} m")
-print(f"velocity error (rms, after 2 s):  estimate {rms(means[20:, 1] - truth[20:, 1]):.2f} m/s,  the filter's own sigma at the end {sigmas[-1, 1]:.2f} m/s")
+print(f"position error (rms, after 2 s):  raw readings {rms(readings[20:] - true_states[20:, 0]):.2f} m,  estimate {rms(estimates[20:, 0] - true_states[20:, 0]):.2f} m")
+print(f"velocity error (rms, after 2 s):  estimate {rms(estimates[20:, 1] - true_states[20:, 1]):.2f} m/s,  the filter's own sigma at the end {sigmas[-1, 1]:.2f} m/s")
 print("position gain K[0] at steps 1, 2, 5, 20, 150:", gains[[0, 1, 4, 19, 149], 0].round(3))
 print("velocity gain K[1] at steps 1, 2, 5, 20, 150:", gains[[0, 1, 4, 19, 149], 1].round(3))
 """))
@@ -490,15 +490,15 @@ def steady_gain(Q, R, max_steps=5000):
     '''The gain the cart's filter settles to: the predict/update recursion on P alone, with no data.'''
     P, K_before, no_data = np.eye(2), np.zeros(2), np.zeros(1)
     for _ in range(max_steps):
-        _, P = kf_predict(np.zeros(2), P, A, Q)
-        _, P, K = kf_update(np.zeros(2), P, no_data, H, R)
+        _, P = kf_predict(np.zeros(2), P, A_cart, Q)
+        _, P, K = kf_update(np.zeros(2), P, no_data, H_cart, R)
         if np.allclose(K[:, 0], K_before, rtol=0, atol=1e-10):          # it has stopped changing
             break
         K_before = K[:, 0]
     return K[:, 0]
 
 sensor_sigmas = np.logspace(-4, 1, 11)
-k_position = np.array([steady_gain(Q, np.array([[s**2]]))[0] for s in sensor_sigmas])
+k_position = np.array([steady_gain(Q_cart, np.array([[s**2]]))[0] for s in sensor_sigmas])
 
 fig, ax = plt.subplots(figsize=(7.5, 3.6))
 ax.semilogx(sensor_sigmas, k_position, "o-", color=PALETTE[0])
@@ -508,8 +508,8 @@ finish(ax, "Steady-state gain of the cart filter", "sensor noise, standard devia
 plt.show()
 
 for s in [0.0001, 0.01, 0.5, 10.0]:
-    print(f"sensor sigma {s:7.4f} m  ->  steady position gain {steady_gain(Q, np.array([[s**2]]))[0]:.3f}")
-print("\nQ and R both multiplied by 100: same gain?", np.allclose(steady_gain(100 * Q, 100 * R), steady_gain(Q, R)))
+    print(f"sensor sigma {s:7.4f} m  ->  steady position gain {steady_gain(Q_cart, np.array([[s**2]]))[0]:.3f}")
+print("\nQ and R both multiplied by 100: same gain?", np.allclose(steady_gain(100 * Q_cart, 100 * R_cart), steady_gain(Q_cart, R_cart)))
 """))
 
 CELLS.append(md(r"""
@@ -601,7 +601,7 @@ MOTION_NOISE = np.array([0.1, 0.1])                          # std of the error 
 X_dead = drive(X0, U, DT, np.zeros(2), np.random.default_rng(0))         # no noise: exactly what was commanded
 runs = [drive(X0, U, DT, MOTION_NOISE, np.random.default_rng(seed)) for seed in range(30)]    # 30 real outcomes
 X_true = runs[3]
-drift = np.array([np.linalg.norm(X[:, :2] - X_dead[:, :2], axis=1) for X in runs])
+drifts = np.array([np.linalg.norm(X[:, :2] - X_dead[:, :2], axis=1) for X in runs])
 time_axis = DT * np.arange(STEPS + 1)
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(11.5, 4.6))
@@ -612,13 +612,13 @@ left.plot(*X_true[-1, :2], "o", color=TRUTH); left.plot(*X_dead[-1, :2], "o", co
 left.set(xlim=(0, 10), ylim=(0, 10), aspect="equal")
 finish(left, "One run", "x (m)", "y (m)", legend=False)
 left.legend(loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=3, fontsize=9)
-right.plot(time_axis, drift.T, color=MUTED, lw=0.6, alpha=0.5)
-right.plot(time_axis, drift.mean(axis=0), color=EST, lw=2.5, label="mean of 30 runs")
+right.plot(time_axis, drifts.T, color=MUTED, lw=0.6, alpha=0.5)
+right.plot(time_axis, drifts.mean(axis=0), color=EST, lw=2.5, label="mean of 30 runs")
 finish(right, "Position error of dead reckoning, 30 runs", "time (s)", "m")
 plt.tight_layout(); plt.show()
 
-print("mean position error over 30 runs after 5 s, 10 s, 20 s, 40 s:", drift.mean(axis=0)[[50, 100, 200, 400]].round(2), "m")
-print(f"the run on the left: final error {drift[3, -1]:.2f} m, largest error {drift[3].max():.2f} m")
+print("mean position error over 30 runs after 5 s, 10 s, 20 s, 40 s:", drifts.mean(axis=0)[[50, 100, 200, 400]].round(2), "m")
+print(f"the run on the left: final error {drifts[3, -1]:.2f} m, largest error {drifts[3].max():.2f} m")
 """))
 
 CELLS.append(md(r"""
@@ -769,12 +769,12 @@ def nees_along(means, covs, X):
 
 errors, scores = pose_errors(means, X_true), nees_along(means, covs, X_true)
 sigmas = np.sqrt(np.diagonal(covs, axis1=1, axis2=2))
-t = DT * np.arange(1, STEPS + 1)
+step_times = DT * np.arange(1, STEPS + 1)
 
 fig, axes = plt.subplots(1, 3, figsize=(13, 3.4))
 for i, (ax, name, unit) in enumerate(zip(axes, ["x", "y", "heading"], ["m", "m", "rad"])):
-    ax.fill_between(t, -2 * sigmas[:, i], 2 * sigmas[:, i], color=EST, alpha=0.25, label="± 2 sigma claimed")
-    ax.plot(t, errors[:, i], color=TRUTH, lw=1, label="actual error")
+    ax.fill_between(step_times, -2 * sigmas[:, i], 2 * sigmas[:, i], color=EST, alpha=0.25, label="± 2 sigma claimed")
+    ax.plot(step_times, errors[:, i], color=TRUTH, lw=1, label="actual error")
     finish(ax, f"{name} error", "time (s)", unit, legend=(i == 0))
 plt.tight_layout(); plt.show()
 
@@ -1148,8 +1148,8 @@ ekf_scores = nees_along(ekf_means, ekf_covs, X_true)
 ekf_error = np.linalg.norm(ekf_means[:, :2] - X_true[1:, :2], axis=1)
 
 fig, ax = plt.subplots(figsize=(8, 3.4))
-ax.semilogy(t, pf_error, color=EST, label="particle filter, from a uniform belief")
-ax.semilogy(t, ekf_error, color=PALETTE[0], label="EKF, from a wrong guess with a wide covariance")
+ax.semilogy(step_times, pf_error, color=EST, label="particle filter, from a uniform belief")
+ax.semilogy(step_times, ekf_error, color=PALETTE[0], label="EKF, from a wrong guess with a wide covariance")
 finish(ax, "Global localisation: position error", "time (s)", "m")
 plt.show()
 print(f"position error after 44 s:  particle filter {pf_error[-1]:.2f} m,  EKF {ekf_error[-1]:.2f} m")
@@ -1206,7 +1206,7 @@ fig, ax = plt.subplots(figsize=(8, 3.6))
 for inject, color, name in [(0.0, PALETTE[7], "plain resampling"), (0.05, EST, "5% random particles at each resampling")]:
     estimates, _, _, _ = run_pf(X_kid, Z_kid, inject=inject)
     error = np.linalg.norm(estimates[:, :2] - X_kid[1:, :2], axis=1)
-    ax.semilogy(t, error, color=color, label=name)
+    ax.semilogy(step_times, error, color=color, label=name)
     recovered = np.flatnonzero(error[KIDNAP:] < 0.3)
     print(f"{name:40s} error before the kidnap (5 s to 15 s) {error[50:KIDNAP].mean():.2f} m | "
           f"{'back within 0.3 m after ' + format(DT * recovered[0], '.1f') + ' s' if len(recovered) else 'never back within 0.3 m'} | "

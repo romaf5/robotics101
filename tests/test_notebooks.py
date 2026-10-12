@@ -141,3 +141,22 @@ def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
                # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
                and not (kind == "text/html" and "render(" in cells[i].source)]
     assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
+
+
+@pytest.mark.slow
+def test_notebook_3_cells_of_earlier_parts_can_be_rerun_after_run_all():
+    # As for notebook 1: after Run All, every code cell of Parts 10 to 12 again, alone and then Part by Part. The
+    # static checks are tests/test_cross_part_names.py (a later Part's rebinding, and the stricter both-ways rule).
+    cells, reruns = _rerun_notebook(3, parts=(10, 11, 12))
+    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (10, 11, 12) and "rerun_of" not in c.metadata
+                 for c in cells)
+    assert n_code > 80 and len(reruns) == 2 * n_code
+    errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
+    assert not errors, f"re-running cells of Parts 10 to 12 after Run All raised: {errors}"
+    timed = lambda i: "perf_counter" in cells[i].source or "Timer(" in cells[i].source
+    changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
+               if _outputs(c, kind) != _outputs(cells[i], kind)
+               # a cell that prints how long something took on this machine is compared by its figures only, and a
+               # clip MuJoCo renders by its printed output and figures (see the notebook 1 test)
+               and not (kind == "text" and timed(i)) and not (kind == "text/html" and "render(" in cells[i].source)]
+    assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"

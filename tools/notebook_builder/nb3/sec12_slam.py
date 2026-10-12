@@ -409,17 +409,17 @@ $\chi^2$.
 CELLS.append(src("slam", "connected_poses", "optimize_pose_graph"))
 
 CELLS.append(code(r"""
-optimized, info = optimize_pose_graph(odom.copy(), edges)         # start from dead reckoning; all 40 edges
+optimized, info_all = optimize_pose_graph(odom.copy(), edges)     # start from dead reckoning; all 40 edges
 
-print("chi-squared after each Gauss-Newton step:", np.round(info["chi2"], 2))
+print("chi-squared after each Gauss-Newton step:", np.round(info_all["chi2"], 2))
 print(f"\nposition error (RMS over the lap):  dead reckoning {absolute_trajectory_error(odom, truth):.2f} m"
       f"  ->  optimised {absolute_trajectory_error(optimized, truth):.2f} m")
 print("chi-squared of the true poses, for comparison:", round(graph_error(truth, edges), 1))
 print("the first pose did not move:", np.allclose(optimized[0], odom[0]))
 
 fig, ax = plt.subplots(figsize=(6.4, 3.0))
-ax.semilogy(info["chi2"], "-o")
-ax.set_xticks(range(len(info["chi2"])))
+ax.semilogy(info_all["chi2"], "-o")
+ax.set_xticks(range(len(info_all["chi2"])))
 finish(ax, "Energy after each Gauss-Newton step (log scale)", "Gauss-Newton step", "chi-squared")
 plt.show()
 """))
@@ -453,8 +453,8 @@ def frame(poses, text, with_spring=True):
 frames = [frame(odom, "odometry only: every spring at rest", with_spring=False)] * 15
 frames += [frame(odom, f"a loop closure appears   chi² = {graph_error(odom, edges):.0f}")] * 15
 for k in range(3):
-    steps = 30 if k == 0 else 5
-    for s in np.linspace(0, 1, steps):
+    n_frames = 30 if k == 0 else 5
+    for s in np.linspace(0, 1, n_frames):
         frames.append(frame((1 - s) * iterates[k] + s * iterates[k + 1], f"Gauss-Newton step {k + 1}"))
 frames += [frame(iterates[3], f"relaxed   chi² = {graph_error(iterates[3], edges):.1f}")] * 25
 plt.close(fig)
@@ -593,10 +593,13 @@ edge's error,
 
 $$S = J\,H^{-1}J^\top + \Omega^{-1}, \qquad d^2 = e^\top S^{-1} e .$$
 
-$d^2$ is a squared **Mahalanobis distance**: the error measured in units of its own standard deviation (for a
-single number it would be $(e/\sigma)^2$). For a true closure it follows a chi-squared distribution with 3
-degrees of freedom, which stays below 11.3 in 99% of cases. A candidate far above that is rejected. A Kalman
-filter can gate a measurement in the same way, by testing its innovation before the update.
+$d^2$ is the **squared Mahalanobis distance** of Part 11 (section 11.5, "Checking without the truth: the
+innovation test"): the error measured in units of its own standard deviation (for a single number it would be
+$(e/\sigma)^2$). For a true closure it follows a chi-squared distribution with 3 degrees of freedom, one per
+component of the edge error, which stays below 11.3 in 99% of cases (Part 11's gate was 9.2 because a range and
+a bearing are two components). A candidate far above that is rejected. This is the innovation test with which
+Part 11's Kalman filter gated a measurement before its update, applied to a candidate edge: $e$ plays the part
+of the innovation, and $S$ is again its covariance.
 
 The cell below inverts the whole of $H$, which is fine for 40 poses. A real system never forms that inverse
 (12.5 shows why); it recovers only the few covariance blocks the candidate edge needs from the sparse
@@ -666,7 +669,7 @@ edge.** $H$ has the same pattern as the graph.
 """))
 
 CELLS.append(code(r"""
-H = info["H"]                                               # from 12.3: 40 poses, 39 odometry edges, 1 loop closure
+H = info_all["H"]                                           # from 12.3: 40 poses, 39 odometry edges, 1 loop closure
 blocks = np.abs(H).reshape(n, 3, n, 3).sum(axis=(1, 3)) > 1e-9          # which 3x3 blocks are nonzero
 keep = np.arange(3, 3 * n)                                  # drop the fixed pose, as the solver does
 covariance = np.linalg.inv(H[np.ix_(keep, keep)])
@@ -932,45 +935,45 @@ rng = np.random.default_rng(0)
 dt, steps = 0.1, 330                                               # three circles of the figure-eight (11 s each)
 motion_noise, meas_noise = np.array([0.15, 0.10]), np.array([0.10, 0.03])   # std of [v, omega] and of [range, bearing]
 M_noise, R_noise = np.diag(motion_noise ** 2), np.diag(meas_noise ** 2)
-U = figure_eight(steps, dt)
+commands = figure_eight(steps, dt)
 x0 = np.array([5.0, 5.0, 0.0])
-X_true = drive(x0, U, dt, motion_noise, rng)                       # what the robot really did
+true_path = drive(x0, commands, dt, motion_noise, rng)             # what the robot really did
 
 L = len(LANDMARKS)
-mu, P, seen = np.zeros(3 + 2 * L), np.zeros((3 + 2 * L, 3 + 2 * L)), np.zeros(L, dtype=bool)
-mu[:3] = x0                                                        # the start pose is known exactly; the landmarks are not
+mu_slam, P_slam, seen = np.zeros(3 + 2 * L), np.zeros((3 + 2 * L, 3 + 2 * L)), np.zeros(L, dtype=bool)
+mu_slam[:3] = x0                                                   # the start pose is known exactly; the landmarks are not
 dead, estimate, snapshots = [x0], [x0], {}
-for k, u in enumerate(U):
+for k, u in enumerate(commands):
     dead.append(unicycle_step(dead[-1], u, dt))                    # dead reckoning: the commands, with no correction
-    mu, P = ekf_slam_predict(mu, P, u, dt, M_noise)
-    for index, z in observe(X_true[k + 1], LANDMARKS, meas_noise, rng, max_range=4.0):
-        mu, P, seen = ekf_slam_update(mu, P, z, index, R_noise, seen)
-    estimate.append(mu[:3].copy())
+    mu_slam, P_slam = ekf_slam_predict(mu_slam, P_slam, u, dt, M_noise)
+    for index, z in observe(true_path[k + 1], LANDMARKS, meas_noise, rng, max_range=4.0):
+        mu_slam, P_slam, seen = ekf_slam_update(mu_slam, P_slam, z, index, R_noise, seen)
+    estimate.append(mu_slam[:3].copy())
     if k + 1 in (1, 30, steps):
-        snapshots[k + 1] = (P.copy(), seen.copy())
+        snapshots[k + 1] = (P_slam.copy(), seen.copy())
 dead, estimate = np.array(dead), np.array(estimate)
 
-landmark_error = np.linalg.norm(mu[3:].reshape(L, 2) - LANDMARKS, axis=1)
+landmark_error = np.linalg.norm(mu_slam[3:].reshape(L, 2) - LANDMARKS, axis=1)
 print("landmarks seen:", int(seen.sum()), "of", L)
 print("error of each estimated landmark position (m):", landmark_error.round(2))
-print(f"robot position error, mean over the run:  EKF-SLAM {np.linalg.norm(estimate[:, :2] - X_true[:, :2], axis=1).mean():.2f} m,"
-      f"  dead reckoning {np.linalg.norm(dead[:, :2] - X_true[:, :2], axis=1).mean():.2f} m")
+print(f"robot position error, mean over the run:  EKF-SLAM {np.linalg.norm(estimate[:, :2] - true_path[:, :2], axis=1).mean():.2f} m,"
+      f"  dead reckoning {np.linalg.norm(dead[:, :2] - true_path[:, :2], axis=1).mean():.2f} m")
 """))
 
 CELLS.append(code(r"""
 fig, ax = plt.subplots(figsize=(7.6, 5.0))
-ax.plot(*X_true[:, :2].T, "--", color=MUTED, lw=1.2, label="true path")
+ax.plot(*true_path[:, :2].T, "--", color=MUTED, lw=1.2, label="true path")
 ax.plot(*dead[:, :2].T, color=PALETTE[1], lw=1.2, alpha=0.7, label="dead reckoning")
 ax.plot(*estimate[:, :2].T, color=PALETTE[0], lw=1.5, label="EKF-SLAM estimate")
 ax.plot(*LANDMARKS.T, "*", color=MUTED, ms=13, label="true landmarks")
-ax.plot(*mu[3:].reshape(L, 2).T, "+", color=PALETTE[0], ms=10, mew=2, label="estimated landmarks")
+ax.plot(*mu_slam[3:].reshape(L, 2).T, "+", color=PALETTE[0], ms=10, mew=2, label="estimated landmarks")
 for i, landmark in enumerate(LANDMARKS):
     ax.annotate(f"l{i}", landmark, xytext=(8, 6), textcoords="offset points", color=INK2)
 ax.set(xlim=(0, 10), ylim=(0, 10), aspect="equal")
 finish(ax, "EKF-SLAM: a path and a map from nothing", "x (m)", "y (m)", legend=False)
 ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
 plt.tight_layout(); plt.show()
-print("standard deviation the filter reports for each landmark coordinate (m):", np.sqrt(np.diag(P)[3:]).round(3))
+print("standard deviation the filter reports for each landmark coordinate (m):", np.sqrt(np.diag(P_slam)[3:]).round(3))
 """))
 
 CELLS.append(code(r"""

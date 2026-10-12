@@ -256,10 +256,12 @@ def _parse(source):
     return ast.parse("\n".join(lines))
 
 
-def collisions(cells):
+def collisions(cells, both_ways=False):
     """[(cell index, name, index of the cell that bound it, index of the later Part's cell that rebinds it)].
 
-    cells: notebook cells (with metadata "part"; setup cells have none and count as Part 0)."""
+    cells: notebook cells (with metadata "part"; setup cells have none and count as Part 0).
+    both_ways: count a cell of an *earlier* Part that binds the name to another object as well (the last element is
+    then that cell): a learner who re-runs it and then the reading cell meets the same failure."""
     functions, latest, history = {}, {}, []        # latest: name -> (cell index, identity, part)
     reads = []
     for i, c in enumerate(cells):
@@ -281,7 +283,8 @@ def collisions(cells):
             history.append((i, part, n, identity))
     found = []
     for i, part, n, (j, identity, _) in reads:
-        later = next((k for k, p, m, ident in history if m == n and p > part and k > i and ident != identity), None)
+        other = (lambda k, p: p != part) if both_ways else (lambda k, p: p > part and k > i)
+        later = next((k for k, p, m, ident in history if m == n and other(k, p) and ident != identity), None)
         if later is not None:
             found.append((i, n, j, later))
     return found
@@ -355,10 +358,18 @@ def test_imports_of_one_object_and_pasted_package_source_are_not_rebindings():
     assert collisions(cells) == [(2, "wrap_angle", 1, 4)]
 
 
+def test_both_ways_also_counts_an_earlier_part_that_binds_the_name():
+    # Part 1's t is a scratch name; Part 2 reads its own t in a later cell. Re-running Part 1's cell breaks Part 2's.
+    cells = _cells(("t = 0.5", 1), ("t = [1, 2, 3]", 2), ("print(t[0])", 2), ("t = 'x'\nprint(t)", 2))
+    assert collisions(cells) == []
+    assert collisions(cells, both_ways=True) == [(2, "t", 1, 0)]
+    same_object = _cells(("from math import pi", 1), ("from math import pi", 2), ("print(pi)", 2))
+    assert collisions(same_object, both_ways=True) == []
+
+
 # ------------------------------------------------------------------------------------------- the notebooks
 _KNOWN = {      # notebooks whose sections are fixed by their own integration task, not by the notebook 1 round
     2: "notebook 2's integration task removes these collisions (see the list in the notebook 1 final-fix report)",
-    3: "notebook 3's integration task removes these collisions (see the list in the notebook 1 final-fix report)",
 }
 
 
@@ -370,3 +381,14 @@ def test_no_cell_reads_a_name_that_a_later_part_rebinds(n):
     assert not found, (f"notebook {n}: {len(found)} cells read a module-level name that a later Part rebinds. "
                        "Give Part-local globals Part-specific names, or pass them as arguments:\n"
                        + _describe(cells, found))
+
+
+def test_notebook_3_no_cell_reads_a_name_that_any_other_part_binds():
+    # Notebook 3 also holds the rule the other way round: no cell reads a name that an *earlier* Part binds to
+    # another object (Part 13's image size H and intrinsics K against Part 11's measurement Jacobian and gain, say).
+    # Notebook 1 keeps one harmless case (Part 4 continues an rng that Parts 1 and 3 also bind), so this is not yet
+    # asked of every notebook.
+    cells = assemble.build(3).cells
+    found = collisions(cells, both_ways=True)
+    assert not found, (f"notebook 3: {len(found)} cells read a module-level name that another Part binds:\n"
+                       + _describe(cells, found).replace("rebound in", "also bound in"))
