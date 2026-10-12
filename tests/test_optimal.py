@@ -90,8 +90,6 @@ def test_ilqr_with_active_limits_never_reports_a_false_convergence(u_limit, reg)
     assert np.abs(U).max() <= u_limit and all(b <= a for a, b in zip(info["costs"], info["costs"][1:]))
     assert info["costs"][-1] >= J_opt * (1 - 1e-6)                           # the reference really is the optimum
     assert not info["converged"] or info["costs"][-1] <= J_opt * (1 + 1e-3)
-    print(f"u_limit={u_limit} reg={reg:g} converged={info['converged']} J={info['costs'][-1]:.4f} J*={J_opt:.4f} "
-          f"gap={info['costs'][-1] / J_opt - 1:.2e} accepted={len(info['costs']) - 1}")
 
 def test_cost_gradient_matches_finite_differences():
     A, B = np.array([[1.0, 0.1], [0.0, 1.0]]), np.array([[0.005], [0.1]]); Q, R, Qf, N = np.diag([1.0, 2.0]), np.eye(1) * 0.3, np.eye(2) * 5, 20
@@ -119,6 +117,12 @@ def test_mppi_weights_are_finite_and_favour_low_cost():
         for lam in (1e-9, 1.0, 1e9):
             w = mppi_weights(costs, lam)
             assert np.all(np.isfinite(w)) and w.sum() == pytest.approx(1.0) and w.argmax() == costs.argmin()
+
+@pytest.mark.parametrize("costs", [[np.inf, np.inf, np.inf], [np.nan, np.inf, -np.inf, np.nan], [np.nan]])
+def test_mppi_weights_are_uniform_when_no_cost_is_finite(costs):
+    # every rollout blew up: no sample is better than another, and the update must not be NaN
+    w = mppi_weights(np.array(costs), 1.0)
+    assert np.all(np.isfinite(w)) and np.allclose(w, 1 / len(costs))
 
 def test_mppi_swings_up_and_holds_the_cartpole():
     cost = lambda X, U: quadratic_cost(X, U, np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.01]]), np.diag([10.0, 100.0, 1.0, 1.0]), np.zeros(4), (1,))

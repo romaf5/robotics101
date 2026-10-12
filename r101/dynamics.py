@@ -159,24 +159,29 @@ class CartPoleParams:
     g: float = 9.81  # m/s²
 
 
-def cartpole_dynamics(x, u, p=CartPoleParams()):
-    """State derivative of the cart-pole at x = [p, θ, ṗ, θ̇] with force u; batched over leading dimensions."""
+def cartpole_dynamics(x, u, params=CartPoleParams()):
+    """State derivative of the cart-pole at x = [p, θ, ṗ, θ̇] with force u (one number per state); batched."""
     x, u = np.asarray(x, dtype=float), np.asarray(u, dtype=float)
+    if u.ndim >= x.ndim:  # u has the shape of x without its last axis (or broadcasts to it)
+        raise ValueError(f"u is one force per state: shape {x.shape[:-1]} for x of shape {x.shape}, got {u.shape}; "
+                         "for controls of shape (..., 1) pass u[..., 0]")
     theta, p_dot, theta_dot = x[..., 1], x[..., 2], x[..., 3]  # the cart position x[..., 0] does not enter
     s, c = np.sin(theta), np.cos(theta)
+    mc, mp, l, g = params.mc, params.mp, params.l, params.g
     # the two Lagrange equations solved for the accelerations (derivation at the top of the module)
-    p_ddot = (u + p.mp * s * (p.g * c - p.l * theta_dot**2)) / (p.mc + p.mp * s**2)
-    theta_ddot = (c * p_ddot + p.g * s) / p.l
+    p_ddot = (u + mp * s * (g * c - l * theta_dot**2)) / (mc + mp * s**2)
+    theta_ddot = (c * p_ddot + g * s) / l
     return np.stack([p_dot, theta_dot, p_ddot, theta_ddot], axis=-1)
 
 
-def cartpole_energy(x, p=CartPoleParams()):
+def cartpole_energy(x, params=CartPoleParams()):
     """Total energy of the cart-pole at x = [p, θ, ṗ, θ̇], zero potential at the pivot height; batched."""
     x = np.asarray(x, dtype=float)
     theta, p_dot, theta_dot = x[..., 1], x[..., 2], x[..., 3]
-    T = (0.5 * (p.mc + p.mp) * p_dot**2 - p.mp * p.l * np.cos(theta) * p_dot * theta_dot  # the cross term couples
-         + 0.5 * p.mp * p.l**2 * theta_dot**2)  # cart and pole: the point mass moves with both
-    V = p.mp * p.g * p.l * np.cos(theta)  # highest when upright (θ = 0)
+    mc, mp, l, g = params.mc, params.mp, params.l, params.g
+    T = (0.5 * (mc + mp) * p_dot**2 - mp * l * np.cos(theta) * p_dot * theta_dot  # the cross term couples
+         + 0.5 * mp * l**2 * theta_dot**2)  # cart and pole: the point mass moves with both
+    V = mp * g * l * np.cos(theta)  # highest when upright (θ = 0)
     return T + V
 
 
@@ -188,5 +193,7 @@ def mj_mass_matrix(model, data):
 
 
 def mj_bias(model, data):
-    """(nv,) copy of MuJoCo's bias forces C(q, q̇) q̇ + g(q); call mujoco.mj_forward(model, data) first."""
+    """(nv,) copy of MuJoCo's bias forces C(q, q̇) q̇ + g(q); call mujoco.mj_forward(model, data) first.
+
+    Passive forces such as joint damping are in data.qfrc_passive and are not included."""
     return data.qfrc_bias.copy()

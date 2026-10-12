@@ -74,7 +74,7 @@ def task_inertia(J, M, damping=1e-4):
 
 
 def operational_space_torque(J, M, bias, a_task, damping=1e-4):
-    """Operational-space control τ = Jᵀ Λ a_task + bias: joint torques that give the tool the acceleration a_task."""
+    """Operational-space control τ = Jᵀ Λ a_task + bias; J̇ q̇ and passive joint forces (damping) not compensated."""
     return J.T @ task_inertia(J, M, damping) @ a_task + bias  # wrench F = Λ a, mapped to joints by Jᵀ; J̇ q̇ ignored
 
 
@@ -84,11 +84,13 @@ def nullspace_projector(J, M, damping=1e-4):
 
 
 def impedance_torque(J, pose_err, twist, K, D, bias, tau_posture=None, M=None):
-    """Impedance control τ = Jᵀ (K e - D v) + bias, plus N τ_posture when tau_posture and M are given."""
+    """Impedance control τ = Jᵀ (K e - D v) + bias, plus N τ_posture when tau_posture is given (it needs M for N)."""
     K = np.diag(K) if np.ndim(K) == 1 else K  # (6,) stiffnesses or a full (6, 6) matrix
     D = np.diag(D) if np.ndim(D) == 1 else D
     tau = J.T @ (K @ pose_err - D @ twist) + bias  # spring towards the goal, damper on the twist, gravity cancelled
-    if tau_posture is not None and M is not None:
+    if tau_posture is not None:
+        if M is None:
+            raise ValueError("tau_posture needs the mass matrix M: pass M=... (the null-space projector uses it)")
         tau = tau + nullspace_projector(J, M) @ tau_posture  # posture torques that leave the tool alone
     return tau
 
@@ -101,7 +103,9 @@ def saturate(tau, limit):
 def simulate(model, data, controller, duration, record_fps=None, camera=None, width=480, height=360, tau_limit=None):
     """Run controller(model, data, t) -> τ (7,) on the Panda's arm motors for duration seconds; return the log.
 
-    After a divergence, rebuild the model and data before simulating again: MuJoCo may have reset the state."""
+    With record_fps, frames are rendered from camera: None (the free camera), a camera's name or id, or a
+    mujoco.MjvCamera. After a divergence, rebuild the model and data before simulating again: MuJoCo may have reset
+    the state."""
     tau_limit = model.actuator_ctrlrange[:7, 1] if tau_limit is None else tau_limit  # the motors' torque limits
     steps_per_frame = max(1, round(1 / (record_fps * model.opt.timestep))) if record_fps else None
     if record_fps:

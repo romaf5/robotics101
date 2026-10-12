@@ -210,7 +210,7 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
                 break
         small_step = not accepted or J - J_new < tol * abs(J)  # the cost stood still, or nearly
         # 4. after a success move to the new trajectory, linearise there and trust the model more; else trust it less
-        if accepted:
+        if accepted:  # reg stops at 1e-6, so that after many successes a failed step needs few raises to matter
             X, U, J, reg = X_new, U_new, J_new, max(reg / 10, 1e-6)
             info["costs"].append(J)
             info["X_history"].append(X)
@@ -221,7 +221,8 @@ def ilqr(F, x0, U0, Q, R, Qf, x_goal, angle_indices=(), iters=100, reg=1e-3, tol
         # 5. are we done? Only if the cost stood still and the gradient says there is nothing left to gain
         if small_step:
             gain_bound = ilqr_gain_bound(A, B, state_error(X, x_goal, angle_indices), U, Q, R, Qf, u_limit)
-            if gain_bound <= 10 * tol * abs(J) + 1e-12:
+            # the bound overstates what a step can gain (it assumes the least curvature, R): allow it 10 times tol
+            if gain_bound <= 10 * tol * abs(J) + 1e-12:  # (+ 1e-12: a cost of exactly 0 is converged too)
                 info["converged"], info["K"] = True, K
                 break
     return X, U, info  # info["K"]: feedback gains with a plus sign, u = U[t] + K[t] (x - X[t]); LQR uses u = -K x

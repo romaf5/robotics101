@@ -122,6 +122,18 @@ def test_cartpole_equilibria_batching_and_energy():
         x = rk4_step(f, x, 0.0, 1e-3)
     assert abs(cartpole_energy(x) - E0) < 1e-6
 
+@pytest.mark.parametrize("x_shape, u_shape", [((4,), (1,)), ((6, 4), (6, 1)), ((5, 3, 4), (5, 3, 1)), ((4,), (3,))])
+def test_cartpole_dynamics_says_which_shape_the_force_must_have(x_shape, u_shape):
+    # A control of shape (1,) or (N, 1) is what a caller of the samplers holds; the dynamics want one number per state.
+    x, u = rng.uniform(-1, 1, x_shape), rng.uniform(-5, 5, u_shape)
+    with pytest.raises(ValueError, match=r"one force per state.*pass u\[\.\.\., 0\]") as error:
+        cartpole_dynamics(x, u)
+    assert f"shape {x_shape[:-1]} for x of shape {x_shape}, got {u_shape}" in str(error.value)   # what to pass, exactly
+    if u_shape[-1] == 1:                                                # the advice in the message works
+        assert np.allclose(cartpole_dynamics(x, u[..., 0]), np.stack([cartpole_dynamics(xi, ui) for xi, ui in
+                                                                      zip(x.reshape(-1, 4), u.reshape(-1))]).reshape(x.shape))
+
+
 def test_cartpole_energy_is_batched():
     X = rng.uniform(-2, 2, (5, 3, 4))
     E = cartpole_energy(X)

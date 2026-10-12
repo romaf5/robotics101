@@ -178,7 +178,8 @@ def test_impedance_torque_accepts_vector_or_matrix_gains_and_adds_posture_in_the
     tau_posture = rng.normal(size=7)
     with_posture = impedance_torque(J, e, v, K, D, bias, tau_posture=tau_posture, M=M)
     assert np.allclose(J @ np.linalg.solve(M, with_posture - tau), 0, atol=1e-6) and not np.allclose(with_posture, tau)
-    assert np.allclose(impedance_torque(J, e, v, K, D, bias, tau_posture=tau_posture), tau)   # without M: no posture term
+    with pytest.raises(ValueError, match="tau_posture needs the mass matrix M"):        # never dropped silently
+        impedance_torque(J, e, v, K, D, bias, tau_posture=tau_posture)
 
 def test_impedance_control_displaces_by_force_over_stiffness():
     model, data = load_panda(torque_control=True); chain = panda_chain(model)
