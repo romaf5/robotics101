@@ -1,12 +1,7 @@
 import mujoco, numpy as np, pytest
-from r101.geometry import wrap_angle
+from r101.envs.unicycle import range_bearing
 from r101.slam import *
 rng = np.random.default_rng(0)
-
-def range_bearing(x, landmark):
-    # stand-in for r101.envs.unicycle.range_bearing (Task 3, written in parallel): range, then bearing from the heading
-    d = landmark - x[:2]
-    return np.array([np.hypot(d[0], d[1]), wrap_angle(np.arctan2(d[1], d[0]) - x[2])])
 
 def test_se2_helpers_round_trip_and_compose():
     a, b = np.array([1.0, 2.0, 0.5]), np.array([-0.3, 0.8, -2.0])
@@ -80,6 +75,13 @@ def test_disconnected_graphs_and_bad_fixed_indices_are_rejected():
             optimize_pose_graph(odom.copy(), edges, fixed=bad)
     assert connected_poses(two_chains, 0) == {0, 1, 2, 3, 4} and connected_poses(edges, 9) == set(range(10))
 
+@pytest.mark.parametrize("i, j", [(3, 10), (-1, 4), (12, 2)])
+def test_an_edge_to_a_pose_that_does_not_exist_is_rejected(i, j):
+    _, odom, edges = make_loop(n=10, rng=np.random.default_rng(0))
+    bad = Edge(i, j, np.zeros(3), np.eye(3))
+    with pytest.raises(ValueError, match=rf"edge \({i}, {j}\) joins a pose outside 0\.\.9"):
+        optimize_pose_graph(odom.copy(), edges + [bad])
+
 def _walls_scan(v):
     # three walls sampled every 3/59 m (5 cm) along x and 2/59 m along y; source = target seen from the transform v2t(v)
     t = np.linspace(0, 1, 60); target = np.concatenate([np.column_stack([3 * t, 0 * t]), np.column_stack([0 * t, 2 * t]), np.column_stack([3 * t, 2 + 0.3 * np.sin(6 * t)])])
@@ -98,9 +100,23 @@ def test_icp_slides_along_walls_from_a_larger_misalignment():
     source, target, T_true = _walls_scan(np.array([0.2, -0.1, 0.15]))
     T, info = icp_2d(source, target, iters=50)
     rmse = info["rmse"]
-    assert all(b <= a for a, b in zip(rmse, rmse[1:])) and rmse[-1] < 0.2 * rmse[0]
+    # never increasing, up to rounding: each update lowers the matched pairs' error and re-matching lowers it further
+    assert all(b <= a * (1 + 1e-9) + 1e-12 for a, b in zip(rmse, rmse[1:])) and rmse[-1] < 0.2 * rmse[0]
     assert np.linalg.norm(T[:2, 2] - T_true[:2, 2]) < 0.062                # about 1.5x the measured 0.0414 m
     assert abs(t2v(T @ np.linalg.inv(T_true))[2]) < 0.023                 # about 1.5x the measured 0.0156 rad
+
+def test_icp_rmse_entry_k_is_measured_under_the_transform_after_k_updates():
+    # info["rmse"] lags the returned T by one update: entry k is the distance under icp_2d(..., iters=k)'s transform
+    source, target, _ = _walls_scan(np.array([0.2, -0.1, 0.15]))
+    T, info = icp_2d(source, target, iters=6)
+    assert len(info["rmse"]) == 6
+    def rms_under(T_k):
+        moved = source @ T_k[:2, :2].T + T_k[:2, 2]
+        return np.sqrt(np.mean(np.min(np.sum((moved[:, None] - target[None]) ** 2, axis=2), axis=1)))
+    for k in range(6):
+        assert info["rmse"][k] == pytest.approx(rms_under(icp_2d(source, target, iters=k)[0] if k else np.eye(3)))
+    assert rms_under(T) < info["rmse"][-1]                                # the returned T is one update further on
+    assert "lags" in icp_2d.__doc__                                       # and the docstring says so
 
 def test_icp_from_a_rough_initial_guess_recovers_a_larger_misalignment_exactly():
     # T0 (from odometry, say) puts ICP within a point spacing: the truth composed with the small error used above

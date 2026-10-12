@@ -69,6 +69,33 @@ def test_planners_report_impossible_queries_without_hanging():
     assert rrt(bad, b, box_sample, wall, 0.3, 300, np.random.default_rng(0))[1]["reason"] == "start in collision"
     assert rrt(a, bad, box_sample, wall, 0.3, 300, np.random.default_rng(0))[1]["reason"] == "goal in collision"
 
+def test_astar_refuses_a_start_or_goal_outside_the_grid():
+    occ = np.zeros((10, 12), bool)
+    for start, goal, name in [((10, 3), (2, 2), "start"), ((2, 2), (3, 12), "goal"), ((-1, 3), (2, 2), "start"),
+                              ((2, 2), (4, -2), "goal")]:
+        for wrap in (False, True):                                          # a negative index must not wrap silently
+            with pytest.raises(ValueError, match=f"{name} .* is outside the 10 x 12 grid"):
+                astar(occ, start, goal, wrap=wrap)
+
+def test_prm_query_reports_a_start_or_goal_in_collision():
+    rng = np.random.default_rng(0); nodes, edges = prm(box_sample, is_free, 100, 8, rng)
+    inside = np.array([np.arctan2(0.9, 1.2), 0.0])                          # link 1 through the first obstacle
+    assert not is_free(inside)
+    path, info = prm_query(nodes, edges, inside, GOAL, is_free)
+    assert path is None and info["reason"] == "start in collision"
+    path, info = prm_query(nodes, edges, START, inside, is_free)
+    assert path is None and info["reason"] == "goal in collision"
+
+def test_an_empty_roadmap_answers_no_path_or_the_direct_edge():
+    wall = lambda q: abs(q[0]) > 0.2                                       # a slab across the whole space
+    in_the_wall = lambda rng: rng.uniform(-0.2, 0.2, 2)                    # every sample lands in it
+    nodes, edges = prm(in_the_wall, wall, 20, 5, np.random.default_rng(0))
+    assert len(nodes) == 0 and edges == []
+    path, info = prm_query(nodes, edges, np.array([-1.0, 0.0]), np.array([1.0, 0.0]), wall)
+    assert path is None and info["reason"] == "no path"
+    path, info = prm_query(nodes, edges, np.array([-1.0, 0.0]), np.array([-0.5, 0.3]), wall)   # both on one side
+    assert np.allclose(path, [[-1.0, 0.0], [-0.5, 0.3]]) and info["cost"] == pytest.approx(np.hypot(0.5, 0.3))
+
 def test_shortcut_never_lengthens_and_keeps_the_path_valid():
     path, _ = rrt(START, GOAL, box_sample, is_free, 0.3, 5000, np.random.default_rng(3))
     short = shortcut(path, is_free, 200, np.random.default_rng(0))

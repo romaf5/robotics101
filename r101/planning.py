@@ -39,6 +39,9 @@ def astar(occupied, start, goal, diagonal=True, wrap=False, weight=1.0):
     """Cheapest path between grid cells (i, j) through free cells; a diagonal step needs both cells beside it free."""
     n_i, n_j = occupied.shape
     start, goal = tuple(start), tuple(goal)
+    for name, cell in (("start", start), ("goal", goal)):  # a negative index would wrap round silently: refuse it
+        if not (0 <= cell[0] < n_i and 0 <= cell[1] < n_j):
+            raise ValueError(f"{name} {cell} is outside the {n_i} x {n_j} grid")
     info = {"expanded": [], "cost": float("inf"), "reason": None}
     if occupied[start] or occupied[goal]:
         info["reason"] = "start in collision" if occupied[start] else "goal in collision"
@@ -119,7 +122,7 @@ def prm_query(nodes, edges, start, goal, is_free, k=10, step=0.05):
     if not is_free(start) or not is_free(goal):
         info["reason"] = "start in collision" if not is_free(start) else "goal in collision"
         return None, info
-    points = np.vstack([nodes, start, goal])
+    points = np.vstack([np.reshape(nodes, (-1, len(start))), start, goal])  # a roadmap with no node has shape (0,)
     s, g = len(nodes), len(nodes) + 1  # indices of the start and the goal in points
     edges = list(edges)
     for new in (s, g):  # join the start and the goal to their k nearest points by free edges

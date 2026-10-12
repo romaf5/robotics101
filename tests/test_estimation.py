@@ -19,6 +19,17 @@ def test_jacobians_match_finite_differences():
     assert np.allclose(V, numeric_jacobian(lambda c: unicycle_step(x, c, 0.1), u), atol=1e-6)
     assert np.allclose(range_bearing_jacobian(x, lm), numeric_jacobian(lambda s: range_bearing(s, lm), x), atol=1e-6)
 
+@pytest.mark.parametrize("omega", [0.0, 3e-6, -4e-6])
+def test_jacobians_on_a_straight_step_use_the_small_turn_limit(omega):
+    # |omega dt| < 1e-6 takes the branch ds/d(dtheta) = -dtheta/12; it must agree with finite differences too
+    x, u, dt = np.array([1.0, 2.0, 0.7]), np.array([0.8, omega]), 0.1
+    assert abs(omega * dt) < 1e-6
+    G, V = unicycle_jacobians(x, u, dt)
+    assert np.allclose(G, numeric_jacobian(lambda s: unicycle_step(s, u, dt), x), atol=1e-6)
+    assert np.allclose(V, numeric_jacobian(lambda c: unicycle_step(x, c, dt), u), atol=1e-6)
+    # on a straight step a turn rate moves the end point sideways by v dt² / 2 per rad/s, along the heading's normal
+    assert np.allclose(V[:2, 1], 0.8 * dt**2 / 2 * np.array([-np.sin(0.7), np.cos(0.7)]), atol=1e-9)
+
 def test_histogram_filter_normalises_spreads_and_sharpens():
     b = np.zeros(20); b[5] = 1.0
     b2 = histogram_predict(b, np.array([0.1, 0.8, 0.1]))

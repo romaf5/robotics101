@@ -50,7 +50,7 @@ def kf_update(mu, P, z, H, R):
     y = z - H @ mu  # innovation: what the measurement says that the prediction did not
     S = H @ P @ H.T + R  # innovation covariance
     K = P @ H.T @ np.linalg.inv(S)  # gain: how far to trust the innovation
-    mu = mu + K @ y
+    mu = mu + K @ y  # correct the mean: move by the fraction K of the innovation
     I_KH = np.eye(len(mu)) - K @ H
     P = I_KH @ P @ I_KH.T + K @ R @ K.T  # Joseph update: stays positive definite despite rounding
     return mu, (P + P.T) / 2, K
@@ -97,8 +97,8 @@ def ekf_update(mu, P, z, landmark, R):
     y[1] = wrap_angle(y[1])  # bearings near ±π: compare directions, not numbers
     S = H @ P @ H.T + R  # innovation covariance
     K = P @ H.T @ np.linalg.inv(S)  # gain
-    mu = mu + K @ y
-    mu[2] = wrap_angle(mu[2])
+    mu = mu + K @ y  # correct the mean: move by the fraction K of the innovation
+    mu[2] = wrap_angle(mu[2])  # the correction can carry the heading across ±π: bring it back into [-π, π)
     I_KH = np.eye(3) - K @ H
     P = I_KH @ P @ I_KH.T + K @ R @ K.T  # Joseph update
     return mu, (P + P.T) / 2

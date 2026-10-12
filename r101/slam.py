@@ -103,6 +103,9 @@ def optimize_pose_graph(poses, edges, iters=30, fixed=0, tol=1e-9):
         raise ValueError("no pose is fixed")
     if not 0 <= fixed < N:
         raise ValueError("fixed pose index out of range")
+    for edge in edges:  # a negative index would silently mean a pose counted from the end
+        if not (0 <= edge.i < N and 0 <= edge.j < N):
+            raise ValueError(f"edge ({edge.i}, {edge.j}) joins a pose outside 0..{N - 1}")
     used = {k for edge in edges for k in (edge.i, edge.j)}
     reached = connected_poses(edges, fixed)
     for k in range(N):
@@ -191,7 +194,10 @@ def absolute_trajectory_error(poses, truth):
 
 
 def icp_2d(source, target, iters=30, T0=None):
-    """ICP: the (3, 3) T mapping source onto target. A local method: along walls, start T0 within a point spacing."""
+    """ICP: the (3, 3) T mapping source onto target. A local method: along walls, start T0 within a point spacing.
+
+    info["rmse"][k] is the RMS distance to the nearest target point under the guess after k updates, measured
+    before update k + 1: the list lags the returned T by one update (which is negligible once ICP has converged)."""
     T = np.eye(3) if T0 is None else np.array(T0, dtype=float)
     rmse = []
     for _ in range(iters):
@@ -200,7 +206,7 @@ def icp_2d(source, target, iters=30, T0=None):
         # match every moved point to its nearest target point (brute force over all pairs)
         d2 = np.sum((moved[:, None, :] - target[None, :, :]) ** 2, axis=2)
         matched = target[np.argmin(d2, axis=1)]
-        rmse.append(float(np.sqrt(np.mean(np.min(d2, axis=1)))))
+        rmse.append(float(np.sqrt(np.mean(np.min(d2, axis=1)))))  # under the current guess, before this update
         # closed-form rigid alignment of the matched pairs: centre both sets, SVD of the cross-covariance
         mu_s, mu_t = moved.mean(axis=0), matched.mean(axis=0)
         U, _, Vt = np.linalg.svd((moved - mu_s).T @ (matched - mu_t))
