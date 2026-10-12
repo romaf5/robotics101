@@ -39,8 +39,9 @@ ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size
 ```
 
 The tests marked `slow` run `render.render` end to end on two small scenes that fail on purpose, and run the
-pick-and-place expert for a hundred episodes; the quick run leaves them out and takes a few minutes. No test
-executes a whole notebook: that is what the two `run_nb.py` commands above are for. Every contact sheet goes to
+pick-and-place expert for a hundred episodes; the quick run leaves them out and takes a few minutes. The slow
+`tests/test_notebooks.py` executes every notebook, both variants, in fast mode on the CPU; while writing a Part,
+the two `run_nb.py` commands above (normal mode) are the check to run. Every contact sheet goes to
 `media/previews/`, which git ignores; nothing is written beside the videos, so `git add videos` stages only the
 mp4, srt and vtt.
 
