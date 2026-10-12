@@ -99,8 +99,16 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
 - **Every Part must run after a kernel restart with only the notebook's setup cells.** Do not use a helper that
   another Part's cell defines. Code shared by several Parts lives in the `r101` package: algorithms shown with
   `src(...)`, plotting helpers imported in the cell that uses them (`from r101.plot3d import axes_3d, draw_frame`).
-  Add a plotting helper that more than one Part needs to `r101/plot3d.py` (or a sibling module), with a test.
-  Such modules must not import torch or mujoco.
+  Add a plotting helper that more than one Part needs to `r101/plot3d.py` (3-D) or `r101/plot2d.py` (2-D, such
+  as `draw_planar_arm`), with a test. Such modules must not import torch or mujoco.
+- **A cell may not depend on a module-level name that another Part's cells rebind; give Part-local globals
+  Part-specific names, or pass them as arguments.** All Parts of a notebook share one kernel, and a learner goes
+  back after Run All and re-runs an earlier cell: if a later Part has rebound `dt`, `lengths`, `q_start` or a
+  helper such as `draw_arm`, that cell fails far from the cause or quietly prints something else. A name a
+  cell assigns before it reads it (`fig`, `ax`, a loop variable) is safe; a name it reads from an earlier cell,
+  directly or inside a function it calls, must belong to its own Part (`arm_lengths`, `q_arm`, `panda_model`).
+  Imports of one package object and `src(...)` cells bind the same function every time, so they are no
+  rebinding. `tests/test_cross_part_names.py` checks this for every notebook.
 - **Cells are small and fast.** One idea per cell, each under about 5 seconds.
 - **Print checks as sentences:** `print("R(a) R(b) == R(a + b):", np.allclose(...))`.
 - **No "-0." in printed arrays:** write `.round(2) + 0.0`.
@@ -118,8 +126,11 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   all 30 characters or fewer (numbers, say) is exempt. Do not ask about the exact example the preceding paragraph
   just worked: change the axes, the numbers or the direction so that the rule has to be applied.
 - **Exercises:** a starter that raises `NotImplementedError`, tests in a function named `_tests`, a reference
-  solution. The exercise must not be answerable by copying a worked cell above it: change the direction, the
-  unknown or the frame. If a package function is the answer, show it with `src` after the exercise, not before.
+  solution. The exercise must not be answerable by copying a worked cell above it (change the direction, the
+  unknown or the frame), nor by transcribing a formula its own text prints: let it need an idea of the Part, and
+  let the exercises of a notebook get harder as it goes. If a package function is the answer, show it with `src`
+  after the exercise, not before, and give the learner's function another name (`my_inv_T`, `my_pose_error`), so
+  that re-running the exercise never replaces the package's function that later cells use.
   Order the assertions from the most basic failure to the most specific. Add assertions that recognise a
   particular wrong answer and name the mistake, each guarded so that it fires only for that mistake, with a general
   message last. Test data must not be special where a wrong formula would coincide with the right one: in the case
@@ -236,6 +247,11 @@ Notebook
 2. You have read every output and looked at every figure and at several frames of every clip.
 3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
 4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
+   `python -m pytest -q tests/test_cross_part_names.py` passes: no cell reads a name that a later Part rebinds
+   (the test lists each cell, name and rebinding cell). Notebook 1 also has the executed check,
+   `tests/test_notebooks.py::test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all` (slow, about two
+   minutes): after Run All it re-runs every code cell of Parts 1 to 3, alone and then Part by Part, and expects
+   no error and the same outputs.
 5. No quiz has its correct option as the longest; no quiz repeats the example just worked; no exercise can be
    answered by copying a cell above it. The exercise tests were run against wrong solutions.
 
