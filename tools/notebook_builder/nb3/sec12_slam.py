@@ -367,7 +367,7 @@ CELLS += quiz_cells("12.1",
     "The wheel-built path leaves the wheel springs at rest, but the camera springs between the same poses "
     "disagree with it, so there is energy to lose. Each step is now measured twice, and the minimum puts it at "
     "the information-weighted average of its two measurements: the noise of a step shrinks (by about a third "
-    "for two equal sensors), and so does the drift. It does not go away, because nothing ties a late pose to an "
+    "for two equal sensors), and so, on average, does the drift. It does not go away, because nothing ties a late pose to an "
     "early one except the chain itself: the averaged steps still accumulate. Only a measurement between distant "
     "poses, a loop closure, can cancel accumulated error. 'Nothing' is the right answer for a single chain, "
     "which has exactly one measurement per step and nothing to reconcile. A sum of squares never picks one of "
@@ -845,7 +845,8 @@ def true_partners(source, target, T, T_true, tol=0.3):
     nearest = target[np.argmin(np.sum((moved[:, None, :] - target[None, :, :]) ** 2, axis=2), axis=1)]
     return np.mean(np.linalg.norm(nearest - belongs, axis=1) < tol)
 
-print("  true turn   ICP's turn   position error   final RMS distance   matched to the true partner: at first, at the end")
+print(f"the robot moves {np.linalg.norm(pose_j[:2] - pose_i[:2]):.2f} m between the scans in every row (to where pose j was); only the turn changes")
+print("  true turn   ICP's turn   ICP's shift   position error   final RMS distance   matched to the true partner: at first, at the end")
 results = {}
 for turn_deg in [10, 30, 60, 90, 120, 180]:
     pose_k = np.array([1.9, 1.4, pose_i[2] + np.deg2rad(turn_deg)])
@@ -854,7 +855,7 @@ for turn_deg in [10, 30, 60, 90, 120, 180]:
     z_k, z_true_k = t2v(T_k), relative_pose(pose_i, pose_k)
     results[turn_deg] = (scan_k, T_k, z_true_k)
     first, last = true_partners(scan_k, scan_i, np.eye(3), v2t(z_true_k)), true_partners(scan_k, scan_i, T_k, v2t(z_true_k))
-    print(f"{turn_deg:10d}° {np.rad2deg(z_k[2]):11.1f}° {np.linalg.norm(z_k[:2] - z_true_k[:2]):14.3f} m {info_k['rmse'][-1]:18.3f} m"
+    print(f"{turn_deg:10d}° {np.rad2deg(z_k[2]):11.1f}° {np.linalg.norm(z_k[:2]):11.2f} m {np.linalg.norm(z_k[:2] - z_true_k[:2]):14.3f} m {info_k['rmse'][-1]:18.3f} m"
           f" {100 * first:27.0f}% {100 * last:9.0f}%")
 
 scan_k, T_fail, z_true_k = results[90]
@@ -880,11 +881,12 @@ CELLS.append(md(r"""
   rows: at 30° and 60° almost none of the first matches join a point to its true partner (within 30 cm of where it belongs),
   and it works anyway. Wrong matches are harmless as long as they still agree, on average, about which way to
   move, and each step then makes the next matches better; by the end every point has its true partner.
-* From 90° on they no longer agree. The "ICP's turn" column shows what happened: ICP rotated the scan by a
-  few degrees *the wrong way* and stopped. From the identity each wall was paired with the wrong wall, the
-  best rigid motion for those pairs was a small one, and ICP settled into the nearest local minimum, close to
-  where it started, with not one point matched to its true partner (last column, and the left picture). ICP
-  never increases its error, so it cannot climb out.
+* From 90° on they no longer agree. The "ICP's turn" and "ICP's shift" columns show what happened: where the
+  robot turned by a quarter turn or more, ICP turned the scan by only 6.5° to 13.5° (clockwise), and it slid
+  the scan by 1.40 to 2.55 m, where the robot moved 0.45 m. From the identity each wall was paired with the
+  wrong wall; following those pairs, ICP barely turned the scan but slid it far, and settled into a local
+  minimum with the scan in a wrong overlap and not one point matched to its true partner (last column, and
+  the left picture). ICP never increases its error, so it cannot climb out.
 * The final RMS distance gives the failure away here (compare that column for the good and the bad rows), and
   real systems do check it. It is not a reliable alarm: in a symmetric or repetitive place a
   wrong fit can be as tight as the right one. That is exactly how the wrong loop closure of 12.4 is born.
@@ -1023,7 +1025,7 @@ peer-reviewed publication, which for some systems is a year after the preprint):
 
 | Family | What the edges and the map are | Landmarks |
 |---|---|---|
-| **Factor graphs** | The general form of 12.2: any variables (poses, landmarks, velocities, sensor biases, calibration) and any measurements between them, with sparse and incremental solvers | g2o (2011), iSAM2 (2012) and the GTSAM library built around it, Ceres Solver |
+| **Factor graphs** | The general form of 12.2: any variables (poses, landmarks, velocities, sensor biases, calibration) and any measurements between them, with sparse and incremental solvers | g2o (2011), iSAM2 (2012) and GTSAM, the library that implements it, Ceres Solver |
 | **Feature-based visual SLAM** | Corner features matched between camera images; the map is a sparse cloud of 3-D points; the optimisation over camera poses and points is called *bundle adjustment* | PTAM (2007), ORB-SLAM (2015), ORB-SLAM3 (2021) |
 | **LiDAR odometry and mapping** | Scan matching as in 12.6, in 3-D and usually fused with an inertial sensor; the map is a point cloud or a voxel grid | Cartographer (2016, 2-D and 3-D), LOAM (2014), LIO-SAM (2020), FAST-LIO2 (2022), KISS-ICP (2023) |
 | **Learned front ends** | A network predicts the correspondences, the depth or the point maps; a classical optimiser (often differentiable) still does the geometry | DROID-SLAM (2021), DUSt3R (2024), MASt3R-SLAM (2025), VGGT (2025) |

@@ -146,9 +146,14 @@ def network(at, poses, spring_color=INK, amp=0.07):
 
 def closure_spring(at, poses, amp=0.09):
     """The loop-closure spring: from the last pose to where the measurement says it is (a ring marks that place).
-    It bows outward, away from the centre of the lap, so that it stays clear of the odometry springs."""
+    It bows outward, away from the centre of the lap, so that it stays clear of the odometry springs.  Its teeth
+    flatten faster than it shortens (full size when it is stretched as on the dead-reckoned path, amplitude as the
+    square of the length), so that a relaxing spring becomes a short calm arc, with no spikes from the stroke's
+    corners, and vanishes as its two ends meet."""
     last, target = at(poses[CLOSURE.j]), at(closure_target(poses))
     out = (last + target) / 2 - at([0.0, 0.0])
+    full = np.linalg.norm(at(ODOM[CLOSURE.j]) - at(closure_target(ODOM)))
+    amp *= min(1.0, np.linalg.norm(target - last) / full) ** 2
     return VGroup(bowed_spring(last, target, out / np.linalg.norm(out), amp=amp),
                   Circle(radius=0.11, color=EMPH, stroke_width=3).move_to(target))
 
