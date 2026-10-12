@@ -97,6 +97,7 @@ rng = np.random.default_rng(3)
 cell = 4                                             # where the robot really is; the filter is never told
 belief = np.full(N_CELLS, 1 / N_CELLS)               # it starts with no idea
 history = []
+print("step   robot in cell   sensor says   entropy (bits) after predict   after update   most likely cell      p")
 for step in range(5):
     if step > 0:
         cell = (cell + rng.choice([0, 1, 2], p=[0.1, 0.8, 0.1])) % N_CELLS       # the world: the move, with its slip
@@ -105,9 +106,8 @@ for step in range(5):
     z = doors[cell] if rng.uniform() < P_CORRECT else not doors[cell]            # the world: a reading, sometimes wrong
     belief = histogram_update(belief, door_likelihood(z))                        # the filter: update
     history.append((cell, z, predicted, belief))
-    print(f"step {step + 1}: robot in cell {cell:2d}, sensor says {'door' if z else 'wall'} | entropy after predict "
-          f"{entropy_bits(predicted):.2f} bits, after update {entropy_bits(belief):.2f} bits | "
-          f"most likely cell {belief.argmax():2d} (p = {belief.max():.2f})")
+    print(f"{step + 1:4d} {cell:15d} {'door' if z else 'wall':>13s} {entropy_bits(predicted):30.2f} "
+          f"{entropy_bits(belief):14.2f} {belief.argmax():18d} {belief.max():6.2f}")
 """))
 
 CELLS.append(code(r"""
@@ -146,14 +146,14 @@ CELLS.append(md(r"""
 
 The histogram filter is exact for a discrete world and it is the picture to keep in mind. It does not scale:
 a robot pose $(x, y, \theta)$ in a 10 m room at 5 cm and 5° resolution is $200 \times 200 \times 72 \approx 3$
-million cells, each touched by every predict. Parts 11.2 to 11.6 are two ways of storing a belief more cheaply.
+million cells, each touched by every predict. Sections 11.2 to 11.6 are two ways of storing a belief more cheaply.
 """))
 
 CELLS += quiz_cells("11.1",
     "The corridor robot's door sensor fails: from now on it says \"door\" or \"wall\" at random, with probability "
     "0.5 each, whatever cell it is in. The filter is told the new sensor model. What does an update now do to "
     "the belief?",
-    ["Nothing: the likelihood is the same in every cell and cancels",
+    ["Nothing: the likelihood is the same in every cell, so normalising removes it and the belief stays",
      "It flattens the belief a little each time, since every reading is as likely to be wrong as right",
      "It resets the belief to uniform, because a reading that explains nothing contradicts every cell",
      "It still sharpens the belief at the doors, only more slowly, as the readings average out over time"], "A",
@@ -532,10 +532,10 @@ CELLS += quiz_cells("11.2",
     "A wheeled robot runs a Kalman filter at steady state. It drives off a carpet onto wet tiles, where its wheels "
     "slip unpredictably; the designer accounts for this by making the process noise Q ten times larger. The "
     "sensor and R are unchanged. What happens to the steady-state gain?",
-    ["It rises: the prediction now deserves less trust",
-     "It falls: with more noise in the system, each reading has to be averaged with more of its predecessors",
+    ["It rises: the prediction now deserves less trust, so the same sensor earns a larger share of the update",
+     "It falls: with more noise in the system, each reading must be averaged with more of its predecessors",
      "It stays the same: the gain is the sensor's share of the trust, and the sensor has not changed",
-     "It stays the same until the innovations grow, because the gain is computed from the measured surprises"], "A",
+     "It stays the same until the innovations grow, as the gain is computed from the measured surprises"], "A",
     "The gain compares the two uncertainties: K = (my uncertainty) / (mine + the sensor's). A larger Q makes "
     "the predicted covariance larger at every step, so the same sensor now deserves a larger share. Averaging "
     "over more readings is the right response to a *noisier sensor* (larger R), which is the opposite change. "
@@ -870,6 +870,7 @@ CELLS.append(code(r"""
 rng = np.random.default_rng(0)
 straight = np.array([1.0, 0.0])                              # 1 m/s, no turn; 30 steps of 0.1 s = 3 m
 fig, axes = plt.subplots(1, 3, figsize=(13, 4.2))
+print("heading sigma   EKF mean x   true mean x   inside the 2-sigma ellipse (honest: 86%)   mean NEES (honest: 2)")
 for ax, sigma_theta in zip(axes, [0.1, 0.4, 1.0]):
     mu, P = np.zeros(3), np.diag([1e-4, 1e-4, sigma_theta**2])
     samples = rng.multivariate_normal(mu, P, size=3000)      # 3000 robots drawn from the same initial belief
@@ -884,8 +885,8 @@ for ax, sigma_theta in zip(axes, [0.1, 0.4, 1.0]):
     ax.plot(*samples[:, :2].mean(axis=0), "x", color=PALETTE[7], ms=9, mew=2.5)
     ax.set(xlim=(-1.5, 4), ylim=(-3.6, 3.6), aspect="equal")
     finish(ax, f"heading sigma {sigma_theta} rad ({np.rad2deg(sigma_theta):.0f}°)", "x (m)", "y (m)", legend=False)
-    print(f"heading sigma {sigma_theta:.1f} rad: EKF mean x = {mu[0]:.2f} m, true mean x = {samples[:, 0].mean():.2f} m | "
-          f"inside the EKF's 2-sigma ellipse: {np.mean(score < 4):.0%} (86% if honest) | mean NEES {score.mean():.1f} (2 if honest)")
+    print(f"{sigma_theta:9.1f} rad {mu[0]:10.2f} m {samples[:, 0].mean():11.2f} m {np.mean(score < 4):41.0%} "
+          f"{score.mean():23.1f}")
 axes[0].plot([], [], ".", color=TRUTH, label="where the robot can really be"); axes[0].plot([], [], color=EST, lw=2, label="EKF 2-sigma ellipse")
 axes[0].plot([], [], "x", color=PALETTE[7], mew=2.5, label="true mean"); axes[0].legend(loc="upper left", fontsize=8)
 plt.tight_layout(); plt.show()
@@ -912,7 +913,7 @@ often enough to keep the uncertainty small and the tangent good. The first run a
 CELLS += quiz_cells("11.3",
     "An EKF tracking a drone is started with a poor initial guess, and its Jacobians are, as always, evaluated at "
     "its current estimate. During the first seconds, what is true of its covariance P?",
-    ["P leaves out the error made by linearising at the wrong point",
+    ["P tends to be too small, as it leaves out the error made by linearising at a point far from the truth",
      "P is exact, because the covariance recursion uses only the model and never the measurements themselves",
      "P is too large, because Jacobians taken at a wrong point always overestimate how fast errors can grow",
      "P is unaffected, because a poor initial mean changes the innovations but not any matrix in the filter"], "A",
@@ -922,7 +923,7 @@ CELLS += quiz_cells("11.3",
     "recursion using only the model is true of the *linear* Kalman filter (11.2), where A and H are the same "
     "everywhere; in the EKF, G and H depend on the estimate, so a poor mean does change the matrices. And "
     "there is no rule that wrong Jacobians err on the safe side; the banana above is the usual case, and there "
-    "the ellipse is far too thin.")
+    "the ellipse is far too thin.", shuffle=2)
 
 CELLS.append(md(r"""
 ### The seam in the angle
@@ -1063,7 +1064,8 @@ sight, = ax.plot([], [], color=MEAS, lw=1.2)
 robot, = ax.plot([], [], "o", mfc="none", color=TRUTH, ms=13, mew=1.8)       # a hollow ring, so the particles inside show
 ax.set(xlim=(0, 10), ylim=(0, 10), aspect="equal", xticks=[], yticks=[])
 frames = []
-for k, particles in enumerate(clouds):
+for k in range(0, len(clouds), scaled(1, 4)):                # every step (every fourth in fast mode)
+    particles = clouds[k]
     dots.set_offsets(particles[:, :2])
     robot.set_data([X_true[k + 1, 0]], [X_true[k + 1, 1]])
     rays = [p for index, _ in Z[k] for p in (X_true[k + 1, :2], LANDMARKS[index], [np.nan, np.nan])]
@@ -1155,7 +1157,8 @@ plt.show()
 print(f"position error after 44 s:  particle filter {pf_error[-1]:.2f} m,  EKF {ekf_error[-1]:.2f} m")
 print(f"EKF's NEES, averaged over the first 5 s: {ekf_scores[:50].mean():.0f};  over the last 20 s: {ekf_scores[-200:].mean():.1f}  (honest: 3)")
 print(f"EKF's NEES while no landmark is in view (steps 1 to {first_seen}): {ekf_scores[:first_seen].min():.0f} to "
-      f"{ekf_scores[:first_seen].max():.0f};  just after the first update (step {first_seen + 1}): {ekf_scores[first_seen]:.0f}, "
+      f"{ekf_scores[:first_seen].max():.0f}")
+print(f"EKF's NEES just after the first update (step {first_seen + 1}): {ekf_scores[first_seen]:.0f}, "
       f"with the position still {ekf_error[first_seen]:.1f} m off")
 """))
 
@@ -1170,7 +1173,8 @@ starts; see the notes on the clip above.)
 What the EKF does not give during those first seconds is an honest account of itself. A NEES of 166 means
 errors about $\sqrt{166/3} \approx 7$ times the size its covariance claims. It is not dishonest from the
 start: while it can only predict, its wide covariance covers its wrong guess and the NEES stays between 3 and 7
-(last line). At the first update the NEES jumps to several hundred while the position is still about 2 m off:
+(third line). At the first update the NEES jumps to several hundred while the position is still about 2 m off
+(last line):
 the filter has become sure of a wrong answer, which is the error of linearising at a wrong estimate (quiz
 11.3). It takes many more updates to become honest again (2.5 over the last 20 s).
 
@@ -1203,14 +1207,14 @@ X_kid = np.vstack([X_before, drive(moved, U[KIDNAP:], DT, MOTION_NOISE, rng)[1:]
 Z_kid = [observe(X_kid[k + 1], LANDMARKS, MEAS_NOISE, rng, max_range=SENSOR_RANGE) for k in range(STEPS)]
 
 fig, ax = plt.subplots(figsize=(8, 3.6))
+print(f"{'':42s}error, 5 s to 15 s   {'after the kidnap':29s}{'error at the end':>16s}")
 for inject, color, name in [(0.0, PALETTE[7], "plain resampling"), (0.05, EST, "5% random particles at each resampling")]:
     estimates, _, _, _ = run_pf(X_kid, Z_kid, inject=inject)
     error = np.linalg.norm(estimates[:, :2] - X_kid[1:, :2], axis=1)
     ax.semilogy(step_times, error, color=color, label=name)
     recovered = np.flatnonzero(error[KIDNAP:] < 0.3)
-    print(f"{name:40s} error before the kidnap (5 s to 15 s) {error[50:KIDNAP].mean():.2f} m | "
-          f"{'back within 0.3 m after ' + format(DT * recovered[0], '.1f') + ' s' if len(recovered) else 'never back within 0.3 m'} | "
-          f"at the end {error[-1]:.2f} m")
+    after = f"back within 0.3 m after {DT * recovered[0]:.1f} s" if len(recovered) else "never back within 0.3 m"
+    print(f"{name:38s} {error[50:KIDNAP].mean():19.2f} m   {after:29s} {error[-1]:13.2f} m")
 ax.axvline(DT * KIDNAP, color=MUTED, ls=":"); ax.text(DT * KIDNAP - 0.4, 4.0, "kidnapped", color=MUTED, ha="right")
 finish(ax, "The kidnapped robot: position error", "time (s)", "m", legend=False)
 ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.22), ncol=2)
@@ -1220,7 +1224,7 @@ plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* Before the kidnap the two filters are equally accurate (the first number on each line).
+* Before the kidnap the two filters are equally accurate (the first column of numbers).
 * With plain resampling the filter never finds the robot again: the error stays at metres to the end of the
   run. All its particles are near the old pose. The measurements now contradict every one of them, and
   resampling can only choose the least bad of what it has. Worse, the cloud stays tight: the filter is wrong
@@ -1237,10 +1241,10 @@ CELLS += quiz_cells("11.5",
     "A particle filter with 500 particles tracks a robot well. To \"make the estimate less noisy\", someone sets "
     "the motion noise in the predict step to zero, so that all particles move exactly as commanded. The real "
     "wheels still slip. What happens over the next few hundred steps?",
-    ["The cloud shrinks to a few identical poses and loses the robot",
-     "The estimate improves, because the particles no longer scatter and the measurements alone keep them on the robot",
-     "Nothing changes, because resampling already redistributes the particles according to the measurements",
-     "The cloud spreads over the room, because without noise the weights of the particles can no longer differ"], "A",
+    ["The cloud shrinks to a few identical poses, and the robot, still slipping, drives away from them",
+     "The estimate improves: the particles stop scattering, and the measurements alone keep them on the robot",
+     "Nothing changes, because resampling already redistributes the particles by the measurements",
+     "The cloud spreads over the room, because without noise the particles' weights can no longer differ"], "A",
     "Resampling only copies particles, and with zero motion noise the copies stay identical for ever. Each "
     "resampling keeps fewer distinct poses, until the cloud is a handful of points that all move rigidly as "
     "commanded while the real robot slips away from them: particle depletion. The motion noise in predict is "

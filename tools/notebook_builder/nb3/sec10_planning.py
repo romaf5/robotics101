@@ -10,10 +10,14 @@ CELLS.append(md(r"""
 ---
 # Part 10 · Motion planning
 
-Notebook 2 ended with controllers that make an arm follow whatever it is told to follow. Tell the two-link arm
-below to go from its blue posture to its green one, and the controller will do it, straight through the two
-discs in its way. A controller answers "how do I follow this motion?". It never asks "is this motion a good idea?".
-**Choosing the motion is planning**, the box before control in the loop of Part 1.
+Notebook 2 ended with two ways of moving an arm. Part 6's computed torque follows whatever reference it is given:
+tell the two-link arm below to go from its blue posture to its green one, and it will, straight through the two
+discs in its way. Part 9's MPPI did choose a motion, and found its way round one obstacle, but only locally: it
+tries variations of its current plan and moves the plan towards the ones that cost less. In a cluttered room no
+small variation may get through, and MPPI cannot tell a hard problem from an impossible one. Part 9 closed on
+the question that remains: "is there a route at all?". Answering it takes a **global search over the postures
+the arm can take**, and that is this Part, **motion planning**: the *plan* box of the loop of Part 1, filled
+with a search where Part 9 put a local optimiser.
 
 You already know how to search a graph. What is new in robotics is *what the graph is a graph of*. A robot is
 not a point: it is a chain of links, and every one of them can hit something. The idea that untangles this is
@@ -149,8 +153,9 @@ while the point is inside a stripe.
 """))
 
 CELLS.append(code(r"""
-def replay(path, title, n_frames=45):
-    '''Frames of a clip: the arm (left) and its configuration (right) moving along a C-space path (m, 2).'''
+def replay(path, title, n_frames=scaled(45, 12)):
+    '''Frames of a clip: the arm (left) and its configuration (right) moving along a C-space path (m, 2); fewer
+    frames in fast mode.'''
     path = np.asarray(path, dtype=float)
     along = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))]      # path length at each waypoint
     s = np.linspace(0, along[-1], n_frames)
@@ -194,8 +199,8 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("10.1",
     "A third disc of radius 0.2 is placed at (0.5, 0.5), which link 1 (length 1.0) can reach. In the map above, "
     "with q1 across and q2 up, what does this disc add?",
-    ["A band that runs through every value of q2, over an interval of q1",
-     "A round blob about the size of the disc, centred on the configuration that puts the tip on the disc's centre",
+    ["A band that runs through every value of q2, over an interval of q1, as link 1 itself can hit the disc",
+     "A round blob the size of the disc, centred on the configuration that puts the tip on its centre",
      "One more slanted stripe like the other two, only wider because the disc is nearer to the base",
      "A band that runs through every value of q1, over an interval of q2, because the elbow must stay clear"], "A",
     "While link 1 itself crosses the disc, the arm collides whatever the elbow does. Link 1 touches the disc when "
@@ -323,8 +328,9 @@ for name, (path, info) in searches.items():
 """))
 
 CELLS.append(code(r"""
-def expansion_clip(names, per_frame=350):
-    '''Frames of a clip: the cells each search has expanded so far, the same number of expansions per frame.'''
+def expansion_clip(names, per_frame=scaled(350, 1400)):
+    '''Frames of a clip: the cells each search has expanded so far, the same number of expansions per frame (more
+    per frame, so fewer frames, in fast mode).'''
     fig, axes = plt.subplots(1, len(names), figsize=(6.4, 3.5), dpi=75)
     images, ranks = [], []
     for ax, name in zip(axes, names):
@@ -399,10 +405,10 @@ each joint's real limits: walls where the joint has end stops, the wrap-around w
 CELLS += quiz_cells("10.2",
     "A grid allows the same eight moves as above (straight steps cost 1, diagonal steps cost √2). Someone runs A* "
     "with the Manhattan distance |di| + |dj| as the heuristic. What can happen?",
-    ["It can return a path that is longer than the shortest one",
-     "Nothing changes in the result; it only expands more cells than with the octile distance, like Dijkstra does",
-     "It can fail to find a path that exists, because cells with a large estimate are never taken out of the queue",
-     "It returns the shortest path among those that use no diagonal steps, since that is what the estimate measures"], "A",
+    ["It can return a path longer than the shortest, as on diagonal moves the estimate exceeds the true cost",
+     "Nothing changes in the result; it only expands more cells than the octile distance would, like Dijkstra",
+     "It can fail to find a path that exists, as cells with a large estimate never leave the queue",
+     "It returns the shortest path that uses no diagonal steps, since that is what the estimate measures"], "A",
     "With diagonal moves, a cell at (3, 3) is 3√2 ≈ 4.24 away, but the Manhattan distance says 6: the heuristic "
     "overestimates, so it is not admissible, and A* may commit to a path before a cheaper one has been "
     "considered. It behaves like the weight-2 search above: usually fewer expansions, sometimes a worse path. "
@@ -668,9 +674,10 @@ def branches(tree):
     '''A tree's edges as segments, in the order its nodes were added (node 0 is the root and has none).'''
     return [tree["nodes"][[k, tree["parent"][k]]] for k in range(1, len(tree["nodes"]))]
 
-def growth_clip(slow=2, fast=20):
+def growth_clip(slow=scaled(2, 8), fast=scaled(20, 80)):
     '''Frames of a clip: both planners' trees, gaining the same number of nodes per frame: `slow` per frame until
-    RRT-Connect is done, so that its two trees can be seen taking turns, then `fast` per frame for the RRT.'''
+    RRT-Connect is done, so that its two trees can be seen taking turns, then `fast` per frame for the RRT (four
+    times as many per frame in fast mode).'''
     fig, axes = plt.subplots(1, 2, figsize=(6.4, 3.5), dpi=75)
     draw_cspace(axes[0], "RRT"); draw_cspace(axes[1], "RRT-Connect")
     start_tree, goal_tree = (branches(t) for t in con_info["trees"])
@@ -725,11 +732,13 @@ ax.set_yticks([0, 1]); ax.set_yticklabels(["RRT-Connect", "RRT"]); ax.set_ylim(-
 finish(ax, f"Iterations until a path is found, {SEEDS} seeds each (bar: the median)", "iterations")
 plt.show()
 
+print(f"{'':12s} solved   iterations: median   fewest   most   collision checks per run   mean path length (rad)")
 for name, runs, checks in [("RRT", rrt_runs, rrt_checks), ("RRT-Connect", con_runs, con_checks)]:
     iters = [info["iters"] for _, info in runs]
     lengths = [path_length(path) for path, _ in runs]
-    print(f"{name:12s} solved {sum(path is not None for path, _ in runs)}/{SEEDS};  iterations: median {np.median(iters):.0f}, "
-          f"from {min(iters)} to {max(iters)};  collision checks per run: {checks:.0f};  mean path length {np.mean(lengths):.2f} rad")
+    solved = f"{sum(path is not None for path, _ in runs)}/{SEEDS}"
+    print(f"{name:12s} {solved:>6s} {np.median(iters):20.0f} {min(iters):8d} {max(iters):6d} {checks:26.0f}"
+          f" {np.mean(lengths):24.2f}")
 """))
 
 CELLS.append(md(r"""
@@ -741,7 +750,7 @@ CELLS.append(md(r"""
   the iterations grow, with no promise for any fixed budget. If no path exists, it cannot tell you so; it runs
   out of iterations (the planners here then return `None` and say why in `info["reason"]`).
 * RRT-Connect needs several times fewer iterations and collision checks than RRT on this problem (compare the
-  two printed lines). The goal sits in a pocket behind a stripe: hard to find from outside, easy to leave from
+  two rows of the table). The goal sits in a pocket behind a stripe: hard to find from outside, easy to leave from
   inside. A second tree rooted at the goal needs only a few branches to leave the pocket (the green ones in the
   clip), and the greedy "reach" covers open space in long strides.
 * Neither path is short. Compare the mean lengths with the A\* path of 10.2: the trees found *a* way, with
@@ -761,7 +770,7 @@ CELLS += quiz_cells("10.3",
     "it is chosen with about that probability, and the tree grows where it is sparse. Picking a node uniformly "
     "at random is the naive random tree, and it does what the option says: it thickens the crowd and hardly "
     "explores. Extending the node nearest the goal is what happens only on the few iterations where the goal "
-    "bias fires. Extending the newest node is depth-first search, which has no pull towards empty space.")
+    "bias fires. Extending the newest node is depth-first search, which has no pull towards empty space.", shuffle=2)
 
 # ------------------------------------------------------------------------------------------------------ 10.6
 CELLS.append(md(r"""
@@ -841,16 +850,16 @@ CELLS += quiz_cells("10.4",
     "A planner must be chosen for a robot that re-plans whenever a person steps into its workcell, and has "
     "50 milliseconds to do it. Someone proposes RRT* because 'it is the optimal one'. What is the "
     "strongest objection?",
-    ["Its optimality is a limit; within a small budget it costs more per sample and gains little",
-     "RRT* is not probabilistically complete: rewiring can disconnect the goal, so that it sometimes ends with no path",
-     "RRT* needs a grid over the configuration space for its neighbour search, which a seven-joint arm cannot afford",
-     "RRT* only works when the start and the goal are close, because its rewiring radius limits how far the tree reaches"], "A",
+    ["Its optimality is a limit; in a small budget it costs more per sample and gains little",
+     "RRT* is not probabilistically complete: rewiring can disconnect the goal and leave no path",
+     "RRT* needs a grid over the configuration space for its neighbour search, too big for seven joints",
+     "RRT* only works for a nearby goal, because its rewiring radius limits how far the tree reaches"], "A",
     "RRT* trades computation for path quality: each sample pays for a neighbour search and extra edge checks, "
     "and the promise of optimality only says where the path length is heading as time goes to infinity. With "
     "50 ms, the budget goes to finding any path quickly (RRT-Connect) and tidying it afterwards (10.7). "
     "Rewiring never disconnects anything: a node changes parent only when the new edge is free and cheaper, so "
     "RRT* keeps RRT's probabilistic completeness. Its neighbour search is over the tree's nodes, not over a "
-    "grid. And the radius limits which nodes are reconsidered, not how far the tree spreads.")
+    "grid. And the radius limits which nodes are reconsidered, not how far the tree spreads.", shuffle=3)
 
 # ------------------------------------------------------------------------------------------------------ 10.7
 CELLS.append(md(r"""
@@ -893,8 +902,8 @@ t_ref, q_ref, qd_ref = time_parametrize(short_path, v_max=1.5, a_max=3.0, dt=CON
 print(f"timed: {t_ref[-1]:.2f} s at up to 1.5 rad/s along the path")
 speed = np.linalg.norm(qd_ref, axis=1)                     # the speed along the path (rad/s)
 accel = np.abs(np.diff(speed)) / CONTROL_DT                 # how fast that speed changes (rad/s²)
-print(f"speed along the path: peak {speed.max():.3f} rad/s, within v_max = 1.5: {speed.max() <= 1.5 + 1e-9};  "
-      f"each joint's peak: {abs(qd_ref).max():.3f} rad/s, within 1.5: {abs(qd_ref).max() <= 1.5 + 1e-9}")
+print(f"speed along the path: peak {speed.max():.3f} rad/s, within v_max = 1.5: {speed.max() <= 1.5 + 1e-9}")
+print(f"each joint's speed: peak {abs(qd_ref).max():.3f} rad/s, within 1.5: {abs(qd_ref).max() <= 1.5 + 1e-9}")
 print(f"acceleration along the path: peak {accel.max():.3f} rad/s², within a_max = 3.0: {accel.max() <= 3.0 + 1e-6}")
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.2))
@@ -911,8 +920,8 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice.** Shortcutting removed most of the waypoints and some of the length; what is left is three
 straight segments. It is not the shortest path, since a shortcut can only join waypoints the tree happened to
-have, but it is simple. The black speed profile is the trapezoid, and the two lines printed under the timing
-check it: the speed along the path never exceeds $v_\max$, and it never changes faster than $a_\max$.
+have, but it is simple. The black speed profile is the trapezoid, and the first and last of the lines printed
+under the timing check it: the speed along the path never exceeds $v_\max$, and it never changes faster than $a_\max$.
 The joint velocities are that speed split between the joints according to the direction of the segment, so
 they **jump** at each waypoint, where the direction changes while the speed stays the same. A jump in velocity
 is an infinite acceleration, which no motor can produce. The controller will show what that costs.
@@ -1102,8 +1111,8 @@ for seed in range(scaled(20, 3)):
     past_end += crossing[0] > 0.65                          # beyond the box's far end (x = 0.5 + 0.15)
 print(f"iterations over {len(runs)} seeds: median {np.median(runs):.0f}, from {min(runs)} to {max(runs)}")
 print(f"the hand crosses the box's plane between {min(heights) * 100:.0f} and {max(heights) * 100:.0f} cm above the floor "
-      f"(box top: 30 cm), over {len(heights)} seeds;"
-      f" crossing beyond the box's far end in x: {past_end}")
+      f"(box top: 30 cm), over {len(heights)} seeds")
+print(f"seeds whose hand crosses beyond the box's far end in x: {past_end}")
 """))
 
 CELLS.append(md(r"""
@@ -1125,6 +1134,7 @@ t_p, q_p, _ = time_parametrize(panda_path, v_max=1.0, a_max=2.0, dt=panda.opt.ti
 set_arm(q_a)
 panda_data.ctrl[:7], panda_data.ctrl[7] = q_a, 255          # the servos hold the start; the gripper stays open
 frames, lag, closest = [], [], np.inf
+FRAME_EVERY = scaled(40, 160)                               # steps between frames (fewer frames in fast mode)
 for k in range(len(t_p) + 150):                             # the timed path, then 0.3 s holding the goal
     q_des = q_p[min(k, len(t_p) - 1)]
     panda_data.ctrl[:7] = q_des
@@ -1132,7 +1142,7 @@ for k in range(len(t_p) + 150):                             # the timed path, th
     lag.append(np.linalg.norm(panda_data.qpos[:7] - q_des))
     if panda_data.ncon:                                     # a contact within the 3 cm margin: how close did it get?
         closest = min(closest, panda_data.contact.dist.min())
-    if k % 40 == 0:                                         # one frame every 0.08 s
+    if k % FRAME_EVERY == 0:                                # one frame every 0.08 s
         frames.append(render(panda, panda_data, camera))
 print(f"the motion takes {t_p[-1]:.1f} s;  largest lag behind the reference: {max(lag):.3f} rad;  at the end: {lag[-1]:.3f} rad")
 print("anything within the 3 cm margin during the motion:", "no" if np.isinf(closest) else f"yes, closest {closest:.3f} m")
@@ -1142,10 +1152,10 @@ show_video(frames + [frames[-1]] * 10, fps=12.5, width=480)
 CELLS.append(md(r"""
 The arm lifts its hand over the box and sets it down on the other side. Nobody told it to go *over*: the
 planner found some path through seven-dimensional free space, the shortcut straightened it, and going over is
-what came out. Another seed gives another path, but not another way round: the planning cell's last line
+what came out. Another seed gives another path, but not another way round: the planning cell's last two lines
 took the seeds above through the same pipeline, and on every one the hand passed the plane of the box higher than
-the box's 30 cm (read the lowest height off that line). The seeds counted at the end
-of that line cross over the box's far corner, the others over the box itself. None went under.
+the box's 30 cm (read the lowest height off the first of them). The seeds counted on the last line cross over
+the box's far corner, the others over the box itself. None went under.
 
 The servo lags behind the moving reference (the printed lag) and catches up at the end, and the last line says
 whether the lag ever ate into the margin. That is the argument of 10.7 again, on a real robot's model.

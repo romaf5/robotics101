@@ -204,7 +204,7 @@ CELLS.append(md(r"""
 * The error grows anyway, and faster as the lap goes on (right panel), because **a heading error is
   multiplied by every metre driven afterwards**: once the robot believes it faces a slightly wrong way, each
   later step is laid down in a slightly wrong direction. Nothing in dead reckoning ever pulls the estimate
-  back.
+  back. This is the drift of 11.4 again, with the steps measured instead of commanded.
 * The last two printed lines are the heart of the problem. In truth the robot ends its lap 0.63 m short of its
   start (the first number, x in the first pose's frame, is negative: the last pose is *behind* the first,
   which faces along the direction of travel). Dead reckoning puts the last pose well *ahead* of the first.
@@ -302,9 +302,9 @@ dead-reckoned path and the odometry measurements it was built from are the same 
 the next cell checks the consequence with the loop of 12.1.
 
 It also brings in the one measurement held back so far. At the end of its lap the robot recognises the place
-it started from (12.6 shows how) and measures its last pose relative to its first. That measurement is an edge
-between pose 0 and pose 39: two nodes that are far apart along the path and close together in space. An edge
-of this kind is called a **loop closure**.
+it started from and measures its last pose relative to its first (12.6 shows how such a measurement is made).
+That measurement is an edge between pose 0 and pose 39: two nodes that are far apart along the path and close
+together in space. An edge of this kind is called a **loop closure**.
 """))
 
 CELLS.append(code(r"""
@@ -360,10 +360,10 @@ CELLS += quiz_cells("12.1",
     "each pair of consecutive poses. It drives 200 m down a corridor and never sees the same place twice. You "
     "start at the path dead-reckoned from the wheels alone, hold the first pose, and find the poses of least "
     "energy. What happens to the path?",
-    ["It moves to a compromise between the two chains; the drift shrinks but is still there",
-     "Nothing: the path was built from the wheel measurements, so every spring is at rest and there is no energy to lose",
-     "The drift goes, as it did when the loop was closed: each sensor's error is now exposed by the other sensor",
-     "It follows the camera's chain: for each step the minimum keeps the measurement that disagrees least with the start"], "A",
+    ["It moves to a compromise between the two chains: the drift shrinks, but it is still there at the end",
+     "Nothing: the path was built from the wheel readings, so every spring is at rest, with no energy to lose",
+     "The drift goes, as when the loop was closed: each sensor's error is now exposed by the other sensor",
+     "It follows the camera's chain: for each step the minimum keeps one measurement and drops the other"], "A",
     "The wheel-built path leaves the wheel springs at rest, but the camera springs between the same poses "
     "disagree with it, so there is energy to lose. Each step is now measured twice, and the minimum puts it at "
     "the information-weighted average of its two measurements: the noise of a step shrinks (by about a third "
@@ -393,7 +393,8 @@ $$\chi^2(x + \Delta) \;\approx\; \sum e_{ij}^\top\Omega_{ij}\,e_{ij} \;+\; 2\,b^
 
 whose minimum is where the gradient vanishes: **$H\,\Delta = -b$**. Solve this linear system, add $\Delta$ to
 the poses (wrapping the headings), and repeat. $H$ is the **information matrix** of the whole trajectory;
-12.5 looks at its structure.
+12.5 looks at its structure. (In Part 11, $H$ was the measurement Jacobian. Both uses of the letter are
+traditional, and in this Part $H$ is always the information matrix; 12.4 shows where the two meet.)
 
 **One thing to fix first.** Pick up the entire network of springs and move it somewhere else, or turn it: no
 spring changes length. $\chi^2$ therefore cannot tell *where* the trajectory is in the world, only what shape
@@ -401,12 +402,13 @@ it has; $H$ is singular and the linear system has no unique solution. This is ca
 The standard cure is to declare one pose known. `optimize_pose_graph` holds pose `fixed` (the first pose by
 default) by deleting its three rows and columns from the system.
 
-The function below is the whole back end. Its Jacobians are central differences of `edge_error` (real
-libraries use the closed form; the result is the same), and it halves the step if a full step would raise
-$\chi^2$.
+`optimize_pose_graph` below is the whole back end. The two helpers above it only refuse a graph that cannot be
+solved: no pose held fixed, or a pose that no chain of edges ties to the fixed one. Its Jacobians are central
+differences of `edge_error` (real libraries use the closed form; the result is the same), and it halves the
+step if a full step would raise $\chi^2$.
 """))
 
-CELLS.append(src("slam", "connected_poses", "optimize_pose_graph"))
+CELLS.append(src("slam", "connected_poses", "check_graph", "optimize_pose_graph"))
 
 CELLS.append(code(r"""
 optimized, info_all = optimize_pose_graph(odom.copy(), edges)     # start from dead reckoning; all 40 edges
@@ -453,7 +455,7 @@ def frame(poses, text, with_spring=True):
 frames = [frame(odom, "odometry only: every spring at rest", with_spring=False)] * 15
 frames += [frame(odom, f"a loop closure appears   chi² = {graph_error(odom, edges):.0f}")] * 15
 for k in range(3):
-    n_frames = 30 if k == 0 else 5
+    n_frames = scaled(30, 8) if k == 0 else 5                    # fewer frames in fast mode
     for s in np.linspace(0, 1, n_frames):
         frames.append(frame((1 - s) * iterates[k] + s * iterates[k + 1], f"Gauss-Newton step {k + 1}"))
 frames += [frame(iterates[3], f"relaxed   chi² = {graph_error(iterates[3], edges):.1f}")] * 25
@@ -599,7 +601,8 @@ $(e/\sigma)^2$). For a true closure it follows a chi-squared distribution with 3
 component of the edge error, which stays below 11.3 in 99% of cases (Part 11's gate was 9.2 because a range and
 a bearing are two components). A candidate far above that is rejected. This is the innovation test with which
 Part 11's Kalman filter gated a measurement before its update, applied to a candidate edge: $e$ plays the part
-of the innovation, and $S$ is again its covariance.
+of the innovation, $J$ the part of Part 11's measurement Jacobian $H$, and $H^{-1}$ the part of $P$, so $S$ is
+again the innovation's covariance.
 
 The cell below inverts the whole of $H$, which is fine for 40 poses. A real system never forms that inverse
 (12.5 shows why); it recovers only the few covariance blocks the candidate edge needs from the sparse
@@ -643,9 +646,9 @@ CELLS += quiz_cells("12.2",
     "in the other corridor 12 m away, and adds a confident edge saying the two poses coincide. Every other edge is "
     "correct, and the cost is the plain sum of squares. What does the optimised map look like?",
     ["Bent over a long stretch: many good edges are strained to bring the two places together",
-     "Right except around poses 40 and 300: the bad edge strains only the two nodes it joins, and their neighbours hold the rest",
-     "Unchanged: one edge against hundreds of correct ones is outvoted, so the optimiser leaves the poses where they were",
-     "Right, with one very large residual left on the bad edge, which is how the optimiser points out an outlier"], "A",
+     "Right except near poses 40 and 300: the bad edge strains only its own two nodes and their neighbours",
+     "Unchanged: one edge against hundreds of correct ones is outvoted, and the poses stay where they were",
+     "Right, with one very large residual left on the bad edge, which is how the optimiser flags an outlier"], "A",
     "A squared cost makes one error of 12 m far more expensive than many errors of a few centimetres, so the "
     "minimum spreads the disagreement along every chain of edges that joins the two poses: the map bends over "
     "hundreds of poses, and the bad edge itself ends up with a modest residual. A spring network has no "
@@ -715,15 +718,23 @@ a graph.
 """))
 
 CELLS += quiz_cells("12.3",
-    "A pose graph has 100 poses, the 99 odometry edges between consecutive poses, and 3 loop closures between "
-    "three other pairs of poses. Its information matrix H is a 100 × 100 grid of 3 × 3 blocks. How many of those "
-    "blocks are nonzero?",
-    ["304", "102", "204", "10,000"], "A",
-    "A block (i, j) is nonzero only if i = j or poses i and j share an edge. That gives one diagonal block per "
-    "pose (100) plus two off-diagonal blocks, (i, j) and (j, i), per edge (2 × 102 = 204): 304 in all, 3% of the "
-    "matrix. 102 counts one block per edge, forgetting the symmetry and the diagonal; 204 forgets the diagonal. "
-    "10,000 is the count for the inverse of H, the covariance, in which every pose is correlated with every "
-    "other.")
+    "A robot drives a chain of 100 poses (99 odometry edges, no loop closure). One landmark is in view from every "
+    "pose, and its position (x, y) is added to the graph as one more unknown, with an edge from each pose to it. "
+    "H now has one more row and one more column of blocks, for the landmark. What does H look like?",
+    ["Still sparse: the chain's band, plus a full row and a full column of blocks for the landmark",
+     "Full: every pose is now linked to every other pose through the landmark they all saw",
+     "The chain's band, plus one diagonal block for the landmark: its edges reach no second pose",
+     "The chain's band, plus two blocks in the far corners, as for a loop closure between the ends"], "A",
+    "The rule of 12.5 does not care what the unknowns are: a block of H is nonzero only on the diagonal or where "
+    "two unknowns share an edge. The landmark shares an edge with every pose, so its row and its column of blocks "
+    "are full; two poses still share an edge only if they are consecutive, so between poses there is only the "
+    "band. That is an arrow-shaped matrix with 101 + 2 × (99 + 100) = 499 nonzero blocks out of 101 × 101 = "
+    "10,201, about 5 %. 'Full' describes the covariance, the inverse of H, "
+    "as in 12.5; it is also what the poses' part of H becomes if the landmark is solved for first and eliminated, "
+    "since every pair of poses is then linked through it. One diagonal block is all that a measurement of the "
+    "landmark on its own (a surveyed position, say) would add: an edge with one end writes only on the diagonal. "
+    "And two corner blocks are what a single loop closure between the first and the last pose writes; a landmark "
+    "seen from every pose is joined to each of them, not only to the ends.")
 
 # ------------------------------------------------------------------------------------------------------ 12.6
 CELLS.append(md(r"""
@@ -849,7 +860,8 @@ def true_partners(source, target, T, T_true, tol=0.3):
     return np.mean(np.linalg.norm(nearest - belongs, axis=1) < tol)
 
 print(f"the robot moves {np.linalg.norm(pose_j[:2] - pose_i[:2]):.2f} m between the scans in every row (to where pose j was); only the turn changes")
-print("  true turn   ICP's turn   ICP's shift   position error   final RMS distance   matched to the true partner: at first, at the end")
+print("                                                        final RMS   matched to the true partner")
+print("true turn   ICP's turn   ICP's shift   position error   distance      at first   at the end")
 results = {}
 for turn_deg in [10, 30, 60, 90, 120, 180]:
     pose_k = np.array([1.9, 1.4, pose_i[2] + np.deg2rad(turn_deg)])
@@ -858,8 +870,8 @@ for turn_deg in [10, 30, 60, 90, 120, 180]:
     z_k, z_true_k = t2v(T_k), relative_pose(pose_i, pose_k)
     results[turn_deg] = (scan_k, T_k, z_true_k)
     first, last = true_partners(scan_k, scan_i, np.eye(3), v2t(z_true_k)), true_partners(scan_k, scan_i, T_k, v2t(z_true_k))
-    print(f"{turn_deg:10d}° {np.rad2deg(z_k[2]):11.1f}° {np.linalg.norm(z_k[:2]):11.2f} m {np.linalg.norm(z_k[:2] - z_true_k[:2]):14.3f} m {info_k['rmse'][-1]:18.3f} m"
-          f" {100 * first:27.0f}% {100 * last:9.0f}%")
+    print(f"{turn_deg:8d}° {np.rad2deg(z_k[2]):11.1f}° {np.linalg.norm(z_k[:2]):11.2f} m"
+          f" {np.linalg.norm(z_k[:2] - z_true_k[:2]):14.3f} m {info_k['rmse'][-1]:8.3f} m {100 * first:12.0f}% {100 * last:11.0f}%")
 
 scan_k, T_fail, z_true_k = results[90]
 T_seeded, info_seeded = icp_2d(scan_k, scan_i, iters=50, T0=v2t(z_true_k + [0.15, -0.10, 0.20]))   # a rough guess, e.g. from odometry
@@ -973,7 +985,10 @@ ax.set(xlim=(0, 10), ylim=(0, 10), aspect="equal")
 finish(ax, "EKF-SLAM: a path and a map from nothing", "x (m)", "y (m)", legend=False)
 ax.legend(loc="center left", bbox_to_anchor=(1.02, 0.5))
 plt.tight_layout(); plt.show()
-print("standard deviation the filter reports for each landmark coordinate (m):", np.sqrt(np.diag(P_slam)[3:]).round(3))
+landmark_sigma = np.sqrt(np.diag(P_slam)[3:]).reshape(L, 2)       # one row per landmark: the sigma of its x and y
+print("standard deviation the filter reports for landmarks l0 to l5 (m)")
+print("  of x:", landmark_sigma[:, 0].round(3))
+print("  of y:", landmark_sigma[:, 1].round(3))
 """))
 
 CELLS.append(code(r"""

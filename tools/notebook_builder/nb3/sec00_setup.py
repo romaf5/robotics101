@@ -7,6 +7,11 @@ CELLS = setup_cells("Robotics 101 · Notebook 3 · Planning and estimation", r""
 then turns to the other half of autonomy: estimating the robot's state and its map from noisy sensors, and
 seeing the world through a depth camera. You implement each idea, watch it run, and test yourself along the way.
 
+The four Parts walk the loop of Part 1 backwards from *control*, where notebook 2 stopped: *plan* (Part 10),
+then *estimate* (Parts 11 and 12), then *sense* (Part 13). Each Part takes away something the one before was
+handed: the planner is given the robot's state, the filters of Part 11 a map, SLAM its measurements as clean
+numbers, and Part 13 starts from pixels.
+
 | Part | What you build |
 |---|---|
 | 10. Motion planning | Configuration-space obstacles; A*; PRM; RRT, RRT-Connect and RRT*; smoothing and time parametrisation |

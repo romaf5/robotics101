@@ -343,7 +343,7 @@ computes it implicitly and then throws it away.
 CELLS += quiz_cells("13.1",
     "A camera with known K and known pose looks at a table whose plane is also known. It sees a coin lying on the "
     "table at pixel (u, v). There is one image and no depth sensor. Can the coin's 3-D position be found?",
-    ["Yes: intersect the pixel's ray with the plane of the table",
+    ["Yes: intersect the pixel's ray with the known plane of the table, which supplies the missing depth",
      "No: a single image never fixes depth, whatever else is known about the scene",
      "Only if the camera looks straight down, because only then is depth the same for the whole table",
      "Only up to scale: the ray gives the direction, and the coin's real diameter is needed for the distance"], "A",
@@ -631,13 +631,15 @@ K_front_small = camera_intrinsics(np.deg2rad(model_home.cam_fovy[model_home.came
 points_front = depth_to_world(K_front_small, camera_pose(model_home, data_home, "front"), depth_front)
 
 fits = {}
+print(f"{'':21s}   points that     height of the fitted plane under the green cube (mm)")
+print(f"{'':21s}   are not table   least squares   RANSAC")
 for name, cloud in [("overhead, cubes only", points), ("front, arm in view", points_front)]:
     not_table = (cloud[:, 2] > threshold).mean()              # judged with the true table, z = 0, for this comparison only
     n_ls, d_ls = fit_plane(cloud)
     n_rs, d_rs, _ = ransac_plane(voxel_downsample(cloud, 0.01), 100, threshold, np.random.default_rng(0))
     fits[name] = (n_ls, d_ls, n_rs, d_rs)
-    print(f"{name:21s}: {100 * not_table:4.1f} % of the points are not table.  Height of the fitted plane under the green cube:"
-          f"  least squares {1000 * height_at(n_ls, d_ls, 0.55, 0.0):6.2f} mm,  RANSAC {1000 * height_at(n_rs, d_rs, 0.55, 0.0):5.2f} mm")
+    print(f"{name:21s} {100 * not_table:13.1f} % {1000 * height_at(n_ls, d_ls, 0.55, 0.0):14.2f}"
+          f" {1000 * height_at(n_rs, d_rs, 0.55, 0.0):8.2f}")
 """))
 
 CELLS.append(code(r"""
@@ -678,10 +680,10 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("13.2",
     "A depth camera looks down at a warehouse floor. A large crate with a flat top, 50 cm high, covers 30 % of the "
     "points. One plane is fitted with RANSAC (samples of 3 points, a 2 cm threshold, 100 iterations). What comes back?",
-    ["The floor: its plane collects the most inliers",
-     "A plane between the floor and the top of the crate, pulled about 30 % of the way up by the crate's points",
-     "Nothing reliable: with 30 % outliers most samples of 3 points contain an outlier, so RANSAC breaks down",
-     "The top of the crate: it is nearer to the camera, so its points are denser and are sampled more often"], "A",
+    ["The floor: its plane collects the most inliers, since 70 % of the points lie within 2 cm of that plane",
+     "A plane between the floor and the top of the crate, pulled 30 % of the way up by the crate's points",
+     "Nothing reliable: with 30 % outliers most samples of 3 points hold an outlier, so RANSAC breaks down",
+     "The top of the crate: it is nearer the camera, so its points are denser and are sampled more often"], "A",
     "The floor holds 70 % of the points, so its plane has the largest consensus; the top of the crate is also a "
     "plane, but with 30 %. A plane 'pulled part of the way up' is what least squares returns: in RANSAC a point "
     "outside the threshold contributes nothing. It is true that most samples contain an outlier (a sample is clean "
@@ -815,6 +817,8 @@ def cube_errors(found):
     return errors
 
 rng = np.random.default_rng(1)
+print("noise   cubes found      horizontal error (mm)   height error (mm)                  yaw error (°)")
+print(" (mm)   in each image    median      worst       average   in sigma   too high   median   worst")
 for sigma in [0.0005, 0.001, 0.002]:                          # standard deviation of the depth noise, metres
     errors, n_found = [], []
     for trial in range(4):                                    # four noisy images per level: 12 cube poses
@@ -822,10 +826,10 @@ for sigma in [0.0005, 0.001, 0.002]:                          # standard deviati
         found_noisy = detect_cubes(noisy, rgb, K_cam, T_world_cam, rng, threshold=max(0.004, 3 * sigma))
         errors += cube_errors(found_noisy); n_found.append(len(found_noisy))
     horizontal, height_error, yaw_error = np.array(errors).T
-    print(f"noise {1000 * sigma:3.1f} mm: cubes found {n_found}  horizontal error: median {np.median(horizontal):4.2f}, worst {horizontal.max():5.2f} mm"
-          f"   height: {height_error.mean():+5.2f} mm on average ({height_error.mean() / (1000 * sigma):+.1f} sigma),"
-          f" too high in {(height_error > 0).sum()} of {len(height_error)}"
-          f"   yaw error: median {np.median(yaw_error):4.1f}°, worst {yaw_error.max():4.1f}°")
+    too_high = f"{(height_error > 0).sum()} of {len(height_error)}"
+    print(f"{1000 * sigma:5.1f}   {str(n_found):15s} {np.median(horizontal):7.2f} {horizontal.max():10.2f}"
+          f" {height_error.mean():+13.2f} {height_error.mean() / (1000 * sigma):+10.1f} {too_high:>10s}"
+          f" {np.median(yaw_error):8.1f} {yaw_error.max():7.1f}")
 """))
 
 CELLS.append(md(r"""
@@ -833,8 +837,8 @@ CELLS.append(md(r"""
 The poses do not survive as well, and their height and their outline fail in different ways.
 
 * **Height: a bias.** On average the top face reads too *high*: by a fraction of a millimetre at the lowest
-  noise level, by about 1.7 σ at one millimetre, and by more than two σ at two millimetres (the height column).
-  The count after it says how many of the twelve poses read high: all twelve, at every level of this run, so
+  noise level, by about 1.7 σ at one millimetre, and by more than two σ at two millimetres (the height columns).
+  The "too high" column says how many of the twelve poses read high: all twelve, at every level of this run, so
   this is not scatter. (The claim is about the average, not about every single pose.) `box_pose_from_points`
   takes "the points within 2 mm of the highest one" and averages their heights. With noise, those are the
   points whose noise happened to push them up: the mean of the upper tail of the noise, which lies above the
@@ -904,10 +908,11 @@ CELLS.append(code(r"""
 import copy
 
 kp = model.actuator_gainprm[:7, 0].copy()                      # stiffness of the seven joint servos
+REACH_FRAME_STEPS = scaled(25, 100)                            # steps between recorded frames (fewer in fast mode)
 tcp = model.site("tcp").id                                     # the hand point, between the fingertips
-# The reach runs on a copy of the scene, so that `data` keeps the cubes where the camera saw them (the cells above
-# read their true poses from it), and running this cell again starts the reach again (copying an MjData copies the
-# whole simulation state; `data` itself is left untouched).
+# The arm moves in a copy of the scene: `data` keeps the cubes where the camera saw them, for the cells above that
+# check against their true poses. (Copying an MjData copies the whole simulation, so re-running this cell starts
+# the reach again from there.)
 reach_data, clip = copy.copy(data), []
 
 def move(q_from, q_to, seconds, gripper_open=True):
@@ -919,7 +924,7 @@ def move(q_from, q_to, seconds, gripper_open=True):
         reach_data.ctrl[:7] = q_from + s * (q_to - q_from) + reach_data.qfrc_bias[:7] / kp  # target, gravity compensated
         reach_data.ctrl[7] = 255 if gripper_open else 0
         mujoco.mj_step(model, reach_data)
-        if k % 25 == 0:                                        # 25 steps of 2 ms: 20 frames a second
+        if k % REACH_FRAME_STEPS == 0:                         # 25 steps of 2 ms: 20 frames a second
             clip.append(render(model, reach_data, camera="front", width=WIDTH, height=HEIGHT)[170:410, 140:460])  # the work area
 
 z_before = cube_pose(model, reach_data, "red")[2, 3]
@@ -933,7 +938,7 @@ after_descent, clip_descent = copy.copy(reach_data), list(clip)   # a snapshot o
 """))
 
 CELLS.append(code(r"""
-# Start from the end of the descent, however often this cell is run: a cell should give the same result every time.
+# Start again from the moment the fingers reached the cube, so that re-running this cell repeats the same grasp.
 reach_data, clip = copy.copy(after_descent), list(clip_descent)
 move(q_grasp, q_grasp, 0.5, gripper_open=False)                # close the fingers
 move(q_grasp, q_hover, 1.0, gripper_open=False)                # lift
@@ -1008,15 +1013,21 @@ whose position the robot already knows, such as its own gripper.
 """))
 
 CELLS += quiz_cells("13.3",
-    "A camera hangs 2 m above a workbench, looking straight down. Its true orientation differs by 0.5° from the pose "
-    "in the calibration file; its position and its depth readings are exact. About how far from the truth does the "
-    "pipeline place an object on the bench?",
-    ["about 17 mm", "about 4 mm", "about 1 m", "0 mm: exact depth cancels an orientation error"], "A",
-    "A rotation error swings every back-projected ray about the camera, so a point at distance z moves sideways by "
-    "z tan(angle) = 2000 mm x tan(0.5°), about 17 mm. About 4 mm would be right for a camera only 0.5 m away: the "
-    "error grows with distance, which is why a wrist camera close to the object is so forgiving. About 1 m comes from "
-    "feeding 0.5 to the tangent as radians (0.5 rad is nearly 29 degrees), the commonest slip with angles. And exact depth does not help: depth is measured along the camera's own "
-    "axis, so a camera that is wrong about where that axis points puts a correctly measured point in the wrong place.")
+    "A camera hangs 2 m above a workbench, looking straight down. Its true position is 5 mm to the side of the "
+    "position in the calibration file; its orientation and its depth readings are exact. About how far from the "
+    "truth does the pipeline place an object on the bench?",
+    ["About 5 mm, whatever the distance: a sideways shift moves every back-projected point by the same vector",
+     "More, the further the object: the 5 mm offset is multiplied by the distance, as a tilt's error is",
+     "Less, the further the object: perspective divides the shift by the distance, so far points barely move",
+     "Nothing: the depth is exact, and RANSAC finds the bench again, so positions measured from it are right"], "A",
+    "Back-projection computes p_w = T_wc p_c. With the right orientation and exact depth, p_c is right, and a wrong "
+    "camera position adds the same 5 mm to every point, near or far: the whole cloud, bench and objects, slides "
+    "sideways by the error. A tilt is different: it swings every ray about the lens, so a point at distance z moves "
+    "by z tan(angle), the 22 mm per degree of the cell above. That error grows with the distance, which is why "
+    "angles are the delicate part of a calibration. What shrinks with the distance is the shift in the image: a "
+    "camera moved sideways by b sees a point at depth z move by f b / z pixels (13.7 builds on this), but the "
+    "back-projected point is still off by the full 5 mm. And RANSAC does find the bench again, and heights above it "
+    "come out right, but a plane says nothing about where along it the objects are.", shuffle=5)
 
 # ------------------------------------------------------------------------------------------------------ 13.7
 CELLS.append(md(r"""
@@ -1058,14 +1069,16 @@ red_top_true = (cube_pose(model_two, data_two, "red") @ [0, 0, CUBE_SIZE / 2, 1]
 T_1 = camera_pose(model_two, data_two, "overhead")
 uv_1 = red_centre(render(model_two, data_two, camera="overhead", width=WIDTH, height=HEIGHT))
 print("red cube, true centre of the top face:", red_top_true.round(4), "\n")
+print("baseline   the cube moved in the image   triangulated (m)            error in x, y, z (mm)")
 for baseline in [0.02, 0.05, 0.10, 0.20, 0.40]:
     model_two.cam_pos[cam] = home + [0.0, -baseline, 0.0]             # slide the camera along the world's -y
     mujoco.mj_forward(model_two, data_two)
     T_2 = camera_pose(model_two, data_two, "overhead")
     uv_2 = red_centre(render(model_two, data_two, camera="overhead", width=WIDTH, height=HEIGHT))
     p = triangulate(K_cam, T_1, T_2, uv_1, uv_2)
-    print(f"baseline {100 * baseline:4.0f} cm: the cube moved {uv_2[0] - uv_1[0]:6.1f} pixels in the image;  triangulated {p.round(4)}"
-          f"  error (x, y, z) = {(1000 * (p - red_top_true)).round(1)} mm")
+    error = (1000 * (p - red_top_true)).round(1) + 0.0                # + 0.0: no "-0.0"
+    print(f"{100 * baseline:5.0f} cm {uv_2[0] - uv_1[0]:19.1f} pixels       ({p[0]:.4f}, {p[1]:.4f}, {p[2]:.4f})"
+          f"   {error[0]:5.1f} {error[1]:5.1f} {error[2]:5.1f}")
 model_two.cam_pos[cam] = home; mujoco.mj_forward(model_two, data_two)  # put the camera back
 """))
 
@@ -1076,7 +1089,7 @@ would suggest: the centre of several hundred pixels of a face is known to a few 
 $z$, the depth, is the one that depends on it: more than two millimetres for the shortest baseline, a tenth of
 that for the others.
 
-The reason is in the middle column. When the camera slides sideways by a baseline $b$, a point at depth $z$
+The reason is in the second column. When the camera slides sideways by a baseline $b$, a point at depth $z$
 shifts in the image the other way (hence the minus signs) by the **disparity**
 
 $$\delta = \frac{f\,b}{z} \qquad\Longrightarrow\qquad z = \frac{f\,b}{\delta}, \qquad
@@ -1135,20 +1148,21 @@ CELLS.append(md(r"""
 The pipeline of this Part worked because the scene was kind: a flat table, objects that are boxes, colours that
 name them, a sensor without noise. Its geometry is exact and will stay in use; its *recognition* is brittle. A
 transparent glass has no depth, a pile of objects has no gaps to cluster on, and "the mug with the chipped
-handle" is not a colour. Learned models have taken over those parts. A map of where, as of 2026:
+handle" is not a colour. Learned models have taken over those parts. A map of where, as of 2026 (as in 12.8,
+each year is that of the peer-reviewed publication, which for some is a year after the preprint):
 
 * **Pretrained visual features.** Self-supervised and language-supervised image encoders (the DINO family, with
-  DINOv2 in 2023; CLIP in 2021 and SigLIP in 2023) give per-patch features that already separate objects and
+  DINOv2 in 2024; CLIP in 2021 and SigLIP in 2023) give per-patch features that already separate objects and
   parts and that match across viewpoints. Robot policies and perception modules start from them instead of
   from pixels.
 * **Open-vocabulary detection and segmentation.** Detectors that take the class as text (OWL-ViT, 2022;
-  Grounding DINO, 2023) and promptable segmenters (Segment Anything, 2023; SAM 2 for video, 2024) replace
+  Grounding DINO, 2024) and promptable segmenters (Segment Anything, 2023; SAM 2 for video, 2025) replace
   "cluster the points above the plane" with "give me the mask of *the red mug*". The mask then selects pixels,
   and their depth is back-projected exactly as in 13.3.
 * **Object pose from a model or a few pictures.** Estimators such as FoundationPose (2024) return the full
   6-D pose of an object never seen in training, given its CAD model or a few reference images, and track it
   through occlusion. That is `box_pose_from_points` for any shape.
-* **Depth from one image.** Monocular depth networks (MiDaS, 2019; Depth Anything, 2024) estimate dense depth
+* **Depth from one image.** Monocular depth networks (MiDaS, 2020; Depth Anything, 2024) estimate dense depth
   from a single RGB image, from learned priors about how the world looks. What a single image leaves open in
   13.1 is still open, so the scale of such depth has to be learned or anchored; the newer "metric" versions
   are typically 5 to 20 per cent off on scenes they have not seen, which at one metre is centimetres, not
@@ -1158,7 +1172,7 @@ handle" is not a colour. Learned models have taken over those parts. A map of wh
   camera poses directly from a handful of uncalibrated images.
 
 And then there is the option of not having a perception module at all. **A vision-language-action model (RT-2,
-2023; OpenVLA and π0, 2024) maps camera images and an instruction straight to motor commands**, with no
+2023; OpenVLA, 2024; π0, 2025) maps camera images and an instruction straight to motor commands**, with no
 explicit point cloud, plane or pose in between. Whatever such a policy needs to know about where things are, it
 has to learn from data and keep in its activations. Notebook 4 builds the policy machinery on low-dimensional
 state, and Part 19 (notebook 5) builds a small model of this kind that takes camera images. The trade is the one you know from the rest of machine learning: an explicit pipeline is
