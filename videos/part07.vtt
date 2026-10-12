@@ -41,19 +41,19 @@ Turn the force, and the torques change. When the line of the
 force passes through the elbow, the elbow feels nothing at all.
 
 11
-00:00:42.000 --> 00:00:46.210
+00:00:42.000 --> 00:00:46.260
 Write the lever arm rule for every joint and every direction of the
 
 12
-00:00:46.310 --> 00:00:50.521
+00:00:46.360 --> 00:00:50.621
 force as one matrix, and you have the transpose of the Jacobian. In
 
 13
-00:00:50.621 --> 00:00:55.604
-part four, the Jacobian carried joint velocities out to the hand. Its transpose
+00:00:50.721 --> 00:00:55.568
+Part 4, the Jacobian carried joint velocities out to the hand. Its transpose
 
 14
-00:00:55.704 --> 00:00:58.628
+00:00:55.668 --> 00:00:58.628
 carries a force at the hand back to the joints.
 
 15
@@ -125,15 +125,15 @@ The robot lowers its target, the yellow ring, to where it
 believes the surface is: three centimeters inside the real one.
 
 32
-00:02:05.766 --> 00:02:09.356
+00:02:05.766 --> 00:02:09.400
 On the left, a stiff position controller, like the one from
 
 33
-00:02:09.456 --> 00:02:12.796
-part six. The hand stops at the table, the target keeps
+00:02:09.500 --> 00:02:12.754
+Part 6. The hand stops at the table, the target keeps
 
 34
-00:02:12.896 --> 00:02:16.298
+00:02:12.854 --> 00:02:16.298
 going, and the force climbs to more than eighty newtons.
 
 35
