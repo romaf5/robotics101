@@ -50,9 +50,9 @@ You need Python 3.12 and git. Clone the repository, then, from inside its folder
 python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && python -m r101.doctor && jupyter lab
 ```
 
-This is the same on a Mac and on Linux. It creates a virtual environment in `.venv/`, installs the eight
-packages the course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab), runs the
-environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time, only
+This is the same on a Mac and on Linux. It creates a virtual environment in `.venv/`, installs the
+packages the course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab and its
+Python kernel), runs the environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time, only
 `source .venv/bin/activate && jupyter lab` is needed.
 
 On a Mac, `python3 --version` may print an older Python (the one that comes with Apple's command-line tools).
@@ -92,7 +92,8 @@ ones that render short video clips.
   device it uses.
 * MuJoCo renders through macOS's own OpenGL. There is no environment variable to set; if you have set
   `MUJOCO_GL` yourself, unset it.
-* No Homebrew packages are needed: the video encoder (ffmpeg) comes inside the `imageio-ffmpeg` package.
+* Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
+  `imageio-ffmpeg` package.
 * The test workflow `.github/workflows/mac-smoke.yml` runs the doctor and the test suite (which executes every
   notebook) on GitHub's Apple Silicon runner. Whether that runner exposes MPS is not recorded yet; until it is,
   `python -m r101.doctor` on your MacBook is the check of the MPS path.
