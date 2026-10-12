@@ -283,8 +283,10 @@ class Part03(R101Scene):
         with self.say("Here is a better way, with the transforms from the last part. Give every link its own "
                       "frame. One fixed to the base. One at the shoulder, riding on the first link. One at the "
                       "elbow, riding on the second. And one at the hand.") as tr:
-            self.play(FadeIn(r.arm), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 9.4))
+            self.play(FadeIn(r.arm), run_time=2.6)                      # across "here is a better way ... last part"
+            self.wait(max(0.1, tr.get_remaining_duration() - 11.2))
+            for link in r.arm.links:                                    # "give every link its own frame": each in turn
+                self.play(Indicate(link, color=EMPH, scale_factor=1.08), run_time=0.9)
             for k, pause in enumerate([1.0, 1.9, 1.7, 0.2]):
                 self.play(*[GrowArrow(a) for a in r.frames[k]], FadeIn(r.tags[k]), run_time=1.0)
                 self.wait(pause)
