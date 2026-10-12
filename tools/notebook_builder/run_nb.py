@@ -1,5 +1,6 @@
 """Execute a notebook, report errors and total time, save the executed copy.
-Usage: python run_nb.py SRC DST [--fast] [--device NAME]   (exit code 1 if any cell errored)"""
+Usage: python run_nb.py SRC DST [--fast] [--device NAME]   (exit code 1 if any cell errored or the kernel died;
+the executed copy is saved in every case)"""
 import argparse, os, pathlib, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -26,9 +27,15 @@ client = NotebookClient(nb, timeout=1800, kernel_name="python3", allow_errors=Tr
                         resources={"metadata": {"path": str(ROOT)}},
                         extra_arguments=["--IPKernelApp.log_level=ERROR"])
 t0 = time.time()
-client.execute()
+stopped = None
+try:
+    client.execute()
+except Exception as e:             # the execution itself failed (the kernel died, a cell timed out): keep what ran
+    stopped = f"{type(e).__name__}: {str(e).strip().splitlines()[0] if str(e).strip() else ''}"
 elapsed = time.time() - t0
 nbformat.write(nb, args.dst)       # written even when cells failed
+if stopped:
+    print(f"--- execution stopped: {stopped}")
 n_err = 0
 for i, c in enumerate(nb.cells):
     if c.cell_type != "code": continue
@@ -38,5 +45,10 @@ for i, c in enumerate(nb.cells):
             print(f"--- ERROR in cell {i}: {o.ename}: {o.evalue}")
             print("\n".join(o.traceback[-8:])[:3000])
             print("--- source head:\n" + "\n".join(c.source.splitlines()[:6]))
-print(f"executed {args.src} in {elapsed:.0f}s, {n_err} errors, saved {args.dst}")
-sys.exit(1 if n_err else 0)
+if stopped:
+    ran = sum(c.cell_type == "code" and c.get("execution_count") is not None for c in nb.cells)
+    print(f"execution of {args.src} stopped after {elapsed:.0f}s ({stopped}); {ran} code cells ran, {n_err} errors; "
+          f"saved what ran to {args.dst}")
+else:
+    print(f"executed {args.src} in {elapsed:.0f}s, {n_err} errors, saved {args.dst}")
+sys.exit(1 if n_err or stopped else 0)

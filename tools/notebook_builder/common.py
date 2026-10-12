@@ -69,6 +69,11 @@ def exercise_cells(eid, task, starter, tests, solution, fn_name):
 def src(module, *names):
     """Code cell holding the source of r101.<module>.<name>, exactly as the package defines it."""
     mod = importlib.import_module(f"r101.{module}")
+    for n in names:
+        if not hasattr(mod, n):
+            there = sorted(k for k, v in vars(mod).items() if not k.startswith("__") and inspect.isfunction(v)
+                           or inspect.isclass(v) and v.__module__ == mod.__name__)
+            raise AttributeError(f"src: r101.{module} has no {n!r}; its functions and classes are: {', '.join(there)}")
     cell = code("\n\n\n".join(inspect.getsource(getattr(mod, n)).rstrip() for n in names))
     cell.metadata["r101_src"] = {"module": module, "names": list(names)}
     return cell

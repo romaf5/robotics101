@@ -19,12 +19,28 @@ def test_video_cell_calls_lesson():
     assert "lesson" in common.IMPORT_CELL.split("from r101.viz import ")[1].splitlines()[0]
 
 
+def _register_quiz_args(source):
+    """The literal arguments of the register_quiz(...) call in a quiz cell, however the call is laid out."""
+    import ast
+    call = next(n for n in ast.walk(ast.parse(source))
+                if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "register_quiz")
+    return [ast.literal_eval(a) for a in call.args]
+
+
 def test_quiz_cells_shuffle_but_stay_correct():
     import hashlib
-    q, a = common.quiz_cells("t.1", "2+2?", ["3", "4", "5", "6"], "B", "because")
-    letter = next(L for L in "ABCD" if hashlib.sha256(f"t.1:{L}".encode()).hexdigest() in q.source)
-    opts = eval(q.source.split("\n")[2].rstrip(","))
-    assert opts["ABCD".index(letter)] == "4"
+    options = ["3", "4", "5", "6, with a comma,\nand a line break"]       # nothing in an option may confuse the test
+    for qid in ("t.1", "t.2", "t.3"):
+        q, a = common.quiz_cells(qid, "2+2?", options, "B", "because")
+        _, question, opts, answer_hash, _ = _register_quiz_args(q.source)
+        assert question == "2+2?" and sorted(opts) == sorted(options)
+        letter = next(L for L in "ABCD" if hashlib.sha256(f"{qid}:{L}".encode()).hexdigest() == answer_hash)
+        assert opts["ABCD".index(letter)] == "4"
+
+
+def test_src_names_the_module_the_name_and_what_is_there():
+    with pytest.raises(AttributeError, match=r"r101\.geometry has no 'rot3'.*rot2.*rotx"):
+        common.src("geometry", "rot2", "rot3")
 
 
 def test_setup_cell_finds_root_from_a_subdirectory(tmp_path, monkeypatch):
@@ -199,6 +215,19 @@ def test_run_nb_exits_1_but_saves_notebook_on_error(tmp_path):
     assert "--- ERROR in cell 0: ValueError: boom" in r.stdout and ", 1 errors, saved " in r.stdout, r.stdout
     out = nbformat.read(str(dst), as_version=4)
     assert any(o.output_type == "error" and o.ename == "ValueError" for o in out.cells[0].outputs)
+
+
+def test_run_nb_saves_what_ran_and_exits_1_when_the_kernel_dies(tmp_path):
+    nb = nbformat.v4.new_notebook()
+    nb.cells += [nbformat.v4.new_code_cell('print("before")'), nbformat.v4.new_code_cell("import os; os._exit(1)"),
+                 nbformat.v4.new_code_cell('print("never")')]
+    src, dst = tmp_path / "in.ipynb", tmp_path / "out.ipynb"
+    nbformat.write(nb, str(src))
+    r = _run_nb(src, dst)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "execution stopped" in r.stdout and "DeadKernelError" in r.stdout and "saved" in r.stdout, r.stdout
+    out = nbformat.read(str(dst), as_version=4)
+    assert _stdout(out).split() == ["before"]
 
 
 LONG = "a wrong statement that is long enough to matter here"   # 52 characters
