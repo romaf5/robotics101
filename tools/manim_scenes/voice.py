@@ -1,6 +1,7 @@
 """Narration: Kokoro (a local neural TTS) through manim-voiceover, with a pronunciation map.
 
-`R101Scene.say(text)` speaks `spoken(text)` and shows `text` as the subtitle.  To change the voice, set `VOICE`
+`R101Scene.say(text)` speaks `spoken(text)` and shows `caption(text)` as the subtitle (the line as written, with
+"part four" as "Part 4").  To change the voice, set `VOICE`
 (any Kokoro voice, e.g. "am_michael", "bm_george") or `SPEED`; to use another engine (ElevenLabs, OpenAI, your own
 recordings) swap `KokoroService(...)` in `R101Scene.setup` for another manim-voiceover service.  The scenes' timing
 follows the audio, so nothing else changes.
@@ -74,6 +75,23 @@ def spoken(text):
     return " ".join(_PATTERN.sub(_say, text).split())
 
 
+_UNITS = "one two three four five six seven eight nine".split()
+_NUMBER_WORDS = {w: i + 1 for i, w in enumerate(_UNITS + "ten eleven twelve thirteen fourteen fifteen sixteen "
+                                                         "seventeen eighteen nineteen".split())}
+_NUMBER_WORDS.update({"twenty": 20, **{f"twenty{sep}{w}": 21 + i for i, w in enumerate(_UNITS[:2]) for sep in "- "}})
+# "part" (or "Part") followed by a Part's number in words, one to twenty-two, as a whole word: not the start of a
+# longer number ("twenty three") or of a hyphenated word ("one-sided")
+_PART_NUMBER = re.compile(r"\b[Pp]art (" + "|".join(sorted(_NUMBER_WORDS, key=len, reverse=True)) + r")\b"
+                          r"(?!-\w| (?:" + "|".join(_UNITS) + r")\b)")
+
+
+def caption(text):
+    """The subtitle of a narration line: a Part named by its number is written as the notebook writes it,
+    "in part four" -> "in Part 4", "from part twenty-two" -> "from Part 22".  Every other "part" ("in the next
+    part", "the moving part") is left alone.  The voice still reads the line as written."""
+    return _PART_NUMBER.sub(lambda m: f"Part {_NUMBER_WORDS[m.group(1)]}", text)
+
+
 def unreadable(text):
     """Things in a narration line the voice would garble: non-ASCII symbols, acronyms missing from the map, and
     ASCII arrows and operators (->, <-, =>, ^, =, _, and * or + outside a mapped key such as "A*")."""
@@ -138,9 +156,10 @@ class R101Scene(VoiceoverScene):
 
     @contextmanager
     def say(self, text):
-        """Speak `text` (through the pronunciation map) and show it as the subtitle; yields the tracker."""
+        """Speak `text` (through the pronunciation map) and show `caption(text)` as the subtitle; yields the
+        tracker."""
         text = " ".join(text.split())
-        with self.voiceover(text=spoken(text), subcaption=text) as tracker:
+        with self.voiceover(text=spoken(text), subcaption=caption(text)) as tracker:
             try:
                 yield tracker
             except BaseException:

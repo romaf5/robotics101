@@ -14,7 +14,8 @@ the whole process group (Manim, ffmpeg, anything a scene started) is killed and 
 exits non-zero at the end.
 
 Nothing outlives render.py: Ctrl-C, SIGTERM and SIGHUP kill every running Manim group before it exits (status
-128 + the signal's number for SIGTERM and SIGHUP), and on Linux each Manim also gets SIGKILL from the kernel if
+128 + the signal's number for SIGTERM and SIGHUP; a second SIGTERM or SIGHUP while it shuts down exits at once,
+quietly, with the same status), and on Linux each Manim also gets SIGKILL from the kernel if
 render.py itself is SIGKILLed.  A Part that is already rendering at the same quality (in this batch or another
 render.py) is refused: media/logs/partNN[_final].lock holds the renderer's PID and an flock that dies with it.
 """
@@ -307,7 +308,18 @@ class Stopped(Exception):
 
 
 def _stop(signum, frame):
+    for s in (signal.SIGTERM, signal.SIGHUP):          # a second signal must not interrupt the clean-up below
+        signal.signal(s, lambda *_: _stop_again(128 + signum))
     raise Stopped(signum)
+
+
+def _stop_again(code):
+    """SIGTERM or SIGHUP again while the first is being handled (the pool shutting down): kill the jobs once more and
+    exit at once, quietly, with the first signal's status."""
+    kill_all()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)
 
 
 def kill_all():
@@ -324,7 +336,7 @@ def kill_all():
 def run_all(nums, job, jobs):
     """job(n) for every n, on `jobs` threads; returns the results.  Ctrl-C, SIGTERM and SIGHUP kill every running
     Manim group first (the workers then see their Manim exit and return); SIGTERM and SIGHUP then exit with status
-    128 + the signal number.  Call from the main thread (signal handlers can only be installed there)."""
+    128 + the signal number (at once, with no traceback, if a second one arrives during the shutdown).  Call from the main thread (signal handlers can only be installed there)."""
     for s in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, _stop)
     with ThreadPoolExecutor(jobs) as ex:

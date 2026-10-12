@@ -178,7 +178,7 @@ def loop_diagram(lit=()):
     pos = {k: np.array([rx * np.cos(a * DEGREES), ry * np.sin(a * DEGREES), 0]) for k, a in _RING.items()}
     boxes = {k: _loop_box(k, k in lit, 2.3, 0.85, 34).move_to(pos[k]) for k in LOOP_BOXES}
     world = T("the world", size=30, color=REF_C, slant=ITALIC).move_to(pos["world"])
-    model = _loop_box("model of the robot", "model" in lit, 3.6, 0.85, 30)
+    model = _loop_box("model of the robot", "model" in lit, 4.0, 0.85, 30)    # side padding as in "estimate"
     order = [boxes["sense"], boxes["estimate"], boxes["plan"], boxes["control"], boxes["act"], world]
     arrows = VGroup(*[_ring_arrow(a, b) for a, b in zip(order, order[1:] + order[:1])])
     g = VGroup(arrows, model, world, *boxes.values())

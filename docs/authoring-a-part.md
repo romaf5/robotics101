@@ -182,6 +182,9 @@ class PartPP(R101Scene):
   method named `clear` (Manim has one with a different meaning).
 - **Narration** is plain spoken English in string literals: no symbols, no Greek letters, numbers in words. An
   acronym missing from `PRONUNCIATION` is added there. `tests/test_scenes.py` enforces this.
+- **Captions** (`.srt`, `.vtt` and the mp4's subtitle track) are the narration as written, except that a Part named
+  by its number is captioned as the notebook writes it: say "from part two" and the caption reads "from Part 2"
+  (`voice.caption`). A generic "part" ("in the next part") stays as it is.
 - **Pictures explain, narration points.** Never leave a narration clause without its picture for more than about
   4 seconds. If the narration says "these numbers encode X", show the encoding. Split a long line into two
   `say` blocks when its halves need different stages.

@@ -73,6 +73,48 @@ def test_unreadable_uses_the_same_word_boundaries():
     assert voice.unreadable("the URL") == ["URL"]
     assert voice.unreadable("PD control") == []
 
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+                "seventeen eighteen nineteen twenty").split()
+
+
+@pytest.mark.parametrize("n", range(1, 23))
+def test_caption_writes_a_numbered_part_as_the_notebook_does(n):
+    import voice
+    words = NUMBER_WORDS[n - 1] if n <= 20 else f"twenty-{NUMBER_WORDS[n - 21]}"
+    for w in {words, words.replace("-", " ")}:                              # with and without the hyphen
+        assert voice.caption(f"In part {w}, the arm moved.") == f"In Part {n}, the arm moved."
+        assert voice.caption(f"Part {w} showed it") == f"Part {n} showed it"
+        assert voice.caption(f"like the one from part {w}.") == f"like the one from Part {n}."
+
+
+def test_caption_leaves_every_other_part_alone():
+    import voice
+    for text in ["In the next part, we chain them.", "Each part ahead rebuilds one piece.", "the moving part",
+                 "the error has six parts.", "apart from a simple average in part", "a part one-sided",
+                 "part twenty three", "part of one arm", "the parts one by one", "particle one"]:
+        assert voice.caption(text) == text
+    assert voice.caption("apart from a simple average in part one, every controller") == \
+        "apart from a simple average in Part 1, every controller"
+    assert voice.caption("In part six we tuned two by hand. In part four, the Jacobian") == \
+        "In Part 6 we tuned two by hand. In Part 4, the Jacobian"
+
+
+def test_say_speaks_the_line_and_captions_it():
+    import contextlib, voice
+    seen = {}
+
+    class Fake:
+        @contextlib.contextmanager
+        def voiceover(self, text, subcaption):
+            seen.update(text=text, subcaption=subcaption)
+            yield "tracker"
+
+    with voice.R101Scene.say(Fake(), "Like the PD   controller from part six.") as tr:
+        assert tr == "tracker"
+    assert seen == {"text": "Like the P D controller from part six.",                     # the voice: unchanged
+                    "subcaption": "Like the PD controller from Part 6."}
+
+
 def test_importing_the_tools_loads_no_tts():
     import sys, voice, render
     assert voice.KokoroService._pipe is None and "kokoro" not in sys.modules
@@ -85,6 +127,18 @@ def test_style_contract():
     assert d.boxes["control"].lit and d.boxes["model"].lit and not d.boxes["plan"].lit
     assert all(lit <= set(d.boxes) for lit in style.LOOP.values())
     assert np.allclose(style.proj([1, 2, 3]), [1 + 0.9, 3 + 0.6, 0])
+
+def test_loop_diagram_boxes_pad_their_text_alike():
+    import numpy as np, style
+    d = style.loop_diagram(set(style.LOOP[3]))
+    pad = {k: (b.box.width - b.text.width) / 2 for k, b in d.boxes.items()}
+    tightest = min(pad[k] for k in style.LOOP_BOXES)                       # "estimate", the widest word
+    assert pad["model"] >= 0.95 * tightest, pad                            # not squeezed against its border
+    for k in style.LOOP_BOXES:                                             # and clear of every other box
+        a, b = d.boxes[k].box, d.model.box
+        assert a.get_left()[0] > b.get_right()[0] or a.get_right()[0] < b.get_left()[0] or \
+            a.get_bottom()[1] > b.get_top()[1] or a.get_top()[1] < b.get_bottom()[1]
+    assert d.width <= 13.2 and d.height <= 7.0                             # still inside the safe area
 
 def test_proj_draws_right_handed_frames():
     import numpy as np, style
@@ -349,10 +403,10 @@ render.run_all([1], lambda n: (n, render.run_manim(["sh", "-c", "echo MANIM PID 
 '''
 
 
-def _start_batch(tmp_path):
+def _start_batch(tmp_path, script=BATCH_SCRIPT):
     import re, subprocess, sys, time
     log = tmp_path / "batch.log"
-    proc = subprocess.Popen([sys.executable, "-c", BATCH_SCRIPT, str(SCENES), str(log)],
+    proc = subprocess.Popen([sys.executable, "-c", script, str(SCENES), str(log)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 60                 # a Python start-up and an import of render, under load
     while time.monotonic() < deadline:
@@ -372,6 +426,36 @@ def test_render_py_takes_its_jobs_down_when_it_is_terminated(tmp_path, sig):
     _, err = proc.communicate(timeout=30)
     assert proc.returncode == 128 + getattr(signal, sig), err
     assert f"stopped by {sig}" in err
+    assert _gone(manim)
+
+
+# The same, with a worker that takes 30 s to return once its Manim is gone: the pool's shutdown waits for it.
+SLOW_BATCH_SCRIPT = '''
+import sys, time
+sys.path.insert(0, sys.argv[1])
+import render
+log = sys.argv[2]
+
+def job(n):
+    reason = render.run_manim(["sh", "-c", "echo MANIM PID $$; exec sleep 123"], log, 600)
+    time.sleep(30)
+    return n, reason
+
+render.run_all([1], job, 2)
+'''
+
+
+def test_a_second_sigterm_during_the_shutdown_exits_quietly(tmp_path):
+    import signal, time
+    proc, manim = _start_batch(tmp_path, SLOW_BATCH_SCRIPT)
+    proc.send_signal(signal.SIGTERM)
+    first = proc.stderr.readline()                  # printed once the jobs are killed, before the pool shuts down
+    assert "stopped by SIGTERM" in first, first
+    t0 = time.monotonic()
+    proc.send_signal(signal.SIGTERM)                # while the pool waits for the slow worker
+    _, err = proc.communicate(timeout=30)
+    assert time.monotonic() - t0 < 20               # at once, not after the worker's 30 s
+    assert proc.returncode == 128 + signal.SIGTERM and "Traceback" not in err, err
     assert _gone(manim)
 
 
