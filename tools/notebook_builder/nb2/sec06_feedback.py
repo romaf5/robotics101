@@ -21,7 +21,8 @@ It does not work, and the reason is not subtle: the equation describes the arm y
 push the arm you *have*. A gripper that weighs a little more than the drawing says, a cable that drags, a joint
 with friction: the torques are slightly wrong, nothing notices, and the error grows. The cure is the oldest idea
 in control. **Measure where the joint is, compare with where it should be, and push in proportion to the
-difference.** That is feedback, and this Part builds it up one term at a time.
+difference.** That is feedback, and this Part builds it up one term at a time. In the loop of Part 1 it is the
+*control* box: the step that turns where the robot should be into the torques its motors apply.
 
 **What you build**
 
@@ -303,16 +304,16 @@ CELLS += quiz_cells("6.1",
     "A joint is tuned to be critically damped (ζ = 1) while the arm is empty. The arm then picks up a load that "
     "doubles the inertia the joint has to move. The gains stay as they were. How does the joint respond to a new "
     "target now?",
-    ["It is underdamped (ζ ≈ 0.7): slower, with a small overshoot",
+    ["It is underdamped (ζ ≈ 0.7): slower, with a small overshoot, because ζ falls as the inertia grows",
      "It is still critically damped, only slower: ζ is set by the two gains, and the inertia changes just ω",
      "It is overdamped (ζ ≈ 1.4): the heavier load resists motion, so it creeps to the target without overshoot",
      "Nothing changes: the gains fix the response, and the load only changes how much torque it takes"], "A",
     "ζ = kd / (2 sqrt(kp I)) has the inertia under the root: doubling I divides ζ by sqrt(2), to about 0.71, and "
     "ω = sqrt(kp / I) falls by the same factor. The joint is slower and overshoots by about 4%. The damping ratio "
-    "is not a property of the gains alone, which rules out the second and fourth options. The third has the "
-    "direction backwards: a heavier load carries more momentum past the target for the same brake, so the "
-    "damper is relatively weaker, not stronger. This is why an arm tuned empty rings when it carries something, "
-    "and why 6.5 will put the inertia into the control law.")
+    "is not a property of the gains alone, which rules out 'still critically damped' and 'nothing changes'. "
+    "'Overdamped' has the direction backwards: a heavier load carries more momentum past the target for the same "
+    "brake, so the damper is relatively weaker, not stronger. This is why an arm tuned empty rings when it carries "
+    "something, and why 6.5 will put the inertia into the control law.", shuffle=3)
 
 # ------------------------------------------------------------------------------------------------------ 6.3
 CELLS.append(md(r"""
@@ -441,15 +442,17 @@ CELLS += quiz_cells("6.2",
     "A PID-controlled joint (no clamp on the integral) is on its way to a target when it meets an obstacle and "
     "stops 2° short. It pushes against the obstacle for ten seconds. Then the obstacle is taken away. "
     "What does the joint do?",
-    ["It shoots well past the target, and comes back only as the integral drains",
+    ["It shoots well past the target: the integral grew all the time the joint was blocked, and drains only "
+     "beyond it",
      "It closes the remaining 2° gently: the error is small, so the torque on the joint is small as well",
      "It stays where it is: after ten seconds at rest the derivative term has taken all the energy out",
      "It closes the 2° and stops, because the integral term is reset whenever the error stops changing"], "A",
     "For ten seconds the error was a constant 2°, and the integral term grew the whole time: by the end it is "
     "ki × 2° × 10 s, far more than the proportional term's kp × 2°. When the obstacle goes, that stored torque "
-    "is released at once; it can only shrink while the error is negative, that is, beyond the target. The "
-    "second option describes a PD controller, whose torque depends only on the present error. The derivative "
-    "term produces torque from the rate of change of the error, so it is zero at rest and stores nothing. And "
+    "is released at once; it can only shrink while the error is negative, that is, beyond the target. "
+    "'Closes the remaining 2° gently' describes a PD controller, whose torque depends only on the present error. "
+    "The derivative term produces torque from the rate of change of the error, so it is zero at rest and stores "
+    "nothing. And "
     "nothing resets an integral by itself; clamps and resets are what a designer adds against exactly this. "
     "On a real arm this is a safety matter: a robot that was blocked can lunge when released.")
 
@@ -939,7 +942,8 @@ the loop is open, and the error grows as in 6.1, however large the gains. The se
 limit costs far more than the first. When the reference eases off, the loop closes again and the error is
 pulled back to zero. No gain fixes this. A saturated motor is a
 planning problem: the reference asked for more than the arm can do, and the fix is a slower reference (Part 10
-times its paths against exactly these limits).
+gives its paths a timing under speed and acceleration limits; timing them against torque limits is trajectory
+optimisation).
 
 ### Delay
 
@@ -953,7 +957,7 @@ fig, ax = plt.subplots(figsize=(8, 3.4))
 for k, wn in enumerate([10.0, 20.0, 40.0]):
     log = track(with_delay(computed_torque_tracker(wn**2, 2 * wn), steps=10))
     survived = log["t"][-1] > 2.4
-    ax.plot(log["t"], np.rad2deg(log["e"][:, 0]), color=PALETTE[k], label=f"ω = {wn:g} rad/s")
+    ax.plot(log["t"], np.rad2deg(log["e"][:, 0]), color=PALETTE[k], label=rf"$\omega_n$ = {wn:g} rad/s")
     if survived:
         shoulder, elbow = np.rad2deg(np.abs(log["e"]).max(axis=0))
         qd_ref = np.array([reference(t)[1] for t in log["t"]])
@@ -1067,7 +1071,7 @@ CELLS += quiz_cells("6.3",
     "difference; even averaging the four differences per 2 ms only brings it back to the 500 Hz level, and "
     "anything lower needs a longer filter window, which is delay. '2 times larger' is the square-root rule for adding independent noise, which does "
     "not apply to a division by dt. 'The same' is true of the proportional term, which uses the angle "
-    "directly. A faster loop reduces delay, but it needs a velocity filter to go with it.")
+    "directly. A faster loop reduces delay, but it needs a velocity filter to go with it.", shuffle=1)
 
 # ------------------------------------------------------------------------------------------------------ real robot
 CELLS.append(md(r"""

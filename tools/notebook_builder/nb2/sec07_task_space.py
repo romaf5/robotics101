@@ -21,7 +21,8 @@ To do the same, the robot needs to be told what to do **at the hand**: which way
 how much to give way when something pushes back. The hand's world is called **task space**, and the bridge to
 it is the Jacobian of Part 4. There, $J$ carried joint velocities to the hand's velocity. Here its transpose
 carries a force at the hand back to torques at the joints. With that one fact the motors can make the hand
-behave like any spring and damper you care to design.
+behave like any spring and damper you care to design. In the loop of Part 1 this is still the *control* box, as
+in Part 6, now with its targets and its forces at the hand.
 
 **What you build**
 
@@ -642,7 +643,7 @@ CELLS += quiz_cells("7.3",
     "The controller of 7.4, tau = tau_task + N @ tau_0, is moved to an arm with six joints that holds its hand at a "
     "full pose (position and orientation), away from singularities. The posture torque tau_0 is computed as before. "
     "What does the term N @ tau_0 do on this arm?",
-    ["Nothing: N is the zero matrix",
+    ["Nothing: N is the zero matrix, because with six joints every joint torque accelerates the hand",
      "It moves the elbow as before, only more slowly, because one joint fewer shares the motion",
      "It disturbs the hand, because without a spare joint the projector can no longer separate the two tasks",
      "It passes through unchanged: for a square Jacobian N is the identity, so the posture controller takes over"], "A",
@@ -738,66 +739,7 @@ CELLS += quiz_cells("7.2",
     "a large one. Zero force would need a target exactly on the real surface; a 5 mm error is small, but a "
     "stiff spring multiplies it. '100 N and 1 N' has it backwards: a stiff spring pushes harder for the same "
     "stretch. The arm's weight never reaches the table, because the bias term holds it up; without gravity "
-    "compensation it would.")
-
-CELLS += exercise_cells("7.2",
-    r"""
-### Exercise 7.2 · Choose the stiffness, then check it on the robot
-
-A task description for an impedance controller often reads: "when the hand is pushed with this force, it may give
-way by at most this much". Turn that into a stiffness.
-
-Implement `stiffness_for_deflection(force, max_deflection)`. `force` is the expected push along the three world
-axes, in newtons (shape `(3,)`; a component may be negative, a push in the negative direction).
-`max_deflection` is the allowed give along each axis, in metres (shape `(3,)`, all positive). Return the
-three stiffnesses in N/m (shape `(3,)`) that are just stiff enough: no softer than allowed, and no stiffer than
-needed, because 7.6 will show what unnecessary stiffness costs.
-
-The check first tests the numbers, then runs the Panda with your stiffnesses, pushes its hand, and measures how
-far it moved.
-""",
-    r"""
-def stiffness_for_deflection(force, max_deflection):
-    # YOUR CODE HERE
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    force, allowed = np.array([10.0, -4.0, 6.0]), np.array([0.005, 0.02, 0.03])
-    got = fn(force, allowed)
-    assert got is not None, "return the three stiffnesses"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (3,), f"return three numbers (shape (3,)), got shape {got.shape}"
-    assert not np.allclose(got, allowed / force) and not np.allclose(got, np.abs(allowed / force)), (
-        "that is deflection divided by force, a compliance in m/N. Stiffness is force per deflection, N/m")
-    assert not np.allclose(got, force / allowed), (
-        "the stiffness along y came out negative: a push in the negative direction still needs a positive "
-        "stiffness (a spring with negative stiffness pushes the hand away from its target). Use the size of the force")
-    assert np.allclose(got, [2000.0, 200.0, 200.0]), f"expected [2000, 200, 200] N/m, got {np.round(got, 1)}"
-
-    # Now on the robot: hold the home pose with these stiffnesses, push with `force`, measure the deflection.
-    model, data = load_panda(torque_control=True)
-    chain = panda_chain(model)
-    T_hold = fk(chain, PANDA_HOME)[1]
-    K = np.concatenate([got, [40.0, 40.0, 40.0]])
-    D = 2 * np.sqrt(K * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))
-    def controller(model, data, t):
-        q, qd = data.qpos[:7], data.qvel[:7]
-        J = jacobian(chain, q)
-        data.xfrc_applied[model.body("hand").id, :3] = force if t >= 0.2 else 0.0
-        return impedance_torque(J, pose_error(fk(chain, q)[1], T_hold), J @ qd, K, D, mj_bias(model, data)[:7])
-    log = simulate(model, data, controller, 2.0)
-    moved = fk(chain, log["q"][-1])[1][:3, 3] - T_hold[:3, 3]
-    print("the hand moved by (mm):", (1000 * moved).round(2), "  allowed (mm):", 1000 * allowed)
-    assert not log["diverged"], "the simulation diverged"
-    assert np.all(np.abs(moved) < 1.05 * allowed), "the simulated hand gave way by more than allowed"
-    assert np.all(np.abs(moved) > 0.9 * allowed), "the simulated hand is stiffer than necessary"
-""",
-    r"""
-def stiffness_for_deflection(force, max_deflection):
-    # at rest the spring balances the push: K * deflection = |force|
-    return np.abs(force) / np.asarray(max_deflection, dtype=float)
-""", "stiffness_for_deflection")
+    "compensation it would.", shuffle=1)
 
 # ------------------------------------------------------------------------------------------------------ 7.6
 CELLS.append(md(r"""
@@ -952,7 +894,132 @@ The two numbers for the joint PD agree to within a few percent (the prediction a
 small deflections), and both are roughly ten times the 300 N/m of the impedance controller. "Position control" and
 "impedance control" are not two kinds of physics. They are two ends of one dial, and the impedance controller
 lets you turn that dial separately for each direction of the hand.
+"""))
 
+CELLS += exercise_cells("7.2",
+    r"""
+### Exercise 7.2 · Pressing into something soft
+
+The slab of this section is rigid, so the force on it was set by the hand's spring alone, $K \times
+\text{depth}$. Most things a robot presses on give way too: a sponge, a cushion, a person's arm. Model such a
+surface as a spring of its own: pressed in by $\delta$ metres along its normal, it pushes back with $K_s\,\delta$
+newtons.
+
+Implement `press_into_soft_surface(K_hand, K_surface, depth)` for the impedance controller of this section,
+holding the ball above a horizontal soft surface, once everything has come to rest:
+
+* `K_hand`: the hand's stiffness along world x, y and z, in N/m, shape `(3,)` (the translational part of the
+  diagonal of $K$, like `K_soft[:3]`);
+* `K_surface`: the surface's stiffness $K_s$ in N/m, one number. Its normal is world +z, and it pushes only
+  along its normal (no friction, like the slab);
+* `depth`: how far the hand's target lies below the point where the ball first touches the undeformed surface,
+  in metres, a positive number.
+
+Return the pair `(force, indentation)`: the force in N with which the ball presses on the surface (positive:
+pressing down), and how far the surface is pressed in, in metres (positive). Gravity is compensated, as in the
+experiments above.
+
+Draw the two springs, the hand's and the surface's, and ask what they share at rest and what their stretches
+add up to. The check then presses the Panda into a table top mounted on a spring and compares.
+""",
+    r"""
+def press_into_soft_surface(K_hand, K_surface, depth):
+    # YOUR CODE HERE: return (force, indentation)
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    def call(K_hand, K_surface, depth):
+        out = fn(np.array(K_hand, dtype=float), K_surface, depth)
+        assert out is not None, "return the pair (force, indentation)"
+        assert isinstance(out, (tuple, list)) and len(out) == 2, "return two things: the force, then the indentation"
+        force, dent = (np.asarray(o, dtype=float) for o in out)
+        assert not (force.shape == (3,) or dent.shape == (3,)), (
+            "you returned one value per world axis. K_hand holds three stiffnesses, x, y and z; the surface pushes "
+            "along its normal, world z, so only the hand's stiffness along z takes part")
+        assert force.shape == () and dent.shape == (), (
+            f"return two numbers, got shapes {force.shape} and {dent.shape}")
+        return float(force), float(dent)
+
+    # Case 1: the hand 1500, 400 and 300 N/m along x, y, z; a surface of 900 N/m; the target 2 cm deep.
+    K_hand, K_s, depth = [1500.0, 400.0, 300.0], 900.0, 0.02
+    force, dent = call(K_hand, K_s, depth)
+    assert not (np.isclose(force, 0.005) and np.isclose(dent, 4.5)), "the order is (force, indentation)"
+    assert not np.isclose(force, -4.5), "the force is positive when the ball presses down on the surface"
+    assert not np.isclose(force, 300.0 * depth), (
+        "that is K x depth, the force against a rigid table: here the surface gives way too, so the hand stops short "
+        "of its target and its spring is stretched by less than the depth")
+    assert not np.isclose(force, K_s * depth), (
+        "that is the surface pressed in by the whole depth; the hand's spring gives way as well")
+    assert not np.isclose(force, (300.0 + K_s) * depth), (
+        "the stiffnesses were added, as for two springs side by side. These two are one behind the other: "
+        "they carry the same force, and their stretches add up to the depth")
+    assert not np.isclose(force, 1500.0 * K_s / (1500.0 + K_s) * depth), (
+        "that uses the hand's stiffness along x. The surface's normal is world z: use K_hand[2]")
+    assert not np.isclose(force, 400.0 * K_s / (400.0 + K_s) * depth), (
+        "that uses the hand's stiffness along y. The surface's normal is world z: use K_hand[2]")
+    assert np.isclose(force, 4.5), f"case 1: expected a force of 4.5 N, got {force:.4f} N"
+    assert not np.isclose(dent, 0.015), (
+        "that is how far the hand stops short of its target, the stretch of the hand's spring; the surface is "
+        "pressed in by the rest of the depth")
+    assert not np.isclose(dent, depth), "the surface is not pressed in by the whole depth: the hand gives way too"
+    assert np.isclose(dent, 0.005), f"case 1: expected an indentation of 5.0 mm, got {1000 * dent:.3f} mm"
+
+    # Case 2: a stiff hand on a soft cushion, and a nearly rigid table.
+    force, dent = call([800.0, 900.0, 2000.0], 500.0, 0.03)
+    assert np.isclose(force, 12.0) and np.isclose(dent, 0.024), (
+        f"case 2 (hand 2000 N/m along z, surface 500 N/m, 3 cm): expected 12 N and 24 mm, got {force:.3f} N and "
+        f"{1000 * dent:.3f} mm")
+    force, dent = call([300.0, 300.0, 300.0], 1e9, 0.03)
+    assert np.isclose(force, 9.0, rtol=1e-4) and dent < 1e-6, (
+        "with a nearly rigid surface the answer must come back to the 9 N and the unmoved surface of the slab above")
+
+    # On the robot: the slab of this section mounted on a vertical spring of 900 N/m, and the impedance controller
+    # of this section with 300 N/m along z, lowering its target 2 cm below the touching height.
+    spec = panda_spec(torque_control=True)
+    spec.body("hand").add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=[0, 0, 0.1034], size=[BALL, 0, 0],
+                               mass=0.01, rgba=[0.95, 0.75, 0.1, 1])
+    plate = spec.worldbody.add_body(name="plate", pos=[0.45, 0, TOP - 0.02], gravcomp=1)     # its weight is carried
+    plate.add_joint(name="spring", type=mujoco.mjtJoint.mjJNT_SLIDE, axis=[0, 0, 1], stiffness=900.0, damping=20.0)
+    plate.add_geom(type=mujoco.mjtGeom.mjGEOM_BOX, size=[0.25, 0.3, 0.02], rgba=[0.6, 0.45, 0.3, 1], condim=1,
+                   priority=1, mass=1.0)
+    model = spec.compile()
+    data = mujoco.MjData(model)
+    data.qpos[:7] = q_above                                                 # the ball 3 cm above the plate
+    mujoco.mj_forward(model, data)
+    K = np.array([1500.0, 400.0, 300.0, 40.0, 40.0, 40.0])
+    D = 2 * np.sqrt(K * np.array([4.0, 4.0, 4.0, 0.1, 0.1, 0.1]))
+    def controller(model, data, t):
+        q, qd = data.qpos[:7], data.qvel[:7]
+        J = jacobian(chain, q)
+        target = descending_target(t, depth=0.02)
+        return impedance_torque(J, pose_error(fk(chain, q)[1], target), J @ qd, K, D, mj_bias(model, data)[:7])
+    log = simulate(model, data, controller, 2.5)
+    pressed = -data.qpos[model.jnt_qposadr[model.joint("spring").id]]       # how far the plate went down (m)
+    predicted_force, predicted_dent = call(K[:3], 900.0, 0.02)
+    print(f"on the robot: force {900.0 * pressed:.2f} N, indentation {1000 * pressed:.2f} mm;   "
+          f"your prediction: {predicted_force:.2f} N, {1000 * predicted_dent:.2f} mm")
+    assert not log["diverged"], "the simulation diverged"
+    assert abs(900.0 * pressed - predicted_force) < 0.03 * predicted_force, (
+        "the robot's force differs from your prediction by more than 3 %")
+""",
+    r"""
+def press_into_soft_surface(K_hand, K_surface, depth):
+    # Two springs one behind the other: the same force runs through both, and their stretches add up to the depth.
+    #   force = K_z (depth - indentation) = K_surface indentation
+    k = K_hand[2]                                                   # the surface pushes along world z
+    indentation = k * depth / (k + K_surface)
+    return K_surface * indentation, indentation
+""", "press_into_soft_surface")
+
+CELLS.append(md(r"""
+The two springs act like one spring of stiffness $K_z K_s / (K_z + K_s)$, which is softer than either of them:
+a soft hand presses gently on anything, and on a soft surface even a stiff hand cannot press harder than the
+surface's own spring allows over the depth. Only against something rigid does the hand's stiffness alone set the
+force, as for the slab.
+"""))
+
+CELLS.append(md(r"""
 ### Wiping: a force target along the normal, motion along the surface
 
 For wiping, even a soft spring is the wrong tool along the vertical: the force it produces, $K \times
@@ -1041,15 +1108,20 @@ CELLS.append(md(r"""
 >
 > **Singularities.** $J^\top$ never fails, but near a singular pose the hand cannot produce force in one direction
 > and $\Lambda$ grows without bound. Real controllers damp $\Lambda$ (as `task_inertia` does) and keep the arm away
-> from such poses with a posture task.
+> from such poses with a posture task. Damping makes $\Lambda$ finite, not small: close to a singular pose the
+> damped law still asks for very large torques to move the hand along the direction it can hardly move in, and
+> the motors end up at their limits.
 >
 > **Safety.** A soft hand is what makes it acceptable for people to work next to an arm, and the torque sensors
 > that make impedance control possible also detect collisions (Exercise 7.1).
 >
-> **Where you will meet it again.** The standard action space for learned manipulation policies (Parts 14 to 19)
-> is a target pose for the hand, a few times per second, handed to a controller of exactly this kind running at
+> **Where you will meet it again.** In the field, the standard action space for learned manipulation policies is
+> a target pose for the hand, a few times per second, handed to a controller of exactly this kind running at
 > 500 to 1000 Hz. Libraries: `franka_ros` and `libfranka` ship a Cartesian impedance controller; `robosuite`
-> calls its version `OSC_POSE`; Drake and Pinocchio compute $M$, $J$ and the bias terms for any robot.
+> calls its version `OSC_POSE`; Drake and Pinocchio compute $M$, $J$ and the bias terms for any robot. This
+> course's own tabletop task (Parts 14 to 19) takes a simpler road: each action moves a target for the hand,
+> `ik_dls` of Part 4 turns it into joint angles, and joint position servos track them, a joint PD with the
+> gravity torque folded into its target, as in Part 6.
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways

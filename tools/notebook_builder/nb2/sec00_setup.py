@@ -12,7 +12,7 @@ yourself along the way.
 |---|---|
 | 5. Dynamics and simulation | Pendulum by Newton and Lagrange; Euler, semi-implicit Euler and RK4; the 2-link arm's manipulator equation checked against MuJoCo; the cart-pole |
 | 6. Feedback control | P, PD and PID on one joint; damping ratio; gravity compensation; computed torque on the Panda |
-| 7. Task-space and impedance control | Cartesian PD through Jᵀ; operational-space control; null-space posture; impedance control in contact with a wall |
+| 7. Task-space and impedance control | Cartesian PD through Jᵀ; operational-space control; null-space posture; impedance control in contact with a table |
 | 8. Optimal control: LQR and iLQR | The Riccati recursion; LQR balance of the cart-pole; iLQR swing-up with line search and regularisation |
 | 9. MPC and MPPI | Receding-horizon control under disturbances; random shooting, CEM and MPPI with batched rollouts |
 

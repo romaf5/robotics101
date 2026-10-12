@@ -19,7 +19,9 @@ This Part answers with one idea, used by nearly every robot that plans: do not t
 step. Plan a short way ahead, apply the first control, look at where you really are, and plan again. That is
 **model-predictive control (MPC)**. Because the plan is thrown away after one step, it does not need to be
 perfect, and that opens the door to very simple planners that only *try things in simulation*: random shooting,
-the cross-entropy method, and **MPPI**, which runs on real off-road vehicles and legged robots.
+the cross-entropy method, and **MPPI**, which runs on real off-road vehicles and legged robots. In the loop of
+Part 1 this Part lights the same two boxes as Part 8, *plan* and *control*, and joins them: the controller is a
+planner, run again at every step.
 
 **What you build**
 
@@ -35,7 +37,7 @@ the cross-entropy method, and **MPPI**, which runs on real off-road vehicles and
 $\theta = 0$ upright and $\theta = \pi$ hanging down, the control $u$ is the horizontal force on the cart in
 newtons, and time advances in steps of $\Delta t = 0.02$ s. A **plan** is a sequence of controls
 $U = (u_0, \dots, u_{H-1})$, stored as an array of shape `(H, m)` (here $m = 1$); $H$ is the **horizon**.
-$J(U)$ is the cost of the trajectory that $U$ produces. A batch of $K$ plans has shape `(K, H, m)`.
+$J(U)$ is the cost of the trajectory that $U$ produces. A batch of $N$ plans has shape `(N, H, m)`.
 """))
 
 CELLS.append(video(9))
@@ -45,8 +47,8 @@ CELLS.append(md(r"""
 ## 9.1 An open-loop plan meets a push
 
 First the pieces. The whole Part talks to the cart-pole through **one function**, `cartpole_step`: give it a
-state and a control, and it returns the state one time step later. It also accepts a *batch*: `K` states and `K`
-controls in, `K` next states out, computed together by NumPy. Every planner below needs nothing else from the
+state and a control, and it returns the state one time step later. It also accepts a *batch*: `N` states and `N`
+controls in, `N` next states out, computed together by NumPy. Every planner below needs nothing else from the
 robot. (Remember this signature. In Part 20 the same planners run on a neural network with exactly this
 signature, in place of the equations of motion.)
 
@@ -84,6 +86,11 @@ print((batch + 0.0).round(4))
 CELLS.append(md(r"""
 Now the plan. As in Part 8, iLQR finds the forces for a swing-up, here in 2 seconds (100 steps). Its cost is small
 along the way and large at the end: "be upright and still at $t = 2$ s, and do not waste force getting there".
+
+The plan is computed again here, so that this Part runs on its own, and iLQR starts from a small random first
+guess instead of Part 8's "do nothing". iLQR is a local method, and from another first guess it may settle on
+another swing-up: Part 8's plan ended at $\theta = 6.275$, near $2\pi$, so it swung the pole up counter-clockwise.
+Compare the final angle printed below.
 """))
 
 CELLS.append(code(r"""
@@ -99,6 +106,9 @@ print(f"largest planned force: {np.abs(U_plan).max():.1f} N")
 """))
 
 CELLS.append(md(r"""
+This plan ends near $\theta = 0$ (the printed final state), not near $2\pi$: it swings the pole up the other way,
+clockwise. Both end upright.
+
 Play the plan back on the world, for 3 seconds, with two controllers:
 
 * **Open loop.** Apply $u_t$ from the plan and never look at the state. When the plan runs out, apply nothing.
@@ -201,63 +211,15 @@ with a single iteration.
 
 **Re-planning takes time too.** If one planning step costs more than one control period, re-plan every $k$-th
 step and use the next $k$ controls of the plan in between. Then the plan must be shifted by $k$.
-
-The shift is the first exercise.
 """))
-
-CELLS += exercise_cells("9.1",
-    r"""
-### Exercise 9.1 · Shift a plan for the warm start
-
-`U` is a plan of shape `(H, m)`: `U[0]` is the control for *now*, `U[1]` for the next step, and so on. The robot
-has just applied the first `k` controls. Implement `shift_plan(U, k)`, which returns the warm start for the next
-planning call:
-
-* it has the same shape as `U`;
-* its first entry is the control that was planned for the step the robot is at now;
-* the `k` entries at the far end, for which no plan exists yet, repeat the last control of `U`.
-
-Assume `1 <= k < H`. Return a new array and leave `U` unchanged.
-""",
-    r"""
-def shift_plan(U, k=1):
-    # YOUR CODE HERE
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    U = np.arange(10.0).reshape(5, 2)                 # rows [0, 1], [2, 3], [4, 5], [6, 7], [8, 9]
-    for k in (1, 2, 4):
-        before = U.copy()
-        got = fn(U, k)
-        assert got is not None, "return the shifted plan"
-        got = np.asarray(got, dtype=float)
-        assert got.shape == U.shape, (f"k = {k}: the warm start must keep the plan's shape {U.shape}, got {got.shape}; "
-                                      "the planner expects H controls, so fill the far end")
-        assert np.array_equal(U, before), "the input plan was modified; build a new array"
-        assert not np.array_equal(got, U), f"k = {k}: the plan came back unshifted; its first control was already used"
-        assert np.array_equal(got[:len(U) - k], U[k:]), (
-            f"k = {k}: entry 0 of the warm start must be the old plan's entry {k}, and so on down the plan")
-        assert not np.array_equal(got[len(U) - k:], U[:k]), (
-            f"k = {k}: the far end holds the controls that were just used (this is what np.roll does). "
-            "They belong to the past; repeat the last control of the old plan instead")
-        assert not np.allclose(got[len(U) - k:], 0), (
-            f"k = {k}: the far end is filled with zeros; the task asks for the last control of U, repeated")
-        assert np.array_equal(got[len(U) - k:], np.tile(U[-1], (k, 1))), (
-            f"k = {k}: the last {k} entries must each equal the last control of the old plan, {U[-1]}")
-    assert np.array_equal(np.asarray(fn(U)), np.asarray(fn(U, 1))), "k should default to 1"
-""",
-    r"""
-def shift_plan(U, k=1):
-    # drop the k controls that were used, and repeat the last one k times at the far end
-    return np.vstack([U[k:], np.repeat(U[-1:], k, axis=0)])
-""", "shift_plan")
 
 CELLS.append(md(r"""
 Here is the loop, written once and used for every controller in this Part. `plan` is any function from
-(measured state, warm start) to a plan; `world` is the system the controls are applied to. The shift inside the
-loop is the one-step case of the exercise. (Repeating the last control is one choice for the far end; zeros are
-another. It matters little, because the planner revises that entry $H$ times before it is used.)
+(measured state, warm start) to a plan; `world` is the system the controls are applied to. The shift is the
+loop's last line: it drops the control just applied and repeats the last control at the far end, once per control
+step, so with `replan_every = k` the next planning call receives the plan shifted by $k$. (Repeating the last
+control is one choice for the far end; zeros are another. It matters little, because the planner revises that
+entry $H$ times before it is used.)
 """))
 
 CELLS.append(code(r"""
@@ -310,17 +272,20 @@ its cart, so watch the tick labels to see how far the cart travels.
 
 CELLS.append(code(r"""
 def cartpole_clip(runs, titles, push=(40, 50), every=2, l=CartPoleParams().l):
-    '''Frames of several cart-pole runs side by side; each view follows its cart. A run is an array of states (T + 1, 4).'''
-    fig, axes = plt.subplots(1, len(runs), figsize=(4.8 * len(runs), 2.9), dpi=70, squeeze=False)
+    '''Frames of several cart-pole runs side by side, 480 pixels wide in all (the width the notebook shows them at);
+    each view follows its cart. A run is an array of states (T + 1, 4).'''
+    fig, axes = plt.subplots(1, len(runs), figsize=(4.8, 3.3 if len(runs) == 1 else 2.4), dpi=100, squeeze=False)
     artists = []
     for ax, title in zip(axes[0], titles):
-        ax.set(ylim=(-0.75, 0.75), aspect="equal", yticks=[], xlabel="cart position (m)")
-        ax.xaxis.set_major_locator(plt.MultipleLocator(0.5))
-        ax.set_title(title); ax.grid(False)
+        ax.set(ylim=(-0.75, 0.75), aspect="equal", yticks=[])
+        ax.set_xlabel("cart position (m)", fontsize=10)
+        ax.xaxis.set_major_locator(plt.MultipleLocator(1.0))            # a label every metre, large enough to read
+        ax.tick_params(labelsize=10, labelcolor=INK2)
+        ax.set_title(title, fontsize=10); ax.grid(False)
         ax.axhline(0, color=MUTED, lw=1)
-        cart, = ax.plot([], [], "s", color=INK2, ms=13)
-        pole, = ax.plot([], [], "-", color=PALETTE[0], lw=3)
-        bob, = ax.plot([], [], "o", color=PALETTE[0], ms=9)
+        cart, = ax.plot([], [], "s", color=INK2, ms=11)
+        pole, = ax.plot([], [], "-", color=PALETTE[0], lw=2.5)
+        bob, = ax.plot([], [], "o", color=PALETTE[0], ms=7)
         shove = ax.annotate("", xy=(0, 0), xytext=(0, 0), arrowprops=dict(arrowstyle="->", color=PALETTE[7], lw=2.5))
         artists.append((ax, cart, pole, bob, shove))
     fig.tight_layout()
@@ -353,15 +318,15 @@ CELLS.append(md(r"""
 * Nothing in `run_mpc` knows about pushes. The disturbance is handled by step 1, measuring, and by nothing else.
 * There is no hand-over from a swing-up controller to a balancing controller. A plan has an end; a sliding
   window does not. The same loop that swings the pole up also holds it there, with the same cost.
-* The price is computation: one planning call for every one or two control steps, for ever. The rest of this
-  Part is about planners cheap and simple enough to pay it.
+* The price is computation: a planning call every few control steps (every third step here; the planners below
+  plan at every step), for ever. The rest of this Part is about planners cheap and simple enough to pay it.
 """))
 
 CELLS += quiz_cells("9.1",
     "A team wants to save time in its MPC loop. At each step the planner now starts from the state that the "
     "previous plan predicted for this moment, not from the measured state. Everything else stays the same. "
     "What have they built?",
-    ["An open-loop controller: no measurement ever reaches the commands",
+    ["An open-loop controller: no measurement ever reaches the commands, so a push is never corrected",
      "A slower feedback controller: disturbances are still corrected, but one planning step later than before",
      "The same controller: a warm start from the shifted plan already assumes the predicted state, so nothing changes",
      "A more robust controller: predicted states carry no sensor noise, so the plans stop chasing measurement errors"],
@@ -382,13 +347,13 @@ iLQR needs the derivatives of the dynamics and a cost it can expand to second or
 offer neither: a simulator with contacts, a cost with "did it collide?" in it, a neural network as the model.
 What every one of them does offer is the function from 9.1: put a state and a control in, get the next state.
 
-So here is the simplest planner there is. **Guess** $K$ plans at random, **simulate** all of them from the
+So here is the simplest planner there is. **Guess** $N$ plans at random, **simulate** all of them from the
 current state, **score** each with the cost, and **keep the best**. It is called random shooting.
 
-It needs no derivative and makes no assumption about the cost. It is also made for batching: the $K$ rollouts
+It needs no derivative and makes no assumption about the cost. It is also made for batching: the $N$ rollouts
 are independent, so they advance together, one call of the batched step function per time step. The code below
-calls `rollout`, which you met in Part 8; given a batch of plans `(K, H, m)` it returns all the trajectories,
-`(K, H + 1, n)`.
+calls `rollout`, which you met in Part 8; given a batch of $N$ plans of $H$ steps, `(N, H, m)`, it returns all
+the trajectories, `(N, H + 1, n)`.
 """))
 
 CELLS.append(src("optimal", "random_shooting"))
@@ -404,11 +369,11 @@ from r101.optimal import random_shooting, cem, mppi, mppi_weights
 H = 50                                               # planning horizon of the sampling planners: 50 steps = 1 s
 
 def swingup_cost(X, U):
-    '''Cost of a batch of trajectories X (K, H + 1, 4) under controls U (K, H, 1): one number per trajectory.'''
+    '''Cost of a batch of trajectories X (N, H + 1, 4) under controls U (N, H, 1): one number per trajectory.'''
     return quadratic_cost(X, U, Q_mpc, R_mpc, Qf_mpc, GOAL, angle_indices=(1,))
 
-K_SHOOT = scaled(2048, 256)
-U_best, info_rs = random_shooting(cartpole_step, swingup_cost, X_HANG, H, K_SHOOT, 8.0, np.random.default_rng(0),
+N_SHOOT = scaled(2048, 256)
+U_best, info_rs = random_shooting(cartpole_step, swingup_cost, X_HANG, H, N_SHOOT, 8.0, np.random.default_rng(0),
                                   u_limit=U_MAX)
 cost_idle = swingup_cost(rollout(cartpole_step, X_HANG, np.zeros((1, H, 1))), np.zeros((1, H, 1)))[0]
 best = np.argmin(info_rs["costs"])
@@ -417,7 +382,7 @@ fig, (left, right) = plt.subplots(1, 2, figsize=(10, 3.4))
 left.hist(info_rs["costs"], bins=40, color=PALETTE[0])
 left.axvline(cost_idle, color=INK2, ls="--", label="doing nothing")
 left.axvline(info_rs["costs"][best], color=PALETTE[7], label="best sample")
-finish(left, f"Costs of {K_SHOOT} random plans", "cost J", "number of plans")
+finish(left, f"Costs of {N_SHOOT} random plans", "cost J", "number of plans")
 right.plot(DT * np.arange(H + 1), angle_from_upright(info_rs["X"][::16]).T, color=MUTED, lw=0.6, alpha=0.5)
 right.plot(DT * np.arange(H + 1), angle_from_upright(info_rs["X"][best]), color=PALETTE[7], label="best sample")
 finish(right, "Where the pole goes (every 16th plan)", "time (s)", "angle from upright (rad)")
@@ -479,7 +444,7 @@ CELLS.append(md(r"""
 Random shooting draws every plan from the same distribution, a Gaussian centred on zero force. The
 **cross-entropy method (CEM)** turns the one shot into a few rounds, and moves the distribution between rounds:
 
-1. sample $K$ plans from a Gaussian with a mean and a standard deviation *per time step*;
+1. sample $N$ plans from a Gaussian with a mean and a standard deviation *per time step*;
 2. simulate and score them;
 3. keep the $n_\text{elite}$ cheapest (the **elites**);
 4. set the mean and the standard deviation to those of the elites, and go to 1.
@@ -498,14 +463,14 @@ them, against CEM spending them in 8 rounds.
 """))
 
 CELLS.append(code(r"""
-K_CEM, ROUNDS, N_ELITE = scaled(256, 64), 8, scaled(32, 8)
-U_cem, info_cem = cem(cartpole_step, swingup_cost, X_HANG, H, K_CEM, N_ELITE, ROUNDS, 8.0, np.random.default_rng(0),
+N_CEM, ROUNDS, N_ELITE = scaled(256, 64), 8, scaled(32, 8)
+U_cem, info_cem = cem(cartpole_step, swingup_cost, X_HANG, H, N_CEM, N_ELITE, ROUNDS, 8.0, np.random.default_rng(0),
                       u_limit=U_MAX)
 X_cem = rollout(cartpole_step, X_HANG, U_cem)
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10, 3.4))
-left.plot(np.arange(1, ROUNDS + 1) * K_CEM, info_cem["costs"], "o-", label="CEM, best plan so far")
-left.axhline(info_rs["costs"][best], color=PALETTE[7], ls="--", label=f"random shooting, best of {K_SHOOT}")
+left.plot(np.arange(1, ROUNDS + 1) * N_CEM, info_cem["costs"], "o-", label="CEM, best plan so far")
+left.axhline(info_rs["costs"][best], color=PALETTE[7], ls="--", label=f"random shooting, best of {N_SHOOT}")
 finish(left, "Cost against the number of rollouts used", "rollouts", "cost J")
 right.fill_between(DT * np.arange(H), (info_cem["mean"] - info_cem["std"])[:, 0], (info_cem["mean"] + info_cem["std"])[:, 0],
                    color=PALETTE[0], alpha=0.25, label="mean ± std after the last round")
@@ -513,7 +478,7 @@ right.plot(DT * np.arange(H), info_cem["mean"][:, 0], label="mean")
 right.axhline(8.0, color=MUTED, ls=":"); right.axhline(-8.0, color=MUTED, ls=":", label="± std of the first round")
 finish(right, "The sampling distribution CEM ends with", "time in the plan (s)", "force (N)")
 plt.tight_layout(); plt.show()
-print(f"rollouts used: random shooting {K_SHOOT}, CEM {ROUNDS * K_CEM}")
+print(f"rollouts used: random shooting {N_SHOOT}, CEM {ROUNDS * N_CEM}")
 print(f"best cost: random shooting {info_rs['costs'][best]:.0f}, CEM {info_cem['costs'][-1]:.0f}")
 print(f"closest approach to upright: random shooting {angle_from_upright(info_rs['X'][best]).min():.2f} rad, "
       f"CEM {angle_from_upright(X_cem).min():.2f} rad")
@@ -542,8 +507,9 @@ CELLS.append(md(r"""
 **Model-predictive path integral control (MPPI)** keeps one plan, the **nominal plan** $U$, and improves it a
 little at every control step:
 
-1. make $K$ noisy copies, $U_k = U + \varepsilon_k$, where each $\varepsilon_k$ is Gaussian noise of standard
-   deviation $\sigma$ on every control of the plan;
+1. make $N$ noisy copies, $U_k = U + \varepsilon_k$, where each $\varepsilon_k$ is Gaussian noise of standard
+   deviation $\sigma$ on every control of the plan (the MPPI papers call the number of copies $K$; this course
+   keeps $K$ for feedback gains);
 2. simulate all of them and compute their costs $J_k$;
 3. give each copy a weight that falls exponentially with its cost,
    $$w_k = \frac{\exp(-J_k / \lambda)}{\sum_j \exp(-J_j / \lambda)};$$
@@ -564,15 +530,16 @@ a network that maps states to actions; it is a Gaussian over the next $H$ contro
 only*. And it is not kept: it is improved for one step, used for one control, shifted and improved again.
 Nothing is learned that would help in a different state. Section 9.7 comes back to this trade.
 
-Computing the weights is the second exercise. One detail matters in practice: costs can be large, and the
+Computing the weights is the first exercise of this Part, and the update built on them the second. One detail
+matters in practice: costs can be large, and the
 exponential of a large negative number underflows to exactly zero in floating point.
 """))
 
-CELLS += exercise_cells("9.2",
+CELLS += exercise_cells("9.1",
     r"""
-### Exercise 9.2 · MPPI weights
+### Exercise 9.1 · MPPI weights
 
-Implement `my_mppi_weights(costs, lam)`: given the costs $J_k$ of $K$ rollouts (an array of shape `(K,)`) and the
+Implement `my_mppi_weights(costs, lam)`: given the costs $J_k$ of $N$ rollouts (an array of shape `(N,)`) and the
 temperature $\lambda > 0$, return the weights $w_k \propto \exp(-J_k/\lambda)$, normalised to sum to 1.
 
 The weights must come out right when the costs are large (say, around a million) and $\lambda$ is small. Ask
@@ -653,35 +620,170 @@ def my_mppi_weights(costs, lam):
 
 CELLS.append(md(r"""
 The package's version adds one safeguard: a rollout whose cost is NaN or infinite (a simulation that blew up)
-gets weight zero instead of poisoning the average. Below it is the whole of MPPI. Its arguments are the
-interface to remember: `F_batch`, a function that steps a batch of states (here `cartpole_step`), a batched
-`cost`, the measured state `x0`, and the nominal plan.
+gets weight zero instead of poisoning the average.
 """))
 
-CELLS.append(src("optimal", "mppi_weights", "mppi"))
+CELLS.append(src("optimal", "mppi_weights"))
+
+CELLS += exercise_cells("9.2",
+    r"""
+### Exercise 9.2 · One MPPI update, and the warm start for the next
+
+Steps 3 and 4 of MPPI, then the shift of 9.2, in one function. The rollouts have been simulated already; what is
+left is to turn their costs into a better plan, pick the control to apply now, and prepare the next update's
+warm start. Implement `my_mppi_step(U_nominal, U_samples, costs, lam)`:
+
+* `U_nominal`: the nominal plan, shape `(H, m)`: `U_nominal[0]` is the control for now, `U_nominal[1]` for the
+  next step, and so on;
+* `U_samples`: the $N$ noisy copies of it that were rolled out, shape `(N, H, m)`. They were clipped to the
+  force limit after the noise was added, so the perturbation that sample $k$ really carries is
+  `U_samples[k] - U_nominal`, which can be smaller than the noise that was drawn;
+* `costs`: the cost $J_k$ of each sample's rollout, shape `(N,)`;
+* `lam`: the temperature $\lambda > 0$, in the units of the cost.
+
+Return the pair `(u_now, U_warm)`:
+
+* `u_now`, shape `(m,)`: the control to apply now, which is the first control of the *updated* plan;
+* `U_warm`, shape `(H, m)`: the warm start for the next update, one control step later: the updated plan,
+  shifted forward by one step, with its last control repeated at the far end.
+
+You may call `mppi_weights` from the cell above. Return new arrays and leave the inputs unchanged.
+""",
+    r"""
+def my_mppi_step(U_nominal, U_samples, costs, lam):
+    # YOUR CODE HERE: return (u_now, U_warm)
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    def call(U_nominal, U_samples, costs, lam):
+        before = (U_nominal.copy(), U_samples.copy(), costs.copy())
+        with np.errstate(all="ignore"):               # a 0/0 inside the learner's code should fail a test, not warn
+            out = fn(U_nominal, U_samples, costs, lam)
+        assert out is not None, "return the pair (u_now, U_warm)"
+        assert isinstance(out, (tuple, list)) and len(out) == 2, "return two things: u_now, then U_warm"
+        u_now, U_warm = (np.asarray(o, dtype=float) for o in out)
+        H, m = U_nominal.shape
+        assert not (u_now.shape == (H, m) and U_warm.shape == (m,)), "the order is (u_now, U_warm), not (U_warm, u_now)"
+        assert u_now.shape == (m,), (f"u_now is one control, shape ({m},), got shape {u_now.shape}"
+                                     + (": take U[0], not U[:1]" if u_now.shape == (1, m) else ""))
+        assert U_warm.shape == (H, m), f"U_warm is a whole plan, shape ({H}, {m}), got shape {U_warm.shape}"
+        assert all(np.array_equal(x, y) for x, y in zip(before, (U_nominal, U_samples, costs))), (
+            "an input was modified; build new arrays")
+        return u_now, U_warm
+
+    # Case 1, by hand. lam = 2 and costs 1, 1 + 2 ln 2, 1 + 4 ln 2 give weights in the ratio 1 : 1/2 : 1/4,
+    # so w = [4/7, 2/7, 1/7]. The perturbations U_samples[k] - U_nominal are [1, 1, -0.5], [-1, -1, 1], [3, 0.5, 0],
+    # their weighted average is [5/7, 2.5/7, 0], and the updated plan is [12/7, -11.5/7, 0.5].
+    U = np.array([[1.0], [-2.0], [0.5]])
+    S = np.array([[[2.0], [-1.0], [0.0]], [[0.0], [-3.0], [1.5]], [[4.0], [-1.5], [0.5]]])
+    J, lam = 1 + np.log(2) * np.array([0.0, 2.0, 4.0]), 2.0
+    u_now, U_warm = call(U, S, J, lam)
+    updated = np.array([[12 / 7], [-11.5 / 7], [0.5]])
+
+    def got(plan, first=None):                       # is the answer this plan, shifted, with u_now = first?
+        warm = np.vstack([plan[1:], plan[-1:]])
+        return np.allclose(u_now, plan[0] if first is None else first) and np.allclose(U_warm, warm)
+
+    def weighted(w):                                 # the updated plan for the weights w
+        return U + np.tensordot(np.asarray(w) / np.sum(w), S - U, axes=1)
+
+    assert not got(S.mean(axis=0)), (
+        "the samples were averaged with equal weights: that is MPPI with lam -> infinity, where the update averages "
+        "the noise away. Weight each sample by exp(-J_k / lam), normalised (mppi_weights)")
+    assert not got(S[np.argmin(J)]), (
+        "that is the cheapest sample, copied whole: MPPI with lam -> 0. At lam = 2 the other samples carry weight "
+        "too: move the plan by the weighted average of the perturbations")
+    assert not got(weighted(np.exp(J / lam))), (
+        "the most expensive sample got the largest weight: the exponent is -J_k / lam, with a minus sign")
+    assert not got(weighted(np.exp(-J))), "the weights were computed with lam = 1: use the argument lam"
+    assert not got(weighted(np.exp(-J * lam))), (
+        "the costs were multiplied by lam; they must be divided by it (a small lam makes the weights sharper)")
+    assert not got(U + np.tensordot(np.exp(-(J - J.min()) / lam), S - U, axes=1)), (
+        "the weights do not sum to 1: normalise them, or the plan moves by more than any sample's perturbation")
+    assert not got(U + np.tensordot(np.array([4, 2, 1]) / 7, S, axes=1)), (
+        "the weighted average of the samples was added to U_nominal. That average already is the updated plan "
+        "(the weights sum to 1, so sum_k w_k U_k = U + sum_k w_k (U_k - U)): add the weighted perturbations, "
+        "U_samples - U_nominal, or take the weighted average of the samples alone")
+    assert not (np.allclose(u_now, U[0]) and np.allclose(U_warm, np.vstack([updated[1:], updated[-1:]]))), (
+        "u_now is the first control of the old plan: apply the first control of the updated one")
+    assert not (np.allclose(u_now, updated[1]) and np.allclose(U_warm, np.vstack([updated[1:], updated[-1:]]))), (
+        "u_now is the second control of the updated plan: it was taken after the shift. Apply the updated plan's "
+        "first control, and shift it for the warm start")
+    assert not (np.allclose(u_now, updated[0]) and np.allclose(U_warm, updated)), (
+        "U_warm is the updated plan without the shift. Its first control is the one applied now, and at the next "
+        "step it belongs to the past: shift the plan forward by one step")
+    assert not (np.allclose(u_now, updated[0]) and np.allclose(U_warm, np.roll(updated, -1, axis=0))), (
+        "the far end of U_warm holds the control that was just applied (that is what np.roll does): repeat the "
+        "updated plan's last control instead")
+    assert not (np.allclose(U_warm[:-1], updated[1:]) and np.allclose(U_warm[-1], 0)), (
+        "the far end of U_warm is filled with zeros; the task asks for the updated plan's last control, repeated")
+    assert not (np.allclose(U_warm, np.vstack([U[1:], U[-1:]]))), (
+        "U_warm is the old plan shifted: the warm start is the *updated* plan, shifted")
+    assert np.allclose(u_now, updated[0]), f"case 1: expected u_now = [{12 / 7:.4f}], got {np.round(u_now, 4)}"
+    assert np.allclose(U_warm, np.vstack([updated[1:], updated[-1:]])), (
+        f"case 1: expected U_warm = {np.vstack([updated[1:], updated[-1:]]).ravel().round(4)} (one column), "
+        f"got {U_warm.ravel().round(4)}")
+
+    # Case 2: costs near a million and a small temperature, where exp(-J / lam) underflows to 0 for every sample.
+    big = 1e6 + np.array([0.003, 0.0, 0.002])
+    u_big, warm_big = call(U, S, big, 1e-3)
+    w_big = np.exp(-np.array([3.0, 0.0, 2.0]))                     # the costs above the cheapest, divided by lam
+    want = U + np.tensordot(w_big / w_big.sum(), S - U, axes=1)
+    assert np.all(np.isfinite(u_big)) and np.all(np.isfinite(warm_big)), (
+        "with costs near 1e6 and lam = 0.001 the result is not finite: every exp(-J / lam) underflowed to 0, and "
+        "0 / 0 is NaN. Use mppi_weights, which subtracts the smallest cost first (Exercise 9.1)")
+    assert np.allclose(u_big, want[0]) and np.allclose(warm_big, np.vstack([want[1:], want[-1:]])), (
+        f"case 2 (costs near 1e6): expected u_now = {want[0].round(4)}, got {u_big.round(4)}")
+
+    # Case 3: two controls, a longer plan, many samples, clipped to +-1 as the planner clips them.
+    rng = np.random.default_rng(0)
+    U3 = rng.uniform(-0.8, 0.8, size=(6, 2))
+    S3 = np.clip(U3 + 0.5 * rng.normal(size=(40, 6, 2)), -1.0, 1.0)
+    J3 = rng.uniform(10.0, 20.0, size=40)
+    u3, warm3 = call(U3, S3, J3, 0.7)
+    want3 = U3 + np.tensordot(mppi_weights(J3, 0.7), S3 - U3, axes=1)
+    assert np.allclose(u3, want3[0]) and np.allclose(warm3, np.vstack([want3[1:], want3[-1:]])), (
+        f"case 3 (two controls, 40 samples): expected u_now = {want3[0].round(4)}, got {u3.round(4)}")
+""",
+    r"""
+def my_mppi_step(U_nominal, U_samples, costs, lam):
+    w = mppi_weights(costs, lam)                                     # 3. low cost, high weight (normalised)
+    U_new = U_nominal + np.tensordot(w, U_samples - U_nominal, axes=1)   # 4. move by the weighted perturbations
+    return U_new[0].copy(), np.vstack([U_new[1:], U_new[-1:]])        # apply the first; shift for the warm start
+""", "my_mppi_step")
+
+CELLS.append(md(r"""
+Below is the whole of MPPI: the noise, the rollouts, the costs, the weights and your update (the shift is left to
+the loop of 9.2, which runs it for every planner). Its arguments are the interface to remember: `F_batch`, a
+function that steps a batch of states (here `cartpole_step`), a batched `cost`, the measured state `x0`, and the
+nominal plan.
+"""))
+
+CELLS.append(src("optimal", "mppi"))
 
 CELLS.append(md(r"""
 ### One update, looked at closely
 
 Take the cart-pole a third of a second into a swing-up, and look at a single MPPI update: the fan of sampled
 futures, coloured by cost, and what the temperature does to the weights. The **effective sample size**
-$1 / \sum_k w_k^2$ counts how many samples really contribute: it equals $K$ when all weights are equal and 1
+$1 / \sum_k w_k^2$ counts how many samples really contribute: it equals $N$ when all weights are equal and 1
 when a single sample has all the weight.
 """))
 
 CELLS.append(code(r"""
-SIGMA, LAM, K_MPPI = 4.0, 1.0, scaled(256, 64)       # noise (N), temperature, samples per update
+SIGMA, LAM, N_MPPI = 4.0, 1.0, scaled(256, 64)       # noise (newtons), temperature, samples per update
 rng = np.random.default_rng(1)
 
 def mppi_plan(x, U_warm):
-    return mppi(cartpole_step, swingup_cost, x, U_warm, K_MPPI, SIGMA, LAM, rng, u_limit=U_MAX)[0]
+    return mppi(cartpole_step, swingup_cost, x, U_warm, N_MPPI, SIGMA, LAM, rng, u_limit=U_MAX)[0]
 
 X_start, _ = run_mpc(mppi_plan, pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(18, 6))    # the first 0.36 s
 x_now = X_start[-1]
 U_nom = np.zeros((H, 1))
 for _ in range(scaled(18, 6)):                       # a plan for this state: a few updates from zero
-    U_nom, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, K_MPPI, SIGMA, LAM, rng, u_limit=U_MAX)
-U_new, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, K_MPPI, SIGMA, LAM, np.random.default_rng(2), u_limit=U_MAX)
+    U_nom, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, N_MPPI, SIGMA, LAM, rng, u_limit=U_MAX)
+U_new, info_fan = mppi(cartpole_step, swingup_cost, x_now, U_nom, N_MPPI, SIGMA, LAM, np.random.default_rng(2), u_limit=U_MAX)
 
 fan_costs = info_fan["costs"]
 order = np.argsort(fan_costs)[::-1]                   # draw the cheapest last, so they end up on top
@@ -722,7 +824,7 @@ CELLS.append(md(r"""
 CELLS.append(md(r"""
 ### MPPI in the loop
 
-Now the third appearance of the cart-pole: swing up, hold, take the 20 N push of 9.1 (this time while
+Now MPPI in the loop of 9.2, on the whole task: swing up, hold, take the 20 N push of 9.1 (this time while
 balancing, 3.2 s in), and recover. The planner starts from a plan of zeros. No warm start from iLQR is needed.
 """))
 
@@ -750,8 +852,8 @@ plt.tight_layout(); plt.show()
 """))
 
 CELLS.append(code(r"""
-show_video(cartpole_clip([X_mppi], ["MPPI: swing up, hold, push, recover"], push=(PUSH_AT, PUSH_AT + 10), every=4),
-           fps=20, width=480)
+show_video(cartpole_clip([X_mppi], ["MPPI: swing up, hold, push, recover\n(shown at 1.6× speed; red arrow: the push)"],
+                        push=(PUSH_AT, PUSH_AT + 10), every=4), fps=20, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -784,18 +886,18 @@ CELLS.append(md(r"""
 CELLS.append(md(r"""
 ### Three knobs
 
-MPPI has three settings that matter: the temperature $\lambda$, the number of samples $K$ and the horizon $H$.
-The next three cells vary one at a time, with the other two fixed at $\lambda = 1$, $K = 128$ (half of
+MPPI has three settings that matter: the temperature $\lambda$, the number of samples $N$ and the horizon $H$.
+The next three cells vary one at a time, with the other two fixed at $\lambda = 1$, $N = 128$ (half of
 the samples used above, to keep the cells quick) and $H = 50$, on a run of 2.5 s without a push. The score is the
 time of arrival near upright, and how far the pole strays during the last half second. Each setting is run once,
 with one random seed, so read the tables for their trends and not for their last digits.
 """))
 
 CELLS.append(code(r"""
-def mppi_trial(lam=LAM, K=128, horizon=H, steps=scaled(125, 30), seed=0):
+def mppi_trial(lam=LAM, N=128, horizon=H, steps=scaled(125, 30), seed=0):
     '''One closed-loop MPPI run from hanging; returns (time of arrival within 0.2 rad or None, worst late angle).'''
     r = np.random.default_rng(seed)
-    plan = lambda x, U: mppi(cartpole_step, swingup_cost, x, U, scaled(K, max(4, K // 4)), SIGMA, lam, r, u_limit=U_MAX)[0]
+    plan = lambda x, U: mppi(cartpole_step, swingup_cost, x, U, scaled(N, max(4, N // 4)), SIGMA, lam, r, u_limit=U_MAX)[0]
     X, _ = run_mpc(plan, pushed_world(0.0), X_HANG, np.zeros((horizon, 1)), steps)
     up = angle_from_upright(X) < 0.2
     return (DT * np.argmax(up) if up.any() else None), angle_from_upright(X[-25:]).max()
@@ -810,7 +912,7 @@ show_sweep("lam", [0.01, 1.0, 100.0, 10000.0])
 """))
 
 CELLS.append(code(r"""
-show_sweep("K", [4, 16, 64, 256])
+show_sweep("N", [4, 16, 64, 256])
 """))
 
 CELLS.append(code(r"""
@@ -845,7 +947,7 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("9.2",
     "A warehouse robot drives at 2 m/s and needs 1.5 s of full braking to stop. Its MPC plans 0.5 s ahead, with a "
     "cost that penalises a collision inside the window and nothing after it. A wall is ahead. What happens?",
-    ["It hits the wall: once the wall enters the window, no plan can avoid it",
+    ["It hits the wall: when the wall enters the window, the robot is already closer than its braking distance",
      "It stops in time: because it re-plans at every step, it reacts the moment the wall enters the window, and that is early enough",
      "It stops in time, but only if the sampler draws enough rollouts to find the rare full-braking plan among them",
      "It never reaches the wall: with so short a window every plan costs the same, so the robot does not move at all"],
@@ -864,7 +966,7 @@ CELLS += quiz_cells("9.2",
 CELLS += quiz_cells("9.3",
     "An MPPI controller works well with λ = 1. Someone then writes the same cost in other units, which multiplies "
     "the cost of every rollout by 100, and leaves λ at 1. How does the update change?",
-    ["It moves towards copying the single best sample",
+    ["It moves towards copying the single best sample: the weights sharpen as if λ had been divided by 100",
      "It does not change: the weights are normalised, so a factor common to all the costs cancels out of them",
      "It moves towards the plain average of all samples, because large costs flatten the differences between weights",
      "It takes steps a hundred times as large, because the update is proportional to the size of the costs"],
@@ -969,10 +1071,11 @@ clearance = min(distance_to_segment(np.zeros(2), elbow_gd, OBSTACLE).min(), dist
 J_end, J_hit = J_plan(U_gd), hit_cost(X_gd, U_gd)
 print(f"gradient descent with a line search: {accepted} steps taken, then "
       f"{'no step size lowered the cost' if stalled else 'the iteration limit'}")
-print(f"   total cost:        {J_start:4.0f} -> {J_end:4.0f}")
-print(f"   collision term:    {0:4.0f} -> {J_hit:4.0f}   ({int(collides(X_gd).sum())} of {len(X_gd)} steps in collision)")
-print(f"   tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target; the arm's closest approach to the obstacle: {clearance:.4f} m")
-print(f"   largest entry of the collision term's gradient, at each plan visited: {', '.join(f'{s:.0f}' for s in hit_slopes)}")
+print(f"   cost {J_start:.0f} -> {J_end:.0f}, collision term {J_hit:.0f}: {int(collides(X_gd).sum())} of "
+      f"{len(X_gd)} steps in collision; the tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target, "
+      f"the arm {clearance:.4f} m from the obstacle")
+print("   largest entry of the collision term's gradient at each plan visited:",
+      ", ".join(f"{s:.0f}" for s in hit_slopes))
 
 # the plan where it stopped: where the last gradient leads, and where the slope of the cost without its collision
 # term would lead
@@ -985,33 +1088,38 @@ rises = [J_dist(np.clip(U_gd - a * g_last, -QD_MAX, QD_MAX)) - J_dist(U_gd) for 
 X_out = rollout(arm_step, ARM_START, U_gd - 1e-8 * g_last)
 out = min(distance_to_segment(np.zeros(2), arm_points(X_out)[0], OBSTACLE).min(),
           distance_to_segment(*arm_points(X_out), OBSTACLE).min()) - RADIUS
-print(f"at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to {g_last[spiked].max():.0f} "
-      f"(the spike, plus the slope of the cost without its collision term),")
-print(f"   and the largest of the other {(~spiked).sum()} is {np.abs(g_last[~spiked]).max():.1f}")
-print(f"   along minus this gradient: a step of size 1e-8 moves the arm out to {out:.4f} m from the obstacle,")
-print(f"   and every step size the line search tried raises the cost without its collision term (by {min(rises):.4f} or more)")
 g_dist = plan_gradient(dist_cost, U_gd)                                           # the slope of the cost without its collision term
 for a in alphas:                                                                  # from the largest step size down
     if not collides(rollout(arm_step, ARM_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
         break
-print(f"   along minus the slope of the cost without its collision term: every step size tried from {2 * a:.1e} up "
-      "enters the obstacle;")
-print(f"   the largest that stays out lowers the cost by {J_plan(U_gd) - J_plan(np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX)):.4f}")
+gain = J_plan(U_gd) - J_plan(np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))
+print(f"   at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to "
+      f"{g_last[spiked].max():.0f} (the spike), the other {(~spiked).sum()} at most "
+      f"{np.abs(g_last[~spiked]).max():.1f}")
+print()
+rows = [("a step from the last plan along", "enters the obstacle", "the cost without its collision term"),
+        ("minus the gradient", f"no: at 1e-8 the arm is {out:.4f} m away",
+         f"rises at every size, by {min(rises):.4f} or more"),
+        ("minus that cost's own slope", f"at every size from {2 * a:.1e} up",
+         f"falls by {gain:.4f} at the largest size outside it")]
+for left, middle, right in rows:
+    print(f"   {left:33s}{middle:40s}{right}")
 """))
 
 CELLS.append(md(r"""
 The line search does its job: the cost falls at every step taken, and the arm never touches the obstacle. Then
 the method stops, after a handful of steps, with the tip far from the target and the arm against the edge of
-the obstacle: read its closest approach. The lines after it say why. At every plan but the last, the gradient of
-the collision term is exactly zero: the obstacle gives no warning as the arm comes near. At the last plan the
-arm has reached the edge of the obstacle, so closely that the finite differences straddle it: of two perturbed
-plans $2\varepsilon$ apart, one puts the arm in contact and the other does not. The jump of 100 between them
-gives entries of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says "not this way",
-and the step it calls for points back out of the obstacle. These entries dwarf the rest of the gradient, so they
-turn the search direction backwards: along it, every step size the line search tries raises the cost without its
-collision term, and none is accepted. Following its slope instead is no better: any step towards the
-target large enough to matter enters the obstacle and costs 100 (the last two lines). Nothing in the derivative
-points *round*. A careful gradient method stalls in front of the obstacle. iLQR would do no better: it too sees the cost only through its
+the obstacle: read the second printed line. The third and fourth lines and the table say why. At every plan but
+the last, the gradient of the collision term is exactly zero: the obstacle gives no warning as the arm comes near.
+At the last plan the arm has reached the edge of the obstacle, so closely that the finite differences straddle
+it: of two perturbed plans $2\varepsilon$ apart, one puts the arm in contact and the other does not. The jump of
+100 between them gives entries of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says
+"not this way", and the step it calls for points back out of the obstacle. These entries dwarf the rest of the
+gradient, so they turn the search direction backwards: along it (the table's first row), every step size the line
+search tries raises the cost without its collision term, and none is accepted. Following that cost's own slope
+instead is no better (the second row): any step towards the target large enough to matter enters the obstacle
+and costs 100. Nothing in the derivative points *round*. A careful gradient method stalls in front of the
+obstacle. iLQR would do no better: it too sees the cost only through its
 derivatives, and its forward pass refuses a step that raises the cost.
 
 MPPI does not differentiate the cost. It *evaluates* it, on plans different enough from each other that some
@@ -1100,9 +1208,9 @@ CELLS.append(code(r"""
 x_test, U_test, r = X_mppi[60], np.zeros((H, 1)), np.random.default_rng(0)
 t0 = time.perf_counter()
 for _ in range(scaled(20, 3)):
-    U_test, _ = mppi(cartpole_step, swingup_cost, x_test, U_test, K_MPPI, SIGMA, LAM, r, u_limit=U_MAX)
+    U_test, _ = mppi(cartpole_step, swingup_cost, x_test, U_test, N_MPPI, SIGMA, LAM, r, u_limit=U_MAX)
 per_update = (time.perf_counter() - t0) / scaled(20, 3)
-print(f"one MPPI update: {K_MPPI} rollouts x {H} steps = {K_MPPI * H} model steps, {1000 * per_update:.0f} ms in NumPy")
+print(f"one MPPI update: {N_MPPI} rollouts x {H} steps = {N_MPPI * H} model steps, {1000 * per_update:.0f} ms in NumPy")
 print(f"the control period is {1000 * DT:.0f} ms, so this controller runs at {DT / per_update:.1f}x real time on this machine")
 """))
 
@@ -1124,12 +1232,12 @@ _rk4_believed = discretize(lambda x, u: cartpole_dynamics(x, u, believed), DT)
 wrong_step = lambda X, U: _rk4_believed(X, U[..., 0])
 
 rng_wrong = np.random.default_rng(1)
-wrong_plan = lambda x, U: mppi(wrong_step, swingup_cost, x, U, K_MPPI, SIGMA, LAM, rng_wrong, u_limit=U_MAX)[0]
+wrong_plan = lambda x, U: mppi(wrong_step, swingup_cost, x, U, N_MPPI, SIGMA, LAM, rng_wrong, u_limit=U_MAX)[0]
 X_wrong, U_wrong = run_mpc(wrong_plan, pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(200, 150))
 report("MPPI, wrong model", X_wrong, U_wrong)
 report("MPPI, true model", X_mppi, U_mppi)
 rng_seed2 = np.random.default_rng(2)                 # the true model once more, with another random seed
-seed2_plan = lambda x, U: mppi(cartpole_step, swingup_cost, x, U, K_MPPI, SIGMA, LAM, rng_seed2, u_limit=U_MAX)[0]
+seed2_plan = lambda x, U: mppi(cartpole_step, swingup_cost, x, U, N_MPPI, SIGMA, LAM, rng_seed2, u_limit=U_MAX)[0]
 report("  ... another seed", *run_mpc(seed2_plan, pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(200, 150)))
 
 # How wrong is the model? Predict the true run's pole angle 1 step ahead and 50 steps ahead (one planning horizon),
@@ -1181,8 +1289,8 @@ CELLS.append(md(r"""
 > ago is applied to a system that is no longer there. Real controllers predict the state forward by the
 > computation time before planning from it.
 >
-> **Noise in, noise out.** Sampled plans are jittery (you saw the force traces of random shooting and of
-> MPPI). Practical MPPI samples noise that
+> **Noise in, noise out.** Sampled plans are jittery (you saw MPPI's force trace in 9.5, and the report's
+> step-to-step jumps of the force for random shooting). Practical MPPI samples noise that
 > is correlated in time, or spline knots in place of individual controls, and often filters the result.
 > Motors and gearboxes do not like white noise.
 >
@@ -1217,6 +1325,9 @@ In the loop, random shooting and MPPI both sent jittery commands: on a real robo
   them). No amount of sampling repairs a window that is too short.
 * A cost for a sampler can be anything computable, a collision check included. Gradient methods need a cost
   whose derivative says which way to go.
+* The cart-pole so far: its dynamics in Part 5, a balance by LQR and a swing-up by iLQR in Part 8, and here
+  MPPI, which swings it up from a plan of zeros and holds it. It returns in Part 14, where PPO trains a policy
+  to balance it and to swing it up, and in Part 20, where MPPI plans through a model that was learned.
 
 **This closes notebook 2.** You can now model a robot's dynamics, simulate it, and control it: by feedback on an
 error (Parts 6 and 7), by optimising a cost over a model (Part 8), and by re-planning in a loop (this Part).

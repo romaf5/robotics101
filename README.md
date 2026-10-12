@@ -92,12 +92,17 @@ status 1. Run it first whenever something looks wrong.
   `python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb`. Build it in the
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
 * **A quick pass**: `R101_FAST=1 jupyter lab` shrinks every training loop so a notebook runs through in a few
-  minutes; numbers that come from training then no longer match the text.
+  minutes; numbers that come from training then no longer match the text. In notebook 2 it also shortens the
+  simulated runs and the sample counts (the Panda's runs, the MPPI and random-shooting loops), so lines such as
+  "error after 0.5 s" and the MPPI tables print other numbers than the text discusses, and some sentences no
+  longer fit them.
 * **Captions**: the CC button on the video (after running its cell), or `videos/partNN.srt`.
 
 The committed `01_geometry.ipynb` already shows every output, figure and clip, so you can read before you run.
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
-ones that render short video clips.
+ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
+other work; more than half of that time goes to rendering its clips, and the four slowest cells are the Panda's
+clips, drawn by MuJoCo's software renderer.
 
 ## On a MacBook
 

@@ -19,7 +19,8 @@ and with the arm folded (the elbow held still), and it speeds up at very differe
 **Dynamics** is the rule that connects forces to motion. It is the model inside every simulator, and for someone
 coming from reinforcement learning it is the part of the environment that `env.step` hides: the transition
 function, written out. Every controller in the rest of this notebook either uses this model directly or fights
-against it.
+against it. In the loop of Part 1 this Part works on the thing in the middle that every box leans on, the
+**model of the robot**: notebook 1 gave it geometry, and this Part gives it mass and motion.
 
 **What you build**
 
@@ -352,7 +353,7 @@ CELLS += quiz_cells("5.1",
     "A frictionless pendulum is simulated with explicit Euler for 10 seconds and finishes with 4 J more energy than "
     "it started with. You halve the step size (and take twice as many steps) to simulate the same 10 seconds. "
     "Roughly what energy gain do you expect now?",
-    ["About 2 J: it still gains at every step, about half as much in total",
+    ["About 2 J: it still gains at every step, but each step gains a quarter as much and there are twice as many",
      "About 0.25 J: Euler is a first-order method, so halving the step divides the gain per step by sixteen",
      "About 4 J: each step gains half as much as before, and there are twice as many steps, so nothing changes",
      "About 0 J: below a critical step size the explicit Euler method becomes stable and stops gaining energy"], "A",
@@ -475,7 +476,8 @@ CELLS += quiz_cells("5.2",
     "The two-link arm floats in zero gravity, at rest, with the elbow at 90°, where M = [[1.67, 0.33], [0.33, 0.33]]. "
     "The elbow motor applies a positive (counter-clockwise) torque and the shoulder motor applies none. "
     "What does the shoulder joint do at that instant?",
-    ["It accelerates clockwise, opposite to the elbow",
+    ["It accelerates clockwise, opposite to the elbow: with no torque at the shoulder, the elbow motor pushes the "
+     "links apart",
      "It stays still: no torque acts at the shoulder, and joint 1 can only be accelerated by its own motor",
      "It accelerates counter-clockwise together with the elbow, dragged along through the positive coupling",
      "It stays still until the elbow has picked up speed, and then the centrifugal term starts to turn it"], "A",
@@ -762,7 +764,7 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("5.3",
     "A two-link arm is held stretched out horizontally by a clamp, with its motors off. The clamp is released. "
     "At the instant of release, which terms of M(q) q̈ + C(q, q̇) q̇ + g(q) = τ are zero?",
-    ["C(q, q̇) q̇ and τ; the other two are not zero, and they cancel each other",
+    ["C(q, q̇) q̇ and τ: nothing moves yet and the motors are off; M(q) q̈ and g(q) cancel each other",
      "M(q) q̈ and C(q, q̇) q̇, because nothing is moving yet; gravity is balanced by the joint torques τ",
      "Only τ: gravity has already started the links moving, so there are velocity products from the first instant on",
      "M(q) q̈, C(q, q̇) q̇ and τ; only g(q) is left, and the arm stays at rest until friction gives way"], "A",
@@ -849,17 +851,20 @@ CELLS.append(md(r"""
 ## 5.6 What a physics engine does each step, and contact
 
 Everything is now in place to open up `mujoco.mj_step`, the call behind every `env.step` of a simulated robot.
-For a system without contacts, one step is:
+One step is:
 
 1. **Kinematics.** From `qpos`, compute where every body is (forward kinematics, Part 3).
-2. **Dynamics terms.** Compute $M(q)$ and the bias force $C\dot q + g$ at the current state.
-3. **Applied forces.** Turn the controls `ctrl` into joint torques $\tau$ through the actuator models.
-4. **Solve** $M\,\ddot q = \tau - (C\dot q + g)$ for the acceleration.
+2. **Inertia and bias forces.** Compute $M(q)$ and the bias force $C\dot q + g$ at the current state, and turn the
+   controls `ctrl` into joint torques $\tau$ through the actuator models.
+3. **Contact forces.** Find the forces with which touching bodies push on each other. A system that touches
+   nothing has none; the second half of this section opens this step up.
+4. **Solve** $M\,\ddot q = \tau - (C\dot q + g)$ for the acceleration (plus the contact forces of step 3, if any).
 5. **Integrate.** Semi-implicit Euler by default: $\dot q \leftarrow \dot q + \Delta t\,\ddot q$, then
    $q \leftarrow q + \Delta t\,\dot q$ with the new velocity.
 
-The cell carries out steps 2 to 5 by hand on the two-link arm, with the pieces of this Part, and then lets MuJoCo
-take the same step.
+The cell lets MuJoCo carry out steps 1 to 3 without advancing time (`mj_forward`; the two-link arm touches
+nothing, so step 3 adds no force), carries out steps 4 and 5 by hand with the pieces of this Part, and then lets
+MuJoCo take the same step.
 """))
 
 CELLS.append(code(r"""
@@ -887,8 +892,8 @@ row with the action held constant, then reads the sensors.
 
 ### Contact
 
-A robot that never touches anything is of little use, and touching is where simulation becomes hard. Between
-steps 3 and 4 an engine inserts two more stages:
+A robot that never touches anything is of little use, and touching is where simulation becomes hard. Step 3 has
+two stages:
 
 * **Collision detection.** Find the pairs of shapes that touch or overlap, and for each a contact point, a
   normal direction and a penetration depth.

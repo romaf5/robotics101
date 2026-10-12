@@ -24,7 +24,9 @@ Optimal control turns the question round. You do not choose gains. **You write d
 and an algorithm returns the controller.** That is the deal you already know from reinforcement learning, with
 the reward written as a cost. What is new here is how far a *model* takes you: when the dynamics are linear and
 the cost is quadratic, the optimal value function and the optimal policy can be computed exactly, in
-milliseconds, with no sampling and no training.
+milliseconds, with no sampling and no training. In the loop of Part 1 optimal control fills two boxes at once,
+*plan* and *control*: LQR's gain matrix is a controller, and iLQR returns a plan together with the controller
+that follows it.
 
 **What you build**
 
@@ -351,7 +353,7 @@ CELLS.append(md(r"""
 
 CELLS += quiz_cells("8.1",
     "You have an LQR gain K for some A, B, Q and R. You multiply BOTH Q and R by 100 and solve again. What changes?",
-    ["K stays the same and P becomes 100 times larger",
+    ["K stays the same and P becomes 100 times larger: scaling the whole cost does not change the best plan",
      "K becomes about 100 times larger, because every error is now 100 times more expensive than before",
      "K becomes smaller, because the force is now 100 times more expensive and the controller saves effort",
      "K and P both stay the same, because only the ratio of Q to R enters the Riccati recursion"], "A",
@@ -364,7 +366,7 @@ CELLS += quiz_cells("8.1",
 
 CELLS += quiz_cells("8.2",
     "The cost-to-go of LQR is exactly quadratic, V(x) = ½ xᵀPx. Which change to the problem would break that?",
-    ["A limit on the force, such as |u| ≤ 20 N",
+    ["A limit on the force that the motor can produce, such as |u| ≤ 20 N",
      "Dynamics that change with time in a known way, x' = A_t x + B_t u",
      "A weight matrix Q with off-diagonal entries, coupling two state variables",
      "A final cost Qf that is a thousand times larger than the running cost Q"], "A",
@@ -373,7 +375,7 @@ CELLS += quiz_cells("8.2",
     "the best u sits on the limit and stops growing with x, the policy is no longer linear, and the cost-to-go "
     "grows faster than a parabola out there. The other three keep everything quadratic: time-varying A_t and B_t "
     "only make each backward step use different matrices (iLQR in 8.6 relies on this), a full symmetric Q is "
-    "still a quadratic form, and a large Qf only changes where the recursion starts.")
+    "still a quadratic form, and a large Qf only changes where the recursion starts.", shuffle=5)
 
 # ------------------------------------------------------------------------------------------------------ 8.3
 CELLS.append(md(r"""
@@ -968,7 +970,7 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("8.3",
     "You run ilqr on the cart WITHOUT a pole of 8.2 (linear A_cart and B_cart, the quadratic cost of 8.2, 400 steps), "
     "starting from the plan 'do nothing' with the cart 1 m from its goal. What happens?",
-    ["The first full step lands on the optimum, and alpha is never halved",
+    ["The first full step lands on the optimum, and alpha is never halved, because here the local model is exact",
      "alpha is halved in the first iterations, because the plan 'do nothing' is far from the optimal one",
      "The cost creeps down over dozens of iterations, as in the swing-up, since iLQR improves a plan a little at a time",
      "Nothing: with u = 0 at every step the cost has no slope in u, so k is zero and the plan does not change"], "A",
