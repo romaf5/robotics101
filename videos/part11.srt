@@ -1,0 +1,200 @@
+1
+00:00:03,100 --> 00:00:07,416
+So far, every controller in this course was told exactly where the
+
+2
+00:00:07,516 --> 00:00:11,163
+robot is. A real robot is told nothing. It can count its
+
+3
+00:00:11,263 --> 00:00:15,312
+own wheel turns, but wheels slip, and the small errors add up.
+
+4
+00:00:15,433 --> 00:00:18,551
+A little later, the robot is here, and it thinks it
+
+5
+00:00:18,651 --> 00:00:21,453
+is there. So how can a robot know where it is?
+
+6
+00:00:23,133 --> 00:00:26,863
+The honest answer is that it cannot know. It can only hold a
+
+7
+00:00:26,963 --> 00:00:31,075
+belief: a probability for every place it might be. Here is a robot
+
+8
+00:00:31,175 --> 00:00:35,033
+in a corridor with four doors. At first, it could be anywhere.
+
+9
+00:00:35,100 --> 00:00:38,508
+Its sensor says: door. So the belief rises at every
+
+10
+00:00:38,608 --> 00:00:42,430
+door, and falls everywhere else. This is the update step:
+
+11
+00:00:42,530 --> 00:00:46,352
+multiply by how well each place explains the measurement.
+
+12
+00:00:46,433 --> 00:00:49,124
+Then the robot moves one cell to the right.
+
+13
+00:00:49,224 --> 00:00:52,370
+The belief moves with it, and because wheels slip,
+
+14
+00:00:52,470 --> 00:00:55,357
+it also spreads out. This is the predict step.
+
+15
+00:00:55,433 --> 00:00:58,958
+It senses a door again. Only one of the four peaks has
+
+16
+00:00:59,058 --> 00:01:03,186
+moved onto a door, and that one grows. Moving blurs the belief,
+
+17
+00:01:03,286 --> 00:01:08,221
+measuring sharpens it. Every estimator in robotics repeats these two steps.
+
+18
+00:01:09,700 --> 00:01:13,882
+Storing a probability for every place is expensive. So assume the
+
+19
+00:01:13,982 --> 00:01:17,572
+belief is a bell curve, and only two numbers are needed:
+
+20
+00:01:17,672 --> 00:01:20,208
+where its center is, and how wide it is.
+
+21
+00:01:20,300 --> 00:01:24,544
+Predict: the robot moves, so the curve shifts, and it gets wider.
+
+22
+00:01:24,666 --> 00:01:29,040
+Update: the sensor reports a position, with its own uncertainty.
+
+23
+00:01:29,140 --> 00:01:32,536
+Multiply the two curves, and the result is again a
+
+24
+00:01:32,636 --> 00:01:36,590
+bell curve, narrower than both. This is the Kalman filter.
+
+25
+00:01:36,666 --> 00:01:41,441
+Where does the new center land? Between the prediction and the measurement, and
+
+26
+00:01:41,541 --> 00:01:45,513
+how far across is a single number, the Kalman gain. With a precise
+
+27
+00:01:45,613 --> 00:01:49,894
+sensor the gain is near one, and the estimate jumps to the measurement.
+
+28
+00:01:49,994 --> 00:01:53,782
+With a poor sensor it is near zero, and the estimate stays with
+
+29
+00:01:53,882 --> 00:01:56,558
+the prediction. The gain is a dial for trust.
+
+30
+00:01:58,033 --> 00:02:01,662
+A real robot drives in curves, and its sensor measures the
+
+31
+00:02:01,762 --> 00:02:05,970
+distance and the direction to landmarks. Nothing here is a straight
+
+32
+00:02:06,070 --> 00:02:10,021
+line. So the extended Kalman filter approximates each step by a
+
+33
+00:02:10,121 --> 00:02:13,365
+straight line, and then does exactly the same thing.
+
+34
+00:02:13,433 --> 00:02:16,940
+Watch the ellipse: it is where the filter believes the
+
+35
+00:02:17,040 --> 00:02:20,279
+robot is. With no landmark in range, the robot can
+
+36
+00:02:20,379 --> 00:02:24,153
+only predict, and the ellipse grows. The moment a landmark
+
+37
+00:02:24,253 --> 00:02:27,493
+comes into range, it shrinks. The belief breathes.
+
+38
+00:02:30,500 --> 00:02:34,163
+A bell curve has one peak. But suppose the robot wakes up
+
+39
+00:02:34,263 --> 00:02:37,861
+with no idea where it is. For that, drop the formula and
+
+40
+00:02:37,961 --> 00:02:43,144
+use samples: thousands of guesses, called particles, spread over the whole room.
+
+41
+00:02:43,233 --> 00:02:47,528
+Every particle moves as the robot moves. When a landmark is seen,
+
+42
+00:02:47,628 --> 00:02:52,531
+the particles that explain the measurement survive and are copied, and the
+
+43
+00:02:52,631 --> 00:02:56,453
+others die. One landmark leaves a ring of possible places.
+
+44
+00:02:56,533 --> 00:02:59,803
+A second landmark, and the cloud collapses onto
+
+45
+00:02:59,903 --> 00:03:02,457
+the robot. This is a particle filter.
+
+46
+00:03:05,166 --> 00:03:08,360
+A robot never knows where it is. It predicts, which
+
+47
+00:03:08,460 --> 00:03:12,170
+widens its belief, and it measures, which narrows it again.
+
+48
+00:03:13,070 --> 00:03:17,175
+Estimation turns raw sensing into something a planner can use.
+
+49
+00:03:17,275 --> 00:03:20,023
+But all of this assumed a map. In the next
+
+50
+00:03:20,123 --> 00:03:23,074
+part, the robot has to build the map as well.
+
