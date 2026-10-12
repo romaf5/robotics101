@@ -153,7 +153,7 @@ class Part01(R101Scene):
         self.course_map()
         with self.say("A robot is a loop that senses, decides and acts, over and over. And in configuration space, "
                       "the whole robot is a single point.") as tr:
-            takeaway(self, "A robot is a loop. Its pose is a point in configuration space.", keep=[self.header],
+            takeaway(self, "A robot is a loop, and its pose is one point.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
         with self.say("Every part from here on fills in one box of this loop. Next comes the first piece of the "
                       "model: rotations and frames, the language for where things are."):
@@ -231,33 +231,58 @@ class Part01(R101Scene):
         self.lit_now = {}
         for k in LOOP_BOXES:                                     # the boxes come in one at a time: start them invisible
             D.boxes[k].set_opacity(0)
-        arm = planar_arm(Q_START, L, base=base, scale=s)
-        tags = {name: label(name, size=26, color=color).move_to([-1.75, y, 0]) for name, color, y in
-                [("readings", EST_C, -0.55), ("estimate", EST_C, -0.2), ("plan", REF_C, -0.55), ("command", F_C, 0.15)]}
+        big_base, big = np.array([-1.3, 0.2, 0.0]), 2.4        # steps one and two are shown close up
+        arm = planar_arm(Q_START, L, base=big_base, scale=big)
+
+        def tagged(text, color, at, side, to):
+            """A tag at `at` with a thin leader line from its `side` to the thing it names, at `to`."""
+            tag = label(text, size=28, color=color).move_to(at)
+            return VGroup(tag, Line(tag.get_edge_center(side) + 0.1 * side, to, color=MUTED, stroke_width=2))
 
         rng = np.random.default_rng(1)
         readings = Q_START + rng.normal(0.0, NOISE, size=(60, 2))
         estimates = np.array([readings[max(0, k - WINDOW + 1):k + 1].mean(axis=0) for k in range(len(readings))])
-        seen = ghost(readings[0], EST_C, base, s, width=2)
+
+        def cloud(k):
+            """The last eight readings up to number k, each a thin arm with dots at its elbow and hand: older ones
+            fainter, the newest in white.  A neutral colour: a reading is not yet an estimate."""
+            g = VGroup()
+            for age in range(7, -1, -1):
+                P = [on_table(pt, big_base, big) for pt in fk_planar(readings[max(k - age, 0)], L)]
+                color, opacity = (INK, 1.0) if age == 0 else (MUTED, 0.95 - 0.07 * age)
+                g.add(VGroup(Line(P[0], P[1]), Line(P[1], P[2])).set_stroke(color, 2.5, opacity),
+                      Dot(P[1], radius=0.07, color=color).set_opacity(opacity),
+                      Dot(P[2], radius=0.07, color=color).set_opacity(opacity))
+            return g
+
+        def believed(q, at=base, scale=s):
+            """The estimate, in the estimate colour: the arm at q as two lines with a dot at the elbow and the hand."""
+            P = [on_table(pt, at, scale) for pt in fk_planar(q, L)]
+            return VGroup(ghost(q, EST_C, at, scale, width=5), Dot(P[1], radius=0.05 * scale, color=EST_C),
+                          Dot(P[2], radius=0.05 * scale, color=EST_C))
+
+        big_joints = [on_table(pt, big_base, big) for pt in fk_planar(Q_START, L)]
+        seen = cloud(0)
+        seen_tag = tagged("readings", MUTED, big_joints[2] + np.array([1.5, 1.0, 0]), LEFT, big_joints[2] + np.array([0.3, 0.25, 0]))
         with self.say("Step one: sense. A sensor on each joint reports its angle. The readings are never exact. "
                       "They jitter around the truth.") as tr:
             self.add(D.boxes["sense"])
             step("sense", FadeIn(arm))
             self.wait(1.2)
-            self.play(FadeIn(seen), FadeIn(tags["readings"]), run_time=0.6)
-            self.play(rebuild(seen, lambda al: ghost(readings[int(al * 27)], EST_C, base, s, width=2), rate_func=linear),
+            self.play(FadeIn(seen), FadeIn(seen_tag), run_time=0.6)
+            self.play(rebuild(seen, lambda al: cloud(int(al * 27)), rate_func=linear),
                       run_time=max(1.0, tr.get_remaining_duration()))
 
-        guess = ghost(estimates[27], EST_C, base, s, width=5)
+        guess = believed(estimates[27], big_base, big)
+        guess_tag = tagged("estimate", EST_C, big_joints[1] + np.array([1.3, -0.8, 0]), LEFT, big_joints[1] + np.array([0.12, -0.12, 0]))
         both = VGroup(seen, guess)
         with self.say("Step two: estimate. Average the last few readings, and you get a steadier guess of where "
                       "the arm really is.") as tr:
             self.add(D.boxes["estimate"])
             step("estimate", Create(D.arrows[0]))
-            self.play(FadeIn(guess), FadeIn(tags["estimate"]), run_time=0.6)
-            self.bring_to_front(seen)                        # the thin readings stay visible over the estimate
-            self.play(rebuild(both, lambda al: VGroup(ghost(readings[28 + int(al * 31)], EST_C, base, s, width=2),
-                                                      ghost(estimates[28 + int(al * 31)], EST_C, base, s, width=5)),
+            self.play(FadeIn(guess), FadeIn(guess_tag), run_time=0.6)
+            self.play(rebuild(both, lambda al: VGroup(cloud(28 + int(al * 31)),
+                                                      believed(estimates[28 + int(al * 31)], big_base, big)),
                               rate_func=linear), run_time=max(1.0, tr.get_remaining_duration()))
 
         hand_path = VMobject(color=X_C, stroke_width=3).set_points_as_corners(
@@ -265,20 +290,31 @@ class Part01(R101Scene):
         hand_path = DashedVMobject(hand_path, num_dashes=30)
         goal = Circle(radius=0.2, color=X_C, stroke_width=4).move_to(on_table(HAND_GOAL, base, s))
         wanted = ghost(Q_START, REF_C, base, s, width=4)
+        have = [on_table(pt, base, s) for pt in fk_planar(estimates[-1], L)]
+        want = [on_table(pt, base, s) for pt in fk_planar(Q_SNAP, L)]
+        small_tag = tagged("estimate", EST_C, have[1] + np.array([0.45, -0.5, 0]), UP, have[1] + np.array([0.05, -0.1, 0]))
+        plan_tag = tagged("plan", REF_C, [2.0, 0.0, 0], LEFT, want[2] + np.array([0.1, 0.03, 0]))
+        pair = VGroup(arm, guess)
+
+        def shrinking(al):                                       # from the close-up to the arm's place inside the ring
+            at, scale = big_base + al * (base - big_base), big + al * (s - big)
+            return VGroup(planar_arm(Q_START, L, base=at, scale=scale), believed(estimates[-1], at, scale))
+
         with self.say("Step three: plan. Decide where the arm should be at each moment on its way to the "
                       "goal.") as tr:
             self.add(D.boxes["plan"])
-            step("plan", Create(D.arrows[1]), FadeOut(seen), FadeOut(tags["readings"]))
-            self.play(Create(hand_path), FadeIn(goal), run_time=1.3)
-            self.play(FadeIn(wanted), FadeIn(tags["plan"]), run_time=0.5)
+            step("plan", Create(D.arrows[1]), FadeOut(seen), FadeOut(seen_tag), FadeOut(guess_tag), rebuild(pair, shrinking),
+                 run_time=1.4)
+            self.play(Create(hand_path), FadeIn(goal), FadeIn(small_tag), run_time=1.2)
+            self.play(FadeIn(wanted), run_time=0.4)
             self.play(rebuild(wanted, lambda al: ghost(Q_START + al * (Q_SNAP - Q_START), REF_C, base, s, width=4)),
-                      run_time=max(1.0, tr.get_remaining_duration() - 0.2))
+                      run_time=max(1.0, tr.get_remaining_duration() - 0.6))
+            self.play(FadeIn(plan_tag), run_time=0.5)
 
-        have = [on_table(p, base, s) for p in fk_planar(estimates[-1], L)]
-        want = [on_table(p, base, s) for p in fk_planar(Q_SNAP, L)]
-        commands = VGroup(*[Arrow(have[i], want[i], buff=0.06, color=F_C, stroke_width=6, tip_length=0.2,
+        commands = VGroup(*[Arrow(have[i], want[i], buff=0.06, color=EMPH, stroke_width=6, tip_length=0.2,
                                   max_tip_length_to_length_ratio=0.5, max_stroke_width_to_length_ratio=20)
                             for i in (1, 2)])                       # from where the arm is believed to be to the plan
+        command_tag = tagged("command", EMPH, [2.3, -0.62, 0], LEFT, commands[1].get_center() + 0.1 * RIGHT)
         with self.say("Step four: control. Compare the plan with the estimate. The difference becomes a command "
                       "for each motor.") as tr:
             self.add(D.boxes["control"])
@@ -286,15 +322,14 @@ class Part01(R101Scene):
             self.play(Indicate(wanted, color=REF_C, scale_factor=1.05), Indicate(guess, color=EST_C, scale_factor=1.05),
                       run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
-            self.play(LaggedStart(*[Create(c) for c in commands], lag_ratio=0.4), FadeIn(tags["command"]), run_time=1.6)
+            self.play(LaggedStart(*[Create(c) for c in commands], lag_ratio=0.4), FadeIn(command_tag), run_time=1.6)
 
         with self.say("Step five: act. The motors turn, the arm moves, the world changes. And the sensors read it "
                       "again.") as tr:
             self.add(D.boxes["act"])
-            step("act", Create(D.arrows[3]))
-            self.play(arm_to(arm, Q_SNAP), rebuild(guess, lambda al: ghost(estimates[-1] + al * (Q_SNAP - estimates[-1]),
-                                                                          EST_C, base, s, width=5)),
-                      FadeOut(commands), FadeOut(tags["command"]), run_time=1.8)
+            step("act", Create(D.arrows[3]), FadeOut(small_tag), FadeOut(plan_tag), FadeOut(command_tag))
+            self.play(arm_to(arm, Q_SNAP), rebuild(guess, lambda al: believed(estimates[-1] + al * (Q_SNAP - estimates[-1]))),
+                      FadeOut(commands), run_time=1.8)
             self.play(Create(D.arrows[4]), FadeIn(D.world), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 1.4))
             step("sense", Create(D.arrows[5]), run_time=1.2)
@@ -319,8 +354,7 @@ class Part01(R101Scene):
         with self.say("Five steps in a circle, a hundred times every second. Now give the arm the same knock as "
                       "before. The error shows up in the very next readings, and the loop steers the hand back to "
                       "the plan.") as tr:
-            self.play(arm_to(arm, Q_START), FadeOut(guess), FadeOut(wanted), FadeOut(tags["estimate"]), FadeOut(tags["plan"]),
-                      run_time=1.0)
+            self.play(arm_to(arm, Q_START), FadeOut(guess), FadeOut(wanted), run_time=1.0)
             self.remove(arm)
             self.add(live)
             self.play(rebuild(live, running, rate_func=linear), UpdateFromAlphaFunc(ring, cycling, rate_func=linear),
@@ -331,9 +365,6 @@ class Part01(R101Scene):
         mini_base, ms = np.array([-0.75, -1.85, 0.0]), 0.7
         q_mini = np.deg2rad([25.0, 40.0])
         mini = planar_arm(q_mini, L, base=mini_base, scale=ms)
-        angles = VGroup(Arc(radius=0.42, start_angle=0, angle=q_mini[0], arc_center=mini.joints[0], color=Q_C, stroke_width=5),
-                        Arc(radius=0.36, start_angle=q_mini[0], angle=q_mini[1], arc_center=mini.joints[1], color=Q_C,
-                            stroke_width=5))
         with self.say("In the middle sits what every box relies on: a model of the robot. Its first job is to say "
                       "how the joint angles relate to where the hand is.") as tr:
             self.play(FadeOut(live), FadeOut(hand_path), FadeOut(goal), run_time=0.8)
@@ -341,7 +372,7 @@ class Part01(R101Scene):
             self.play(Transform(D.model, lit.model.copy()), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
             self.play(FadeIn(mini), run_time=0.8)
-            self.play(Create(angles), run_time=1.2)
+            self.play(Indicate(mini.rings, color=Q_C, scale_factor=1.5), run_time=1.2)
             self.play(Indicate(mini.ee, color=X_C, scale_factor=1.7), run_time=1.4)
         self.wait(0.6)
         end_act(self)
@@ -363,10 +394,10 @@ class Part01(R101Scene):
         g.frame = frame
         return g
 
-    def angle_marks(self, q):
+    def angle_marks(self, q, base=ARM_B):
         """The two joint angles drawn on the arm: a dashed reference line and an arc at each joint."""
         w = wrap_angle(np.asarray(q, float))
-        P = [on_table(p) for p in fk_planar(q, L)]
+        P = [on_table(p, base) for p in fk_planar(q, L)]
         along = (P[1] - P[0]) / np.linalg.norm(P[1] - P[0])
         refs = VGroup(DashedLine(P[0], P[0] + 1.0 * RIGHT, color=MUTED, stroke_width=2, dash_length=0.08),
                       DashedLine(P[1], P[1] + 0.9 * along, color=MUTED, stroke_width=2, dash_length=0.08))
@@ -374,26 +405,28 @@ class Part01(R101Scene):
                       Arc(radius=0.5, start_angle=q[0], angle=w[1] or 1e-3, arc_center=P[1], color=Q_C, stroke_width=5))
         return VGroup(refs, arcs)
 
-    def number_spots(self, q):
+    def number_spots(self, q, base=ARM_B):
         """Where the two angle read-outs sit: beside each arc, just outside it on the side of its dashed reference
         line, where no link can be (inside a narrow angle the number would sit on the link)."""
         w = wrap_angle(np.asarray(q, float))
-        P = [on_table(p) for p in fk_planar(q, L)]
+        P = [on_table(p, base) for p in fk_planar(q, L)]
         side = -np.deg2rad([40.0, 24.0]) * np.tanh(w / 0.15)     # below the reference line for a positive angle
         at, far = [side[0], q[0] + side[1]], [1.15, 1.2]         # (the shoulder's sits clear of the ground line)
         return [P[i] + far[i] * np.array([np.cos(at[i]), np.sin(at[i]), 0.0]) for i in range(2)]
 
     def two_numbers(self):
         q0 = np.deg2rad([20.0, 40.0])
-        arm = planar_arm(q0, L, base=ARM_B, scale=ARM_S)
-        marks = self.angle_marks(q0)
+        centre = ARM_B + np.array([3.0, 0.0, 0.0])               # the arm starts mid-screen and makes room for the square
+        arm = planar_arm(q0, L, base=centre, scale=ARM_S)
+        marks = self.angle_marks(q0, centre)
         numbers = VGroup(*[Integer(0, unit=r"^\circ", font_size=38, color=Q_C) for _ in range(2)])
 
-        def show_numbers(q):
-            for number, value, spot in zip(numbers, np.rad2deg(wrap_angle(np.asarray(q, float))), self.number_spots(q)):
+        def show_numbers(q, base=ARM_B):
+            for number, value, spot in zip(numbers, np.rad2deg(wrap_angle(np.asarray(q, float))),
+                                           self.number_spots(q, base)):
                 number.set_value(value).move_to(spot)
 
-        show_numbers(q0)
+        show_numbers(q0, centre)
         with self.say("How many numbers does it take to describe this arm's pose? Exactly two: the angle of the "
                       "shoulder, and the angle of the elbow. The arm has two degrees of freedom.") as tr:
             self.play(FadeIn(arm), run_time=1.0)
@@ -431,8 +464,11 @@ class Part01(R101Scene):
         with self.say("So draw those two angles on two axes. Every pose of the arm is now a single point in this "
                       "square. Move the arm, and the point moves. This square is the arm's configuration "
                       "space.") as tr:
-            self.play(FadeIn(sq), run_time=1.4)
-            self.wait(0.8)
+            slide = lambda al: centre + al * (ARM_B - centre)
+            self.play(rebuild(VGroup(marks, arm), lambda al: VGroup(self.angle_marks(q0, slide(al)),
+                                                                   planar_arm(q0, L, base=slide(al), scale=ARM_S))),
+                      UpdateFromAlphaFunc(numbers, lambda m, al: show_numbers(q0, slide(al))), run_time=1.2)
+            self.play(FadeIn(sq), run_time=1.0)
             self.play(TransformFromCopy(numbers[0], dot), TransformFromCopy(numbers[1], dot.copy().set_opacity(0)),
                       run_time=1.4)
             stage.add(dot)
@@ -503,7 +539,8 @@ class Part01(R101Scene):
                 q2 = -np.pi + alpha * (2 * np.pi - 1e-6)
                 upto = int((q2 + np.pi) / (2 * np.pi) * N_GRID)
                 q = np.array([GRID[j], q2])
-                return VGroup(Line([x, corner[1], 0], [x, corner[1] + SIDE, 0], color=MUTED, stroke_width=2),
+                band = Rectangle(width=7 * cell, height=SIDE).set_fill(INK, 0.16).set_stroke(width=0)
+                return VGroup(band.move_to([x, SQ[1], 0]),
                               column(j, upto), arm_at(q), Dot(in_square(q), radius=0.11, color=Q_C))
             return build, j
 
@@ -594,8 +631,9 @@ class Part01(R101Scene):
             target = place(loop_diagram(LIT_BY[i]))
             new = T(f"Parts {first} to {last} · {what}", size=30).move_to(caption)
             anims = [Transform(D.boxes[k], target.boxes[k]) for k in D.boxes]
-            anims += [strip[p - 1].animate.set_color(LIT_C if first <= p <= last else MUTED) for p in range(1, last + 1)]
-            self.play(*anims, FadeOut(caption), FadeIn(new), run_time=run_time)
+            anims += [strip[p - 1].animate.set_color(EMPH if first <= p <= last else MUTED) for p in range(1, last + 1)]
+            self.play(FadeOut(caption), run_time=0.3)
+            self.play(*anims, FadeIn(new), run_time=run_time)
             return new
 
         with self.say("First the model in the middle: geometry, then physics.") as tr:

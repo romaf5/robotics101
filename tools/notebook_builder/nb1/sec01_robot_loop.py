@@ -180,8 +180,8 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* The arm arrives: the last printed line puts the hand about a centimetre from the goal, although every single
-  reading the robot received was off by more than a degree on average.
+* The arm arrives: the last printed line puts the hand about a centimetre from the goal, although a single
+  reading was off by about 1.6° on average (second printed line).
 * The estimate is closer to the truth than a single reading (the two "typical error" lines). Averaging five
   readings is the crudest possible estimator; Part 11 replaces it with filters that also know how the robot moves.
 * During the move the plan stays ahead of the arm by about 5° (fourth line; in the plot the dashed line runs
@@ -217,8 +217,10 @@ CELLS.append(md(r"""
 they are told. With it, the open-loop arm finishes its replay 25° short at the shoulder, with the hand about
 70 cm from the goal, and stops, satisfied. The closed-loop arm is knocked just as far, sees the error grow
 in its next readings, and is back on the plan a fraction of a second later. **Feedback is what makes the result
-insensitive to things nobody modelled**: a knock, a weak motor, a payload, friction. That, and not the body, is
-what makes a robot.
+much less sensitive to things nobody modelled.** A single knock is corrected completely. A steady push, such
+as a payload or friction, is not: this simple controller only commands a speed when it sees an error, so it
+settles where a small leftover error balances the push. Part 6 measures that leftover and removes it. Looking
+and correcting, and not the body, is what makes a robot.
 
 ### The boxes depend on each other
 
@@ -267,7 +269,8 @@ CELLS += quiz_cells("1.1",
     "where its speeds are replayed directly. A command of zero needs an error of zero, not an error that has "
     "stopped changing. Wobbling is what a delayed but live reading does (the 80-reading average above); a "
     "dead one gives no correction at all. A loop is only as good as its sensing, which is why real robots watch "
-    "for stale sensor data and stop when they see it. Try it: make sense() return a fixed array after t = 1.")
+    "for stale sensor data and stop when they see it. Try it: in run_loop, once t > 1, append a copy of the "
+    "previous reading, readings[-1], instead of calling sense(q_true, rng).")
 
 # ------------------------------------------------------------------------------------------------------ 1.2
 CELLS.append(md(r"""
@@ -327,8 +330,11 @@ An arm is a **serial chain**: each joint adds a link, so the count is just the n
 and 7 for the Panda arm that appears from Part 3 on. The formula earns its keep when the mechanism closes on
 itself. A four-bar linkage is three bars hinged end to end, with both free ends hinged to the ground. Opened up
 it would be a 3-link arm with 3 degrees of freedom; pinning its tip to a fixed point fixes two coordinates
-and removes 2, leaving 1. The next cell draws it: choose one angle (the crank, drawn in colour) and the other
-two bars, in grey, have no choice left.
+and removes 2, leaving 1. The next cell draws it for three angles of the first bar (the crank, drawn thick):
+once that one angle is chosen, the other two bars, drawn thin in the same colour, have no choice left. To find
+where those two bars meet, the cell borrows `ik_planar_2link` from the course package: given the lengths of two
+bars hinged together and the gap they must bridge, it returns their angles. (It is the inverse kinematics of a
+2-link arm, which Part 4 derives.)
 """))
 
 CELLS.append(code(r"""
@@ -347,7 +353,7 @@ def four_bar(crank_angle):
 fig, ax = plt.subplots(figsize=(6.4, 3.6))
 for angle_deg, color in zip([30, 120, 230], PALETTE):
     P = four_bar(np.deg2rad(angle_deg))
-    ax.plot(*P[1:].T, "-o", color=INK2, alpha=0.5, lw=2.5, mfc="white")
+    ax.plot(*P[1:].T, "-o", color=color, alpha=0.55, lw=2, mfc="white")
     ax.plot(*P[:2].T, "-o", color=color, lw=3.5, mfc="white", label=f"crank at {angle_deg}°")
     print(f"crank at {angle_deg:3d}°  ->  rocker hinge C at {P[2].round(3)}, "
           f"bar lengths still {np.linalg.norm(np.diff(P, axis=0), axis=1).round(3)}")
@@ -513,9 +519,15 @@ def _tests(fn):
     assert on_second, "the disc at (1.2, 0.5) with radius 0.3 touches only the second link, and was missed: test every link"
     assert fn(q, L, np.array([0.0, 0.0]), 0.2), "a disc centred on the base (0, 0) must be a collision"
     assert fn(q, L, np.array([1.0, 1.0]), 0.2), "a disc centred on the tip (1, 1) must be a collision"
-    assert fn(q, L, np.array([0.3141, 0.019]), 0.02), (
-        "a small disc (radius 0.02) that just touches link 1 at x = 0.3141 was missed. If you test sample points "
-        "along the link, small discs slip between them: compute the closest point exactly, from s")
+    # Small discs (radius 0.02) that dip into a link by a billionth of a metre: only the exact closest point finds them.
+    for centre in ([0.31415927, 0.019999999], [0.61803399, -0.019999999], [0.14142136, 0.019999999], [1.019999999, 0.27182818]):
+        assert fn(q, L, np.array(centre), 0.02), (
+            f"a small disc (radius 0.02, centre {centre}) just reaches a link and was missed. If you test sample "
+            "points along the link, a contact can fall between two samples however many you take: compute the "
+            "closest point exactly, from s")
+    assert not fn(q, L, np.array([0.31415927, 0.020000001]), 0.02), (
+        "a small disc (radius 0.02) whose centre is 0.020000001 above link 1 does not reach it, but was reported "
+        "as a collision. Compare the exact distance with the radius, without a safety margin")
     assert not fn(q, L, np.array([1.0, 1.6]), 0.3), (
         "the disc at (1, 1.6) lies beyond the tip, on the line that continues link 2. A link is a segment, not "
         "an endless line: when s is above 1 or below 0 the closest point is an end of the link")
@@ -699,17 +711,24 @@ its numbers relate to the world. In 1.1 the model was `fk_planar`, together with
 | | 16 Imitation learning | sense → control | a network copies demonstrations, from observation to command |
 | | 17 Action chunking and ACT | sense → control | predicting a stretch of motion at a time |
 | | 18 Diffusion and flow policies | sense → control | generating actions by denoising |
-| 5 The frontier | 19 Vision-language-action models | sense → control | one large model from pixels and words to actions |
+| 5 The frontier | 19 Vision-language-action models | sense → control | a small model from camera images and words to actions |
 | | 20 World models | model | a learned model of the world, to plan inside |
 | | 21 Humanoids | plan, control | balance and whole-body motion |
 | | 22 The map | all of them | everything compared, and where to go next |
 
 "sense → control" means the four boxes sense, estimate, plan and control at once: from Part 16 on, one network
-takes over the whole path from sensor readings to motor commands.
+maps what the robot observes straight to motor commands. In notebook 4 (Parts 14 to 18) what it observes is a
+short list of numbers, the state; the first policy that takes camera images is the small vision-language-action
+model of Part 19.
+
+No row fills the **act** box, and that is deliberate: act is the motors and the world, which you do not write
+but which a simulator plays for you. Part 5 explains what the simulator computes when it plays that part.
 
 Three threads run through the table. The **cart-pole** is solved five times (Parts 5, 8, 9, 14 and 20), so that
-you can compare methods on one system. The controllers you write by hand in Parts 4 and 10 later become the
-**teacher** that generates the demonstrations the learned policies of Parts 16 to 19 are trained on. And the simple
+you can compare methods on one system. The inverse kinematics of Part 4 later becomes the **teacher**: a
+scripted pick-and-place expert (hand-written waypoints, computed from the simulator's true state and turned into
+joint commands by that inverse kinematics) generates the demonstrations the learned policies of Parts 16 to 19
+are trained on. And the simple
 feedback controller of Part 6 stays in service **underneath** every learned policy from Part 14 on, as the layer
 that turns a network's output into motor torques.
 """))
@@ -747,7 +766,8 @@ CELLS.append(md(r"""
 ## Takeaways
 
 * A robot is a **loop**: sense → estimate → plan → control → act, repeated many times per second. Feedback is
-  what makes the outcome insensitive to what nobody modelled.
+  what makes the outcome much less sensitive to what nobody modelled: a knock is corrected, a steady push is
+  cut down to a small leftover error.
 * The boxes are separate pieces of code, but not independent: noise in sensing, delay in estimating and lag in
   control all show up in the motion.
 * A **configuration** $q$ fixes the position of every point of the robot. The number of **degrees of freedom**
