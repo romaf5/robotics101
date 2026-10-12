@@ -8,14 +8,20 @@
 #   2. A real robot does not tell us its physics, but its recent past does: how far the cart moved after each push
 #      says how strong the motor is, how long the push took to show says how late it arrives, how fast the pole
 #      swings says how long it is. The student is a network that reads the last H (observation, action) pairs and
-#      estimates the teacher's privileged input; it is trained by plain regression on episodes of the teacher,
-#      whose true physics we know in simulation. At run time the frozen teacher acts on the student's estimate.
+#      guesses the teacher's privileged input; it is trained by regression on episodes of the teacher, whose true
+#      physics we know in simulation. At run time the frozen teacher acts on the student's estimate: the mean of its
+#      guesses since its history filled up, since the physics do not change within an episode.
+#      Regression on the teacher's own episodes is not enough: from the second training iteration on, the teacher
+#      acts on the student's estimate, so the student also learns from the states its own mistakes lead to (DAgger,
+#      with the true physics as the expert's label), and the data of every iteration are kept and fitted together.
 #
 # A policy here is a function policy(obs, env) -> action (N, act_dim); one with a memory also has reset(ids).
-# Pasting into a notebook: each class and function needs only np, torch, nn, F and seed_everything, plus what is
-# pasted before it, in this order: Redrawn, History, Estimator, Student, train_student, ppo_policy, upright_rate,
-# save_student, load_student.
+# Pasting into a notebook: each class and function needs only np, torch, nn, F, pathlib and seed_everything, plus
+# what is pasted before it, in this order: Redrawn, History, Estimator, Student, train_student, ppo_policy,
+# upright_rate, save_student, load_student.
 # ---------------------------------------------------------------------------------------------------------------
+import pathlib
+
 import torch
 import torch.nn as nn
 
@@ -37,7 +43,9 @@ class Redrawn:
         self.env, self.ranges = env, ranges
 
     def __getattr__(self, name):
-        if name == "env":  # not set yet (while copying): no recursion
+        # Python calls this only for names the wrapper lacks. copy and pickle call it before __init__ has set
+        # self.env; looking up self.env here would then call it again, for ever: say the name is missing instead.
+        if name == "env":
             raise AttributeError(name)
         return getattr(self.env, name)
 
@@ -70,7 +78,7 @@ class History:
         if ids is None:
             self.data = torch.zeros_like(self.data)
         else:
-            self.data = self.data.clone()
+            self.data = self.data.clone()  # a copy: a caller may keep the old tensor (train_student keeps them all)
             self.data[ids] = 0.0
 
 
@@ -91,46 +99,70 @@ class Estimator(nn.Module):
 
 
 class Student:
-    """The frozen teacher acting on the estimator's guess of the physics, made from the last few steps it saw.
+    """The frozen teacher acting on the student's estimate of the physics, inferred from the last steps it saw.
 
-    Each call records the new observation with the command sent just before it (what it did, then what happened),
-    estimates the physics from the history, and returns the teacher's deterministic action on that estimate (or on
-    `truth`, when given: the teacher acting while the student only watches). The estimate is kept in .estimate.
+    Each call records the new observation with the command sent just before it (what it did, then what happened)
+    and guesses the physics from that history (.guess). The physics do not change during an episode, so every guess
+    is evidence about the same numbers: once the history is full (horizon steps), the student acts on the mean of
+    the guesses made since (.estimate); before that it acts on the latest guess, since a guess read mostly from the
+    zeros of an empty history would bias the mean. The latest guess alone moves with every wobble of the pole, the
+    teacher's pushes move with the guess, and the history the next guess reads moves with the pushes: that loop
+    can keep a wobble going, and the mean breaks it. average=False acts on the latest guess throughout; `truth`,
+    when given, makes the teacher act on the true physics while the student only watches.
     """
 
-    def __init__(self, teacher, obs_norm, estimator, n):
-        self.teacher, self.obs_norm, self.estimator = teacher, obs_norm, estimator
+    def __init__(self, teacher, obs_norm, estimator, n, average=True):
+        self.teacher, self.obs_norm, self.estimator, self.average = teacher, obs_norm, estimator, average
         c, device = estimator.config, next(estimator.parameters()).device
         self.history = History(n, c["horizon"], c["obs_dim"], c["act_dim"], device)
         self.last_action = torch.zeros(n, c["act_dim"], device=device)
+        self.guess = torch.zeros(n, c["out_dim"], device=device)
         self.estimate = torch.zeros(n, c["out_dim"], device=device)
+        self.steps = torch.zeros(n, 1, device=device)  # steps seen in each environment's current episode
 
     def reset(self, ids=None):
-        """A new episode in the environments ids (all by default): forget their history and last command."""
+        """A new episode in the environments ids (a boolean mask or indices; all by default): forget their history,
+        their last command and their guesses."""
+        if ids is None:
+            ids = torch.arange(len(self.steps), device=self.steps.device)
         self.history.reset(ids)
-        self.last_action = self.last_action.clone()
-        self.last_action[slice(None) if ids is None else ids] = 0.0
+        self.last_action, self.steps = self.last_action.clone(), self.steps.clone()  # copies: callers keep the old
+        self.last_action[ids] = 0.0
+        self.steps[ids] = 0.0  # the next guess starts a new mean
 
     @torch.no_grad()
     def __call__(self, obs, env=None, truth=None):
         x = self.obs_norm(obs)
         self.history.push(x, self.last_action)
-        self.estimate = self.estimator(self.history.data)
+        self.guess = self.estimator(self.history.data)
+        self.steps = self.steps + 1
+        if self.average:  # a running mean: the k-th guess from a full history moves it 1/k of the way
+            k = (self.steps - self.history.data.shape[1] + 1).clamp(min=1)  # 1 until the history is full
+            self.estimate = self.estimate + (self.guess - self.estimate) / k
+        else:
+            self.estimate = self.guess
         physics = self.estimate if truth is None else truth
         action = self.teacher.act(torch.cat([x, physics], dim=-1), deterministic=True)[0].clamp(-1.0, 1.0)
         self.last_action = action
         return action
 
 
-def train_student(env, teacher, obs_norm, ranges, iterations=40, horizon=16, hidden=(256, 256), lr=1e-3, epochs=4,
-                  batch_size=1024, act_on_estimate=True, seed=0, estimator=None):
-    """Fit an Estimator of env.privileged() from history on episodes of the frozen teacher; returns (estimator, log).
+def train_student(env, teacher, obs_norm, ranges, iterations=40, horizon=16, hidden=(256, 256), lr=1e-3,
+                  keep=16384, steps_per_iteration=250, batch_size=1024, act_on_estimate=True, validate=None,
+                  validate_every=5, seed=0, estimator=None):
+    """Fit an Estimator of env.privileged() from history on episodes of the frozen teacher, by DAgger; returns
+    (estimator, log).
 
-    Each iteration draws new physics from `ranges` for every environment, runs one episode in each and regresses the
-    estimator onto the true physics at every step. From the second iteration on, with act_on_estimate, the teacher
-    acts on the student's estimate rather than on the truth, so the student also learns from the states its own
-    mistakes lead to (as in DAgger). log["loss"]: the mean training loss of each iteration; log["error"]: the
-    root-mean-square error of each privileged quantity on the iteration's fresh episode, before fitting it.
+    Each iteration draws new physics from `ranges` for every environment and runs one episode in each, recording
+    (history, true physics) at every step. In the first, the teacher acts on the true physics; from the second on,
+    with act_on_estimate, it acts on the student's estimate, so that the data show the states the student's own
+    mistakes lead to, labelled with the true physics. A random `keep` of the iteration's pairs joins the data of all
+    earlier iterations (neighbouring steps' histories overlap almost entirely, so a sample loses little), and
+    `steps_per_iteration` minibatch steps of regression fit all of it. Every `validate_every` iterations and after
+    the last, validate(estimator) -> score, if given, scores the student on held-out physics, and the estimator
+    returned is the best-scoring one (the later of a tie). log: per iteration "loss" (the mean training loss),
+    "error" (the root-mean-square error of each privileged quantity on the iteration's fresh episode, before
+    fitting it) and "samples" (the size of the data); "valid" (the scores) and "best" (the iteration returned).
     """
     seed_everything(seed)
     device = torch.device(env.device)
@@ -140,7 +172,9 @@ def train_student(env, teacher, obs_norm, ranges, iterations=40, horizon=16, hid
     estimator = estimator.to(device)
     optimizer = torch.optim.Adam(estimator.parameters(), lr=lr)
     student = Student(teacher, obs_norm, estimator, env.n)
-    log = {"loss": [], "error": []}
+    data_h, data_y = [], []  # the (history, true physics) pairs kept from every iteration so far
+    log = {"loss": [], "error": [], "samples": [], "valid": [], "best": iterations}
+    best_score, best_state = None, None
     for it in range(iterations):
         # 1. New physics everywhere; one episode per environment; record (history, true physics) at every step.
         env.randomize(ranges)
@@ -156,20 +190,37 @@ def train_student(env, teacher, obs_norm, ranges, iterations=40, horizon=16, hid
             student.reset(terminated | truncated)  # a new episode starts with an empty history
         histories, targets = torch.cat(histories), torch.cat(targets)
 
-        # 2. How good was the estimate on these new robots, before learning from them?
+        # 2. How good were the guesses on these new robots, before learning from them?
         with torch.no_grad():
             log["error"].append((estimator(histories) - targets).pow(2).mean(0).sqrt().tolist())
 
-        # 3. Regression: a few epochs of minibatch steps on the mean squared error.
+        # 3. Aggregate: a random sample of this iteration's pairs joins the data of the earlier iterations.
+        pick = torch.randperm(len(targets))[:keep].to(device)
+        data_h.append(histories[pick])
+        data_y.append(targets[pick])
+        all_h, all_y = torch.cat(data_h), torch.cat(data_y)
+        log["samples"].append(len(all_y))
+
+        # 4. Regression: minibatch steps on the mean squared error over all the data.
         losses = []
-        for _ in range(epochs):
-            for idx in torch.randperm(len(targets)).to(device).split(batch_size):
-                loss = (estimator(histories[idx]) - targets[idx]).pow(2).mean()
-                optimizer.zero_grad()
-                loss.backward()
-                optimizer.step()
-                losses.append(loss.detach())
+        for _ in range(steps_per_iteration):
+            idx = torch.randint(len(all_y), (batch_size,)).to(device)
+            loss = (estimator(all_h[idx]) - all_y[idx]).pow(2).mean()
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+            losses.append(loss.detach())
         log["loss"].append(torch.stack(losses).mean().item())
+
+        # 5. Model selection on held-out physics (never on the test): keep the best student seen so far.
+        if validate is not None and ((it + 1) % validate_every == 0 or it + 1 == iterations):
+            score = validate(estimator)
+            log["valid"].append(score)
+            if best_score is None or score >= best_score:
+                best_score, log["best"] = score, it + 1
+                best_state = {k: v.clone() for k, v in estimator.state_dict().items()}
+    if best_state is not None:
+        estimator.load_state_dict(best_state)
     return estimator, log
 
 
@@ -194,6 +245,8 @@ def upright_rate(env, policy, hold=50, tol=0.2):
     held = torch.ones_like(failed)
     for t in range(env.episode_steps):
         obs, _, terminated, truncated, info = env.step(policy(obs, env))
+        if hasattr(policy, "reset"):
+            policy.reset(terminated | truncated)  # an environment that ended has begun a new episode
         reached = torch.where((terminated | truncated)[:, None], info["final_obs"], obs)  # the state this step reached
         failed = failed | terminated
         if t >= env.episode_steps - hold:
@@ -204,19 +257,23 @@ def upright_rate(env, policy, hold=50, tol=0.2):
 
 def save_student(path, estimator, config, metrics):
     """Write {state_dict, config, metrics} to path; config gains the estimator's own sizes."""
-    from pathlib import Path
     state = {k: v.detach().cpu() for k, v in estimator.state_dict().items()}
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    pathlib.Path(path).parent.mkdir(parents=True, exist_ok=True)
     torch.save({"state_dict": state, "config": {**config, **estimator.config}, "metrics": metrics}, path)
 
 
 def load_student(path, device="cpu"):
-    """(estimator, config, metrics) from a file written by save_student, on device."""
-    from pathlib import Path
-    path = Path(path)
-    if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing; regenerate it with: python tools/train/nb4.py {path.stem}")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    """(estimator, config, metrics) from a file written by save_student, on device. A missing file, a git-lfs
+    placeholder in its place or a damaged file is reported with the command that rebuilds it. (Whether the student
+    was trained for the teacher at hand is checked by r101.learn.hub.load_student.)"""
+    path = pathlib.Path(path)
+    rebuild = f"rebuild it with: python tools/train/nb4.py {path.stem}"
+    if not path.is_file() or path.read_bytes()[:23] == b"version https://git-lfs":
+        raise FileNotFoundError(f"{path} is missing; {rebuild}")
+    try:
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    except Exception as e:  # truncated, damaged or not a checkpoint at all
+        raise RuntimeError(f"{path} cannot be read ({type(e).__name__}); {rebuild}") from e
     c = checkpoint["config"]
     estimator = Estimator(c["obs_dim"], c["act_dim"], c["horizon"], c["out_dim"], tuple(c["hidden"]))
     estimator.load_state_dict(checkpoint["state_dict"])

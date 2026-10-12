@@ -95,6 +95,28 @@ def test_load_ppo_rebuilds_the_policy_and_checks_its_config(ckdir):
         hub.load_ppo("pol.pt", expected={"task": "balance"})
 
 
+def test_load_student_refuses_a_student_built_on_other_teacher_weights(ckdir):
+    from r101.learn.adapt import Estimator, save_student
+    torch.manual_seed(0)
+    teacher, norm = ActorCritic(10, 1), RunningNorm(5)
+    norm.update(torch.randn(50, 5))
+    save_policy(ckdir / "teacher.pt", teacher, norm, {"task": "swingup"}, {})
+    printed = hub.fingerprint(hub.load_checkpoint("teacher.pt")["state_dict"])
+    assert hub.policy_fingerprint(teacher, norm) == printed  # the weights as trained = the weights as saved
+    est = Estimator(horizon=4, hidden=(16,))
+    save_student(ckdir / "student.pt", est, {"teacher_fingerprint": printed}, {"upright": 1.0})
+    for t in ("teacher.pt", (teacher, norm)):  # the teacher's file, or the teacher as trained in the notebook
+        est2, config, metrics = hub.load_student("student.pt", t, expected={"horizon": 4})
+        x = torch.randn(3, 4, 6)
+        assert torch.equal(est(x), est2(x)) and metrics == {"upright": 1.0}
+    with torch.no_grad():
+        teacher.actor[0].weight[0, 0] += 1e-3  # a retrained teacher: the student's estimates mean nothing to it
+    with pytest.raises(ValueError, match=r"teacher_fingerprint.*rebuild it with: python tools/train/nb4\.py student"):
+        hub.load_student("student.pt", (teacher, norm))
+    with pytest.raises(FileNotFoundError, match=r"checkpoints/cartpole_student\.pt is missing; rebuild it with"):
+        hub.load_student("cartpole_student.pt", "teacher.pt")
+
+
 def test_fingerprint_changes_with_any_weight_and_not_with_a_copy():
     torch.manual_seed(0)
     model = ActorCritic(5, 1)

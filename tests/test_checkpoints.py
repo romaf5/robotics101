@@ -41,6 +41,9 @@ def test_registry_output_exists_loads_safely_and_meets_its_thresholds(name):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
         assert set(checkpoint) == {"state_dict", "config", "metrics"}
         assert all(isinstance(v, torch.Tensor) and v.device.type == "cpu" for v in checkpoint["state_dict"].values())
+    else:  # every array read in full, with allow_pickle=False: np.load is lazy, so this is what proves it
+        arrays, loaded_config, _ = hub.load_demos(entry.output)
+        assert loaded_config == config and arrays and all(a.dtype != object for a in arrays.values())
 
 
 def test_the_notebooks_files_total_under_the_limit():
@@ -53,7 +56,7 @@ def test_every_entry_names_its_output_metric_thresholds_and_trainer():
     for name, e in REGISTRY.items():
         assert e.name == name and e.output.startswith(name + ".") and e.output.endswith((".pt", ".npz"))
         assert e.metric and e.thresholds and callable(e.train)
-        assert all(op in (">=", "<=") for _, op, _ in e.thresholds)
+        assert all(op in (">=", "<=", "<") for _, op, _ in e.thresholds)
 
 
 def test_require_on_a_missing_name_raises_the_rebuild_message():
@@ -72,9 +75,17 @@ def test_a_stale_checkpoint_is_reported_with_the_differing_keys():
 
 
 def test_the_student_was_built_on_the_shipped_teacher():
-    student_config, _ = nb4.read_file(hub.require("cartpole_student.pt"))
+    # hub.load_student refuses a student whose config names other teacher weights
+    estimator, config, _ = hub.load_student("cartpole_student.pt", "cartpole_teacher.pt")
     teacher = hub.load_checkpoint("cartpole_teacher.pt")
-    assert student_config["teacher_fingerprint"] == hub.fingerprint(teacher["state_dict"])
+    assert config["teacher_fingerprint"] == hub.fingerprint(teacher["state_dict"])
+
+
+def test_the_pick_demonstrations_name_the_tasks_and_colours_their_indices_refer_to():
+    # "task" holds indices into CUBE_COLOURS and ZONE_COLOURS: a change of either order would make replays wrong
+    from r101.envs.tabletop import CUBE_COLOURS, TASKS, ZONE_COLOURS
+    hub.load_demos("pick_demos.npz", expected={"tasks": [list(t) for t in TASKS], "cube_colours": CUBE_COLOURS,
+                                              "zone_colours": ZONE_COLOURS})
 
 
 def test_the_nominal_policy_is_the_swing_up_policy():
@@ -91,6 +102,38 @@ def test_an_entry_that_misses_its_threshold_writes_nothing_and_says_by_how_much(
     out = capsys.readouterr().out
     assert "NOT written: score 0.75 is 0.15 below the threshold 0.9" in out and not written
     assert not any(tmp_path.iterdir())
+
+
+def test_a_strict_threshold_misses_at_its_bound():
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("x", "<", 0.5)], None)
+    assert [ok for *_, ok in nb4.check(entry, {"x": 0.5})] == [False]
+    assert [ok for *_, ok in nb4.check(entry, {"x": 0.49})] == [True]
+    assert ("sweep_min", "<", 0.5) in REGISTRY["cartpole_nominal"].thresholds  # the brief: "below 0.5 somewhere"
+
+
+def _saver(p, c, m):
+    torch.save({"state_dict": {}, "config": c, "metrics": m}, p)
+
+
+def test_run_entry_fast_shrinks_the_loops_and_checks_no_threshold(tmp_path, capsys):
+    seen, before = [], nb4.core.FAST
+
+    def train(ctx):
+        seen.append((ctx.fast, nb4.core.FAST, nb4.core.scaled(100)))
+        return nb4.Built({}, {"score": 0.1}, _saver)
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.9)], train)
+    assert nb4.run_entry(entry, fast=True, out=tmp_path) is True  # called directly, as a test would
+    assert seen == [(True, True, 5)] and nb4.core.FAST == before  # shrunk while training, restored after
+    out = capsys.readouterr().out
+    assert "(not checked)" in out and "MISSED" not in out and (tmp_path / "fake.pt").is_file()
+
+
+def test_fast_never_writes_under_checkpoints_even_into_a_subdirectory(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path / "checkpoints")
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.9)],
+                      lambda ctx: nb4.Built({}, {"score": 1.0}, _saver))
+    assert nb4.run_entry(entry, fast=True, out=tmp_path / "checkpoints" / "tmp") is True
+    assert not (tmp_path / "checkpoints").exists()
 
 
 def test_an_entry_that_passes_writes_its_file_with_config_and_metrics(tmp_path):
@@ -131,9 +174,13 @@ def test_the_live_trained_policies_rebuild_and_pass_their_thresholds(name, tmp_p
     result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), name, "--out", str(tmp_path)],
                             env=_cpu_env(), capture_output=True, text=True, timeout=1800)
     print(result.stdout)
-    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.returncode == 0, result.stdout + result.stderr  # the file was written: every threshold held
     config, metrics = nb4.read_file(tmp_path / REGISTRY[name].output)
     shipped_config, shipped_metrics = nb4.read_file(hub.require(REGISTRY[name].output))
     assert config == shipped_config
-    for key in ("upright", "return"):  # deterministic for a seed, a device type and a thread count
-        assert metrics[key] == pytest.approx(shipped_metrics[key], abs=0.02 if key == "upright" else 2.0)
+    assert all(ok for *_, ok in nb4.check(REGISTRY[name], metrics))
+    # A run is deterministic only for a seed, a device type, a thread count and a machine and library build; on
+    # another machine the float rounding differs and PPO takes another path, so ask for a loose band only (across
+    # seeds the returns of these entries span about 15).
+    assert metrics["upright"] >= 0.9
+    assert metrics["return"] == pytest.approx(shipped_metrics["return"], abs=15.0)

@@ -9,7 +9,8 @@ r101.learn function the notebook shows. An entry prints its metrics and refuses 
 threshold, saying by how much. --seed defaults to the seed of the shipped file, --device to cpu (these small networks
 train faster on a CPU than on a GPU), --threads to 2 (the fastest of 1, 2 and 4 for a batched cart-pole run), and
 --out to checkpoints/. --fast shrinks every loop through r101.core.scaled, skips the thresholds and never writes into
-checkpoints/ (it writes only with --out). A run is deterministic for a seed, a device type and a thread count.
+checkpoints/ (it writes only with --out elsewhere). A run is deterministic for a seed, a device type, a thread count
+and a machine and library build.
 
 Adding an entry (stage B): write its training function, which takes a Context and returns Built(config, metrics,
 write), and append Entry(...) to REGISTRY below. tests/test_checkpoints.py then checks its file automatically.
@@ -66,7 +67,7 @@ class Entry:
     name: str
     output: str  # file name, written into --out (checkpoints/ by default)
     metric: str  # what is measured, in words
-    thresholds: list  # (metric key, ">=" or "<=", bound); bound a number, or a callable(context) -> number
+    thresholds: list  # (metric key, ">=", "<=" or "<", bound); bound a number, or a callable(context) -> number
     train: Callable  # train(context) -> Built
     seed: int = 0  # the seed of the shipped file: the default of --seed
     brief: str = ""  # the brief's prediction, where measurement replaced it
@@ -83,7 +84,7 @@ def check(entry, metrics, context=None):
     for key, op, bound in entry.thresholds:
         bound = bound(context) if callable(bound) else bound
         value = metrics[key]
-        rows.append((key, op, value, bound, value >= bound if op == ">=" else value <= bound))
+        rows.append((key, op, value, bound, {">=": value >= bound, "<=": value <= bound, "<": value < bound}[op]))
     return rows
 
 
@@ -98,14 +99,19 @@ def read_file(path):
 
 
 def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
-    """Train one entry, print its metrics and thresholds, and write its file if it passes; True if written or fast."""
+    """Train one entry, print its metrics and thresholds, and write its file if it passes; True if written or fast.
+    fast shrinks every loop (r101.core.FAST, which r101.core.scaled reads, is set for the training call)."""
     seed = entry.seed if seed is None else seed
     out = pathlib.Path(out) if out is not None else hub.CHECKPOINTS
     context = Context(seed, device or entry.device, fast, out)
     print(f"== {entry.name}: seed {seed}, device {context.device}, {threads} threads"
           f"{', FAST' if fast else ''} -> {out / entry.output}", flush=True)
     wall, cpu = time.time(), time.process_time()
-    built = entry.train(context)
+    was_fast, core.FAST = core.FAST, core.FAST or fast
+    try:
+        built = entry.train(context)
+    finally:
+        core.FAST = was_fast
     wall, cpu = time.time() - wall, time.process_time() - cpu
     config = {"entry": entry.name, "seed": seed, **built.config}
     metrics = {**hub.plain(built.metrics), "seed": seed, "device": torch.device(context.device).type,
@@ -117,9 +123,10 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
             print(f"   {k:16s} {v:.4g}" if isinstance(v, float) else f"   {k:16s} {v}")
     rows = check(entry, metrics, context)
     for key, op, value, bound, ok in rows:
-        print(f"   threshold {key} {op} {bound:.4g}: {value:.4g} {'ok' if ok else 'MISSED'}")
+        verdict = "(not checked)" if fast else "ok" if ok else "MISSED"
+        print(f"   threshold {key} {op} {bound:.4g}: {value:.4g} {verdict}")
     if fast:
-        if out.resolve() == hub.CHECKPOINTS.resolve():
+        if out.resolve().is_relative_to(hub.CHECKPOINTS.resolve()):
             print("   --fast: thresholds not checked; nothing written (give --out DIR to keep the file)")
             return True
         print("   --fast: thresholds not checked")
@@ -166,24 +173,39 @@ def main(argv=None):
         ap.error(f"unknown entry {args.name!r}; the entries are: {', '.join(REGISTRY)}, all")
     torch.set_num_threads(args.threads)
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
-    core.FAST = core.FAST or args.fast  # r101.core.scaled reads this flag
     names = list(REGISTRY) if args.name == "all" else [args.name]
-    failed = [n for n in names if not run_entry(REGISTRY[n], args.seed, args.device, core.FAST, args.out,
-                                                args.threads)]
+    fast = core.FAST or args.fast  # R101_FAST=1 in the environment also means --fast
+    failed = [n for n in names if not run_entry(REGISTRY[n], args.seed, args.device, fast, args.out, args.threads)]
     if failed:
         print(f"failed: {', '.join(failed)}")
     return 1 if failed else 0
 
 
 # ------------------------------------------------------------------------------------------------- cart-pole
+# Part 15 tells sim-to-real in two steps. Step one: the brief's real robot inside its test range; the nominal policy
+# falls off a cliff there and randomisation over the range fixes it (cartpole_nominal, cartpole_dr). Step two: a
+# family of robots so wide that one fixed policy has to compromise; a teacher told the physics and a student that
+# infers them from its history are compared with a policy randomised over the same family (cartpole_dr_wide,
+# cartpole_teacher, cartpole_student).
 
-TEST_RANGE = {"l": (0.3, 0.9), "mp": (0.05, 0.3), "gain": (0.6, 1.2), "delay": (0, 2)}  # Part 15's test range
-REAL_ROBOT = {"l": 0.8, "mp": 0.25, "gain": 0.7, "delay": 2}  # "the real robot"
+TEST_RANGE = {"l": (0.3, 0.9), "mp": (0.05, 0.3), "gain": (0.6, 1.2), "delay": (0, 2)}  # step one: the test range
+REAL_ROBOT = {"l": 0.8, "mp": 0.25, "gain": 0.7, "delay": 2}  # step one: "the real robot"
 SWEEPS = {"l": [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9], "mp": [0.05, 0.1, 0.15, 0.2, 0.25, 0.3],
           "gain": [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2], "delay": [0, 1, 2]}  # one parameter at a time, others nominal
+WIDE_RANGE = {"l": (0.3, 1.2), "mp": (0.05, 0.3), "gain": (0.3, 1.5), "delay": (0, 2)}  # step two: the wide family
+REAL_ROBOT_2 = {"l": 1.0, "mp": 0.25, "gain": 0.6, "delay": 2}  # step two: a longer pole, a weaker motor
+WIDE_POINTS = {  # single robots of the wide family that show where one policy for all has to compromise
+    "gain 0.3": {"gain": 0.3}, "gain 1.5": {"gain": 1.5},
+    "l 1.2, gain 1.5, delay 0": {"l": 1.2, "gain": 1.5, "delay": 0},
+    "l 0.3, gain 0.4, delay 2": {"l": 0.3, "gain": 0.4, "delay": 2},
+    "l 1.2, gain 0.3, delay 2": {"l": 1.2, "gain": 0.3, "delay": 2},
+    "l 0.3, gain 1.5, delay 2": {"l": 0.3, "gain": 1.5, "delay": 2}}
+WIDE_SWEEPS = {"gain": [0.3, 0.4, 0.6, 0.8, 1.0, 1.2, 1.5], "l": [0.3, 0.5, 0.7, 0.9, 1.05, 1.2]}
 EVAL_SEED = 12345  # evaluation environments draw their starts (and physics) from their own generator
+VALID_SEED = 31415  # the student's model selection: held-out physics, apart from every training and test seed
 SWINGUP = {"n_envs": 256, "lr": 1e-3, "total_steps": 1_500_000}  # Task 2's swing-up setting
 ROBUST = {"n_envs": 256, "lr": 1e-3, "total_steps": 4_000_000}  # randomised physics: see tools/train/README.md
+ROBUST_LONG = {**ROBUST, "total_steps": 8_000_000}  # the wide randomised policy: twice the budget, see the README
 
 
 def _cartpole(n, device, seed, params=None, ranges=None):
@@ -216,34 +238,73 @@ def _mean_return(env, policy):
     total, done = torch.zeros(env.n, device=obs.device), torch.zeros(env.n, dtype=torch.bool, device=obs.device)
     for _ in range(env.episode_steps):
         obs, _, terminated, truncated, info = env.step(policy(obs, env))
+        if hasattr(policy, "reset"):
+            policy.reset(terminated | truncated)
         first = (terminated | truncated) & ~done
         total = torch.where(first, info["episode_return"], total)
         done = done | first
     return total.mean().item()
 
 
-def cartpole_metrics(make_policy, device, sweeps=True):
-    """Upright share (the pole within 0.2 rad of upright for the last 50 steps, never off the rail) on the nominal
-    cart-pole, on "the real robot", across the test range (all four parameters drawn at random) and along each
-    parameter's sweep; make_policy(n) returns a fresh policy for n environments."""
+@torch.no_grad()
+def swingup_cost(env, policy, hold=50, tol=0.2):
+    """What a swing-up costs on env, over one episode per environment: "upright_time", the mean number of steps
+    (of 0.02 s) before the final hold begins (the pole within tol rad of upright from then to the end), over the
+    successful episodes; "effort", the mean squared command (clipped to [-1, 1]) over every step."""
+    obs = env.reset()
+    if hasattr(policy, "reset"):
+        policy.reset()
+    up, effort = [], torch.zeros(env.n, device=obs.device)
+    failed = torch.zeros(env.n, dtype=torch.bool, device=obs.device)
+    for _ in range(env.episode_steps):
+        action = policy(obs, env).clamp(-1.0, 1.0)
+        obs, _, terminated, truncated, info = env.step(action)
+        if hasattr(policy, "reset"):
+            policy.reset(terminated | truncated)
+        reached = torch.where((terminated | truncated)[:, None], info["final_obs"], obs)
+        up.append(torch.atan2(reached[:, 2], reached[:, 1]).abs() < tol)
+        failed = failed | terminated
+        effort = effort + action[:, 0] ** 2
+    up = torch.stack(up)  # (T, N)
+    held = up.flip(0).int().cumprod(0).sum(0)  # steps at the end with the pole up throughout
+    ok = (held >= hold) & ~failed
+    time_up = (env.episode_steps - held[ok]).float().mean().item() if ok.any() else float("nan")
+    return {"upright_time": time_up, "effort": (effort / env.episode_steps).mean().item()}
+
+
+def cartpole_metrics(make_policy, device, sweeps=True, wide=False):
+    """Upright share (the pole within 0.2 rad of upright for the last 50 steps, never off the rail) and return on
+    the nominal cart-pole; with sweeps, also what a swing-up costs there (swingup_cost, 200 episodes), the share on
+    "the real robot", across the test range (all four parameters drawn at random) and along each parameter's sweep;
+    with wide, the same across the wide family (400 joint draws), on its real robot and at a few single robots.
+    make_policy(n) returns a fresh policy for n environments."""
     from r101.learn.adapt import upright_rate
     n = core.scaled(100, 5)
     rate = lambda env: upright_rate(env, make_policy(env.n)).mean().item()
-    m = {"upright": rate(_cartpole(n, device, EVAL_SEED)),
-         "return": _mean_return(_cartpole(n, device, EVAL_SEED), make_policy(n)),
+    ret = lambda env: _mean_return(env, make_policy(env.n))
+    m = {"upright": rate(_cartpole(n, device, EVAL_SEED)), "return": ret(_cartpole(n, device, EVAL_SEED)),
          "episodes": n}
     if sweeps:
+        m.update(swingup_cost(_cartpole(2 * n, device, EVAL_SEED), make_policy(2 * n)))
         m["real"] = rate(_cartpole(n, device, EVAL_SEED, params=REAL_ROBOT))
-        m["real_return"] = _mean_return(_cartpole(n, device, EVAL_SEED, params=REAL_ROBOT), make_policy(n))
+        m["real_return"] = ret(_cartpole(n, device, EVAL_SEED, params=REAL_ROBOT))
         m["range"] = rate(_cartpole(2 * n, device, EVAL_SEED, ranges=TEST_RANGE))
         m["sweep"] = {k: [rate(_cartpole(n, device, EVAL_SEED, params={k: v})) for v in vals]
                       for k, vals in SWEEPS.items()}
         points = [x for v in m["sweep"].values() for x in v]
         m["sweep_min"], m["sweep_mean"] = min(points), sum(points) / len(points)
+    if wide:
+        m["wide"] = rate(_cartpole(4 * n, device, EVAL_SEED, ranges=WIDE_RANGE))
+        m["wide_return"] = ret(_cartpole(4 * n, device, EVAL_SEED, ranges=WIDE_RANGE))
+        m["real2"] = rate(_cartpole(n, device, EVAL_SEED, params=REAL_ROBOT_2))
+        m["real2_return"] = ret(_cartpole(n, device, EVAL_SEED, params=REAL_ROBOT_2))
+        m["points"] = {k: rate(_cartpole(n, device, EVAL_SEED, params=p)) for k, p in WIDE_POINTS.items()}
+        m["wide_sweep"] = {k: [rate(_cartpole(n, device, EVAL_SEED, params={k: v})) for v in vals]
+                           for k, vals in WIDE_SWEEPS.items()}
     return m
 
 
-def _ppo_entry(setting, ranges=None, privileged=False, sweeps=True, note=""):
+def _ppo_entry(setting, ranges=None, privileged=False, sweeps=True, wide=False, note=""):
     """A training function: PPO on the swing-up (with ranges, new physics drawn for every episode; with privileged,
     the true physics as an extra input), then cartpole_metrics."""
     def train(ctx):
@@ -257,7 +318,8 @@ def _ppo_entry(setting, ranges=None, privileged=False, sweeps=True, note=""):
         clock = _Clock()
         model, obs_norm, log = ppo_train(env, steps, lr=setting["lr"], seed=ctx.seed, extra_obs=extra)
         training = clock.read()
-        metrics = {**cartpole_metrics(lambda n: ppo_policy(model, obs_norm, extra), ctx.device, sweeps), **training}
+        make = lambda n: ppo_policy(model, obs_norm, extra)
+        metrics = {**cartpole_metrics(make, ctx.device, sweeps, wide), **training}
         metrics["training_return"] = log["return"]
         metrics["training_steps"] = log["steps"]
         config = {"task": "swingup", "n_envs": setting["n_envs"], "lr": setting["lr"], "total_steps": steps,
@@ -268,48 +330,65 @@ def _ppo_entry(setting, ranges=None, privileged=False, sweeps=True, note=""):
     return train
 
 
-STUDENT = {"n_envs": 256, "iterations": 40, "horizon": 16, "hidden": [256, 256], "lr": 1e-3, "epochs": 4,
-           "batch_size": 1024, "act_on_estimate": True}
+STUDENT = {"n_envs": 256, "iterations": 40, "horizon": 16, "hidden": [256, 256], "lr": 1e-3, "keep": 16384,
+           "steps_per_iteration": 250, "batch_size": 1024, "act_on_estimate": True,
+           "average": "mean of the guesses from full histories", "validate_every": 5, "validate_episodes": 256}
+PHYSICS = ["mc", "mp", "l", "gain", "delay"]  # the order of env.privileged()
+
+
+@torch.no_grad()
+def estimate_trace(student, env, device):
+    """How the student's guesses and its running mean converge within an episode on env: per step, the mean over
+    the episodes and the mean absolute error of each physical quantity, in its own units."""
+    from r101.envs.cartpole import DEFAULT_RANGES
+    mid = torch.tensor([(DEFAULT_RANGES[k][0] + DEFAULT_RANGES[k][1]) / 2 for k in PHYSICS], device=device)
+    half = torch.tensor([(DEFAULT_RANGES[k][1] - DEFAULT_RANGES[k][0]) / 2 for k in PHYSICS], device=device)
+    obs, guesses, estimates = env.reset(), [], []
+    student.reset()
+    truth = env.privileged() * half + mid  # privileged() scales each quantity over DEFAULT_RANGES
+    for _ in range(env.episode_steps):
+        obs, _, terminated, truncated, _ = env.step(student(obs, env))
+        guesses.append(student.guess * half + mid)
+        estimates.append(student.estimate * half + mid)
+        student.reset(terminated | truncated)  # an episode that ended is followed by a new one: a new mean
+    out = {"true": dict(zip(PHYSICS, truth[0].tolist()))}
+    for name, values in (("guess", torch.stack(guesses)), ("estimate", torch.stack(estimates))):  # (T, N, 5)
+        out[name] = {k: values[:, :, i].mean(1).tolist() for i, k in enumerate(PHYSICS)}
+        out[name + "_abs_error"] = {k: (values[:, :, i] - truth[None, :, i]).abs().mean(1).tolist()
+                                    for i, k in enumerate(PHYSICS)}
+    return out
 
 
 def _train_student(ctx):
-    """The student: an estimator of the teacher's privileged input from the last 16 steps, trained by regression on
-    episodes of the frozen teacher (r101.learn.adapt.train_student), evaluated by feeding its estimate to the teacher."""
-    from r101.envs.cartpole import DEFAULT_RANGES
-    from r101.learn.adapt import Student, save_student, train_student
+    """The student: an estimator of the teacher's privileged input from the last 16 steps, trained by DAgger on
+    episodes of the frozen wide teacher (r101.learn.adapt.train_student), the iterate chosen on held-out physics,
+    evaluated by feeding the running mean of its guesses to the teacher."""
+    from r101.learn.adapt import Student, save_student, train_student, upright_rate
     from r101.learn.ppo import load_policy
     teacher_file = ctx.find("cartpole_teacher.pt")
     teacher, obs_norm, _, _ = load_policy(teacher_file, ctx.device)
     teacher_print = hub.fingerprint(torch.load(teacher_file, map_location="cpu", weights_only=True)["state_dict"])
     s = STUDENT
-    env = _cartpole(s["n_envs"], ctx.device, ctx.seed)
+    make = lambda n, estimator: Student(teacher, obs_norm, estimator, n)
+    n_valid = core.scaled(s["validate_episodes"], 8)
+    validate = lambda estimator: upright_rate(_cartpole(n_valid, ctx.device, VALID_SEED, ranges=WIDE_RANGE),
+                                              make(n_valid, estimator)).mean().item()
+    iterations, steps = core.scaled(s["iterations"], 2), core.scaled(s["steps_per_iteration"], 4)
     clock = _Clock()
-    estimator, log = train_student(env, teacher, obs_norm, TEST_RANGE, iterations=core.scaled(s["iterations"], 2),
-                                   horizon=s["horizon"], hidden=tuple(s["hidden"]), lr=s["lr"], epochs=s["epochs"],
-                                   batch_size=s["batch_size"], act_on_estimate=s["act_on_estimate"], seed=ctx.seed)
+    estimator, log = train_student(
+        _cartpole(s["n_envs"], ctx.device, ctx.seed), teacher, obs_norm, WIDE_RANGE, iterations=iterations,
+        horizon=s["horizon"], hidden=tuple(s["hidden"]), lr=s["lr"], keep=s["keep"], steps_per_iteration=steps,
+        batch_size=s["batch_size"],
+        act_on_estimate=s["act_on_estimate"], validate=validate, validate_every=s["validate_every"], seed=ctx.seed)
     training = clock.read()
-    make = lambda n: Student(teacher, obs_norm, estimator, n)
-    metrics = {**cartpole_metrics(make, ctx.device), **training}
-    metrics["loss"], metrics["error"] = log["loss"], log["error"]
-    # how fast the estimate converges within an episode on "the real robot": mean estimate and mean absolute error
-    # of each physical quantity, in its own units, at every step
-    env = _cartpole(core.scaled(100, 5), ctx.device, EVAL_SEED, params=REAL_ROBOT)
-    names = ["mc", "mp", "l", "gain", "delay"]
-    mid = torch.tensor([(DEFAULT_RANGES[k][0] + DEFAULT_RANGES[k][1]) / 2 for k in names], device=ctx.device)
-    half = torch.tensor([(DEFAULT_RANGES[k][1] - DEFAULT_RANGES[k][0]) / 2 for k in names], device=ctx.device)
-    student, obs, estimates = make(env.n), env.reset(), []
-    truth = env.privileged() * half + mid
-    with torch.no_grad():
-        for _ in range(env.episode_steps):
-            obs = env.step(student(obs, env))[0]
-            estimates.append(student.estimate * half + mid)
-    estimates = torch.stack(estimates)  # (T, N, 5), in physical units
-    metrics["estimate_real"] = {
-        "true": dict(zip(names, truth[0].tolist())),
-        "mean": {k: estimates[:, :, i].mean(1).tolist() for i, k in enumerate(names)},
-        "abs_error": {k: (estimates[:, :, i] - truth[None, :, i]).abs().mean(1).tolist() for i, k in enumerate(names)}}
-    config = {"task": "swingup", "ranges": TEST_RANGE, **s, "iterations": core.scaled(s["iterations"], 2),
-              "teacher": "cartpole_teacher.pt", "teacher_fingerprint": teacher_print}
+    metrics = {**cartpole_metrics(lambda n: make(n, estimator), ctx.device, wide=True), **training}
+    metrics.update({k: log[k] for k in ("loss", "error", "samples", "valid", "best")})
+    metrics["estimate_real2"] = estimate_trace(make(core.scaled(100, 5), estimator),
+                                               _cartpole(core.scaled(100, 5), ctx.device, EVAL_SEED,
+                                                         params=REAL_ROBOT_2), ctx.device)
+    config = {"task": "swingup", "ranges": WIDE_RANGE, **s, "iterations": iterations, "steps_per_iteration": steps,
+              "validate_episodes": n_valid, "valid_seed": VALID_SEED, "teacher": "cartpole_teacher.pt",
+              "teacher_fingerprint": teacher_print}
     return Built(config, metrics, lambda path, c, m: save_student(path, estimator.cpu(), c, m))
 
 
@@ -317,13 +396,17 @@ def _train_student(ctx):
 
 
 def _train_pick_demos(ctx):
+    from r101.envs.tabletop import CUBE_COLOURS, TASKS, ZONE_COLOURS
     from r101.expert import collect_pick_demos
     n, noise = core.scaled(300, 6), 0.3
-    demos = collect_pick_demos(n, seed=ctx.seed, noise=noise)
+    demos = collect_pick_demos(n, seed=ctx.seed, noise=noise, tasks=TASKS)
     metrics = {"success": float(demos["successful"]) / float(demos["attempted"]),
                "attempted": int(demos["attempted"]), "successful": int(demos["successful"]),
                "steps": int(len(demos["action"]))}
-    config = {"collector": "r101.expert.collect_pick_demos", "n": n, "noise": noise, "tasks": "TASKS (all six)"}
+    # "task" stores indices into the two colour lists: their order is part of what the arrays mean
+    config = {"collector": "r101.expert.collect_pick_demos", "n": n, "noise": noise,
+              "tasks": [list(t) for t in TASKS], "cube_colours": list(CUBE_COLOURS),
+              "zone_colours": list(ZONE_COLOURS)}
     return Built(config, metrics, lambda path, c, m: hub.save_demos(path, demos, c, m))
 
 
@@ -347,15 +430,22 @@ REGISTRY = {e.name: e for e in [
           [("upright", ">=", 0.9)], _ppo_entry(SWINGUP, sweeps=False), seed=2),
     Entry("cartpole_nominal", "cartpole_nominal.pt",
           UPRIGHT + "; also on the real robot, across the test range and along each sweep (Part 15)",
-          [("upright", ">=", 0.9), ("sweep_min", "<=", 0.5)],
+          [("upright", ">=", 0.9), ("sweep_min", "<", 0.5)],
           _ppo_entry(SWINGUP, note="the swing-up setting and seed of cartpole_swingup: the same weights"), seed=2),
     Entry("cartpole_dr", "cartpole_dr.pt", UPRIGHT + "; range: 200 episodes with all four parameters drawn at random",
           [("upright", ">=", 0.9), ("range", ">=", 0.7)], _ppo_entry(ROBUST, ranges=TEST_RANGE), seed=2),
-    Entry("cartpole_teacher", "cartpole_teacher.pt", "as cartpole_dr, with the true physics as an extra input",
-          [("upright", ">=", 0.9), ("range", ">=", 0.7)], _ppo_entry(ROBUST, ranges=TEST_RANGE, privileged=True),
-          seed=2),
-    Entry("cartpole_student", "cartpole_student.pt", "as cartpole_dr, the teacher acting on the student's estimate",
-          [("upright", ">=", 0.9), ("range", ">=", 0.7)], _train_student, seed=2),
+    Entry("cartpole_dr_wide", "cartpole_dr_wide.pt",
+          UPRIGHT + "; wide: 400 episodes with the four parameters drawn from the wide family (Part 15, step two)",
+          [("upright", ">=", 0.9), ("wide", ">=", 0.65)],
+          _ppo_entry(ROBUST_LONG, ranges=WIDE_RANGE, wide=True, note="8,000,000 steps: twice the teacher's budget"),
+          seed=1),
+    Entry("cartpole_teacher", "cartpole_teacher.pt",
+          "as cartpole_dr_wide with half its budget (4,000,000 steps), the true physics as an extra input",
+          [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.8)],
+          _ppo_entry(ROBUST, ranges=WIDE_RANGE, privileged=True, wide=True), seed=0),
+    Entry("cartpole_student", "cartpole_student.pt",
+          "as cartpole_dr_wide, the teacher acting on the mean of the student's guesses",
+          [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.7)], _train_student, seed=0),
     Entry("pick_demos", "pick_demos.npz", "share of attempted expert episodes that succeeded (300 kept, noise 0.3)",
           [("success", ">=", 0.9)], _train_pick_demos, seed=0),
     Entry("reach_demos", "reach_demos.npz", "share of expert episodes that succeeded (200, both sides)",

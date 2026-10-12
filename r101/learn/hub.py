@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 __all__ = ["ROOT", "CHECKPOINTS", "checkpoint_path", "require", "check_config", "load_checkpoint", "load_ppo",
-           "save_demos", "load_demos", "fingerprint", "plain"]
+           "load_student", "save_demos", "load_demos", "fingerprint", "policy_fingerprint", "plain"]
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINTS = ROOT / "checkpoints"
@@ -83,6 +83,20 @@ def load_ppo(name, expected=None, device="cpu"):
     return load_policy(checkpoint_path(name), device)
 
 
+def load_student(name, teacher, expected=None, device="cpu"):
+    """(estimator, config, metrics) of a student written by r101.learn.adapt.save_student, config checked, and
+    refused unless it was trained for these teacher weights: `teacher` is the teacher's file name in checkpoints/
+    or the (model, obs_norm) of a teacher trained in the notebook. A student's estimates mean something only to the
+    exact teacher it was trained with."""
+    from r101.learn.adapt import load_student as load
+    if isinstance(teacher, str):
+        printed = fingerprint(load_checkpoint(teacher)["state_dict"])
+    else:
+        printed = policy_fingerprint(*teacher)
+    load_checkpoint(name, {**(expected or {}), "teacher_fingerprint": printed})  # missing, damaged, stale, unpaired
+    return load(checkpoint_path(name), device)
+
+
 def save_demos(path, arrays, config, metrics):
     """Write a dict of arrays to a compressed .npz, with config and metrics as JSON strings; nothing pickled."""
     path = Path(path)
@@ -115,3 +129,10 @@ def fingerprint(state_dict):
         h.update(str(v.dtype).encode() + str(tuple(v.shape)).encode())
         h.update(v.numpy().tobytes())
     return h.hexdigest()[:16]
+
+
+def policy_fingerprint(model, obs_norm):
+    """fingerprint of a PPO policy as r101.learn.ppo.save_policy would store it: its weights and its normaliser."""
+    state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
+    state.update({f"obs_norm.{k}": v for k, v in obs_norm.state_dict().items()})
+    return fingerprint(state)

@@ -63,6 +63,31 @@ def test_student_acts_through_the_teacher_with_its_estimate_and_remembers_its_hi
     assert student.history.data.abs().sum() == 0 and student.last_action.abs().sum() == 0
 
 
+def test_student_acts_on_the_mean_of_its_guesses_from_full_histories_restarted_per_episode():
+    teacher, norm = random_teacher()
+    torch.manual_seed(1)
+    est = Estimator(horizon=4)
+    env = BatchedCartPole(3, seed=0)
+    student, raw = Student(teacher, norm, est, n=3), Student(teacher, norm, est, n=3, average=False)
+    obs, guesses = env.reset(), []
+    for t in range(1, 8):
+        action = student(obs, env)
+        raw(obs, env)
+        guesses.append(student.guess)
+        assert torch.equal(raw.estimate, raw.guess)  # without averaging: the latest guess
+        # until the history holds 4 steps, the latest guess; from then on, the mean of the guesses made since
+        expected_estimate = student.guess if t < 4 else torch.stack(guesses[3:]).mean(0)
+        assert torch.allclose(student.estimate, expected_estimate, atol=1e-6)
+        expected = teacher.act(torch.cat([norm(obs), student.estimate], -1), deterministic=True)[0].clamp(-1, 1)
+        assert torch.allclose(action, expected)
+        obs = env.step(action)[0]
+    student.reset(torch.tensor([False, True, False]))  # environment 1 starts a new episode
+    student(obs, env)
+    guesses.append(student.guess)
+    assert torch.allclose(student.estimate[1], student.guess[1])  # it starts again from its latest guess
+    assert torch.allclose(student.estimate[0], torch.stack(guesses[3:])[:, 0].mean(0), atol=1e-6)  # the others go on
+
+
 class Pumper:
     """A stand-in teacher that pushes with the pole's swing: rich motion whose response shows gain, length and delay."""
 
@@ -75,7 +100,8 @@ class Pumper:
 
 def test_train_student_regression_error_falls():
     env = BatchedCartPole(64, seed=0, episode_steps=60)
-    est, log = train_student(env, Pumper(), RunningNorm(5), RANGES, iterations=16, horizon=8, seed=0)
+    est, log = train_student(env, Pumper(), RunningNorm(5), RANGES, iterations=16, horizon=8,
+                             steps_per_iteration=16, seed=0)
     assert isinstance(est, Estimator) and len(log["loss"]) == 16 and len(log["error"]) == 16
     assert len(log["error"][0]) == 5  # the error of each privileged quantity, on fresh data, before fitting it
     print("loss by iteration:", [round(x, 3) for x in log["loss"]], "errors:", log["error"][0], log["error"][-1])
@@ -83,6 +109,23 @@ def test_train_student_regression_error_falls():
     # the delay (0, 1 or 2 steps: -1, 0 or 1 scaled) is read off the history: well below the best constant guess
     constant_guess = (2 / 3) ** 0.5
     assert log["error"][-1][4] < 0.6 * constant_guess
+
+
+def test_train_student_aggregates_every_iteration_and_returns_the_best_validated_iterate():
+    env = BatchedCartPole(16, seed=0, episode_steps=20)
+    scores, states = iter([0.2, 0.9, 0.5, 0.9, 0.1, 0.3]), []
+
+    def validate(estimator):  # a stand-in for a run on held-out physics
+        states.append({k: v.clone() for k, v in estimator.state_dict().items()})
+        return next(scores)
+
+    est, log = train_student(env, Pumper(), RunningNorm(5), RANGES, iterations=6, horizon=4, keep=100,
+                             steps_per_iteration=3, validate=validate, validate_every=1, seed=0)
+    assert log["samples"] == [100, 200, 300, 400, 500, 600]  # DAgger: the data of all iterations so far
+    assert log["valid"] == [0.2, 0.9, 0.5, 0.9, 0.1, 0.3]
+    best = states[3]  # the best score, the later of a tie: trained on more data
+    assert all(torch.equal(v, best[k]) for k, v in est.state_dict().items())
+    assert log["best"] == 4  # the iteration it came from, counted from 1
 
 
 def test_redrawn_physics_change_at_every_new_episode_and_only_there():
@@ -125,6 +168,21 @@ def test_upright_rate_counts_poles_held_upright_at_the_end_without_failing():
     assert len(calls) == 20
     assert upright_rate(Pole(), policy, tol=0.35).tolist() == [0.0, 1.0, 1.0, 1.0]
 
+    class Remembering:  # a policy with a memory: told when each environment starts a new episode
+        def __init__(self):
+            self.resets = []
+
+        def __call__(self, obs, env):
+            return torch.zeros(4, 1)
+
+        def reset(self, ids=None):
+            self.resets.append(None if ids is None else ids.tolist())
+
+    remembering = Remembering()
+    upright_rate(Pole(), remembering)
+    assert remembering.resets[0] is None  # all, at the start
+    assert [True, False, False, False] in remembering.resets  # environment 0 failed at step 5 and started anew
+
 
 def test_upright_rate_of_a_policy_that_does_nothing_is_zero_on_the_swing_up():
     env = BatchedCartPole(16, seed=0)
@@ -150,7 +208,15 @@ def test_save_and_load_student_round_trip(tmp_path):
     x = torch.randn(3, 6, 6)
     assert torch.equal(est(x), est2(x)) and config["teacher"] == "abc" and config["horizon"] == 6
     assert metrics == {"upright": 0.9}
-    with pytest.raises(FileNotFoundError, match=r"tools/train/nb4\.py cartpole_student"):
+    # the same checks and words as r101.learn.hub: missing, a git-lfs placeholder, damaged
+    with pytest.raises(FileNotFoundError, match=r"cartpole_student\.pt is missing; rebuild it with: "
+                                                r"python tools/train/nb4\.py cartpole_student"):
+        load_student(tmp_path / "cartpole_student.pt")
+    (tmp_path / "cartpole_student.pt").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:ab\n")
+    with pytest.raises(FileNotFoundError, match=r"is missing; rebuild it with: python tools/train/nb4\.py"):
+        load_student(tmp_path / "cartpole_student.pt")
+    (tmp_path / "cartpole_student.pt").write_bytes(b"not a torch file at all")
+    with pytest.raises(RuntimeError, match=r"cannot be read.*rebuild it with: python tools/train/nb4\.py"):
         load_student(tmp_path / "cartpole_student.pt")
 
 
@@ -158,7 +224,7 @@ def test_save_and_load_student_round_trip(tmp_path):
 def test_student_trains_and_acts_on_every_available_device(device):
     teacher, norm = random_teacher()
     env = BatchedCartPole(32, device=device, seed=0, episode_steps=20)
-    est, log = train_student(env, teacher, norm, RANGES, iterations=2, horizon=4, seed=0)
+    est, log = train_student(env, teacher, norm, RANGES, iterations=2, horizon=4, steps_per_iteration=8, seed=0)
     assert next(est.parameters()).device.type == device and all(x == x for x in log["loss"])
     student = Student(teacher.to(device), norm.to(device), est, n=32)
     rate = upright_rate(env, student)
@@ -166,18 +232,24 @@ def test_student_trains_and_acts_on_every_available_device(device):
 
 
 def test_pasted_sources_run_in_a_namespace_with_only_the_notebook_names(tmp_path):
-    # Part 15 pastes these sources into cells: they may use only np, torch, nn, F and seed_everything.
+    # Part 15 pastes these sources into cells: they may use only the notebook's np, torch, nn, F, pathlib and
+    # seed_everything.
     import inspect
+    import pathlib
     import numpy as np
     import torch.nn.functional as F
     import r101.learn.adapt as adapt
     from r101.core import seed_everything
-    namespace = {"np": np, "torch": torch, "nn": torch.nn, "F": F, "seed_everything": seed_everything}
+    namespace = {"np": np, "torch": torch, "nn": torch.nn, "F": F, "pathlib": pathlib,
+                 "seed_everything": seed_everything}
     for name in adapt.__all__:
-        exec(inspect.getsource(getattr(adapt, name)), namespace)
+        source = inspect.getsource(getattr(adapt, name))
+        assert "import " not in source, f"{name} imports inside itself"
+        exec(source, namespace)
     teacher, norm = random_teacher()
     env = BatchedCartPole(16, seed=0, episode_steps=20)
-    est, log = namespace["train_student"](env, teacher, norm, RANGES, iterations=2, horizon=4, seed=0)
+    est, log = namespace["train_student"](env, teacher, norm, RANGES, iterations=2, horizon=4, steps_per_iteration=8,
+                                          seed=0)
     student = namespace["Student"](teacher, norm, est, n=16)
     assert namespace["upright_rate"](env, student).shape == (16,)
     namespace["save_student"](tmp_path / "s.pt", est, {}, {})
