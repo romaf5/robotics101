@@ -129,90 +129,90 @@ the camera in the world. Multiply every point by it, and
 each pixel now has a position in the robot's own frame.
 
 33
-00:02:03.600 --> 00:02:07.230
+00:02:03.624 --> 00:02:07.254
 A cloud is only points. Nothing in it says table, or cube.
 
 34
-00:02:07.330 --> 00:02:10.896
+00:02:07.354 --> 00:02:10.920
 So find the table first. Pick a few points at random, lay
 
 35
-00:02:10.996 --> 00:02:14.756
+00:02:11.020 --> 00:02:14.780
 a plane through them, and count how many other points agree.
 
 36
-00:02:14.833 --> 00:02:19.147
+00:02:14.857 --> 00:02:19.171
 A sample that touches a cube gives a tilted plane, and few votes. A
 
 37
-00:02:19.247 --> 00:02:24.088
+00:02:19.271 --> 00:02:24.112
 sample on the table gives the table, and almost every point agrees. This is
 
 38
-00:02:24.188 --> 00:02:28.437
+00:02:24.212 --> 00:02:28.461
 RANSAC: the points that belong to something else never get a vote.
 
 39
-00:02:28.566 --> 00:02:31.945
+00:02:28.590 --> 00:02:31.969
 Remove the table, and what is left falls into separate
 
 40
-00:02:32.045 --> 00:02:34.909
+00:02:32.069 --> 00:02:34.933
 clusters, one for each cube. Fit a box to each
 
 41
-00:02:35.009 --> 00:02:38.066
+00:02:35.033 --> 00:02:38.090
 cluster, and you have its position and its angle.
 
 42
-00:02:39.966 --> 00:02:43.755
+00:02:39.990 --> 00:02:43.779
 Now close the loop. Hand that pose to inverse kinematics, and
 
 43
-00:02:43.855 --> 00:02:46.815
+00:02:43.879 --> 00:02:46.839
 the arm goes to the cube and picks it up. Nobody
 
 44
-00:02:46.915 --> 00:02:50.066
+00:02:46.939 --> 00:02:50.090
 told it where the cube was. It was shown a picture.
 
 45
-00:02:50.166 --> 00:02:54.436
+00:02:50.190 --> 00:02:54.460
 Compared with the simulator's ground truth, the estimate is off by a
 
 46
-00:02:54.536 --> 00:02:58.227
+00:02:54.560 --> 00:02:58.251
 few hundredths of a millimetre. That is too good to be true
 
 47
-00:02:58.327 --> 00:03:01.826
+00:02:58.351 --> 00:03:01.850
 for a real camera: a simulated depth image has no noise.
 
 48
-00:03:02.700 --> 00:03:06.120
+00:03:02.724 --> 00:03:06.144
 On a real robot, the weak link is knowing exactly where
 
 49
-00:03:06.220 --> 00:03:09.704
+00:03:06.244 --> 00:03:09.728
 the camera is. Tilt the camera's pose by one degree, and
 
 50
-00:03:09.804 --> 00:03:13.544
+00:03:09.828 --> 00:03:13.568
 the cube lands two centimetres away from where it really is.
 
 51
-00:03:15.433 --> 00:03:19.750
+00:03:15.457 --> 00:03:19.774
 A camera turns the world into rays. Depth turns the rays back into
 
 52
-00:03:19.850 --> 00:03:24.501
+00:03:19.874 --> 00:03:24.525
 points, and one rigid transform puts those points in the robot's frame.
 
 53
-00:03:25.400 --> 00:03:28.955
+00:03:25.425 --> 00:03:28.980
 Perception is the sense box of the loop, and it completes
 
 54
-00:03:29.055 --> 00:03:33.124
+00:03:29.080 --> 00:03:33.149
 the classical robot. In the next notebook, robots start to learn.
 
