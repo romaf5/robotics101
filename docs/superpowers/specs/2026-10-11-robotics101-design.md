@@ -65,8 +65,11 @@ travelling, so the course must run on Apple Silicon and work offline from a clon
   video ends on that diagram with its box lit.
 - **Cart-pole, five ways.** Dynamics (5), LQR balance and iLQR swing-up (8), MPPI (9), PPO (14), MPPI on a learned
   model (20). Part 22 compares them on data, compute and robustness.
-- **Your controller becomes the teacher.** The inverse kinematics of Part 4 and the planner of Part 10 form the
-  scripted expert that generates the demonstrations for Parts 16–19.
+- **Your controller becomes the teacher.** The inverse kinematics of Part 4 drives the scripted expert that
+  generates the demonstrations for Parts 16–19: hand-written waypoints (hover, descend, close, lift, carry, lower,
+  open) computed from the simulator's true state and turned into joint commands by `ik_dls`. (As built, the expert
+  does not use Part 10's planner, since the tabletop is uncluttered; a planner is what you add when something is in
+  the way. Amended 2026-10-11 to match the code.)
 - **PD underneath.** The PD controller of Part 6 is the low-level layer under every learned policy from Part 14 on.
 
 ### The robots
