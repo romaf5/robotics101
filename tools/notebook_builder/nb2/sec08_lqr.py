@@ -178,9 +178,9 @@ print(f"last step:         k[N-1] = {k[-1]:.4f}")
 CELLS.append(md(r"""
 **What to notice**
 
-* Read the plots from right to left, the direction the recursion runs. At the end the bowl is the final cost.
-  Each step back adds a step's worth of cost and the bowl steepens, quickly at first and then not at all:
-  both `p` and `k` are flat over most of the horizon.
+* Read the right plot from right to left, the direction the recursion runs, and the bowls on the left in the
+  order of the legend. At the end the bowl is the final cost. Each step back adds a step's worth of cost and
+  the bowl steepens, quickly at first and then not at all: both `p` and `k` are flat over most of the horizon.
 * `k[0]` and `½ p[0]` are the cheapest gain and its cost that the sweep in 8.1 found at $x = 1$ (to the
   resolution of the sweep). The recursion got there without simulating anything.
 * Near the end the gain drops. With only a few steps left, an error has little time to cost anything, so
@@ -241,9 +241,16 @@ def _tests(fn):
     assert not np.isclose(K[0, 0], -k_want), "the sign convention is u = -K x: K itself is positive in this case"
     assert not np.isclose(K[0, 0], a / b), (
         "R is missing from the gain. Without the cost of the push, the best u cancels a x in one step (k = a / b)")
+    assert not np.isclose(K[0, 0], a * b * q / (r + b * b * q)), (
+        "the gain uses Q; it should use P, the cost-to-go after the step")
     assert np.isclose(K[0, 0], k_want), f"1-D case: expected K = a b p / (r + b² p) = {k_want:.4f}, got {K[0, 0]:.4f}"
     assert not np.isclose(P_prev[0, 0], q + a * a * p), (
         "P_prev = Q + AᵀPA is the cost-to-go when u = 0. Put the optimal u = -K x back into the bracket")
+    assert not np.isclose(P_prev[0, 0], p + a * q * (a - b * k_want)), (
+        "Q and P are swapped in P_prev: Q is the cost of this step and stands alone, P goes between Aᵀ and (A - B K)")
+    assert not np.isclose(P_prev[0, 0], q + a * a * p + r * k_want**2), (
+        "P_prev = Q + AᵀPA + KᵀRK forgets that the control changes where the state lands: "
+        "the middle term is (A - B K)ᵀ P (A - B K), not AᵀPA")
     assert np.isclose(P_prev[0, 0], p_want), f"1-D case: expected P_prev = q + a p (a - b k) = {p_want:.4f}, got {P_prev[0, 0]:.4f}"
 
     # Case 2: three states and two controls, checked against the definition and not against a formula.
@@ -383,7 +390,9 @@ system. The pole standing upright with the cart at rest and no force is an equil
 $\bar x = 0$, $\bar u = 0$, so there the deviation is the state itself.
 
 Two small functions do the work. `discretize` turns the continuous dynamics $\dot x = f(x, u)$ of Part 5 into
-a step function $F$, with one RK4 step. `linearize` measures the two Jacobians by nudging each input in turn.
+a step function $F$, with one RK4 step during which the force is held constant (a zero-order hold, which is
+what a digital controller does between two samples). `linearize` measures the two Jacobians by nudging each
+input in turn.
 """))
 
 CELLS.append(code(r"""
@@ -493,10 +502,10 @@ print(f"first force: {U_bal[0, 0]:.1f} N,  largest |force|: {np.abs(U_bal).max()
 """))
 
 CELLS.append(code(r"""
-def cartpole_clip(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 1.2), t_start=0.0):
+def cartpole_clip(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 1.2), t_start=0.0, then=None):
     '''Frames of the cart-pole along the states X (T + 1, 4), one frame per `every` steps (3 steps at 17 frames
     per second is real time).  A red bar at the bottom shows the force U (T, 1), starting under the cart.
-    The clock starts at t_start seconds.'''
+    The clock starts at t_start seconds.  then=(step, title) changes the title from that step on.'''
     l = CartPoleParams().l
     fig, ax = plt.subplots(figsize=(4.8, 3.2))
     ax.set(xlim=view, ylim=(-0.7, 0.75), aspect="equal", yticks=[], xlabel="cart position p (m)")
@@ -518,6 +527,8 @@ def cartpole_clip(X, U=None, title="", every=3 if not FAST else 12, view=(-1.2, 
             u = U[min(t, len(U) - 1), 0]
             force.set_data([p_cart, p_cart + u / 25], [-0.63, -0.63])                  # 25 N per metre of bar
         clock.set_text(f"t = {t_start + t * DT:.1f} s")
+        if then is not None and t >= then[0]:
+            ax.set_title(then[1], fontsize=10, color=PALETTE[1])
         frames.append(fig_to_frame(fig))
     plt.close(fig)
     return frames
@@ -695,11 +706,14 @@ def _tests(fn):
         assert not np.isclose(got, 50.0), "that is the answer in degrees; thetas is in radians, return radians"
         assert got <= thetas.max() + 1e-9, f"the answer must be one of the angles in thetas, got {got:.3f}"
         assert not np.isclose(got, thetas.max()), (
-            "every start counted as recovered. A pole that fell ends with a large p or θ: test the final state")
+            "every start counted as recovered. A pole that fell ends with a large p or θ: test the final state. "
+            "Or you simulated the linear model A x + B u, which never falls: use the nonlinear cartpole_step")
         assert not np.isclose(got, np.deg2rad(60)), (
             "60° is the edge when the force is unlimited. Clip the force to ±U_MAX (run_lqr does it by default)")
         assert not np.isclose(got, np.deg2rad(55)), "55° is the first angle that fails; return the last one that recovers"
-        assert np.isclose(got, np.deg2rad(50)), f"for the gain of 8.4 the edge on this grid is 50°, got {np.rad2deg(got):.1f}°"
+        assert np.isclose(got, np.deg2rad(50)), (
+            f"for the gain of 8.4 the edge on this grid is 50°, got {np.rad2deg(got):.1f}°. Run all 500 steps "
+            "(after 3 s a slow recovery is still on its way back) and use the tolerance 0.05 on every state variable")
         got_b = float(fn(K_b, thetas))
         assert not np.isclose(got_b, np.deg2rad(50)), (
             "the second gain gave the same edge as the first: use the argument K, not the global K_lqr")
@@ -758,9 +772,10 @@ CELLS.append(md(r"""
 * The region is a tilted band, and it is tilted the same way as the bowl of 8.4. A pole leaning 60° to the left
   ($\theta > 0$) is lost if it is at rest, and recoverable if it is already swinging back fast enough
   (negative angular velocity). Leaning *and* falling the same way is lost from a much smaller angle.
-* The dark outline marks the starts from which the controller never asks for more than the motor has. Inside
-  it the only thing wrong with LQR is the linear model, and LQR copes; the region of attraction is considerably
-  larger than that. Between the outline and the edge the force is clipped and the pole is caught anyway.
+* The blue outline marks the starts that recover without the controller ever asking for more than the motor
+  has. Inside it the force never saturates, so the only thing wrong is the linear model. The region of
+  attraction is considerably larger than that: between the outline and the edge the force is clipped and the
+  pole is caught anyway.
 * Outside the band there is nothing this controller can do, and above all, **nothing it knows to try**. A pole
   hanging straight down is 180° from upright. To bring it up, the cart has to swing it back and forth and pump
   energy in, which means moving *away* from the goal first. No gain matrix around upright contains that plan.
@@ -806,8 +821,11 @@ $$V_t(\delta x) \approx \text{const} + V_x^\top\,\delta x + \tfrac12\,\delta x^\
 
 a bowl whose bottom is not at $\delta x = 0$. The bracket (cost of this step plus cost-to-go after it) is a
 quadratic function of $\delta x$ and $\delta u$ together. The literature calls it $Q(\delta x, \delta u)$, and it
-is exactly the Q-function of RL: the value of taking this action now and acting optimally afterwards. Its
-derivatives, with $V_x$ and $V_{xx}$ taken at step $t + 1$, are
+is a local quadratic model of the Q-function of RL: the value of taking $\delta u$ now and acting optimally
+afterwards, as the linearised model sees it. In LQR it is exact; here it is good only near the nominal
+trajectory. In RL terms the backward pass is one step of approximate policy iteration: evaluate a local Q
+around the current plan, then improve greedily. Its derivatives, with $V_x$ and $V_{xx}$ taken at step
+$t + 1$, are
 
 $$\begin{aligned}
 Q_x &= Q\,e_t + A_t^\top V_x, & Q_u &= R\,\bar u_t + B_t^\top V_x,\\
@@ -826,7 +844,7 @@ $Q_u = 0$ and $k_t$ vanishes. Compare $Q_{uu}$ and $Q_{ux}$ with your `riccati_s
 **The forward pass** applies $u_t = \bar u_t + \alpha\,k_t + K_t\,(x_t - \bar x_t)$ on the real $F$. The
 feedback term matters even in a simulation with no disturbances: as soon as the controls change, the new
 trajectory leaves the nominal one, and $K_t$ corrects for that as it happens. The step size $\alpha$ and the
-argument `reg` of the backward pass are the two safeguards; the experiment below shows what they are for.
+argument `reg` of the backward pass are two safeguards; the experiment below shows what the step size is for.
 """))
 
 CELLS.append(src("optimal", "linearize_trajectory", "ilqr_backward", "ilqr_forward"))
@@ -852,19 +870,23 @@ for iteration in range(1, 7):
     A_t, B_t = linearize_trajectory(cartpole_step, X_nom, U_nom)
     k_ff, K_fb = ilqr_backward(A_t, B_t, state_error(X_nom, x_goal, (1,)), U_nom, Q_s, R_s, Qf_s, reg=1e-6)
     tried = {alpha: ilqr_forward(cartpole_step, X_nom, U_nom, k_ff, K_fb, alpha, U_MAX) for alpha in [1.0, 0.5, 0.25]}
-    print(f"iteration {iteration}:  cost after the forward pass with alpha = 1, 0.5, 0.25:  "
+    print(f"iteration {iteration}:  from {swing_cost(X_nom, U_nom):7.1f}   to, with alpha = 1, 0.5, 0.25:  "
           + "  ".join(f"{swing_cost(*tried[alpha]):7.1f}" for alpha in tried))
     X_nom, U_nom = tried[1.0]                                            # take the full step, whatever it did
 """))
 
 CELLS.append(md(r"""
-**What to notice.** Read down the first column of costs: it is the cost after each full step, and it does not
-go steadily down. Some full steps make the plan *worse* than the one they started from, and in those rows a
-half or a quarter step would have improved it. The backward pass is not wrong. Its step is the exact
+**What to notice.** Each row starts from the cost in its "from" column and shows where three step sizes would
+take it; the loop always takes the first, the full step. The cost does not go steadily down. In some rows the
+full step ends *above* the cost it started from, and in those rows a half or a quarter step would have
+improved the plan. The backward pass is not wrong. Its step is the exact
 minimiser of a model (linear dynamics, quadratic cost-to-go) that is only valid near the nominal trajectory,
 and a full step can land far outside that neighbourhood, where the real cart-pole does something else.
 
-Hence the two safeguards, which are the same two that every Newton-type optimiser carries:
+Hence two safeguards, the same two that every Newton-type optimiser carries. Together they act as a trust
+region, the role that the limit on the size of a policy update plays in TRPO and PPO: improve, but stay where
+the local model can be believed. The experiment above showed the need for the first; the second is the same
+idea applied inside the backward pass:
 
 * **A line search.** Try $\alpha = 1$; if the true cost did not go down, halve $\alpha$ and try again. The
   feedforward $k_t$ is a direction of improvement, so a short enough step along it helps.
@@ -876,7 +898,8 @@ Hence the two safeguards, which are the same two that every Newton-type optimise
 `ilqr` is the loop with both safeguards and an honest stopping test. A cost that has stopped falling does not
 prove an optimum (a tiny step also leaves the cost standing still), so it also computes the gradient of the
 true cost with respect to every control, by one more backward sweep (`cost_gradient`), and reports
-`info["converged"] = True` only when that gradient says there is nothing left to gain.
+`info["converged"] = True` only when that gradient says there is next to nothing left to gain: no step of the
+model could lower the cost by more than `10 * tol` of its value, which is 1 % with the `tol=1e-3` used below.
 """))
 
 CELLS.append(src("optimal", "cost_gradient", "ilqr_gain_bound", "ilqr"))
@@ -884,7 +907,7 @@ CELLS.append(src("optimal", "cost_gradient", "ilqr_gain_bound", "ilqr"))
 CELLS.append(code(r"""
 t0 = time.time()                                                         # the slowest cell of this Part: several seconds
 X_swing, U_swing, info = ilqr(cartpole_step, x_down, np.zeros((N_SWING, 1)), Q_s, R_s, Qf_s, x_goal,
-                              angle_indices=(1,), iters=200, u_limit=U_MAX)
+                              angle_indices=(1,), iters=200, tol=1e-3, u_limit=U_MAX)
 costs = np.array(info["costs"])
 print(f"{len(costs) - 1} accepted iterations in {time.time() - t0:.1f} s,  converged: {info['converged']}")
 print(f"cost: {costs[0]:.1f} -> {costs[-1]:.2f},   never increased: {bool(np.all(np.diff(costs) <= 0))}")
@@ -912,8 +935,8 @@ print("cost after iterations", shown, ":", costs[shown].round(1))
 """))
 
 CELLS.append(code(r"""
-show_video(cartpole_clip(X_swing, U_swing, "The iLQR plan: swing up in 2 s (red bar: the force)", view=(-1.5, 1.5)),
-           fps=17, width=480)
+show_video(cartpole_clip(X_swing, U_swing, "The iLQR plan: swing up in 2 s, shown at half speed", view=(-1.5, 1.5),
+                         every=2 if not FAST else 12), fps=12, width=480)
 """))
 
 CELLS.append(md(r"""
@@ -931,25 +954,28 @@ CELLS.append(md(r"""
   to get there in two seconds.
 * The plan ends at an angle of 0° or 360°, depending on which way it swings: both are upright, and the wrapped
   error printed above is what counts.
-* `converged: True` means the gradient test passed: this plan is a local optimum. It is not a promise of the
-  global one. iLQR is a local method, and from another first plan it may settle on a different swing-up.
+* `converged: True` means the gradient test passed: no further step could gain more than about 1 % of the
+  cost, so to that tolerance this plan is a local optimum. It is not a promise of the global one. iLQR is a local method, and from another first plan it may settle on a different swing-up.
 """))
 
 CELLS += quiz_cells("8.3",
-    "In one iteration of iLQR the backward pass returns k and K, and the forward pass with the full step "
-    "(alpha = 1) produces a trajectory whose cost is HIGHER than the nominal one. What is the right reading?",
-    ["The step left the region where the linear model holds; a smaller alpha is needed",
-     "The nominal trajectory is already a local optimum, so no step can lower the cost and iLQR should stop here",
-     "The backward pass has a bug: the exact minimiser of a quadratic model can never raise the true cost",
-     "The horizon is too short to reach the goal, so the same step would work with a larger number of steps N"], "A",
-    "The step minimises a model of the problem (dynamics linearised along the nominal trajectory), and the model "
-    "is only good near that trajectory. A full step can leave the neighbourhood; then the real dynamics, which "
-    "the forward pass uses, disagree with the model and the cost can rise. k is still a descent direction, so "
-    "a shorter step along it lowers the cost: halve alpha. At a local optimum the gradient Q_u is zero, so k is "
-    "zero and the forward pass reproduces the nominal trajectory instead of making it worse. The minimiser of a "
-    "quadratic model never raises the cost only when the model is the problem, which is the linear case (there "
-    "one full step lands on the optimum). The horizon is a property of the problem and has nothing to do with "
-    "whether one step of the optimiser is too long.")
+    "You run ilqr on the cart WITHOUT a pole of 8.2 (linear A_cart and B_cart, the quadratic cost of 8.2, 400 steps), "
+    "starting from the plan 'do nothing' with the cart 1 m from its goal. What happens?",
+    ["The first full step lands on the optimum, and alpha is never halved",
+     "alpha is halved in the first iterations, because the plan 'do nothing' is far from the optimal one",
+     "The cost creeps down over dozens of iterations, as in the swing-up, since iLQR improves a plan a little at a time",
+     "Nothing: with u = 0 at every step the cost has no slope in u, so k is zero and the plan does not change"], "A",
+    "The backward pass minimises a model: dynamics linearised along the plan, cost-to-go quadratic. For this cart "
+    "the dynamics are linear and the cost is quadratic, so the model is the problem itself, wherever the nominal "
+    "plan is. Its minimiser is the true optimum and the full step goes straight there; a line search is needed "
+    "only when the model stops being right away from the nominal trajectory, which was the cart-pole's case. "
+    "Being far from the optimum is not what makes a step fail; leaving the region where the model holds is. The "
+    "slow creep of the swing-up came from re-linearising a nonlinear system, not from iLQR itself. And k is zero "
+    "only at an optimum: a cart sitting 1 m from its goal has every reason to push. Check it: "
+    "ilqr(lambda x, u: A_cart @ x + B_cart @ u, np.array([1.0, 0.0]), np.zeros((400, 1)), Q_cart, R_cart, Q_cart, "
+    "np.zeros(2))[2]['costs'] starts 200.5, 20.1338, 20.1333, and 20.1333 is the cost that 8.2 predicted with "
+    "lqr_finite. (The small default regularisation makes the first step a hair short; the iterations after it "
+    "only tidy the last digits.)")
 
 # ------------------------------------------------------------------------------------------------------ 8.7
 CELLS.append(md(r"""
@@ -989,21 +1015,22 @@ ax.axvline(DT * N_SWING, color=MUTED, lw=1, ls=":")
 ax.text(DT * N_SWING + 0.05, 165, "the plan ends", color=MUTED)
 finish(ax, "Distance of the pole from upright", "time (s)", "degrees from upright")
 plt.show()
-print(f"after the plan ends:  with no control the pole gets as far as {lean(X_free)[N_SWING:].max():.0f}° from upright;"
-      f"  with LQR at most {lean(X_caught)[N_SWING:].max():.1f}°,  and 4 s later the cart is at p = {X_caught[-1, 0]:.3f} m")
+print("after the plan ends, with no control the pole swings through the bottom (180° from upright):",
+      bool(lean(X_free)[N_SWING:].max() > 170))
+print(f"with LQR it stays within {lean(X_caught)[N_SWING:].max():.1f}° of upright,  and 4 s later the cart is at p = {X_caught[-1, 0]:.3f} m")
 """))
 
 CELLS.append(code(r"""
-first = N_SWING - 40                                   # from 0.8 s before the plan ends to 2 s after it
-show_video(cartpole_clip(X_caught[first:first + 141], U_caught[first:], "The handover at t = 2 s: iLQR's plan, then LQR",
-                         t_start=first * DT), fps=17, width=480)
+first = N_SWING - 40                                   # from 0.8 s before the plan ends to 2.6 s after it
+show_video(cartpole_clip(X_caught[first:first + 171], U_caught[first:], "iLQR's plan (until t = 2 s)", t_start=first * DT,
+                         then=(40, "LQR has taken over (from t = 2 s)")), fps=17, width=480)
 """))
 
 CELLS.append(md(r"""
 **What to notice.** Without a controller the pole lingers near the top and then falls, swings through the
 bottom and comes back up, and would go on doing so for ever, since nothing in this model has friction. With LQR
 taking over at $t = 2$ s the leftover velocity is absorbed and the cart is walked back to the origin. In the
-clip the handover is hard to spot, which is the point: the plan delivers the pole well inside the region of
+clip the title changes at the handover; in the motion it is hard to spot, which is the point: the plan delivers the pole well inside the region of
 attraction, and LQR has little left to do.
 
 ### An open-loop plan is brittle
@@ -1067,8 +1094,8 @@ CELLS.append(md(r"""
 > DDP, augmented-Lagrangian iLQR, direct collocation).
 >
 > **Libraries.** `scipy.linalg.solve_discrete_are` solves the Riccati equation directly and more robustly than
-> iterating; Drake, Crocoddyl, OCS2 and MuJoCo MPC implement iLQR and its relative DDP (which also keeps
-> second derivatives of the dynamics) at the speed needed to re-plan many times per second.
+> iterating. Crocoddyl, OCS2 and MuJoCo MPC implement iLQR and its relative DDP (which also keeps second
+> derivatives of the dynamics) at the speed needed to re-plan many times per second.
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways

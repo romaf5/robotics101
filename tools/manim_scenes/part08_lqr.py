@@ -74,7 +74,15 @@ N4 = 400
 K4, _ = lqr_finite(A_UP, B_UP, Q_BAL, np.array([[R_MID]]), Q_BAL, N4)
 assert np.abs(K4[0] - K_LQR).max() < 0.02                     # stepped back far enough, the gains are LQR's
 
-# ---- Act 3: one start that recovers, one that does not, and the map
+# ---- Act 3: how far the linear model can be trusted (the free fall of the notebook's 8.3), then two starts and the map
+_real = _lin = lean(np.deg2rad(1.0))
+ANGLE_GOOD = None
+while ANGLE_GOOD is None:
+    _real, _lin = STEP(_real, np.zeros(1)), A_UP @ _lin
+    if abs(_lin[1] - _real[1]) > 0.01 * abs(_real[1]):
+        ANGLE_GOOD = _real[1]                                     # the pole's angle when the two first differ by 1 %
+assert np.deg2rad(15) < ANGLE_GOOD < np.deg2rad(60)               # fifteen degrees is inside, sixty is outside
+
 X_OK, U_OK = closed_loop(K_LQR, lean(np.deg2rad(15.0)), 175)
 X_BAD, U_BAD = closed_loop(K_LQR, lean(np.deg2rad(60.0)), 150)
 assert np.abs(X_OK[-1]).max() < 0.05 and np.abs(X_BAD[-1, 1]) > np.pi      # fifteen degrees: back; sixty: lost
@@ -91,7 +99,7 @@ assert all(len(b) > 0 and b[-1] - b[0] + 1 == len(b) for b in BAND)         # on
 N_SWING = 100
 X_DOWN, X_GOAL = np.array([0.0, np.pi, 0.0, 0.0]), np.zeros(4)
 X_SWING, U_SWING, INFO = ilqr(STEP, X_DOWN, np.zeros((N_SWING, 1)), np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]),
-                              np.diag([100.0, 500.0, 10.0, 10.0]), X_GOAL, angle_indices=(1,), iters=200, u_limit=U_MAX)
+                              np.diag([100.0, 500.0, 10.0, 10.0]), X_GOAL, angle_indices=(1,), iters=200, tol=1e-3, u_limit=U_MAX)
 COSTS, HISTORY = np.array(INFO["costs"]), INFO["X_history"]
 assert INFO["converged"] and np.all(np.diff(COSTS) <= 0)
 assert abs(np.rad2deg(state_error(X_SWING[-1], X_GOAL, (1,))[1])) < 2            # "the pole arrives upright"
@@ -191,7 +199,7 @@ class Part08(R101Scene):
         rows.arrange(DOWN, buff=0.38, aligned_edge=RIGHT).move_to([3.3, 0.6, 0])
         question = T("Who chooses the four gains?", size=40, color=LIT_C).next_to(rows, DOWN, buff=0.7)
         with self.say("To keep it up, the motor must react to four numbers: where the cart is, how far the pole "
-                      "leans, and how fast each is changing. That takes four gains. Last time we tuned two by hand. "
+                      "leans, and how fast each is changing. That takes four gains. In part six we tuned two by hand. "
                       "Who chooses four?") as tr:
             self.play(rebuild(cp, lambda al: cartpole(X_FALL[0], 0.0, o, s)), run_time=0.6)
             for r in rows:
@@ -237,7 +245,8 @@ class Part08(R101Scene):
             row = num_matrix(K, places=1, size=36, cell=(1.25, 0.7))
             lhs = T("gains", size=30, color=MUTED)
             line = VGroup(lhs, row).arrange(RIGHT, buff=0.3)
-            panels.append(VGroup(head, line).arrange(DOWN, buff=0.35).move_to([3.3, o[1] + 0.35, 0]))
+            peak = T(f"largest push: {np.abs(U).max():.0f} newtons", size=30, color=F_C)
+            panels.append(VGroup(head, peak, line).arrange(DOWN, buff=0.28).move_to([3.3, o[1] + 0.3, 0]))
         with self.say("The controller that makes this total as small as possible is called LQR. Make force cheap, "
                       "and it pushes hard and is done quickly. Make force expensive, and it is gentle and slow. "
                       "Either way the four gains are computed, not tuned.") as tr:
@@ -251,11 +260,11 @@ class Part08(R101Scene):
                 return VGroup(*[cartpole(X[i], U[min(i, last - 1), 0], o, s) for o, (X, U, *_) in zip(origins, runs)])
 
             pair = VGroup(*cps)
-            self.play(rebuild(pair, both, rate_func=linear), run_time=6.5)
+            self.play(rebuild(pair, both, rate_func=linear), FadeIn(panels[0][1]), FadeIn(panels[1][1]), run_time=6.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.2))
-            self.play(FadeIn(panels[0][1]), FadeIn(panels[1][1]), run_time=1.2)
-            self.play(Indicate(panels[0][1][1], color=EMPH, scale_factor=1.06),
-                      Indicate(panels[1][1][1], color=EMPH, scale_factor=1.06), run_time=1.6)
+            self.play(FadeIn(panels[0][2]), FadeIn(panels[1][2]), run_time=1.2)
+            self.play(Indicate(panels[0][2][1], color=EMPH, scale_factor=1.06),
+                      Indicate(panels[1][2][1], color=EMPH, scale_factor=1.06), run_time=1.6)
         self.wait(0.6)
         end_act(self)
 
@@ -336,23 +345,24 @@ class Part08(R101Scene):
         end = VGroup(Line([x_end, y + 0.2, 0], [x_end, y - 0.2, 0], color=INK, stroke_width=4),
                      T("the end", size=28).move_to([x_end, y - 0.55, 0]))
         marker = Dot([x_end + (x_far - x_end) / N4, y, 0], radius=0.13, color=EMPH)
-        count = VGroup(Integer(1, font_size=44), T("steps before the end", size=30, color=MUTED)).arrange(RIGHT, buff=0.3)
+        count = VGroup(T("steps before the end:", size=30, color=MUTED), Integer(1, font_size=44)).arrange(RIGHT, buff=0.3)
         count.move_to([-0.6, -2.6, 0])
-        exact = T("no samples, no training: exact", size=34, color=EMPH).move_to([0.7, -0.5, 0])
+        live = VGroup(marker, row, count)                             # everything step_back changes, animated as one
+        exact = T("no samples, no training: exact for the linear model", size=32, color=EMPH).move_to([0.7, -0.5, 0])
 
         def step_back(mob, alpha):
             n = int(round(alpha ** 2 * (N4 - 1))) + 1                # slow near the end, where the gains still change
             row.set_values(K4[N4 - n])
             marker.move_to([x_end + (x_far - x_end) * n / N4, y, 0])
-            count[0].set_value(n).next_to(count[1], LEFT, buff=0.3)
+            count[1].set_value(n).next_to(count[0], RIGHT, buff=0.3)
 
         with self.say("The cart-pole works the same way, with a four dimensional bowl. Near upright its dynamics "
-                      "are almost linear, and the recursion returns all four gains. No samples and no training: the "
-                      "value function is exact.") as tr:
+                      "are almost linear, and the recursion returns all four gains. No samples and no training: for "
+                      "the linear model, the value function is exact.") as tr:
             self.play(FadeIn(row), FadeIn(lhs), FadeIn(heads), Create(line), FadeIn(end), FadeIn(marker), FadeIn(count),
                       run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 10.0))
-            self.play(UpdateFromAlphaFunc(marker, step_back, rate_func=linear), run_time=6.0)
+            self.play(UpdateFromAlphaFunc(live, step_back, rate_func=linear), run_time=6.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
             self.play(Write(exact), run_time=1.6)
         self.wait(0.8)
@@ -372,15 +382,21 @@ class Part08(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
             play_rollout(self, cp, X_OK, U_OK, o, s, run_time=4.6)
         bad_tag = T("start: 60°", size=32).move_to(tag)
+        wedge = Sector(radius=s * POLE * 1.25, start_angle=PI / 2 - ANGLE_GOOD, angle=2 * ANGLE_GOOD, arc_center=o,
+                       color=EMPH, fill_opacity=0.22, stroke_width=0)
+        wedge_tag = T("the linear model is right only near upright", size=30, color=EMPH).move_to([o[0], -2.9, 0])
         limit = T("the motor's limit: 20 newtons", size=28, color=F_C).move_to([o[0], -2.9, 0])
         with self.say("But the gains came from a linear model, which is only right near upright, and the motor has "
                       "a limit. Start at sixty degrees, and the pole is lost.") as tr:
-            self.play(rebuild(cp, lambda al: cartpole(X_BAD[0], 0.0, o, s)), FadeOut(tag), FadeIn(bad_tag), run_time=1.2)
+            self.play(FadeIn(wedge), FadeIn(wedge_tag), FadeOut(tag), run_time=1.2)
+            self.wait(1.4)
+            self.play(rebuild(cp, lambda al: cartpole(X_BAD[0], 0.0, o, s)), FadeIn(bad_tag), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.4))
-            self.play(FadeIn(limit), run_time=1.0)
+            self.play(FadeOut(wedge), FadeOut(wedge_tag), run_time=0.4)      # the wedge belongs to the pivot, which is about to move
+            self.play(FadeIn(limit), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.0))
             play_rollout(self, cp, X_BAD[:N_BAD + 1], U_BAD[:N_BAD], o, s, run_time=3.4)
-        self.play(FadeOut(cp), FadeOut(bad_tag), FadeOut(limit), FadeOut(force), FadeOut(track), run_time=0.6)
+        self.play(*[FadeOut(m) for m in (cp, bad_tag, limit, force, track)], run_time=0.6)
 
     def region(self):
         o, s = np.array([-3.35, -0.2, 0]), 2.2
@@ -469,7 +485,7 @@ class Part08(R101Scene):
             return int(round(last * alpha ** 2.2))                     # linger on the first passes, where the plan changes most
 
         with self.say("That gives a better plan. Repeat. This is iterative LQR, or iLQR: each pass bends the "
-                      "trajectory a little more, until the pole arrives upright with the time it was given.") as tr:
+                      "trajectory further, until the pole arrives upright with the time it was given.") as tr:
             self.play(FadeIn(it_row), FadeIn(cost_row), run_time=0.8)
             self.play(rebuild(plan, lambda al: curve(1)), it_row[1].animate.set_value(1),
                       cost_row[1].animate.set_value(COSTS[1]), run_time=1.2)
@@ -480,7 +496,7 @@ class Part08(R101Scene):
                 cost_row[1].set_value(COSTS[max(1, index(alpha))]).next_to(cost_row[0], RIGHT, buff=0.35)
 
             self.play(rebuild(plan, lambda al: curve(max(1, index(al))), rate_func=linear),
-                      UpdateFromAlphaFunc(it_row, numbers, rate_func=linear),
+                      UpdateFromAlphaFunc(VGroup(it_row, cost_row), numbers, rate_func=linear),
                       run_time=max(4.0, tr.get_remaining_duration() - 1.0))
         self.wait(1.0)
         end_act(self)
@@ -499,6 +515,7 @@ class Part08(R101Scene):
             self.wait(0.6)
             play_rollout(self, cp, X_SWING, U_SWING, o, s, run_time=6.0, drop=0.68)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.4))
-            self.play(FadeOut(who), FadeIn(then), run_time=0.5)
+            self.play(FadeOut(who), run_time=0.3)
+            self.play(FadeIn(then), run_time=0.3)
             play_rollout(self, cp, X_CATCH, U_CATCH, o, s, run_time=3.0, drop=0.68)
         self.wait(0.8)
