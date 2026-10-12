@@ -61,29 +61,24 @@ $$\text{elbow} = l_1 \begin{pmatrix}\cos q_1\\ \sin q_1\end{pmatrix}, \qquad
 
 The second link's direction is $q_1 + q_2$ because the elbow angle is measured from the first link. The course
 package has this as `fk_planar` ("forward kinematics"; Part 3 builds it properly, for any robot). Here it is
-only the drawing tool.
+only the drawing tool: `draw_planar_arm`, also from the package, draws the points it computes, with the links as
+a thick line, the base and the joints as rings, and the hand as a yellow dot. (Yellow marks the hand in every
+figure and video of the course.)
 """))
 
 CELLS.append(code(r"""
 from r101.kinematics import fk_planar        # joint angles -> positions of the base, the elbow and the hand (Part 3)
+from r101.plot2d import draw_planar_arm      # draws those positions: links, joints, the hand in yellow
 
-lengths = np.array([1.0, 0.8])               # link lengths (metres)
+arm_lengths = np.array([1.0, 0.8])           # link lengths of this Part's arm (metres)
 q_start = np.deg2rad([-30.0, 60.0])          # where the arm starts: shoulder and elbow angle
 q_goal = np.deg2rad([70.0, 50.0])            # where it should end up
 
-def draw_arm(ax, q, color=INK2, alpha=1.0, lw=4):
-    '''Draw the arm at joint angles q: two links, two joints and the hand.'''
-    points = fk_planar(q, lengths)           # rows: base, elbow, hand
-    ax.plot(*points.T, color=color, alpha=alpha, lw=lw, solid_capstyle="round")
-    ax.plot(*points[:-1].T, "o", color="white", mec=color, mew=2, ms=7, alpha=alpha)
-    ax.plot(*points[-1], "o", color=color, ms=6, alpha=alpha)
-
-print("start: base, elbow, hand =\n", fk_planar(q_start, lengths).round(3) + 0.0)
+print("start: base, elbow, hand =\n", fk_planar(q_start, arm_lengths).round(3) + 0.0)
 
 fig, ax = plt.subplots(figsize=(4.6, 4.2))
-draw_arm(ax, q_start, PALETTE[0]); draw_arm(ax, q_goal, PALETTE[1])
-ax.plot([], [], color=PALETTE[0], lw=4, label="start: q = (-30°, 60°)")
-ax.plot([], [], color=PALETTE[1], lw=4, label="goal: q = (70°, 50°)")
+draw_planar_arm(ax, q_start, arm_lengths, PALETTE[0], label="start: q = (-30°, 60°)")
+draw_planar_arm(ax, q_goal, arm_lengths, PALETTE[1], label="goal: q = (70°, 50°)")
 ax.set(xlim=(-1.0, 2.0), ylim=(-0.8, 2.0), aspect="equal")
 finish(ax, "The arm, at its start and at its goal", "x (m)", "y (m)")
 plt.show()
@@ -152,7 +147,7 @@ def run_loop(seconds=3.0, window=5, feedback=True, knock_at=None, seed=0):
     return {name: np.array(values) for name, values in log.items()}
 
 log = run_loop()
-hand, hand_goal = fk_planar(log["q_true"][-1], lengths)[-1], fk_planar(q_goal, lengths)[-1]
+hand, hand_goal = fk_planar(log["q_true"][-1], arm_lengths)[-1], fk_planar(q_goal, arm_lengths)[-1]
 moving = (log["t"] > 0.5) & (log["t"] < move_time)
 print(f"the loop ran {len(log['t'])} times")
 print(f"typical error of one reading:  {np.rad2deg(np.abs(log['reading'] - log['q_true']).mean()):.2f}°")
@@ -164,8 +159,8 @@ print(f"at the end: joint errors {np.rad2deg(log['q_true'][-1] - q_goal).round(2
 CELLS.append(code(r"""
 fig, (left, right) = plt.subplots(1, 2, figsize=(11, 4.2), gridspec_kw=dict(width_ratios=[1, 1.35]))
 for k in range(0, 201, 25):                                          # the arm every quarter of a second
-    draw_arm(left, log["q_true"][k], PALETTE[0], alpha=0.2 + 0.8 * k / 200)
-left.plot(*np.array([fk_planar(q, lengths)[-1] for q in log["q_true"]]).T, color=PALETTE[3], lw=1.5, label="path of the hand")
+    draw_planar_arm(left, log["q_true"][k], arm_lengths, PALETTE[0], alpha=0.2 + 0.8 * k / 200)
+left.plot(*np.array([fk_planar(q, arm_lengths)[-1] for q in log["q_true"]]).T, color=PALETTE[3], lw=1.5, label="path of the hand")
 left.plot(*hand_goal, "*", color=PALETTE[3], ms=14, label="goal")
 left.set(xlim=(-1.0, 2.0), ylim=(-0.8, 2.0), aspect="equal")
 finish(left, "The arm, every 0.25 s", "x (m)", "y (m)")
@@ -208,7 +203,7 @@ fig, ax = plt.subplots(figsize=(8, 3.6))
 ax.plot(log["t"], np.rad2deg(log["q_plan"][:, 0]), "--", color=INK2, lw=1.5, label="plan")
 for (name, run), color in zip(runs.items(), [PALETTE[7], PALETTE[0]]):
     ax.plot(run["t"], np.rad2deg(run["q_true"][:, 0]), color=color, label=name)
-    miss = np.linalg.norm(fk_planar(run["q_true"][-1], lengths)[-1] - hand_goal)
+    miss = np.linalg.norm(fk_planar(run["q_true"][-1], arm_lengths)[-1] - hand_goal)
     print(f"{name:32s} hand ends {100 * miss:5.1f} cm from the goal")
 finish(ax, "A knock at t = 1 s", "time (s)", "true shoulder angle (degrees)")
 plt.show()
@@ -410,7 +405,7 @@ poses = np.deg2rad([[20.0, 40.0], [100.0, -110.0], [-140.0, 60.0]])
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(9.6, 4.4))
 for q, color in zip(poses, PALETTE):
-    draw_arm(left, q, color)
+    draw_planar_arm(left, q, arm_lengths, color)
     right.plot(*np.rad2deg(q), "o", color=color, ms=11)
     right.annotate(f"({np.rad2deg(q[0]):.0f}°, {np.rad2deg(q[1]):.0f}°)", np.rad2deg(q), xytext=(10, 8),
                    textcoords="offset points", color=color)
@@ -443,8 +438,8 @@ wrapped[1:][np.abs(np.diff(wrapped, axis=0)).max(axis=1) > 180] = np.nan    # li
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(9.6, 4.4))
 for k in range(0, len(path), 19):
-    draw_arm(left, path[k], PALETTE[0], alpha=0.25 + 0.75 * k / len(path))
-left.plot(*np.array([fk_planar(q, lengths)[-1] for q in path]).T, color=PALETTE[3], lw=1.5, label="path of the hand")
+    draw_planar_arm(left, path[k], arm_lengths, PALETTE[0], alpha=0.25 + 0.75 * k / len(path))
+left.plot(*np.array([fk_planar(q, arm_lengths)[-1] for q in path]).T, color=PALETTE[3], lw=1.5, label="path of the hand")
 left.set(xlim=(-2, 2), ylim=(-2, 2), aspect="equal")
 finish(left, "Task space: one smooth motion", "x (m)", "y (m)")
 right.plot(*wrapped.T, color=PALETTE[0], lw=2.5)
@@ -593,13 +588,13 @@ def cspace_obstacle(lengths, center, radius, n=200):
 
     return angles, (distance(np.zeros(2), elbow) <= radius) | (distance(elbow, hand) <= radius)
 
-angles, blocked = cspace_obstacle(lengths, disc_center, disc_radius)
+angles, blocked = cspace_obstacle(arm_lengths, disc_center, disc_radius)
 print(f"{blocked.size} configurations tested, {100 * blocked.mean():.1f}% of them in collision")
 
 try:                                                                       # your function against the grid
     rng = np.random.default_rng(0)
     cells = rng.integers(0, len(angles), size=(500, 2))
-    same = [in_collision(np.array([angles[j], angles[i]]), lengths, disc_center, disc_radius) == blocked[i, j] for i, j in cells]
+    same = [in_collision(np.array([angles[j], angles[i]]), arm_lengths, disc_center, disc_radius) == blocked[i, j] for i, j in cells]
     print(f"your in_collision agrees with the grid at {sum(same)} of {len(same)} random cells")
 except NotImplementedError:
     print("(solve Exercise 1.1 and re-run this cell to compare your in_collision with the grid)")
@@ -618,10 +613,12 @@ q_hit = straight[hits][hits.sum() // 2]                                    # a c
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.4, 4.8))
 left.add_patch(plt.Circle(disc_center, disc_radius, color=PALETTE[1], lw=0))
-draw_arm(left, q_start, INK2, alpha=0.45); draw_arm(left, q_goal, INK2, alpha=0.45); draw_arm(left, q_hit, PALETTE[7])
+draw_planar_arm(left, q_start, arm_lengths, INK2, alpha=0.45)
+draw_planar_arm(left, q_goal, arm_lengths, INK2, alpha=0.45)
+draw_planar_arm(left, q_hit, arm_lengths, PALETTE[7])
 right.imshow(np.where(blocked, 1.0, np.nan), origin="lower", extent=(-180, 180, -180, 180), cmap="Oranges", vmin=0, vmax=1.8)
 for path, color, name in [(straight, PALETTE[7], "straight plan"), (other_way, PALETTE[0], "the other way round")]:
-    left.plot(*np.array([fk_planar(q, lengths)[-1] for q in path]).T, color=color, lw=1.8, label=f"hand, {name}")
+    left.plot(*np.array([fk_planar(q, arm_lengths)[-1] for q in path]).T, color=color, lw=1.8, label=f"hand, {name}")
     in_square = np.rad2deg(wrap_angle(path))
     in_square[1:][np.abs(np.diff(in_square[:, 0])) > 180] = np.nan         # lift the pen where the point changes edge
     right.plot(*in_square.T, color=color, lw=2.2, label=name)

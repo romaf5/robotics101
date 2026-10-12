@@ -278,22 +278,22 @@ CELLS.append(src("geometry", "skew", "exp_so3", "log_so3"))
 CELLS.append(code(r"""
 axis = np.array([0.5, -0.5, 0.7]) / np.linalg.norm([0.5, -0.5, 0.7])
 w = np.deg2rad(140) * axis                                          # a rotation vector: 140° about a tilted axis
-sweep = np.array([exp_so3(s * w) for s in np.linspace(0, 1, 60)])   # scale w from zero to its full length
+turns = np.array([exp_so3(s * w) for s in np.linspace(0, 1, 60)])   # scale w from zero to its full length
 
 fig = plt.figure(figsize=(5.2, 4.8))
 ax = axes_3d(fig, title="One rotation vector, swept from 0 to its full length")
 draw_frame(ax, alpha=0.25)
 draw_frame(ax, exp_so3(w))
 for i in range(3):
-    ax.plot(*sweep[:, :, i].T, color=XYZ[i], lw=1.2, ls="--")        # the path of the tip of axis i
-ax.quiver(0, 0, 0, *(1.4 * axis), color=PALETTE[3], linewidth=3, arrow_length_ratio=0.1)
-ax.text(*(1.55 * axis), "axis", color=PALETTE[3], ha="center")
+    ax.plot(*turns[:, :, i].T, color=XYZ[i], lw=1.2, ls="--")        # the path of the tip of axis i
+ax.quiver(0, 0, 0, *(1.4 * axis), color=PALETTE[4], linewidth=3, arrow_length_ratio=0.1)     # pink (yellow is kept for the hand)
+ax.text(*(1.55 * axis), "axis", color=PALETTE[4], ha="center")
 plt.show()
 """))
 
 CELLS.append(md(r"""
 The dashed curves are the paths of the three axis tips as the rotation vector grows from zero to `w`: circular
-arcs around the yellow axis, from the faint world frame to the solid rotated one. Scaling a rotation vector
+arcs around the pink axis, from the faint world frame to the solid rotated one. Scaling a rotation vector
 scales the angle and keeps the axis. Now three numerical
 checks: against `rotz`, against the infinite series, and the round trip through `log_so3`.
 """))
@@ -369,10 +369,10 @@ def euler_rate_map(roll, pitch, yaw):
 
 # check E against a finite difference: nudge the angles, read off the small turn with log_so3
 # (R_next @ R_now.T, not R_now.T @ R_next: the turn in world axes, the axes E's columns are written in)
-rpy, rates, dt = np.array([0.3, 0.5, -0.4]), np.array([0.2, -0.7, 0.4]), 1e-6
-R_now, R_next = rpy_to_R(*rpy), rpy_to_R(*(rpy + rates * dt))
+rpy, rates, eps = np.array([0.3, 0.5, -0.4]), np.array([0.2, -0.7, 0.4]), 1e-6     # eps: a tiny time step
+R_now, R_next = rpy_to_R(*rpy), rpy_to_R(*(rpy + rates * eps))
 print("angular velocity, from E:          ", (euler_rate_map(*rpy) @ rates).round(4))
-print("angular velocity, by differencing: ", (log_so3(R_next @ R_now.T) / dt).round(4))
+print("angular velocity, by differencing: ", (log_so3(R_next @ R_now.T) / eps).round(4))
 """))
 
 CELLS.append(code(r"""
@@ -614,8 +614,8 @@ label_at = {"base": [0.0, 0.0, -0.06], "gripper": [-0.09, 0.0, 0.04], "camera": 
 for name, T in poses.items():
     draw_frame(ax, T[:3, :3], T[:3, 3], length=0.08)
     ax.text(*(T[:3, 3] + label_at[name]), name, color=INK2, ha="center")
-chain = np.array([T[:3, 3] for T in poses.values()] + [p_base])           # base -> gripper -> camera -> cube
-ax.plot(*chain.T, color=MUTED, lw=1.2, ls="--")
+route = np.array([T[:3, 3] for T in poses.values()] + [p_base])           # base -> gripper -> camera -> cube
+ax.plot(*route.T, color=MUTED, lw=1.2, ls="--")
 ax.scatter(*p_base, color=PALETTE[3], marker="s", s=70, depthshade=False)
 ax.text(*(p_base + [0.05, 0.0, -0.01]), "cube", color=INK2)
 plt.show()

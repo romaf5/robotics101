@@ -52,16 +52,10 @@ CELLS.append(code(r"""
 from r101.geometry import make_T, exp_so3, log_so3, rotz       # Part 2
 from r101.kinematics import fk_planar, Chain, fk               # Part 3
 from r101.robots import load_panda, panda_chain, PANDA_HOME
+from r101.plot2d import draw_planar_arm                         # the planar arm, drawn as in Parts 1 and 3
 
 links = np.array([1.0, 0.8])                                 # link lengths of this Part's planar arm, in metres
 TIP = PALETTE[3]                                               # the hand is drawn in yellow, here and in the video
-
-def sketch_arm(ax, q, color=INK2, label=None, alpha=1.0):
-    '''Draw the planar arm at joint angles q (links, joints, tip) and return its points, base first.'''
-    points = fk_planar(q, links)
-    ax.plot(*points.T, "-o", color=color, lw=3, ms=6, alpha=alpha, label=label, solid_capstyle="round")
-    ax.plot(*points[-1], "o", color=TIP, ms=8, alpha=alpha, zorder=5)
-    return points
 """))
 
 # ------------------------------------------------------------------------------------------------------ 4.1
@@ -100,8 +94,8 @@ fig, ax = plt.subplots(figsize=(5.2, 5.0))
 ring = np.linspace(0, 2 * np.pi, 200)
 for radius in (links.sum(), abs(links[0] - links[1])):           # the edges of the workspace (Part 3)
     ax.plot(radius * np.cos(ring), radius * np.sin(ring), color=MUTED, lw=1, ls="--")
-sketch_arm(ax, q_plus, PALETTE[0], "elbow = +1  (q2 > 0)")
-sketch_arm(ax, q_minus, PALETTE[1], "elbow = -1  (q2 < 0)")
+draw_planar_arm(ax, q_plus, links, PALETTE[0], label="elbow = +1  (q2 > 0)")
+draw_planar_arm(ax, q_minus, links, PALETTE[1], label="elbow = -1  (q2 < 0)")
 ax.plot(*target, "x", color=INK, ms=11, mew=2.5, zorder=6)
 ax.set(xlim=(-1.9, 1.9), ylim=(-1.9, 1.9), aspect="equal")
 finish(ax, "One target, two sets of joint angles", "x (m)", "y (m)", legend=False)
@@ -175,7 +169,7 @@ print("J =\n", J.round(3))
 print("matches finite differences:", np.allclose(J, numeric_jacobian(lambda x: fk_planar(x, links)[-1], q), atol=1e-6))
 
 fig, ax = plt.subplots(figsize=(5.6, 5.0))
-points = sketch_arm(ax, q)
+points = draw_planar_arm(ax, q, links)
 tip = points[-1]
 for i in range(2):
     ax.plot(*np.array([points[i], tip]).T, color=PALETTE[i], lw=1.2, ls="--")              # the lever arm r_i
@@ -244,7 +238,7 @@ left.scatter(*joint_rates, c=phase, cmap="hsv", s=14)
 left.set(xlim=(-1.5, 1.5), ylim=(-1.5, 1.5), aspect="equal")
 finish(left, "Joint velocities of size 1 rad/s", "rate of joint 1 (rad/s)", "rate of joint 2 (rad/s)")
 
-tip = sketch_arm(right, q)[-1]
+tip = draw_planar_arm(right, q, links)[-1]
 right.scatter(*(tip[:, None] + tip_rates), c=phase, cmap="hsv", s=14, zorder=4)
 for i in range(2):
     right.plot(*np.array([tip - S[i] * U[:, i], tip + S[i] * U[:, i]]).T, color=INK, lw=1.2)   # the axes of the ellipse
@@ -267,14 +261,13 @@ fig, ax = plt.subplots(figsize=(4.8, 4.4), dpi=100)
 ax.set(xlim=(-0.7, 2.5), ylim=(-0.6, 2.3), aspect="equal")
 finish(ax, " ", "x (m)", "y (m)")
 fig.subplots_adjust(left=0.16, bottom=0.13)
-arm_line, = ax.plot([], [], "-o", color=INK2, lw=3, ms=6)
-ellipse_line, = ax.plot([], [], color=TIP, lw=2.5)
 clip = []
 for bend in np.deg2rad(np.r_[np.linspace(110, 0, 34), np.zeros(8)]):           # the elbow straightens, then holds
+    for line in ax.get_lines():
+        line.remove()                                                           # the previous frame's arm and ellipse
     q = np.array([np.deg2rad(25), bend])
-    points, J = fk_planar(q, links), jacobian_planar(q, links)
-    arm_line.set_data(*points.T)
-    ellipse_line.set_data(*(points[-1][:, None] + 0.35 * J @ joint_rates))      # drawn at 0.35 of its true size
+    points, J = draw_planar_arm(ax, q, links), jacobian_planar(q, links)
+    ax.plot(*(points[-1][:, None] + 0.35 * J @ joint_rates), color=TIP, lw=2.5)  # drawn at 0.35 of its true size
     s = np.linalg.svd(J, compute_uv=False)
     ax.set_title(f"elbow {np.rad2deg(bend):3.0f}°    σ = {s[0]:.2f}, {s[1]:.2f}")
     clip.append(fig_to_frame(fig))
@@ -407,7 +400,7 @@ bends over and returns to zero like the transpose's. Its peak, $1/(2\lambda)$ at
 ceiling on the gain: $\lambda$ sets the largest joint motion the method will ever ask for per unit of
 error.
 
-Before running the three methods, write two of them yourself.
+Before running the three methods, write the first of them yourself.
 """))
 
 CELLS += exercise_cells("4.1",
@@ -475,65 +468,6 @@ def jacobian_transpose_step(q, target, lengths, alpha):
     return np.asarray(q, dtype=float) + alpha * J.T @ e        # a gradient step on half the squared error
 """, "jacobian_transpose_step")
 
-CELLS += exercise_cells("4.2",
-    r"""
-### Exercise 4.2 · The damped least-squares step
-
-Implement `dls_step(J, e, damping)`: given a Jacobian `J` of any shape (m rows, n columns), an error `e` of
-length m and the damping $\lambda$, return the joint move
-
-$$\Delta q = J^\top \big(J J^\top + \lambda^2 I\big)^{-1} e$$
-
-as an array of length n. Use `np.linalg.solve` rather than forming an inverse. The tests compare your step with
-the closed form $\sigma / (\sigma^2 + \lambda^2)$ on a Jacobian whose singular values can be read off, and
-check that it stays finite at a singularity.
-""",
-    r"""
-def dls_step(J, e, damping):
-    # YOUR CODE HERE
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    # A diagonal Jacobian: its singular values are the diagonal entries, 2 and 0.1, and each joint moves one axis.
-    #   With damping 0.1 the closed form is dq_i = s_i / (s_i^2 + 0.01) * e_i = (2 / 4.01, 0.1 / 0.02) = (0.4988, 5.0).
-    J, e, damping = np.diag([2.0, 0.1]), np.array([1.0, 1.0]), 0.1
-    got = fn(J, e, damping)
-    assert got is not None, "return the joint move dq"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (2,), f"return one number per joint (shape (2,) here), got shape {got.shape}"
-    assert not np.allclose(got, [0.5, 10.0]), (
-        "that is the undamped pseudo-inverse step (1/s per direction): the damping term is missing")
-    assert not np.allclose(got, [2 / 4.1, 0.1 / 0.11]), "the damping enters squared: J J^T + damping**2 * I"
-    assert not np.allclose(got, [2.0, 0.1]), "that is J.T @ e: the factor (J J^T + damping^2 I)^-1 is missing"
-    assert not np.allclose(got, [1 / 4.01, 1 / 0.02]), "that is (J J^T + damping^2 I)^-1 e: the J.T in front is missing"
-    want = np.array([2 / 4.01, 0.1 / 0.02])
-    assert np.allclose(got, want), f"diagonal J: expected {want.round(4)} from s / (s^2 + damping^2), got {got.round(4)}"
-
-    # At a singularity (a zero singular value) the step must stay finite, and be zero along the lost direction.
-    flat = np.asarray(fn(np.diag([1.0, 0.0]), np.array([1.0, 1.0]), 0.5), dtype=float)
-    assert np.all(np.isfinite(flat)), "the step must stay finite for a singular Jacobian"
-    assert np.allclose(flat, [1 / 1.25, 0.0]), f"singular J: expected [0.8, 0.0], got {flat.round(4)}"
-
-    # More joints than task dimensions (6 x 7, as on the Panda): the identity matrix must be m x m, not n x n.
-    rng = np.random.default_rng(0)
-    J67, e6 = rng.normal(size=(6, 7)), rng.normal(size=6)
-    try:
-        wide = fn(J67, e6, 0.2)
-    except ValueError as error:
-        raise AssertionError("6 x 7 Jacobian: the shapes do not fit. J J^T is m x m (6 x 6 here), so the identity "
-                             f"added to it must be m x m too, not n x n ({error})") from None
-    wide = np.asarray(wide, dtype=float)
-    assert wide.shape == (7,), f"for a 6 x 7 Jacobian return 7 numbers, got shape {wide.shape}"
-    U, S, Vt = np.linalg.svd(J67, full_matrices=False)
-    closed_form = Vt.T @ (S / (S**2 + 0.2**2) * (U.T @ e6))
-    assert np.allclose(wide, closed_form), "6 x 7 Jacobian: the step differs from the closed form V diag(s / (s^2 + damping^2)) U^T e"
-""",
-    r"""
-def dls_step(J, e, damping):
-    m = J.shape[0]                                             # the number of task dimensions
-    return J.T @ np.linalg.solve(J @ J.T + damping**2 * np.eye(m), e)
-""", "dls_step")
 
 CELLS.append(md(r"""
 Now the three methods side by side, on the planar arm. The loop below is the whole algorithm. One detail in it
@@ -560,21 +494,21 @@ methods = {
     "damped least squares, λ = 0.1": lambda J, e: J.T @ np.linalg.solve(J @ J.T + 0.1**2 * np.eye(2), e),
     "damped least squares, λ = 0.3": lambda J, e: J.T @ np.linalg.solve(J @ J.T + 0.3**2 * np.eye(2), e),
 }
-q_start = np.deg2rad([20.0, 30.0])
+q0 = np.deg2rad([20.0, 30.0])                                    # where every method starts
 """))
 
 CELLS.append(code(r"""
 target = np.array([-0.4, 1.1])                                   # well inside the workspace
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 5.0))
-sketch_arm(left, q_start, alpha=0.35)
+draw_planar_arm(left, q0, links, alpha=0.35)
 for k, (name, step) in enumerate(methods.items()):
-    visited, errors = ik_iterate(step, q_start, target)
+    visited, errors = ik_iterate(step, q0, target)
     tips = np.array([fk_planar(q, links)[-1] for q in visited])
     left.plot(*tips.T, ".-", color=PALETTE[k], lw=1.2, ms=5)
     right.semilogy(np.maximum(errors, 1e-16), color=PALETTE[k], label=name)
     reached = f"after {np.argmax(errors < 1e-3):2d} steps" if np.any(errors < 1e-3) else "not in 40 steps"
     print(f"{name:31s} error below 1 mm {reached};   error after 40 steps: {np.linalg.norm(target - tips[-1]):.1e} m")
-sketch_arm(left, visited[-1])
+draw_planar_arm(left, visited[-1], links)
 left.plot(*target, "x", color=INK, ms=11, mew=2.5, zorder=6)
 left.set(xlim=(-1.4, 2.0), ylim=(-0.4, 2.0), aspect="equal")
 finish(left, "Path of the tip (faint: the start)", "x (m)", "y (m)")
@@ -601,10 +535,12 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(code(r"""
+from matplotlib.ticker import NullFormatter
+
 target = np.array([1.9, 0.6])                                    # 2 m from the base: just out of reach (the arm is 1.8 m long)
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.6))
 for k, (name, step) in enumerate(methods.items()):
-    visited, errors = ik_iterate(step, q_start, target)
+    visited, errors = ik_iterate(step, q0, target)
     biggest_move = np.abs(np.diff(visited, axis=0)).max(axis=1)            # the largest joint move of each step (rad)
     left.semilogy(errors, color=PALETTE[k], label=name)
     right.semilogy(np.maximum(biggest_move, 1e-4), color=PALETTE[k])
@@ -612,6 +548,8 @@ for k, (name, step) in enumerate(methods.items()):
           f"largest {biggest_move.max():5.2f} rad, in the last step {biggest_move[-1]:.4f} rad")
 print(f"the closest the tip can get: {np.linalg.norm(target) - links.sum():.3f} m")
 finish(left, "Distance to an unreachable target", "iteration", "error (m)", legend=False)
+left.set_yticks([0.2, 0.3, 0.5, 1, 2, 4], labels=["0.2", "0.3", "0.5", "1", "2", "4"])    # plain numbers on a log axis
+left.yaxis.set_minor_formatter(NullFormatter())                                           # and no labels between them
 finish(right, "Largest joint move in each step", "iteration", "radians (drawn no lower than 0.0001)")
 fig.legend(*left.get_legend_handles_labels(), loc="lower center", ncol=2)
 plt.tight_layout(rect=(0, 0.12, 1, 1)); plt.show()
@@ -677,31 +615,126 @@ $$\begin{pmatrix} v \\ \omega \end{pmatrix} = J(q)\,\dot q, \qquad
 J = \begin{pmatrix} \hat z_1 \times (p_\text{hand} - p_1) & \cdots & \hat z_n \times (p_\text{hand} - p_n) \\
 \hat z_1 & \cdots & \hat z_n \end{pmatrix}.$$
 
-For the error, position is easy: target minus current. For orientation, Part 2 gave the tool: the single turn
-that takes the current orientation $R$ to the target, as a rotation vector in world axes,
-`log_so3(R_target @ R.T)`. `pose_error` stacks the two into six numbers, target minus current, in the same
-order and the same frame as the rows of $J$.
+`jacobian` is that formula, one column per joint, with $\hat z_i$ and $p_i$ read off the frames that `fk` returns.
 """))
 
-CELLS.append(src("kinematics", "jacobian", "pose_error"))
+CELLS.append(src("kinematics", "jacobian"))
+
+CELLS += exercise_cells("4.2",
+    r"""
+### Exercise 4.2 · The error of a pose
+
+For the planar arm the error was a difference of two positions. The Panda's target is a pose, and the damped step
+of 4.4 solves $J\,\Delta q \approx e$ row by row, so the error has to speak the language of $J$'s rows: three
+numbers of linear velocity, then three of angular velocity, both in world axes. Put precisely, $e = (v, \omega)$ is
+the constant velocity that would carry the hand from its pose to the target pose in one second.
+
+Implement `my_pose_error(T, T_target)`. `T` is the pose of the hand and `T_target` the target pose, both 4×4
+transforms in the world frame. Return the six numbers of $e$ as one array, position first. `log_so3` is
+available. For the orientation, two questions decide the answer: a turn from which orientation to which, and
+written in which axes?
+""",
+    r"""
+def my_pose_error(T, T_target):
+    p, R = T[:3, 3], T[:3, :3]                                 # where the hand is, and how it is turned
+    p_target, R_target = T_target[:3, 3], T_target[:3, :3]     # where it should be, and how it should be turned
+    # YOUR CODE HERE: return six numbers, position first, then orientation
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    from r101.geometry import R_to_rpy
+    # Case 1, no rotation, for a readable message: the hand at (0.3, -0.2, 0.5), the target 0.1 m further along x.
+    got1 = fn(make_T(np.eye(3), [0.3, -0.2, 0.5]), make_T(np.eye(3), [0.4, -0.2, 0.5]))
+    assert got1 is not None, "return the six numbers of the error"
+    assert np.shape(got1) == (6,), f"return six numbers (shape (6,)), position first, got shape {np.shape(got1)}"
+
+    # Case 2, general: the hand turned by about 60° about a tilted axis; the target is the same orientation spun
+    # further by the rotation vector w about the world's axes, and moved by dp. Spinning at w (in world axes) and
+    # moving at dp for one second takes the hand onto the target, so the error is (dp, w).
+    R, p = exp_so3([0.3, -0.8, 0.5]), np.array([0.3, -0.2, 0.5])
+    w, dp = np.array([0.4, 0.25, -0.6]), np.array([0.15, 0.3, -0.15])
+    R_target, p_target = exp_so3(w) @ R, p + dp
+    got = np.asarray(fn(make_T(R, p), make_T(R_target, p_target)), dtype=float)
+    assert got.shape == (6,), f"return six numbers (shape (6,)), position first, got shape {got.shape}"
+
+    # Particular mistakes first, each recognised by the answer it gives here (all different from one another).
+    wrong = {
+        "the error points from the target back to the hand: e = target - current, for the position and for the "
+        "turn": np.r_[-dp, -w],
+        "the position is right, but the turn goes from the target back to the hand's orientation: the error's "
+        "turn takes R to R_target": np.r_[dp, -w],
+        "the turn is written in the hand's own axes (the axes of frame T). The angular rows of J are in world "
+        "axes, so the error's turn must be too (2.3 has the turn between two orientations in either axes)":
+        np.r_[dp, R.T @ w],
+        "the turn is written in the hand's own axes, and runs from the target back to the hand. J's angular rows "
+        "are in world axes, and the turn takes R to R_target": np.r_[dp, -R.T @ w],
+        "position and turn are both written in the hand's own axes, as inv_T(T) @ T_target gives them. J's rows "
+        "are in world axes": np.r_[R.T @ dp, R.T @ w],
+        "the position difference is written in the hand's own axes. J's rows are in world axes: subtract the two "
+        "positions as they are": np.r_[R.T @ dp, w],
+        "that is the translation of T_target @ inv_T(T), which is not the difference of the two positions (it "
+        "also turns p): take p_target - p": np.r_[p_target - R_target @ R.T @ p, w],
+        "the six numbers are in the wrong order: position first, then orientation, as the rows of J": np.r_[w, dp],
+        "a difference of two rotation vectors is not the turn between the two orientations: rotations do not add "
+        "like vectors (2.2). Find the single turn that takes R to R_target":
+        np.r_[dp, log_so3(R_target) - log_so3(R)],
+        "differences of roll, pitch and yaw are not a rotation vector: Euler-angle rates are not an angular "
+        "velocity (2.4). Find the single turn that takes R to R_target":
+        np.r_[dp, R_to_rpy(R_target) - R_to_rpy(R)],
+        "the turn is in degrees: J's angular rows are radians per second, so the turn is in radians, as log_so3 "
+        "returns it": np.r_[dp, np.rad2deg(w)],
+    }
+    for message, answer in wrong.items():
+        assert not np.allclose(got, answer, atol=1e-6), message
+
+    assert np.allclose(got1, [0.1, 0, 0, 0, 0, 0]), (
+        f"case 1 (no rotation, the target 0.1 m along x): expected [0.1, 0, 0, 0, 0, 0], got {np.round(got1, 3)}")
+    assert np.allclose(got[:3], dp), f"case 2: the position part should be {dp}, got {got[:3].round(3)}"
+    assert np.allclose(got[3:], w), f"case 2: the orientation part should be {w}, got {got[3:].round(3)}"
+    rng = np.random.default_rng(0)
+    for _ in range(5):                               # random poses, turns of up to 150°
+        R, p, dp = exp_so3(rng.normal(size=3)), rng.normal(size=3), rng.normal(size=3)
+        w = rng.normal(size=3)
+        w *= rng.uniform(0.1, 2.6) / np.linalg.norm(w)
+        got = np.asarray(fn(make_T(R, p), make_T(exp_so3(w) @ R, p + dp)), dtype=float)
+        assert np.allclose(got, np.r_[dp, w]), f"a random pose: expected {np.r_[dp, w].round(3)}, got {got.round(3)}"
+""",
+    r"""
+def my_pose_error(T, T_target):
+    p, R = T[:3, 3], T[:3, :3]                                 # where the hand is, and how it is turned
+    p_target, R_target = T_target[:3, 3], T_target[:3, :3]     # where it should be, and how it should be turned
+    turn = log_so3(R_target @ R.T)       # spinning at `turn` (world axes) for one second takes R to exp_so3(turn) @ R
+    return np.concatenate([p_target - p, turn])
+""", "my_pose_error")
+
+CELLS.append(md(r"""
+The package's `pose_error`, which the solver below uses, is the same few lines. The position part is target minus
+current. For the orientation: spinning at a constant $\omega$, in world axes, for one second turns $R$ into
+$\exp([\omega]_\times)\,R$ (2.3), so $\omega$ is the rotation vector of $R_\text{target} R^\top$. The turn the
+other way round has the opposite sign, and the same turn written in the hand's own axes,
+`log_so3(R.T @ R_target)`, has the right length but components that do not match the rows of $J$.
+"""))
+
+CELLS.append(src("kinematics", "pose_error"))
 
 CELLS.append(code(r"""
-model, data = load_panda()                         # the MuJoCo model of the Panda, as in Part 3
-chain = panda_chain(model)                         # its seven hinge joints as a Chain, ending at the tool point 'tcp'
+panda_model, panda_data = load_panda()             # the MuJoCo model of the Panda, as in Part 3
+panda = panda_chain(panda_model)                   # its seven hinge joints as a Chain, ending at the tool point 'tcp'
 q = PANDA_HOME
-J = jacobian(chain, q)
+J = jacobian(panda, q)
 print("J has shape", J.shape, "- rows: vx, vy, vz, wx, wy, wz;  columns: joints 1 to 7\n")
 print(J.round(2) + 0.0)
 
-J_position = numeric_jacobian(lambda x: fk(chain, x)[1][:3, 3], q)                  # nudge each joint, watch the hand's position
-R_now = fk(chain, q)[1][:3, :3]
-J_rotation = numeric_jacobian(lambda x: log_so3(fk(chain, x)[1][:3, :3] @ R_now.T), q)   # ... and its small turn, in world axes
+J_position = numeric_jacobian(lambda x: fk(panda, x)[1][:3, 3], q)                  # nudge each joint, watch the hand's position
+R_now = fk(panda, q)[1][:3, :3]
+J_rotation = numeric_jacobian(lambda x: log_so3(fk(panda, x)[1][:3, :3] @ R_now.T), q)   # ... and its small turn, in world axes
 print("\ntop three rows match finite differences of the position:    ", np.allclose(J[:3], J_position, atol=1e-6))
 print("bottom three rows match finite differences of the orientation:", np.allclose(J[3:], J_rotation, atol=1e-6))
 
-data.qpos[:7] = q; mujoco.mj_forward(model, data)
-jac_v, jac_w = np.zeros((3, model.nv)), np.zeros((3, model.nv))
-mujoco.mj_jacSite(model, data, jac_v, jac_w, model.site("tcp").id)                  # MuJoCo's own Jacobian of the same point
+panda_data.qpos[:7] = q; mujoco.mj_forward(panda_model, panda_data)
+jac_v, jac_w = np.zeros((3, panda_model.nv)), np.zeros((3, panda_model.nv))
+mujoco.mj_jacSite(panda_model, panda_data, jac_v, jac_w, panda_model.site("tcp").id)   # MuJoCo's own Jacobian of the same point
 print("all six rows match MuJoCo's mj_jacSite:                       ", np.allclose(J, np.vstack([jac_v, jac_w])[:, :7], atol=1e-6))
 """))
 
@@ -718,8 +751,8 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(md(r"""
-The solver is the loop of 4.4 with the damped step of exercise 4.2, six error components instead of two, and
-three practical additions. Read it line by line:
+The solver is the loop of 4.4 with its damped least-squares step and `pose_error`, six error components instead
+of two, and three practical additions. Read it line by line:
 """))
 
 CELLS.append(src("kinematics", "ik_dls"))
@@ -741,10 +774,10 @@ it by 40° about the vertical.
 """))
 
 CELLS.append(code(r"""
-T_home = fk(chain, PANDA_HOME)[1]
+T_home = fk(panda, PANDA_HOME)[1]
 T_target = make_T(rotz(np.deg2rad(40)) @ T_home[:3, :3], T_home[:3, 3] + [0.20, 0.25, -0.15])
-q_solution, info = ik_dls(chain, T_target, PANDA_HOME)
-errors = [np.linalg.norm(pose_error(fk(chain, q)[1], T_target)) for q in info["history"]]
+q_solution, info = ik_dls(panda, T_target, PANDA_HOME)
+errors = [np.linalg.norm(pose_error(fk(panda, q)[1], T_target)) for q in info["history"]]
 print("converged:", info["converged"], "after", info["iters"], "iterations;  final error", f"{info['error']:.1e}")
 print("error before each iteration:", np.array(errors).round(4))
 print("joint angles found (degrees):", np.rad2deg(q_solution).round(0) + 0.0)
@@ -753,8 +786,8 @@ camera = mujoco.MjvCamera()                                      # a viewpoint f
 camera.lookat[:], camera.distance, camera.azimuth, camera.elevation = [0.3, 0.0, 0.4], 1.7, 150, -20
 fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.7))
 for ax, q, title in zip(axes, [PANDA_HOME, q_solution], ["Home pose", "The pose that ik_dls found"]):
-    data.qpos[:7] = q; mujoco.mj_forward(model, data)
-    ax.imshow(render(model, data, camera=camera)); ax.axis("off"); ax.set_title(title)
+    panda_data.qpos[:7] = q; mujoco.mj_forward(panda_model, panda_data)
+    ax.imshow(render(panda_model, panda_data, camera=camera)); ax.axis("off"); ax.set_title(title)
 plt.tight_layout(); plt.show()
 """))
 
@@ -778,17 +811,17 @@ of 0.3 rad per joint).
 
 CELLS.append(code(r"""
 rng = np.random.default_rng(0)
-middle, half_range = (chain.upper + chain.lower) / 2, (chain.upper - chain.lower) / 2
+middle, half_range = (panda.upper + panda.lower) / 2, (panda.upper - panda.lower) / 2
 n_targets, from_home, from_near, failures = 30, 0, 0, []
 for _ in range(n_targets):
-    q_goal = middle + 0.8 * rng.uniform(-half_range, half_range)          # the middle 80% of every joint's range
-    T_goal = fk(chain, q_goal)[1]
-    q_end, info = ik_dls(chain, T_goal, PANDA_HOME)
+    q_answer = middle + 0.8 * rng.uniform(-half_range, half_range)        # the middle 80% of every joint's range
+    T_goal = fk(panda, q_answer)[1]
+    q_end, info = ik_dls(panda, T_goal, PANDA_HOME)
     from_home += info["converged"]
     if not info["converged"]:
-        failures.append((T_goal, bool(np.any((q_end <= chain.lower) | (q_end >= chain.upper)))))
-    q_near = np.clip(q_goal + rng.normal(0, 0.3, 7), chain.lower, chain.upper)
-    from_near += ik_dls(chain, T_goal, q_near)[1]["converged"]
+        failures.append((T_goal, bool(np.any((q_end <= panda.lower) | (q_end >= panda.upper)))))
+    q_near = np.clip(q_answer + rng.normal(0, 0.3, 7), panda.lower, panda.upper)
+    from_near += ik_dls(panda, T_goal, q_near)[1]["converged"]
 
 print(f"from the home pose:        {from_home} of {n_targets} reachable targets solved ({100 * from_home / n_targets:.0f}%)")
 print(f"from a start near the goal: {from_near} of {n_targets} solved ({100 * from_near / n_targets:.0f}%)")
@@ -816,7 +849,7 @@ rescued, attempts = 0, []
 for T_goal, _ in failures:
     for attempt in range(1, 6):                                            # up to five restarts from random joint angles
         q_random = middle + 0.8 * rng.uniform(-half_range, half_range)
-        if ik_dls(chain, T_goal, q_random)[1]["converged"]:
+        if ik_dls(panda, T_goal, q_random)[1]["converged"]:
             rescued += 1; attempts.append(attempt)
             break
 print(f"{rescued} of the {len(failures)} failed targets solved by restarting from random joint angles;  restarts needed: {attempts}")
@@ -844,7 +877,7 @@ q_path, iterations, q = [], [], PANDA_HOME
 for angle in np.linspace(0, 2 * np.pi, 36):
     T_waypoint = T_home.copy()                                             # the home orientation: gripper pointing down
     T_waypoint[:3, 3] = centre + radius * np.array([0.0, np.sin(angle), np.cos(angle)])
-    q, info = ik_dls(chain, T_waypoint, q)                                 # start from the previous waypoint's answer
+    q, info = ik_dls(panda, T_waypoint, q)                                 # start from the previous waypoint's answer
     assert info["converged"]
     q_path.append(q); iterations.append(info["iters"])
 q_path = np.array(q_path)
@@ -852,8 +885,8 @@ print("iterations per waypoint:", iterations)
 
 clip = []
 for q in q_path:
-    data.qpos[:7] = q; mujoco.mj_forward(model, data)
-    clip.append(render(model, data, camera=camera))
+    panda_data.qpos[:7] = q; mujoco.mj_forward(panda_model, panda_data)
+    clip.append(render(panda_model, panda_data, camera=camera))
 show_video(clip, fps=12, width=480)
 """))
 
@@ -907,24 +940,24 @@ def self_motion(q_start, T_hold, sign, step=0.03, max_steps=300):
     '''Joint configurations met while sliding along the null space of J from q_start, the hand held at T_hold.'''
     q, previous, visited = np.array(q_start, dtype=float), None, [np.array(q_start, dtype=float)]
     for _ in range(max_steps):
-        n = np.linalg.svd(jacobian(chain, q))[2][-1]                # the right singular vector with no singular value
+        n = np.linalg.svd(jacobian(panda, q))[2][-1]                # the right singular vector with no singular value
         n = sign * n if previous is None else n * np.sign(n @ previous)   # an SVD does not fix the sign: keep going the same way
         q_next = q + step * n
-        if np.any(q_next < chain.lower) or np.any(q_next > chain.upper):
+        if np.any(q_next < panda.lower) or np.any(q_next > panda.upper):
             break                                                   # a joint has reached its limit
-        q, info = ik_dls(chain, T_hold, q_next)                     # remove the small drift of the hand
+        q, info = ik_dls(panda, T_hold, q_next)                     # remove the small drift of the hand
         previous = n
         visited.append(q.copy())
     return np.array(visited)
 
-n_home = np.linalg.svd(jacobian(chain, PANDA_HOME))[2][-1]
+n_home = np.linalg.svd(jacobian(panda, PANDA_HOME))[2][-1]
 print("null direction at the home pose:", n_home.round(2) + 0.0)
-print("J @ n =", (jacobian(chain, PANDA_HOME) @ n_home).round(12) + 0.0)
+print("J @ n =", (jacobian(panda, PANDA_HOME) @ n_home).round(12) + 0.0)
 
 one_way, other_way = self_motion(PANDA_HOME, T_home, +1), self_motion(PANDA_HOME, T_home, -1)
 sweep = np.vstack([other_way[::-1], one_way])                       # from one end, through home, to the other end
-hand_poses = np.array([fk(chain, q)[1] for q in sweep])
-elbow_path = np.array([fk(chain, q)[0][3][:3, 3] for q in sweep])        # the origin of joint 4's frame: the elbow
+hand_poses = np.array([fk(panda, q)[1] for q in sweep])
+elbow_path = np.array([fk(panda, q)[0][3][:3, 3] for q in sweep])        # the origin of joint 4's frame: the elbow
 print(f"\n{len(sweep)} configurations.  Joint 1 goes from {np.rad2deg(sweep[0, 0]):.0f}° to {np.rad2deg(sweep[-1, 0]):.0f}°;"
       f"  the elbow swings from y = {elbow_path[0, 1]:.2f} m on one side to y = {elbow_path[-1, 1]:.2f} m on the other")
 print(f"largest movement of the hand along the way: {1000 * np.abs(hand_poses[:, :3, 3] - T_home[:3, 3]).max():.2f} mm,"
@@ -935,8 +968,8 @@ CELLS.append(code(r"""
 there_and_back = np.r_[sweep[::12], sweep[::-12]]                   # every 12th configuration, forwards then backwards
 clip = []
 for q in there_and_back:
-    data.qpos[:7] = q; mujoco.mj_forward(model, data)
-    clip.append(render(model, data, camera=camera))
+    panda_data.qpos[:7] = q; mujoco.mj_forward(panda_model, panda_data)
+    clip.append(render(panda_model, panda_data, camera=camera))
 show_video(clip, fps=12, width=480)
 """))
 
@@ -968,7 +1001,7 @@ hand three times: with no preference, and with a preferred posture taken from ei
 """))
 
 CELLS.append(code(r"""
-J = jacobian(chain, PANDA_HOME)
+J = jacobian(panda, PANDA_HOME)
 N = np.eye(7) - np.linalg.pinv(J) @ J                               # the null-space projector at the home pose
 z = np.array([1.0, -2.0, 0.5, 3.0, -1.0, 0.7, 2.0])                 # any joint move at all
 print("hand velocity of z:           ", (J @ z).round(3))
@@ -978,10 +1011,10 @@ quarter = len(sweep) // 4
 postures = {"no preference": None, "lean to one side": sweep[quarter], "lean to the other": sweep[-quarter]}
 print()
 for name, q_posture in postures.items():
-    q_found, info = ik_dls(chain, T_home, q_solution, q_posture=q_posture, k_posture=0.5)
-    T_found = fk(chain, q_found)[1]
+    q_found, info = ik_dls(panda, T_home, q_solution, q_posture=q_posture, k_posture=0.5)
+    T_found = fk(panda, q_found)[1]
     print(f"{name:18s} converged: {info['converged']};  hand at {T_found[:3, 3].round(3) + 0.0};"
-          f"  elbow at y = {fk(chain, q_found)[0][3][1, 3].round(2) + 0.0:5.2f} m;  joint 1 at {np.rad2deg(q_found[0]).round(0) + 0.0:4.0f}°")
+          f"  elbow at y = {fk(panda, q_found)[0][3][1, 3].round(2) + 0.0:5.2f} m;  joint 1 at {np.rad2deg(q_found[0]).round(0) + 0.0:4.0f}°")
 """))
 
 CELLS.append(md(r"""

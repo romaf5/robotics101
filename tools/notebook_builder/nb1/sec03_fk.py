@@ -43,6 +43,7 @@ CELLS.append(video(3))
 CELLS.append(code(r"""
 from r101.geometry import wrap_angle, rot2, exp_so3, log_so3, R_from_quat, make_T, transform_points   # Parts 1, 2
 from r101.plot3d import XYZ, axes_3d, draw_frame                                                      # x red, y green, z blue
+from r101.plot2d import draw_planar_arm                                                               # the arm of Part 1's figures
 """))
 
 # ------------------------------------------------------------------------------------------------------ 3.1
@@ -74,32 +75,23 @@ CELLS.append(src("kinematics", "fk_planar"))
 
 CELLS.append(code(r"""
 lengths = np.array([1.0, 0.7])                    # l1, l2 in metres
-q = np.deg2rad([25.0, 40.0])                      # shoulder, elbow
+q_arm = np.deg2rad([25.0, 40.0])                  # shoulder, elbow
 
-points = fk_planar(q, lengths)
+points = fk_planar(q_arm, lengths)
 print("base, elbow, hand (one per row):\n", points.round(3))
-x = lengths[0] * np.cos(q[0]) + lengths[1] * np.cos(q[0] + q[1])
-y = lengths[0] * np.sin(q[0]) + lengths[1] * np.sin(q[0] + q[1])
+x = lengths[0] * np.cos(q_arm[0]) + lengths[1] * np.cos(q_arm[0] + q_arm[1])
+y = lengths[0] * np.sin(q_arm[0]) + lengths[1] * np.sin(q_arm[0] + q_arm[1])
 print("the formula, typed out:          ", np.round([x, y], 3))
-
-
-def draw_arm(ax, q, lengths, color=INK2, alpha=1.0, label=None):
-    '''Draw a planar arm: links as a thick line, joints as rings, the hand as a yellow dot.'''
-    pts = fk_planar(q, lengths)
-    ax.plot(*pts.T, color=color, lw=4, alpha=alpha, solid_capstyle="round", label=label)
-    ax.plot(*pts[:-1].T, "o", color="white", mec=PALETTE[0], mew=2, ms=9, alpha=alpha)
-    ax.plot(*pts[-1], "o", color=PALETTE[3], mec=INK2, ms=9, alpha=alpha)
-    return pts
 
 
 from matplotlib.patches import Arc
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.2))
-base, elbow, hand = draw_arm(left, q, lengths)
+base, elbow, hand = draw_planar_arm(left, q_arm, lengths)        # it returns the points it drew
 for start, end, k in [(base, elbow, 0), (elbow, hand, 1)]:           # the two right triangles
     left.plot([start[0], end[0], end[0]], [start[1], start[1], end[1]], color=PALETTE[k], lw=1.5, ls="--")
 left.plot(*np.array([elbow, elbow + 0.5 * (elbow - base)]).T, color=MUTED, lw=1.2, ls=":")    # link 1, continued
-q_deg = np.rad2deg(q)
+q_deg = np.rad2deg(q_arm)
 left.add_patch(Arc(base, 0.7, 0.7, theta1=0, theta2=q_deg[0], color=PALETTE[0], lw=1.5))
 left.add_patch(Arc(elbow, 0.5, 0.5, theta1=q_deg[0], theta2=q_deg.sum(), color=PALETTE[1], lw=1.5))
 left.text(0.4, 0.06, "$q_1$", color=PALETTE[0])
@@ -111,9 +103,9 @@ left.text(hand[0] + 0.04, (elbow[1] + hand[1]) / 2, r"$l_2\sin(q_1+q_2)$", color
 left.set(xlim=(-0.3, 1.95), ylim=(-0.3, 1.35), aspect="equal")
 finish(left, "Two triangles, stacked", "x (m)", "y (m)", legend=False)
 
-draw_arm(right, q, lengths, alpha=0.35, label="q = (25°, 40°)")
-draw_arm(right, q + np.deg2rad([30, 0]), lengths, color=PALETTE[0], label="shoulder +30°")
-draw_arm(right, q + np.deg2rad([0, 30]), lengths, color=PALETTE[1], label="elbow +30°")
+draw_planar_arm(right, q_arm, lengths, alpha=0.35, label="q = (25°, 40°)")
+draw_planar_arm(right, q_arm + np.deg2rad([30, 0]), lengths, color=PALETTE[0], label="shoulder +30°")
+draw_planar_arm(right, q_arm + np.deg2rad([0, 30]), lengths, color=PALETTE[1], label="elbow +30°")
 right.set(xlim=(-0.45, 1.8), ylim=(-0.3, 1.75), aspect="equal")
 finish(right, "Turning one joint at a time", "x (m)", "y (m)", legend=False)
 right.legend(loc="upper right")
@@ -176,17 +168,17 @@ def se2(theta, x, y):
     return T
 
 
-l1, l2 = lengths
-T_base_1 = se2(q[0], 0.0, 0.0)          # frame 1: at the shoulder, turned by q1
-T_1_2 = se2(q[1], l1, 0.0)              # frame 2: at the end of link 1, turned by q2 from link 1
+l1, l2 = lengths                        # the arm of 3.1, at q_arm
+T_base_1 = se2(q_arm[0], 0.0, 0.0)      # frame 1: at the shoulder, turned by q1
+T_1_2 = se2(q_arm[1], l1, 0.0)          # frame 2: at the end of link 1, turned by q2 from link 1
 T_2_tip = se2(0.0, l2, 0.0)             # the hand: at the end of link 2
 
 T_base_tip = T_base_1 @ T_1_2 @ T_2_tip
 print("T_base_tip =\n", T_base_tip.round(3))
 print("\nits last column is the hand:   ", T_base_tip[:2, 2].round(3))
-print("fk_planar gives the same hand: ", np.allclose(T_base_tip[:2, 2], fk_planar(q, lengths)[-1]))
+print("fk_planar gives the same hand: ", np.allclose(T_base_tip[:2, 2], fk_planar(q_arm, lengths)[-1]))
 heading = np.arctan2(T_base_tip[1, 0], T_base_tip[0, 0])
-print(f"direction of the hand's x axis: {np.rad2deg(heading):.0f}°   (q1 + q2 = {np.rad2deg(q.sum()):.0f}°)")
+print(f"direction of the hand's x axis: {np.rad2deg(heading):.0f}°   (q1 + q2 = {np.rad2deg(q_arm.sum()):.0f}°)")
 """))
 
 CELLS.append(md(r"""
@@ -214,7 +206,7 @@ sensor_base = (T_base_2 @ sensor_2)[:2]
 print("the sensor in the base frame:", sensor_base.round(3))
 
 fig, ax = plt.subplots(figsize=(5.6, 4.6))
-draw_arm(ax, q, lengths)
+draw_planar_arm(ax, q_arm, lengths)
 for name, T, offset in [("base", np.eye(3), (0.0, -0.13)), ("frame 1", T_base_1, (-0.38, 0.1)),
                         ("frame 2", T_base_2, (0.1, -0.1)), ("tip", T_base_tip, (0.1, -0.04))]:
     for i in range(2):                            # column i of the rotation block is the frame's axis i
@@ -382,7 +374,7 @@ the x axis of joint 1's frame, and the tip $l_2$ along the x axis of joint 2's f
 
 CELLS.append(code(r"""
 lengths = np.array([1.0, 0.7])                    # the arm of 3.1: l1, l2 in metres
-q = np.deg2rad([25.0, 40.0])                      # shoulder, elbow
+q_arm = np.deg2rad([25.0, 40.0])                  # shoulder, elbow
 l1, l2 = lengths
 z_axis = np.array([0.0, 0.0, 1.0])
 planar_chain = Chain(T_fixed=np.array([np.eye(4), make_T(np.eye(3), [l1, 0, 0])]),
@@ -390,9 +382,9 @@ planar_chain = Chain(T_fixed=np.array([np.eye(4), make_T(np.eye(3), [l1, 0, 0])]
                      T_tip=make_T(np.eye(3), [l2, 0, 0]),
                      lower=np.full(2, -np.pi), upper=np.full(2, np.pi))
 
-frames, T_tip = fk(planar_chain, q)
+frames, T_tip = fk(planar_chain, q_arm)
 print("tip position from the generic fk:", T_tip[:3, 3].round(3))
-print("same as fk_planar:               ", np.allclose(T_tip[:2, 3], fk_planar(q, lengths)[-1]))
+print("same as fk_planar:               ", np.allclose(T_tip[:2, 3], fk_planar(q_arm, lengths)[-1]))
 print("origins of the joint frames:     ", [T[:3, 3].round(3).tolist() for T in frames])
 """))
 
@@ -617,7 +609,7 @@ for ax, hands, title in [(axes[0], hands_free, "Joints that turn freely"), (axes
     ax.scatter(*hands.T, s=1, color=PALETTE[3], alpha=0.5, rasterized=True)
     for radius in (abs(l1 - l2), l1 + l2):
         ax.plot(*(radius * circle), color=MUTED, lw=1.2, ls="--")
-    draw_arm(ax, q_arm, lengths)
+    draw_planar_arm(ax, q_arm, lengths)
     ax.set(xlim=(-1.85, 1.85), ylim=(-1.85, 1.85), aspect="equal")
     finish(ax, title, "x (m)", "y (m)", legend=False)
 plt.tight_layout(); plt.show()
@@ -730,13 +722,13 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(code(r"""
-_, T_home = fk(chain, PANDA_HOME)                            # the tool at home, as in 3.3
+_, T_base_tcp = fk(chain, PANDA_HOME)                        # the tool at home, as in 3.3
 rng = np.random.default_rng(0)
 for offset_deg in [0.02, 0.1, 0.5]:
     errors = []
     for _ in range(200):                                     # 200 random arms, each with its own encoder offsets
         offsets = np.deg2rad(offset_deg) * rng.choice([-1.0, 1.0], size=7)
-        errors.append(np.linalg.norm(fk(chain, PANDA_HOME + offsets)[1][:3, 3] - T_home[:3, 3]))
+        errors.append(np.linalg.norm(fk(chain, PANDA_HOME + offsets)[1][:3, 3] - T_base_tcp[:3, 3]))
     print(f"every encoder zero off by {offset_deg:4.2f}°  ->  the hand is misplaced by {1000 * np.mean(errors):4.1f} mm on average,"
           f" {1000 * np.max(errors):4.1f} mm at worst")
 """))

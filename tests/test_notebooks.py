@@ -81,3 +81,63 @@ def test_notebook_runs_clean_in_fast_mode_on_cpu(n, solutions, tmp_path):
                         "--fast", "--device", "cpu"], capture_output=True, text=True)
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]
     _assert_every_exercise_checked(nbformat.read(str(dst), as_version=4), *_exercises_in_sections(n), solutions)
+
+
+def _rerun_notebook(n, parts):
+    """Notebook n run top to bottom on the CPU, then every code cell of `parts` re-run twice: first each cell alone,
+    in the namespace Run All left (restored before every cell), then each Part's cells in order, one Part after the
+    other.  Returns (all cells, executed, [(index of the cell re-run, its executed copy)])."""
+    import copy, os
+    from nbclient import NotebookClient
+    nb = assemble.build(n)
+    n_first = len(nb.cells)
+    targets = [i for p in parts for i, c in enumerate(nb.cells[:n_first])
+               if c.cell_type == "code" and c.metadata.get("part") == p]
+
+    def rerun(i):
+        c = copy.deepcopy(nb.cells[i])
+        c.metadata["rerun_of"] = i
+        return c
+
+    restore = "globals().update(_after_run_all)"
+    extra = [nbformat.v4.new_code_cell("_after_run_all = dict(globals())")]
+    for i in targets:                                    # each cell alone, as if it were the first one re-run
+        extra += [nbformat.v4.new_code_cell(restore), rerun(i)]
+    extra.append(nbformat.v4.new_code_cell(restore))
+    extra += [rerun(i) for i in targets]                 # Part 1 in order, then Part 2, then Part 3
+    nb.cells += extra
+    for k, c in enumerate(nb.cells):
+        c["id"] = f"cell-{k}"                            # the copies would repeat their originals' ids
+    old = os.environ.get("R101_DEVICE")
+    os.environ["R101_DEVICE"] = "cpu"                    # the kernel inherits it
+    try:
+        NotebookClient(nb, timeout=600, kernel_name="python3", allow_errors=True,
+                       resources={"metadata": {"path": str(assemble.ROOT)}},
+                       extra_arguments=["--IPKernelApp.log_level=ERROR"]).execute()
+    finally:
+        os.environ.pop("R101_DEVICE") if old is None else os.environ.update(R101_DEVICE=old)
+    return nb.cells, [(c.metadata["rerun_of"], c) for c in nb.cells[n_first:] if "rerun_of" in c.metadata]
+
+
+def _outputs(cell, kind):
+    if kind == "text":
+        return "".join(o.get("text", "") for o in cell.outputs if o.output_type == "stream")
+    return [o.data.get(kind) for o in cell.outputs if "data" in o and kind in o.data]
+
+
+@pytest.mark.slow
+def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
+    # A learner goes back after Run All and re-runs a cell of an earlier Part (quiz 1.1 invites exactly that). The
+    # static check of the same property is tests/test_cross_part_names.py; this one executes it.
+    cells, reruns = _rerun_notebook(1, parts=(1, 2, 3))
+    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (1, 2, 3) and "rerun_of" not in c.metadata
+                 for c in cells)
+    assert n_code > 50 and len(reruns) == 2 * n_code
+    errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
+    assert not errors, f"re-running cells of Parts 1 to 3 after Run All raised: {errors}"
+    changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
+               if _outputs(c, kind) != _outputs(cells[i], kind)
+               # MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
+               # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
+               and not (kind == "text/html" and "render(" in cells[i].source)]
+    assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
