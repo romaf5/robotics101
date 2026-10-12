@@ -289,29 +289,37 @@ def hang_bound(timeout):
     return timeout + inspect.signature(render.kill_group).parameters["grace"].default + 20
 
 
-def _gone(pid, wait=30.0):
-    """True once `pid` has exited (within `wait` seconds; it has been killed already, so it should take none).
-    os.kill(pid, 0) works everywhere; on Linux a zombie also counts as gone (it runs nothing; its parent was killed
-    and the reaper has not collected it yet)."""
-    import os, sys, time
-    deadline = time.monotonic() + wait
-    while True:
+def _running(pid):
+    """False once `pid` runs nothing: it does not exist, or (Linux) it is a zombie whose killed parent has not been
+    reaped yet.  The process can disappear between any two of these calls; whichever call notices it says so."""
+    import os, sys
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False                                                # no such process
+    except PermissionError:
+        pass                                                        # exists, owned by someone else
+    if sys.platform.startswith("linux"):
         try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except PermissionError:
-            pass                                                    # exists, owned by someone else
-        else:
-            if sys.platform.startswith("linux"):
-                try:
-                    if pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z":
-                        return True
-                except FileNotFoundError:
-                    return True
+            stat = pathlib.Path(f"/proc/{pid}/stat").read_text()
+        except (FileNotFoundError, ProcessLookupError):
+            return False                                            # reaped before or during the read
+        fields = stat.rpartition(")")[2].split()
+        if not fields or fields[0] == "Z":
+            return False                                            # an empty read (reaped mid-read) or a zombie
+    return True
+
+
+def _gone(pid, wait=30.0):
+    """True once `pid` runs nothing (see `_running`), checked every 0.2 s for up to `wait` seconds; it has been
+    killed already, so it should take none."""
+    import time
+    deadline = time.monotonic() + wait
+    while _running(pid):
         if time.monotonic() > deadline:
             return False
         time.sleep(0.2)
+    return True
 
 
 def test_run_manim_kills_the_whole_process_group_on_timeout(tmp_path):
