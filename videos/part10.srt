@@ -107,138 +107,138 @@ go. It heads for the goal first, and finds a path
 of the same length after visiting far fewer cells.
 
 28
-00:01:56,778 --> 00:01:59,960
+00:01:56,766 --> 00:01:59,948
 Every point of that path is a posture, so the arm
 
 29
-00:02:00,060 --> 00:02:03,710
+00:02:00,048 --> 00:02:03,698
 can simply replay it. And this time, it touches nothing.
 
 30
-00:02:05,210 --> 00:02:09,010
+00:02:05,166 --> 00:02:08,966
 Why not always do this? Count the cells. At three degrees per
 
 31
-00:02:09,110 --> 00:02:13,806
+00:02:09,066 --> 00:02:13,762
 cell, two joints need about fourteen thousand. Three joints need almost two
 
 32
-00:02:13,906 --> 00:02:17,642
+00:02:13,862 --> 00:02:17,598
 million. A real arm can have seven joints, and then its grid
 
 33
-00:02:17,742 --> 00:02:21,478
+00:02:17,698 --> 00:02:21,434
 has hundreds of trillions of cells. Nobody can fill that in.
 
 34
-00:02:23,178 --> 00:02:26,522
+00:02:23,133 --> 00:02:26,477
 So do not fill in the picture. Sample it. A rapidly
 
 35
-00:02:26,622 --> 00:02:30,642
+00:02:26,577 --> 00:02:30,597
 exploring random tree starts as a single point. Pick a random
 
 36
-00:02:30,742 --> 00:02:34,289
+00:02:30,697 --> 00:02:34,244
 spot. Find the nearest point of the tree. And grow one
 
 37
-00:02:34,389 --> 00:02:37,598
+00:02:34,344 --> 00:02:37,553
 short step toward the spot, if that step is free.
 
 38
-00:02:37,665 --> 00:02:40,954
+00:02:37,633 --> 00:02:40,922
 Repeat that, and the tree spreads into empty space by
 
 39
-00:02:41,054 --> 00:02:44,855
+00:02:41,022 --> 00:02:44,823
 itself, checking only the postures it actually visits. When a
 
 40
-00:02:44,955 --> 00:02:47,861
+00:02:44,923 --> 00:02:47,829
 branch reaches the goal, the tree holds a path.
 
 41
-00:02:49,361 --> 00:02:52,952
+00:02:49,300 --> 00:02:52,891
 That path wanders. A variant called RRT* repairs the
 
 42
-00:02:53,052 --> 00:02:56,146
+00:02:52,991 --> 00:02:56,085
 tree while it grows. Each new point joins the
 
 43
-00:02:56,246 --> 00:02:59,341
+00:02:56,185 --> 00:02:59,280
 tree by the cheapest route back to the start.
 
 44
-00:02:59,491 --> 00:03:02,568
+00:02:59,433 --> 00:03:02,510
 Then the new point is offered to its neighbors as a
 
 45
-00:03:02,668 --> 00:03:06,554
+00:03:02,610 --> 00:03:06,496
 shortcut. This branch reached the start by a detour. Through the
 
 46
-00:03:06,654 --> 00:03:09,731
+00:03:06,596 --> 00:03:09,673
 new point, its way back is shorter. So it drops its
 
 47
-00:03:09,831 --> 00:03:12,783
+00:03:09,773 --> 00:03:12,725
 old parent, and is rewired through the new point.
 
 48
-00:03:12,950 --> 00:03:16,954
+00:03:12,900 --> 00:03:16,904
 Repeat that for every new point, and the whole tree straightens out.
 
 49
-00:03:17,116 --> 00:03:20,977
+00:03:17,066 --> 00:03:20,927
 After the same number of steps, on the same random points,
 
 50
-00:03:21,077 --> 00:03:24,528
+00:03:21,027 --> 00:03:24,478
 RRT* has a much straighter tree, and a shorter path.
 
 51
-00:03:26,250 --> 00:03:29,858
+00:03:26,200 --> 00:03:29,808
 Either way, the planner returns a list of postures. Cut the
 
 52
-00:03:29,958 --> 00:03:33,126
+00:03:29,908 --> 00:03:33,076
 corners that can be cut, give the path a timing, and
 
 53
-00:03:33,226 --> 00:03:36,206
+00:03:33,176 --> 00:03:36,156
 hand it to the controller from the last notebook.
 
 54
-00:03:37,806 --> 00:03:41,410
+00:03:37,766 --> 00:03:41,371
 None of this needed the picture. It only needed an answer
 
 55
-00:03:41,510 --> 00:03:44,920
+00:03:41,471 --> 00:03:44,880
 to one question: is this posture free? That is why the
 
 56
-00:03:45,020 --> 00:03:48,170
+00:03:44,980 --> 00:03:48,130
 same tree also works for an arm with seven joints.
 
 57
-00:03:49,670 --> 00:03:53,977
+00:03:49,600 --> 00:03:53,907
 Plan in configuration space, where the whole robot is a point. And
 
 58
-00:03:54,077 --> 00:03:57,250
+00:03:54,007 --> 00:03:57,180
 when that space is too big for a grid, sample it.
 
 59
-00:03:58,150 --> 00:04:01,899
+00:03:58,066 --> 00:04:01,815
 Planning fills the plan box of the loop: it is what you add
 
 60
-00:04:01,999 --> 00:04:06,400
+00:04:01,915 --> 00:04:06,317
 when something is in the way. But every planner here was told exactly
 
 61
-00:04:06,500 --> 00:04:09,858
+00:04:06,417 --> 00:04:09,774
 where the robot is. Next: how a robot finds that out.
 
