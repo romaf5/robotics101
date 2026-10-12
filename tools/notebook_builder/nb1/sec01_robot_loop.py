@@ -707,18 +707,18 @@ its numbers relate to the world. In 1.1 the model was `fk_planar`, together with
 | | 13 Perception | sense | cameras, depth, point clouds |
 | 4 Learning to act | 14 RL for robots | plan, control | a policy trained in thousands of parallel simulations |
 | | 15 Sim-to-real | plan, control | making that policy survive the real world |
-| | 16 Imitation learning | sense → control | a network copies demonstrations, from observation to command |
-| | 17 Action chunking and ACT | sense → control | predicting a stretch of motion at a time |
-| | 18 Diffusion and flow policies | sense → control | generating actions by denoising |
+| | 16 Imitation learning | plan, control | a network copies demonstrations, from the state to a command |
+| | 17 Action chunking and ACT | plan, control | predicting a stretch of motion at a time |
+| | 18 Diffusion and flow policies | plan, control | generating actions by denoising |
 | 5 The frontier | 19 Vision-language-action models | sense → control | a small model from camera images and words to actions |
 | | 20 World models | model | a learned model of the world, to plan inside |
 | | 21 Humanoids | plan, control | balance and whole-body motion |
 | | 22 The map | all of them | everything compared, and where to go next |
 
-"sense → control" means the four boxes sense, estimate, plan and control at once: from Part 16 on, one network
-maps what the robot observes straight to motor commands. In notebook 4 (Parts 14 to 18) what it observes is a
-short list of numbers, the state; the first policy that takes camera images is the small vision-language-action
-model of Part 19.
+"sense → control" means the four boxes sense, estimate, plan and control at once: one network maps what a camera
+sees straight to motor commands. The learned policies of notebook 4 (Parts 14 to 18) do less: the simulator hands
+them the state, a short list of numbers, so they do the work of plan and control only. The first policy that takes
+camera images, and with them the sense and estimate boxes, is the small vision-language-action model of Part 19.
 
 No row fills the **act** box, and that is deliberate: act is the motors and the world, which you do not write
 but which a simulator plays for you. Part 5 explains what the simulator computes when it plays that part.

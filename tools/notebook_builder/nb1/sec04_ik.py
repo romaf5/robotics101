@@ -494,6 +494,7 @@ methods = {
     "damped least squares, λ = 0.1": lambda J, e: J.T @ np.linalg.solve(J @ J.T + 0.1**2 * np.eye(2), e),
     "damped least squares, λ = 0.3": lambda J, e: J.T @ np.linalg.solve(J @ J.T + 0.3**2 * np.eye(2), e),
 }
+method_colors = [PALETTE[0], PALETTE[1], PALETTE[2], PALETTE[4]]  # pink, not yellow: yellow marks the hand
 q0 = np.deg2rad([20.0, 30.0])                                    # where every method starts
 """))
 
@@ -504,8 +505,8 @@ draw_planar_arm(left, q0, links, alpha=0.35)
 for k, (name, step) in enumerate(methods.items()):
     visited, errors = ik_iterate(step, q0, target)
     tips = np.array([fk_planar(q, links)[-1] for q in visited])
-    left.plot(*tips.T, ".-", color=PALETTE[k], lw=1.2, ms=5)
-    right.semilogy(np.maximum(errors, 1e-16), color=PALETTE[k], label=name)
+    left.plot(*tips.T, ".-", color=method_colors[k], lw=1.2, ms=5)
+    right.semilogy(np.maximum(errors, 1e-16), color=method_colors[k], label=name)
     reached = f"after {np.argmax(errors < 1e-3):2d} steps" if np.any(errors < 1e-3) else "not in 40 steps"
     print(f"{name:31s} error below 1 mm {reached};   error after 40 steps: {np.linalg.norm(target - tips[-1]):.1e} m")
 draw_planar_arm(left, visited[-1], links)
@@ -542,8 +543,8 @@ fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.6))
 for k, (name, step) in enumerate(methods.items()):
     visited, errors = ik_iterate(step, q0, target)
     biggest_move = np.abs(np.diff(visited, axis=0)).max(axis=1)            # the largest joint move of each step (rad)
-    left.semilogy(errors, color=PALETTE[k], label=name)
-    right.semilogy(np.maximum(biggest_move, 1e-4), color=PALETTE[k])
+    left.semilogy(errors, color=method_colors[k], label=name)
+    right.semilogy(np.maximum(biggest_move, 1e-4), color=method_colors[k])
     print(f"{name:31s} error after 40 steps {np.linalg.norm(target - fk_planar(visited[-1], links)[-1]):.3f} m;   joint move: "
           f"largest {biggest_move.max():5.2f} rad, in the last step {biggest_move[-1]:.4f} rad")
 print(f"the closest the tip can get: {np.linalg.norm(target) - links.sum():.3f} m")
@@ -845,18 +846,22 @@ The first remedy is the one you would use for any local optimiser: start again f
 """))
 
 CELLS.append(code(r"""
+restart_rng = np.random.default_rng(1)                                     # its own generator: the same result however often the cell runs
 rescued, attempts = 0, []
 for T_goal, _ in failures:
     for attempt in range(1, 6):                                            # up to five restarts from random joint angles
-        q_random = middle + 0.8 * rng.uniform(-half_range, half_range)
+        q_random = middle + 0.8 * restart_rng.uniform(-half_range, half_range)
         if ik_dls(panda, T_goal, q_random)[1]["converged"]:
             rescued += 1; attempts.append(attempt)
             break
-print(f"{rescued} of the {len(failures)} failed targets solved by restarting from random joint angles;  restarts needed: {attempts}")
+print(f"{rescued} of the {len(failures)} failed targets solved within five restarts from random joint angles;  restarts needed: {attempts}")
 """))
 
 CELLS.append(md(r"""
-Random restarts rescue the failed targets, each within a few tries (the list shows how many). Real IK
+Random restarts rescue most of the failed targets: the line above says how many of them within five restarts,
+and how many restarts each rescued target needed. (The cell has a random generator of its own, so it prints the
+same line every time. With other seeds, five restarts rescued between 6 and 8 of these 8 targets; allowing 20
+restarts rescued all 8 for 45 of 50 seeds.) Real IK
 solvers do exactly this, usually with several starts running in parallel. The second remedy is to make sure
 the start is close, and for a robot that is the normal situation.
 """))

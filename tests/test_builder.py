@@ -81,7 +81,7 @@ def test_import_cell_on_the_wrong_kernel_says_which_kernel_to_choose(monkeypatch
     assert "kernel" in str(error.value) and len(str(error.value)) < 120
 
 
-MPS_FALLBACK ='os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")'
+MPS_FALLBACK = 'os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")'
 
 
 @pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))
