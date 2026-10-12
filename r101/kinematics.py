@@ -105,6 +105,8 @@ class Chain:
 
 def fk(chain, q):
     """Forward kinematics: (list of the n joint frames in world, 4x4 tip pose in world) at joint angles q."""
+    if len(q) != len(chain.axes):  # zip below would silently drop joints or angles
+        raise ValueError(f"{len(q)} joint angles given for a chain of {len(chain.axes)} joints")
     T = np.eye(4)
     frames = []
     for T_fixed, axis, q_i in zip(chain.T_fixed, chain.axes, q):

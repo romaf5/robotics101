@@ -150,6 +150,20 @@ def test_fk_and_jacobian_do_not_modify_q(panda):
     fk(chain, q); jacobian(chain, q)
     assert np.array_equal(q, PANDA_HOME)
 
+@pytest.mark.parametrize("n", [6, 8])
+def test_fk_and_jacobian_refuse_a_q_of_the_wrong_length(panda, n):
+    _, _, chain = panda
+    for f in (fk, jacobian):
+        with pytest.raises(ValueError, match=rf"{n} joint angles.*7 joints"):
+            f(chain, np.zeros(n))
+
+def test_robots_does_not_load_the_dynamics_of_notebook_2():
+    import subprocess, sys
+    code = ("import sys, r101.robots as r; r.load_panda(); print('r101.dynamics' in sys.modules); "
+            "r.load_arm2(); print('r101.dynamics' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert out.stdout.split() == ["False", "True"], out.stdout + out.stderr
+
 def test_pose_error_is_zero_for_equal_poses_and_the_rotation_vector_for_a_pure_rotation():
     T = make_T(rotx(0.4), [0.1, 0.2, 0.3])
     assert np.allclose(pose_error(T, T), 0)

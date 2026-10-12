@@ -516,7 +516,7 @@ radian of each joint, is the subject of Part 4.
 CELLS.append(md(r"""
 ## 3.4 Checking against MuJoCo
 
-Eight lines of `fk` and a table read from a file: is the result right? A simulator has to solve the same
+Ten lines of `fk` and a table read from a file: is the result right? A simulator has to solve the same
 problem to draw the robot and to compute contacts, so MuJoCo has its own forward kinematics, written in C
 (`mj_kinematics`). It fills `data.xpos` and `data.xmat` with the pose of every body, and `data.site_xpos` and
 `data.site_xmat` with the pose of every site, for whatever joint angles are in `data.qpos`. Two independent

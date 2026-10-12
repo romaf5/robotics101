@@ -5,7 +5,6 @@ import pathlib
 import mujoco
 import numpy as np
 
-from r101.dynamics import Arm2Params, CartPoleParams
 from r101.kinematics import Chain
 
 __all__ = ["ASSETS", "PANDA_HOME", "PANDA_JOINTS", "PANDA_TORQUE_LIMITS", "panda_spec", "load_panda", "panda_chain",
@@ -116,20 +115,25 @@ _CARTPOLE_XML = """
 """
 
 
-def load_arm2(p=Arm2Params()):
-    """(model, data) for the planar two-link arm with parameters p, in the world x-z plane, with a motor per joint.
+def load_arm2(p=None):
+    """(model, data) for the planar two-link arm with parameters p (default: r101.dynamics.Arm2Params()), in the world
+    x-z plane, with a motor per joint.
 
     The plane's (x, y) of r101.kinematics.fk_planar is the world (x, z); gravity is along -z. The hinge axes point
     along -y, so a positive joint angle turns counter-clockwise seen with x to the right and z up, and
     data.qpos is q. data.ctrl is the joint torque in N·m. A site 'tip' marks the end of link 2.
     """
+    if p is None:
+        from r101.dynamics import Arm2Params  # here, so that loading the Panda does not load notebook 2's dynamics
+        p = Arm2Params()
     xml = _ARM2_XML.format(neg_g=-p.g, m1=p.m1, m2=p.m2, l1=p.l1, l2=p.l2, lc1=p.lc1, lc2=p.lc2, I1=p.I1, I2=p.I2)
     model = mujoco.MjModel.from_xml_string(xml)
     return model, mujoco.MjData(model)
 
 
-def load_cartpole(p=CartPoleParams()):
-    """(model, data) for the cart-pole with parameters p: data.qpos is [p, theta], data.ctrl[0] the force on the cart.
+def load_cartpole(p=None):
+    """(model, data) for the cart-pole with parameters p (default: r101.dynamics.CartPoleParams()): data.qpos is
+    [p, theta], data.ctrl[0] the force on the cart.
 
     The cart slides along world x; the pole's hinge sits at the cart's centre with its axis along -y, so theta = 0
     is upright and positive theta turns counter-clockwise seen with x to the right and z up, as in r101.dynamics.
@@ -137,6 +141,9 @@ def load_cartpole(p=CartPoleParams()):
     mp l² (about 1e-10 m/s² of acceleration for mp = 0.3 kg, l = 0.7 m). The rail is unlimited and the cart's own
     inertia never matters (it cannot turn).
     """
+    if p is None:
+        from r101.dynamics import CartPoleParams
+        p = CartPoleParams()
     xml = _CARTPOLE_XML.format(neg_g=-p.g, mc=p.mc, mp=p.mp, l=p.l, floor_z=-(p.l + 0.3))
     model = mujoco.MjModel.from_xml_string(xml)
     return model, mujoco.MjData(model)
