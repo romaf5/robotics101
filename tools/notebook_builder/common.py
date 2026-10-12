@@ -26,12 +26,13 @@ def quiz_cells(qid, question, options, correct, explanation):
     """Two cells: one registers+prints the question, one is the learner's answer slot.
     Options are shuffled deterministically per question so the correct letter varies.
 
-    Raises ValueError if the correct option is the longest of the four or within 5 characters of the longest: a
+    Raises ValueError unless the correct option is at least 5 characters shorter than the longest wrong option: a
     careful, qualified right answer among short wrong ones gives itself away.  Put the reasons and the advice in
     the explanation.  (Quizzes whose options are all short, such as numbers, are exempt: there length is no hint.)"""
     import random
-    right = options["ABCD".index(correct.upper())]
-    longest_wrong = max(len(o) for o in options if o is not right)
+    k = "ABCD".index(correct.upper())
+    right = options[k]
+    longest_wrong = max(len(o) for i, o in enumerate(options) if i != k)
     if max(map(len, options)) > _SHORT_OPTION and len(right) > longest_wrong - 5:
         raise ValueError(f"quiz {qid!r}: the correct option ({len(right)} characters) must be at least 5 characters "
                          f"shorter than the longest wrong option ({longest_wrong}). Shorten it and move the "

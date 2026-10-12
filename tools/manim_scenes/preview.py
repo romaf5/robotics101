@@ -2,7 +2,7 @@
 
     preview.py 2 [4 ...]          the 480p preview render       -> media/previews/part02.png
     preview.py --final 2          the committed videos/part02.mp4 -> media/previews/part02_final.png
-    preview.py path/to/video.mp4  any video                     -> media/previews/video.png
+    preview.py path/to/video.mp4  any video                     -> media/previews/video_file.png
 
 `--frames` frames (default 32) are spread over the video, 4 per row, each stamped with its time, so overlaps,
 clipping, leftover objects and empty stretches are visible in one image.  `--start` / `--end` (seconds) restrict
@@ -57,7 +57,9 @@ def sheet(video, out, frames=32, width=480, start=None, end=None):
 
 def target(t, final=False, start=None, end=None):
     """(video, sheet) for one command-line target: a Part number (its preview, or with `final` the committed
-    videos/partNN.mp4) or the path of a video.  The sheet is always in media/previews/, never beside the video."""
+    videos/partNN.mp4) or the path of a video.  The sheet is always in media/previews/, never beside the video; a
+    video given by path gets "_file" after its stem, so that videos/part02.mp4 named by path cannot overwrite
+    Part 2's sheets."""
     if t.isdigit():
         n = int(t)
         video = VIDEOS / f"part{n:02d}.mp4" if final else preview_path(part_files()[n])
@@ -66,7 +68,7 @@ def target(t, final=False, start=None, end=None):
         raise SystemExit("--final takes Part numbers (it reads videos/partNN.mp4); give a path without it")
     else:
         video = pathlib.Path(t)
-        stem = video.stem
+        stem = f"{video.stem}_file"
     if start is not None or end is not None:
         stem += f"_{start or 0:.0f}-{end or 0:.0f}"
     return video, MEDIA / "previews" / f"{stem}.png"

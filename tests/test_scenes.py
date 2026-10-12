@@ -281,9 +281,18 @@ def test_log_watch_ignores_an_early_traceback_followed_by_progress(tmp_path):
     assert w.check(1031) == "traceback, then no output for 30 s"
 
 
-def _gone(pid, wait=10.0):
-    """True once `pid` has exited.  os.kill(pid, 0) works everywhere; on Linux a zombie also counts as gone (it runs
-    nothing; its parent was killed and the reaper has not collected it yet)."""
+def hang_bound(timeout):
+    """The wall-clock limit for a process test whose job has `timeout` seconds: the timeout, render.kill_group's
+    grace between SIGTERM and SIGKILL, and 20 s to spare.  These tests run on loaded machines, so a wall-clock
+    assertion only catches a hang; none in this file is tighter than this."""
+    import inspect, render
+    return timeout + inspect.signature(render.kill_group).parameters["grace"].default + 20
+
+
+def _gone(pid, wait=30.0):
+    """True once `pid` has exited (within `wait` seconds; it has been killed already, so it should take none).
+    os.kill(pid, 0) works everywhere; on Linux a zombie also counts as gone (it runs nothing; its parent was killed
+    and the reaper has not collected it yet)."""
     import os, sys, time
     deadline = time.monotonic() + wait
     while True:
@@ -311,11 +320,15 @@ def test_run_manim_kills_the_whole_process_group_on_timeout(tmp_path):
             "time.sleep(600)")
     log = tmp_path / "x.log"
     t0 = time.monotonic()
-    assert render.run_manim([sys.executable, "-c", code], log, timeout=3) == "timed out after 3 s"
-    assert time.monotonic() - t0 < 15
-    assert _gone(int(re.search(r"CHILD PID (\d+)", log.read_text()).group(1)))
-    assert render.run_manim([sys.executable, "-c", "print('done')"], log, timeout=30) is None
-    assert render.run_manim([sys.executable, "-c", "raise SystemExit(3)"], log, timeout=30) == "exit code 3"
+    # 20 s: two Python start-ups (the parent-death launcher, then the script) must print before the group is killed,
+    # even on a machine under heavy load.
+    assert render.run_manim([sys.executable, "-c", code], log, timeout=20) == "timed out after 20 s"
+    assert time.monotonic() - t0 < hang_bound(20)
+    text = log.read_text()
+    assert "CHILD PID" in text, f"the job was killed before it started its child; its log:\n{text}"
+    assert _gone(int(re.search(r"CHILD PID (\d+)", text).group(1)))
+    assert render.run_manim([sys.executable, "-c", "print('done')"], log, timeout=60) is None
+    assert render.run_manim([sys.executable, "-c", "raise SystemExit(3)"], log, timeout=60) == "exit code 3"
 
 
 # A stand-in for render.py's main: run_all on two worker threads, the job a "Manim" that prints its PID and sleeps.
@@ -333,7 +346,7 @@ def _start_batch(tmp_path):
     log = tmp_path / "batch.log"
     proc = subprocess.Popen([sys.executable, "-c", BATCH_SCRIPT, str(SCENES), str(log)],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + 60                 # a Python start-up and an import of render, under load
     while time.monotonic() < deadline:
         m = re.search(r"MANIM PID (\d+)", log.read_text()) if log.exists() else None
         if m:
@@ -366,7 +379,7 @@ def test_part_lock_refuses_a_live_holder_and_takes_over_a_stale_one(tmp_path):
     import os, subprocess, sys, render
     lock = tmp_path / "logs" / "part98.lock"
     holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import render; "
-                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(60)",
+                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(600)",
                                str(SCENES), str(lock)], stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "locked"
@@ -388,7 +401,7 @@ def test_render_refuses_a_part_that_is_already_rendering(tmp_path, capsys):
     import subprocess, sys, render
     lock = tmp_path / "logs" / "part98.lock"
     holder = subprocess.Popen([sys.executable, "-c", "import sys, time; sys.path.insert(0, sys.argv[1]); import render; "
-                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(60)",
+                               "render.acquire_lock(sys.argv[2]); print('locked', flush=True); time.sleep(600)",
                                str(SCENES), str(lock)], stdout=subprocess.PIPE, text=True)
     try:
         assert holder.stdout.readline().strip() == "locked"
@@ -444,10 +457,9 @@ def test_a_scene_that_raises_inside_a_play_exits_and_is_reported(tmp_path, rende
     scene.write_text(SAY_THEN_FAIL)
     t0 = time.monotonic()
     assert render.render(98, path=scene, media=render_media, timeout=180) == (98, None)
-    # Most of the run is Manim and Kokoro starting up (slower when Hugging Face answers slowly); the property
-    # is that the report follows the traceback (the log's last write) within seconds, not after the stall rule.
-    assert time.time() - (render_media / "logs" / "part98.log").stat().st_mtime < 20
-    assert time.monotonic() - t0 < 120
+    assert time.monotonic() - t0 < hang_bound(180)
+    # The property: Manim exits by itself after the traceback ("exit code 1"), instead of being killed by the stall
+    # rule or the timeout, which would be reported with those reasons.
     out = capsys.readouterr().out
     assert f"part 98: FAILED (exit code 1; see {render_media / 'logs' / 'part98.log'})" in out
     assert "RuntimeError: deliberate failure inside a play" in out
@@ -460,10 +472,10 @@ def test_a_scene_that_hangs_after_a_traceback_is_killed(tmp_path, render_media, 
     scene.write_text(SAY_THEN_HANG)
     t0 = time.monotonic()
     assert render.render(98, path=scene, media=render_media, timeout=300) == (98, None)
-    assert 29 < time.time() - (render_media / "logs" / "part98.log").stat().st_mtime < 45   # killed by the stall rule
-    assert time.monotonic() - t0 < 150
+    assert time.time() - (render_media / "logs" / "part98.log").stat().st_mtime > 29   # it waited out the stall rule
+    assert time.monotonic() - t0 < hang_bound(300)
     out = capsys.readouterr().out
-    assert "part 98: FAILED (traceback, then no output for 30 s; see" in out
+    assert "part 98: FAILED (traceback, then no output for 30 s; see" in out      # killed by the stall rule
     assert "RuntimeError: deliberate failure after the narration" in out
     log = (render_media / "logs" / "part98.log").read_text()
     assert _gone(int(re.search(r"CHILD PID (\d+)", log).group(1)))
@@ -518,10 +530,21 @@ def test_preview_output_paths(tmp_path):
     assert preview.target("2", final=True) == (VIDEOS / "part02.mp4", sheets / "part02_final.png")
     assert preview.target("2", final=True, start=180) == (VIDEOS / "part02.mp4", sheets / "part02_final_180-0.png")
     clip = tmp_path / "somewhere" / "clip.mp4"                # a video named by path: the sheet still goes to media/previews
-    assert preview.target(str(clip)) == (clip, sheets / "clip.png")
-    assert preview.target(str(clip), end=5) == (clip, sheets / "clip_0-5.png")
+    assert preview.target(str(clip)) == (clip, sheets / "clip_file.png")
+    assert preview.target(str(clip), end=5) == (clip, sheets / "clip_file_0-5.png")
+    # ... with "_file" in its name, so that naming a Part's own video never overwrites that Part's sheets
+    assert preview.target("videos/part02.mp4") == (pathlib.Path("videos/part02.mp4"), sheets / "part02_file.png")
+    assert preview.target("videos/part02.mp4", start=60, end=120)[1] == sheets / "part02_file_60-120.png"
     with pytest.raises(SystemExit, match="--final takes Part numbers"):
         preview.target(str(clip), final=True)
+
+
+def test_script_py_help_prints_usage():
+    import subprocess, sys
+    r = subprocess.run([sys.executable, str(SCENES / "script.py"), "--help"], capture_output=True, text=True,
+                       cwd=SCENES, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.startswith("usage: script.py") and "Part numbers" in r.stdout
 
 def test_preview_sheet_of_a_video_is_written_where_asked(tmp_path):
     import subprocess, preview

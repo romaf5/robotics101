@@ -733,18 +733,27 @@ def _tests(fn):
         "that is the cube in the gripper frame: only T_base_gripper was undone. One more step takes it to the camera")
     assert np.allclose(got, [0.1, 0.0, 0.5]), f"case 1 (no rotations): expected [0.1, 0.0, 0.5], got {np.round(got, 3)}"
 
-    # Case 2, by hand.  Gripper: turned 90° about z, at x = 1.  Camera on the gripper: flipped 180° about x, 0.1 along x.
-    #   base -> gripper:    (1.2, 0.1, -0.3) - (1, 0, 0) = (0.2, 0.1, -0.3);   Rz(-90°) of that = (0.1, -0.2, -0.3)
-    #   gripper -> camera:  (0.1, -0.2, -0.3) - (0.1, 0, 0) = (0, -0.2, -0.3);  Rx(-180°) of that = (0, 0.2, 0.3)
-    T_bg, T_gc, p = make_T(rotz(np.pi / 2), [1, 0, 0]), make_T(rotx(np.pi), [0.1, 0, 0]), np.array([1.2, 0.1, -0.3])
-    got = np.asarray(fn(T_bg, T_gc, p), dtype=float)
+    # Case 2, by hand.  Gripper: turned 90° about z, at (1, 0.4, 0.2).  Camera on the gripper: turned 90° about x,
+    #   at (0.1, 0.2, 0.4).  Quarter turns, not half turns: a 180° turn (alone, or as the product of two turns) equals
+    #   its own transpose, and would let "R instead of R.T" pass.
+    #   Rz(-90°) sends (x, y, z) to (y, -x, z), and Rx(-90°) sends it to (x, z, -y).
+    #   base -> gripper:    (1.2, 0.8, 1.1) - (1, 0.4, 0.2) = (0.2, 0.4, 0.9);      Rz(-90°) of that = (0.4, -0.2, 0.9)
+    #   gripper -> camera:  (0.4, -0.2, 0.9) - (0.1, 0.2, 0.4) = (0.3, -0.4, 0.5);  Rx(-90°) of that = (0.3, 0.5, 0.4)
+    T_bg, T_gc = make_T(rotz(np.pi / 2), [1, 0.4, 0.2]), make_T(rotx(np.pi / 2), [0.1, 0.2, 0.4])
+    got = np.asarray(fn(T_bg, T_gc, np.array([1.2, 0.8, 1.1])), dtype=float)
     #   The two inverses in the wrong order pass case 1 (pure shifts commute) and show up here:
-    #   (1.2, 0.1, -0.3) - (0.1, 0, 0) = (1.1, 0.1, -0.3); Rx(-180°) -> (1.1, -0.1, 0.3); - (1, 0, 0) -> (0.1, -0.1, 0.3);
-    #   Rz(-90°) -> (-0.1, -0.1, 0.3)
-    assert not np.allclose(got, [-0.1, -0.1, 0.3]), (
+    #   (1.2, 0.8, 1.1) - (0.1, 0.2, 0.4) = (1.1, 0.6, 0.7); Rx(-90°) -> (1.1, 0.7, -0.6);
+    #   - (1, 0.4, 0.2) -> (0.1, 0.3, -0.8); Rz(-90°) -> (0.3, -0.1, -0.8)
+    assert not np.allclose(got, [0.3, -0.1, -0.8]), (
         "the two inverses are applied in the wrong order: the inverse of a product reverses it, "
         "inv(A @ B) = inv(B) @ inv(A). Going from base to camera passes through the gripper frame first")
-    assert np.allclose(got, [0.0, 0.2, 0.3]), f"case 2 (with rotations): expected [0.0, 0.2, 0.3], got {np.round(got, 3)}"
+    #   R instead of R.T, also invisible in case 1: the camera sits at (1, 0.4, 0.2) + Rz(90°) (0.1, 0.2, 0.4) =
+    #   (0.8, 0.5, 0.6), turned by R = Rz(90°) Rx(90°), which sends (x, y, z) to (z, x, y).  The cube relative to it is
+    #   (0.4, 0.3, 0.5); R.T turns that into the right (0.3, 0.5, 0.4), R into (0.5, 0.4, 0.3).
+    assert not np.allclose(got, [0.5, 0.4, 0.3]), (
+        "the rotation is undone the wrong way: the inverse of a rotation R is its transpose R.T, so T_camera_base "
+        "turns by R.T, not by R (inv_T builds it for you)")
+    assert np.allclose(got, [0.3, 0.5, 0.4]), f"case 2 (with rotations): expected [0.3, 0.5, 0.4], got {np.round(got, 3)}"
 """,
     r"""
 def cube_in_camera(T_base_gripper, T_gripper_camera, p_base):

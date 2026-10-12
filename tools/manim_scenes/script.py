@@ -3,8 +3,8 @@
     script.py            every Part
     script.py 2 4        some Parts
 """
+import argparse
 import ast
-import sys
 
 from render import MEDIA, part_files
 
@@ -41,4 +41,7 @@ def main(nums):
 
 
 if __name__ == "__main__":
-    main([int(a) for a in sys.argv[1:]])
+    p = argparse.ArgumentParser(description="Dump the narration of the Parts to media/script.md, with word counts "
+                                            "and estimated minutes.")
+    p.add_argument("parts", nargs="*", type=int, help="Part numbers (default: every Part)")
+    main(p.parse_args().parts)

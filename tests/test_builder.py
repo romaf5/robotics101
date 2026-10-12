@@ -165,6 +165,7 @@ def test_run_nb_exits_1_but_saves_notebook_on_error(tmp_path):
 
 
 LONG = "a wrong statement that is long enough to matter here"   # 52 characters
+TIE = "a second wrong statement, just as long as the first."   # 52 characters too, a different string
 
 
 def test_quiz_is_refused_when_the_correct_option_is_the_longest():
@@ -175,11 +176,26 @@ def test_quiz_is_refused_when_the_correct_option_is_the_longest():
 
 
 def test_quiz_is_refused_when_the_correct_option_ties_or_nearly_ties_the_longest():
-    with pytest.raises(ValueError, match="q.3"):
-        common.quiz_cells("q.3", "?", [LONG, LONG, LONG[:30], LONG[:30]], "A", "e")          # equal to the longest
+    assert len(TIE) == len(LONG) and TIE != LONG
+    with pytest.raises(ValueError, match=r"q\.3.*\(52 characters\).*longest wrong option \(52\)"):   # a tie
+        common.quiz_cells("q.3", "?", [LONG, TIE, LONG[:30], LONG[:30]], "A", "e")
     with pytest.raises(ValueError, match="q.4"):
         common.quiz_cells("q.4", "?", [LONG[:-4], LONG, LONG[:30], LONG[:30]], "A", "e")     # 4 shorter: too close
     assert len(common.quiz_cells("q.5", "?", [LONG[:-6], LONG, LONG[:30], LONG[:30]], "A", "e")) == 2   # 6 shorter
+
+
+def test_quiz_wrong_options_are_found_by_position_not_identity():
+    # The same string object as the correct option, repeated as a wrong one, is still a wrong option of 52 characters.
+    with pytest.raises(ValueError, match=r"q\.3b.*\(52 characters\).*longest wrong option \(52\)"):
+        common.quiz_cells("q.3b", "?", [LONG, LONG, LONG[:30], LONG[:30]], "A", "e")
+
+
+def test_quiz_length_rule_boundary_is_exactly_5_characters():
+    # "The correct option must be at least 5 characters shorter than the longest wrong option."
+    assert len(common.quiz_cells("q.8", "?", [LONG[:-5], LONG, LONG[:30], LONG[:30]], "A", "e")) == 2   # 5 shorter
+    with pytest.raises(ValueError, match=r"q\.9.*\(48 characters\) must be at least 5 characters shorter than the "
+                                         r"longest wrong option \(52\)"):
+        common.quiz_cells("q.9", "?", [LONG[:-4], LONG, LONG[:30], LONG[:30]], "A", "e")     # 4 shorter
 
 
 def test_normal_and_short_option_quizzes_build():

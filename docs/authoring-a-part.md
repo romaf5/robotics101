@@ -38,16 +38,19 @@ ffprobe -v error -show_entries stream=codec_type,codec_name:format=duration,size
 .venv/bin/python -m pytest -q tests -m "not slow"
 ```
 
-The tests marked `slow` execute whole notebooks, render scenes end to end and run long simulations; the quick run
-leaves them out and takes a few minutes. Every contact sheet goes to `media/previews/`, which git ignores; nothing
-is written beside the videos, so `git add videos` stages only the mp4, srt and vtt.
+The tests marked `slow` run `render.py` end to end on two small scenes that fail on purpose, and run the
+pick-and-place expert for a hundred episodes; the quick run leaves them out and takes a few minutes. No test
+executes a whole notebook: that is what the two `run_nb.py` commands above are for. Every contact sheet goes to
+`media/previews/`, which git ignores; nothing is written beside the videos, so `git add videos` stages only the
+mp4, srt and vtt.
 
 A frame at full resolution, for checking a detail:
 `ffmpeg -ss 198 -i videos/partPP.mp4 -frames:v 1 -vf scale=1280:-1 scratch/frame.png`.
 
-`render.py` never hangs. If the scene raises, it prints `part P: FAILED (<reason>; see media/logs/partPP.log)` with
-the end of the traceback and exits non-zero; a Part that runs past its time limit (`--timeout SECONDS`, default
-1800 for a preview and 3600 for a final) is killed and reported the same way. A second render of the same Part at
+`render.py` never hangs. If the scene raises, it prints `part P: FAILED (<reason>; see <log>)` with the end of the
+traceback and exits non-zero; `<log>` is the full path of `media/logs/partPP.log`, or of
+`media/logs/partPP_final.log` for a final render. A Part that runs past its time limit (`--timeout
+SECONDS`, default 1800 for a preview and 3600 for a final) is killed and reported the same way. A second render of the same Part at
 the same quality is refused while one is running, so do not start a preview twice; a preview and a final of the
 same Part may run together.
 
@@ -108,16 +111,20 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   seconds. Creating a matplotlib 3-D figure costs more than drawing it, so never create one per frame.
 - **Quizzes:** four options, each wrong one a statement that is true in a neighbouring situation. Write the correct
   option first as "A" (the builder shuffles). The correct option must not be the longest; advice and reasons go in
-  the explanation, which should also say why each tempting option fails. `quiz_cells` refuses a quiz whose
-  correct option is the longest or within 5 characters of the longest (options of 30 characters or fewer, such
-  as numbers, are exempt). Do not ask about the exact example the
-  preceding paragraph just worked: change the axes, the numbers or the direction so that the rule has to be applied.
+  the explanation, which should also say why each tempting option fails. `quiz_cells` refuses a quiz unless its
+  correct option is at least 5 characters shorter than its longest wrong option; a quiz whose four options are
+  all 30 characters or fewer (numbers, say) is exempt. Do not ask about the exact example the preceding paragraph
+  just worked: change the axes, the numbers or the direction so that the rule has to be applied.
 - **Exercises:** a starter that raises `NotImplementedError`, tests in a function named `_tests`, a reference
   solution. The exercise must not be answerable by copying a worked cell above it: change the direction, the
   unknown or the frame. If a package function is the answer, show it with `src` after the exercise, not before.
   Order the assertions from the most basic failure to the most specific. Add assertions that recognise a
   particular wrong answer and name the mistake, each guarded so that it fires only for that mistake, with a general
-  message last. Run the tests against two or three wrong solutions before trusting the messages.
+  message last. Test data must not be special where a wrong formula would coincide with the right one: in the case
+  meant to tell them apart, no identity, symmetric or 180-degree rotations and no zero or equal components. (A
+  simpler first case without rotations, for readable messages, is fine when a later case catches what it cannot,
+  as in Exercise 2.2.) Run the tests against two or three wrong solutions before trusting the messages, among them
+  the transposed, negated and swapped variants of the solution.
 - **The video must not give away a quiz answer.**
 
 ## Scene
