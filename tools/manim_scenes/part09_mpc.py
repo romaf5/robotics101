@@ -179,6 +179,20 @@ def polyline(points, color=INK, stroke_width=4, opacity=1.0):
     return VMobject(color=color, stroke_width=stroke_width, stroke_opacity=opacity).set_points_as_corners(points)
 
 
+def until(scene, tr, t):
+    """Wait until `t` seconds into the clip that `tr` tracks (the times of the words named beside each call were
+    read off the cached clips with Whisper)."""
+    gap = t - (tr.duration - tr.get_remaining_duration())
+    if gap > 1 / 30:
+        scene.wait(gap)
+
+
+def in_turn(t0, t1, total):
+    """Rate function for one of several highlights played in a single `play` of length `total`: there and back
+    between `t0` and `t1` seconds into it, at rest before and after."""
+    return lambda a: there_and_back(float(np.clip((a * total - t0) / (t1 - t0), 0.0, 1.0)))
+
+
 NUDGE_ARROW = (np.array([-0.6, 0.42, 0.0]), np.array([0.25, 0.42, 0.0]))      # the hook's nudge: just above the cart
 
 
@@ -240,11 +254,27 @@ class Part09(R101Scene):
         end_act(self)
         with self.say("Plan a short way ahead, act on the first step, and look again: re-planning turns even rough "
                       "guesses into a controller.") as tr:
-            takeaway(self, "Plan a little, act a little, look, and plan again.", keep=[self.header],
-                     hold=max(2.0, tr.duration - 1.2))
+            self.takeaway_over_window(tr)
         with self.say("That fills in planning and control in the loop, and it closes notebook two. Next, we plan "
-                      "paths through a cluttered world."):
-            loop_outro(self, 9)
+                      "paths through a cluttered world.") as tr:
+            outro = loop_outro(self, 9)
+            until(self, tr, 5.6)                                                       # "we plan paths"
+            self.play(outro[1].boxes["plan"].animate(rate_func=there_and_back).scale(1.15), run_time=1.2)
+
+    # ------------------------------------------------------------------------------------- takeaway
+    def takeaway_over_window(self, tr):
+        """The takeaway line above act 1's horizon window, sliding again along the swing-up: the window and the
+        plan's prediction come in with "plan a short way ahead", and the window slides from "act on the first
+        step" on.  Timed like `takeaway`: in for 1 s, out for 1 s, gone 0.8 s after the narration ends."""
+        text = fit(T("Plan a little, act a little, look, and plan again.", size=36, color=LIT_C)).move_to([0, 2.3, 0])
+        tl = Timeline([-2.6, -2.6, 0], 6.6, 3.2, 0.0, (100 + H) * DT + 0.1)
+        view = tl.state(0)
+        self.play(FadeIn(text, shift=0.2 * UP), FadeIn(tl.frame), FadeIn(view), run_time=1.0)
+        until(self, tr, 1.7)                                                           # "act on the first step"
+        self.play(rebuild(view, lambda al: tl.state(al * 100), rate_func=linear),
+                  run_time=max(3.0, tr.get_remaining_duration() - 0.2))
+        self.play(FadeOut(text), FadeOut(tl.frame), FadeOut(view), run_time=1.0)
+        self.remove(text, tl.frame, view)
 
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
@@ -412,8 +442,13 @@ class Part09(R101Scene):
         with self.say("Planning at every step has to be fast. So here is a planner that is almost embarrassingly "
                       "simple. Take the current plan, and make hundreds of copies, each with random noise added to "
                       "its forces.") as tr:
-            self.play(FadeIn(frame), Create(nominal), FadeIn(nominal_tag), run_time=1.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.8))
+            self.play(Create(VGroup(*frame[:3])), LaggedStart(*[FadeIn(m) for m in frame[3:]], lag_ratio=0.3),
+                      run_time=1.4)                                                    # "planning at every step has to be fast"
+            until(self, tr, 2.8)                                                       # "so here is a planner ..."
+            self.play(Create(nominal), run_time=3.0)
+            until(self, tr, 6.6)                                                       # "take the current plan"
+            self.play(FadeIn(nominal_tag), Indicate(nominal, color=EMPH, scale_factor=1.0), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.8))                    # "and make hundreds of copies"
             self.play(FadeOut(nominal_tag), FadeIn(copies_tag), run_time=0.6)
             self.play(LaggedStart(*[Create(c) for c in samples], lag_ratio=0.03), run_time=3.6)
         with self.say("Simulate every copy with the model. All that takes is one function, which steps a whole batch "
@@ -457,7 +492,12 @@ class Part09(R101Scene):
                       "every step. That is MPPI.") as tr:
             self.play(nominal.animate.set_stroke(MUTED, 3, 0.6), run_time=0.6)
             self.play(Create(updated), FadeIn(new_tag), run_time=2.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.4))
+            until(self, tr, 3.7)                          # "sample, weigh, average": the samples, the rule, the new plan
+            self.play(samples.animate(rate_func=in_turn(0.0, 0.8, 1.8)).set_stroke(opacity=0.8),
+                      Indicate(rule, color=EMPH, scale_factor=1.1, rate_func=in_turn(0.35, 1.15, 1.8)),
+                      Indicate(updated, color=EMPH, scale_factor=1.0, rate_func=in_turn(0.95, 1.8, 1.8)),
+                      Indicate(new_tag, color=EMPH, scale_factor=1.08, rate_func=in_turn(0.95, 1.8, 1.8)), run_time=1.8)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.0))                    # "that is MPPI"
             self.play(Write(name), run_time=1.2)
         self.wait(0.8)
         end_act(self)
@@ -557,15 +597,18 @@ class Part09(R101Scene):
                       "penalty for every moment it touches the obstacle. Touching or not touching: there is no "
                       "slope in between.") as tr:
             self.play(*[FadeIn(w[0]) for w in worlds], *[FadeIn(a) for a in arms], run_time=1.2)
+            until(self, tr, 2.6)                                                       # "this arm must reach the star"
             self.play(*[Indicate(w[0][1], color=X_C, scale_factor=1.6) for w in worlds], run_time=1.2)
+            until(self, tr, 4.4)                                                       # "and the cost"
             self.play(FadeIn(cost_line[0]), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
-            self.play(FadeIn(cost_line[1]), *[Indicate(w[0][0], color=EMPH, scale_factor=1.15) for w in worlds], run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
+            self.play(FadeIn(cost_line[1]), run_time=0.8)                              # "adds a large penalty"
+            until(self, tr, 6.6)                                                       # "every moment it touches the obstacle"
+            self.play(*[Indicate(w[0][0], color=EMPH, scale_factor=1.15) for w in worlds], run_time=1.4)
+            until(self, tr, 9.0)
             self.play(FadeIn(jump), run_time=1.0)                                      # "touching or not touching"
             self.wait(max(0.1, tr.get_remaining_duration()))
         with self.say("A gradient method feels only slopes. It follows the distance to the star until the arm reaches "
-                      "the edge of the obstacle. Any step closer would cost a hundred, and no slope points round, so there it "
+                      "the edge of the obstacle. Any useful step closer would cost a hundred, and no slope points round, so there it "
                       "stops.") as tr:
             self.play(FadeOut(jump), run_time=0.6)
             self.play(FadeIn(titles[0]), FadeIn(counters[0]), run_time=0.8)
