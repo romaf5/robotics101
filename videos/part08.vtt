@@ -189,10 +189,10 @@ State the cost, and the controller is computed: exactly when the
 model is linear, and by repeated linearisation when it is not.
 
 48
-00:03:14.861 --> 00:03:18.836
+00:03:14.833 --> 00:03:18.808
 LQR and iLQR turn a model and a cost into a plan and
 
 49
-00:03:18.936 --> 00:03:24.793
+00:03:18.908 --> 00:03:24.765
 a controller. Next, we re-plan at every step, and the plan becomes feedback.
 
