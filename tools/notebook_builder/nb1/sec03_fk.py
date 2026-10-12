@@ -236,7 +236,7 @@ CELLS += quiz_cells("3.1",
     "A three-joint arm carries a fingertip sensor. A point is measured in the tip frame, p_tip, and moved to the "
     "base frame with p_base = T_base_1 T_1_2 T_2_3 T_3_tip p_tip. Seen as arithmetic on the point's numbers, "
     "which transform acts on them first?",
-    ["T_3_tip: the matrix next to the point acts on it first",
+    ["T_3_tip: the matrix next to the point acts on it first, carrying its numbers from the tip frame into frame 3",
      "T_base_1: the chain is built outward from the base, so the base joint's transform reaches the point first",
      "T_2_3: the joints act before the fixed tip offset, so the joint nearest the tip goes first",
      "Any of them: transforms of one planar arm commute, as the planar rotations of 2.1 did"], "A",
@@ -373,18 +373,18 @@ the x axis of joint 1's frame, and the tip $l_2$ along the x axis of joint 2's f
 """))
 
 CELLS.append(code(r"""
-lengths = np.array([1.0, 0.7])                    # the arm of 3.1: l1, l2 in metres
-q_arm = np.deg2rad([25.0, 40.0])                  # shoulder, elbow
-l1, l2 = lengths
+planar_lengths = np.array([1.0, 0.7])             # the arm of 3.1: l1, l2 in metres
+q_planar = np.deg2rad([25.0, 40.0])               # shoulder, elbow
+l1, l2 = planar_lengths
 z_axis = np.array([0.0, 0.0, 1.0])
 planar_chain = Chain(T_fixed=np.array([np.eye(4), make_T(np.eye(3), [l1, 0, 0])]),
                      axes=np.array([z_axis, z_axis]),
                      T_tip=make_T(np.eye(3), [l2, 0, 0]),
                      lower=np.full(2, -np.pi), upper=np.full(2, np.pi))
 
-frames, T_tip = fk(planar_chain, q_arm)
+frames, T_tip = fk(planar_chain, q_planar)
 print("tip position from the generic fk:", T_tip[:3, 3].round(3))
-print("same as fk_planar:               ", np.allclose(T_tip[:2, 3], fk_planar(q_arm, lengths)[-1]))
+print("same as fk_planar:               ", np.allclose(T_tip[:2, 3], fk_planar(q_planar, planar_lengths)[-1]))
 print("origins of the joint frames:     ", [T[:3, 3].round(3).tolist() for T in frames])
 """))
 
@@ -589,15 +589,15 @@ the elbow bending one way only, up to 150°).
 """))
 
 CELLS.append(code(r"""
-lengths = np.array([1.0, 0.7])                                                    # l1, l2 (quiz 3.2 swaps them)
-l1, l2 = lengths
-q_arm = np.deg2rad([25.0, 40.0])                                                  # the arm drawn on top, as in 3.1
+workspace_lengths = np.array([1.0, 0.7])                                          # l1, l2 (quiz 3.2 swaps them)
+l1, l2 = workspace_lengths
+q_drawn = np.deg2rad([25.0, 40.0])                                                # the arm drawn on top, as in 3.1
 rng = np.random.default_rng(0)
 n = 20_000
 q_free = rng.uniform(-np.pi, np.pi, size=(n, 2))                                   # both joints turn freely
 q_limited = rng.uniform(np.deg2rad([0, 0]), np.deg2rad([180, 150]), size=(n, 2))   # shoulder 0..180°, elbow 0..150°
-hands_free = np.array([fk_planar(q_k, lengths)[-1] for q_k in q_free])
-hands_limited = np.array([fk_planar(q_k, lengths)[-1] for q_k in q_limited])
+hands_free = np.array([fk_planar(q_k, workspace_lengths)[-1] for q_k in q_free])
+hands_limited = np.array([fk_planar(q_k, workspace_lengths)[-1] for q_k in q_limited])
 
 reach = np.linalg.norm(hands_free, axis=1)                                        # distance of the hand from the base
 print(f"free joints: the hand's distance from the base ranges from {reach.min():.3f} m to {reach.max():.3f} m")
@@ -609,7 +609,7 @@ for ax, hands, title in [(axes[0], hands_free, "Joints that turn freely"), (axes
     ax.scatter(*hands.T, s=1, color=PALETTE[3], alpha=0.5, rasterized=True)
     for radius in (abs(l1 - l2), l1 + l2):
         ax.plot(*(radius * circle), color=MUTED, lw=1.2, ls="--")
-    draw_planar_arm(ax, q_arm, lengths)
+    draw_planar_arm(ax, q_drawn, workspace_lengths)
     ax.set(xlim=(-1.85, 1.85), ylim=(-1.85, 1.85), aspect="equal")
     finish(ax, title, "x (m)", "y (m)", legend=False)
 plt.tight_layout(); plt.show()
@@ -683,7 +683,8 @@ move or push there. Both come back in Part 4.
 CELLS += quiz_cells("3.2",
     "The two-link arm of this section had l1 = 1.0 m and l2 = 0.7 m, and both joints turned freely. Swap the "
     "links, so that the forearm is the long one: l1 = 0.7 m, l2 = 1.0 m. How does the workspace change?",
-    ["It does not: a ring from 0.3 m to 1.7 m again",
+    ["It does not: folded, the long forearm overshoots the base by 0.3 m, so the ring still runs from 0.3 m to "
+     "1.7 m",
      "The hole closes: the longer forearm can fold back past the base, so the hand covers a full disc of radius 1.7 m",
      "The ring gets thinner: the short upper arm now limits the reach, so the outer radius drops to 1.4 m",
      "The hole grows: the forearm cannot fold back inside the shorter upper arm, so the inner radius becomes 0.7 m"], "A",
@@ -693,7 +694,7 @@ CELLS += quiz_cells("3.2",
     "the shoulder carries that point round a circle of radius 0.3 m: the hole is still there. The hole closes "
     "only when the two links are equal, which is one reason many arms (your own included) have an upper arm and "
     "a forearm of about the same length. The outer radius is always the sum of the lengths, 1.7 m. Check it: "
-    "in the sampling cell, set lengths = np.array([0.7, 1.0]) on its first line and rerun it.")
+    "in the sampling cell, set workspace_lengths = np.array([0.7, 1.0]) on its first line and rerun it.")
 
 # ------------------------------------------------------------------------------------------------------ real robot
 CELLS.append(md(r"""

@@ -499,18 +499,18 @@ q0 = np.deg2rad([20.0, 30.0])                                    # where every m
 """))
 
 CELLS.append(code(r"""
-target = np.array([-0.4, 1.1])                                   # well inside the workspace
+ordinary_target = np.array([-0.4, 1.1])                          # well inside the workspace
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 5.0))
 draw_planar_arm(left, q0, links, alpha=0.35)
 for k, (name, step) in enumerate(methods.items()):
-    visited, errors = ik_iterate(step, q0, target)
+    visited, errors = ik_iterate(step, q0, ordinary_target)
     tips = np.array([fk_planar(q, links)[-1] for q in visited])
     left.plot(*tips.T, ".-", color=method_colors[k], lw=1.2, ms=5)
     right.semilogy(np.maximum(errors, 1e-16), color=method_colors[k], label=name)
     reached = f"after {np.argmax(errors < 1e-3):2d} steps" if np.any(errors < 1e-3) else "not in 40 steps"
-    print(f"{name:31s} error below 1 mm {reached};   error after 40 steps: {np.linalg.norm(target - tips[-1]):.1e} m")
+    print(f"{name:31s} error below 1 mm {reached};   error after 40 steps: {np.linalg.norm(ordinary_target - tips[-1]):.1e} m")
 draw_planar_arm(left, visited[-1], links)
-left.plot(*target, "x", color=INK, ms=11, mew=2.5, zorder=6)
+left.plot(*ordinary_target, "x", color=INK, ms=11, mew=2.5, zorder=6)
 left.set(xlim=(-1.4, 2.0), ylim=(-0.4, 2.0), aspect="equal")
 finish(left, "Path of the tip (faint: the start)", "x (m)", "y (m)")
 finish(right, "Distance to the target", "iteration", "error (m)", legend=False)
@@ -538,16 +538,16 @@ CELLS.append(md(r"""
 CELLS.append(code(r"""
 from matplotlib.ticker import NullFormatter
 
-target = np.array([1.9, 0.6])                                    # 2 m from the base: just out of reach (the arm is 1.8 m long)
+unreachable_target = np.array([1.9, 0.6])                        # 2 m from the base: just out of reach (the arm is 1.8 m long)
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.6))
 for k, (name, step) in enumerate(methods.items()):
-    visited, errors = ik_iterate(step, q0, target)
+    visited, errors = ik_iterate(step, q0, unreachable_target)
     biggest_move = np.abs(np.diff(visited, axis=0)).max(axis=1)            # the largest joint move of each step (rad)
     left.semilogy(errors, color=method_colors[k], label=name)
     right.semilogy(np.maximum(biggest_move, 1e-4), color=method_colors[k])
-    print(f"{name:31s} error after 40 steps {np.linalg.norm(target - fk_planar(visited[-1], links)[-1]):.3f} m;   joint move: "
+    print(f"{name:31s} error after 40 steps {np.linalg.norm(unreachable_target - fk_planar(visited[-1], links)[-1]):.3f} m;   joint move: "
           f"largest {biggest_move.max():5.2f} rad, in the last step {biggest_move[-1]:.4f} rad")
-print(f"the closest the tip can get: {np.linalg.norm(target) - links.sum():.3f} m")
+print(f"the closest the tip can get: {np.linalg.norm(unreachable_target) - links.sum():.3f} m")
 finish(left, "Distance to an unreachable target", "iteration", "error (m)", legend=False)
 left.set_yticks([0.2, 0.3, 0.5, 1, 2, 4], labels=["0.2", "0.3", "0.5", "1", "2", "4"])    # plain numbers on a log axis
 left.yaxis.set_minor_formatter(NullFormatter())                                           # and no labels between them
@@ -582,7 +582,8 @@ $\text{max\_error} / (2\lambda)$: here 1 rad for $\lambda = 0.1$ and a third of 
 CELLS += quiz_cells("4.2",
     "Along a singular direction of J with singular value σ, damped least squares uses the gain σ/(σ² + λ²) where "
     "the pseudo-inverse uses 1/σ. You raise λ. What do you pay for the smaller joint steps?",
-    ["Slower progress along directions whose σ is small compared with λ",
+    ["Slower progress, but only along directions whose σ is small compared with λ: there each step closes only "
+     "part of the error",
      "A permanent offset: the iteration now settles about λ metres away from every target, reachable or not",
      "A uniformly shorter step: every direction is scaled by the same factor 1/(1 + λ²), like a learning rate",
      "Stability: with a larger λ the error can grow from one iteration to the next, even far from a singularity"],
@@ -1034,13 +1035,13 @@ CELLS += quiz_cells("4.3",
     "Lock joint 3 of the Panda at a fixed angle, so that six joints remain free. The hand has to hold one given "
     "position and orientation, well inside the workspace. How many joint configurations of the six free joints "
     "do that, in general?",
-    ["A finite number, isolated from each other",
+    ["A finite number, isolated from each other: six equations in six unknowns leave no free parameter",
      "A continuous family: the elbow can still swing while the hand stays where it is",
      "Exactly one, because six equations in six unknowns have a unique solution",
      "None: a full hand pose needs the freedom of all seven joints to be reachable at all"],
     "A",
-    "Count: six unknowns under six constraints leave no freedom over, so the solutions are separate points, not a "
-    "curve. The swinging elbow of this section needs the seventh joint: it is the one-parameter family that seven "
+    "Count: six unknowns under six constraints leave no free parameter, so the solutions are separate points, "
+    "not a curve. The swinging elbow of this section needs the seventh joint: it is the one-parameter family that seven "
     "unknowns under six constraints leave, and locking a joint picks out isolated points on that curve. "
     "Six nonlinear equations in six unknowns do not have a unique solution, though: the planar arm of 4.1 already "
     "had two for two equations, and a general six-joint arm can have up to sixteen (elbow up or down, wrist "

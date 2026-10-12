@@ -256,7 +256,7 @@ CELLS += quiz_cells("1.1",
     "The loop of this section is running with feedback, and the arm is halfway through its move when the sensor "
     "cable breaks: from then on sense() returns the same stale reading on every call. Everything else keeps "
     "running. What does the arm do?",
-    ["It keeps turning, past the goal, and never stops",
+    ["It keeps turning, past the goal, for ever: the frozen estimate never catches up with the plan",
      "It stops at the goal: the plan ends there, and the plan decides where the arm ends up",
      "It freezes where it is: with no new readings the error stops changing, so the command drops to zero",
      "It reaches the goal but wobbles around it, because the controller is acting on old information"], "A",
@@ -666,7 +666,7 @@ CELLS.append(md(r"""
 CELLS += quiz_cells("1.3",
     "A shoulder joint that can turn all the way round reads 170° and is sent to -170°. The controller of 1.1 "
     "computes its command from the plain difference, target minus reading. What does the joint do?",
-    ["It turns 340° clockwise, the long way round through 0°",
+    ["It turns 340° clockwise, the long way round: subtraction knows nothing about circles",
      "It turns 20° counter-clockwise through 180°: sine and cosine are periodic, so the difference wraps by itself",
      "It stays where it is: 170° and -170° differ by a sign only, and that is the same configuration",
      "It turns 20° counter-clockwise, then jumps back when the reading changes sign at 180°"], "A",

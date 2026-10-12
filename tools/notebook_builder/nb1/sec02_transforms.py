@@ -241,6 +241,8 @@ CELLS += quiz_cells("2.1",
     "to left. Rz(90°) takes x to y, and a rotation about y does not move the y axis. Reading left to right about "
     "world axes (Ry first) gives (0, 0, -1), which is what the product Rz Ry does: a different rotation. "
     "(0, 0, 1) makes the same mistake and also gets the sign of Ry wrong: y turns z towards x, so x goes to -z. "
+    "Turns about perpendicular axes do not cancel; only a turn about the same axis, the other way, undoes one. "
+    "This R is a single turn of 120° about the diagonal (1, 1, 1), which takes x to y, y to z and z to x. "
     "Check with (roty(np.pi / 2) @ rotz(np.pi / 2))[:, 0]: the answer is the first column of R.")
 
 # ------------------------------------------------------------------------------------------------------ 2.3
@@ -422,8 +424,8 @@ something else.
 CELLS += quiz_cells("2.2",
     "A drone stores its attitude as roll, pitch and yaw (the convention above) and pitches up to exactly 90°. "
     "What has been lost?",
-    ["A degree of freedom of the description: roll and yaw now turn the body about the same line, so some "
-     "turns would need infinite roll and yaw rates",
+    ["A degree of freedom of the description: the roll and yaw axes now coincide, so some turns of the body "
+     "would need infinite roll and yaw rates",
      "A degree of freedom of the drone: with two axes aligned, its body can no longer physically rotate about the "
      "third direction until it pitches back down",
      "Only uniqueness: several angle triples now describe the same attitude, but every angular velocity still "
@@ -551,7 +553,9 @@ CELLS += quiz_cells("2.3",
      "The reading is invalid: negating all four components mirrors the object, which a rigid body cannot do"], "A",
     "R_from_quat is quadratic in q, so q and -q give the same matrix; the tracker simply switched to the other "
     "of the two quaternions for (almost) the same orientation. The inverse rotation is the conjugate "
-    "[w, -x, -y, -z], which negates only the vector part. This matters in practice: flip the sign of one "
+    "[w, -x, -y, -z], which negates only the vector part: reversing the axis gives a turn by the same angle the "
+    "other way round, not a turn by 180°, and here w changed sign as well. Nor can a reading be a mirror image: "
+    "R_from_quat of any unit quaternion is a proper rotation. This matters in practice: flip the sign of one "
     "reading before comparing two of them, because averaging, subtracting or "
     "linearly interpolating q and a near -q gives nonsense, and a network regressing quaternions needs a loss "
     "that treats q and -q as equal. slerp handles it with the sign flip on its first lines.")
