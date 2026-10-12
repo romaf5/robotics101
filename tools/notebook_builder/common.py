@@ -84,9 +84,12 @@ def video(n):
 
 
 ROOT_CELL = '''
-# Find the course folder (the one that contains r101/) and work from there.
 import os, sys, pathlib
-ROOT = next((p for p in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents] if (p / "r101" / "__init__.py").exists()), None)
+# Before PyTorch loads (next cell): an operation Apple's GPU (MPS) lacks then runs on the CPU, slower, instead of failing.
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
+# Find the course folder (the one that contains r101/) and work from there.
+ROOT =next((p for p in [pathlib.Path.cwd(), *pathlib.Path.cwd().parents] if (p / "r101" / "__init__.py").exists()), None)
 assert ROOT is not None, "Open this notebook from inside the robotics101 folder (the one that contains r101/)."
 os.chdir(ROOT); sys.path.insert(0, str(ROOT))
 '''

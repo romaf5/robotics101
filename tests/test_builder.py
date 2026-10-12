@@ -43,6 +43,18 @@ def test_import_cell_orders_viz_before_mujoco():
     assert "from dataclasses import dataclass, field" in s
 
 
+MPS_FALLBACK = 'os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")'
+
+
+@pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))
+def test_every_notebook_sets_the_mps_fallback_before_it_first_imports_torch(n):
+    # PyTorch reads PYTORCH_ENABLE_MPS_FALLBACK when it loads, so the line must run before the first `import torch`.
+    lines = [line.strip() for c in assemble.build(n).cells if c.cell_type == "code" for line in c.source.splitlines()]
+    first_torch = next(i for i, line in enumerate(lines) if line.startswith(("import torch", "from torch")))
+    assert MPS_FALLBACK in lines, f"notebook {n} never sets PYTORCH_ENABLE_MPS_FALLBACK"
+    assert lines.index(MPS_FALLBACK) < first_torch, f"notebook {n} imports torch before it sets the MPS fallback"
+
+
 def test_solutions_variant_swaps_starters():
     cells = common.exercise_cells("e", "task", "def f(x):\n    raise NotImplementedError", "def _tests(f): assert f(1) == 1", "def f(x):\n    return x", "f")
     assert base64.b64decode(cells[1].metadata["exercise_solution"]).decode() == "def f(x):\n    return x"

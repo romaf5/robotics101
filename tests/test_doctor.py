@@ -45,6 +45,30 @@ def test_render_check_fails_without_viz(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "FAILED check_render" in out and "r101.viz" in out and "skipped" not in out
 
+_RECORD_TORCH_IMPORT = """
+import os, sys
+seen = []
+class Spy:                          # sees every import; records the variable when torch is first looked up
+    def find_spec(self, name, path=None, target=None):
+        if name == "torch" and not seen:
+            seen.append(os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"))
+        return None
+sys.meta_path.insert(0, Spy())
+from r101 import doctor
+doctor.check_versions()
+print("at the first import of torch:", seen)
+"""
+
+def test_doctor_sets_the_mps_fallback_before_it_imports_torch():
+    # PyTorch reads PYTORCH_ENABLE_MPS_FALLBACK when it loads: the doctor must set it before its first `import torch`.
+    import os, pathlib
+    root = pathlib.Path(doctor.__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != "PYTORCH_ENABLE_MPS_FALLBACK"}
+    env["R101_DEVICE"] = "cpu"
+    r = subprocess.run([sys.executable, "-c", _RECORD_TORCH_IMPORT], cwd=root, env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "at the first import of torch: ['1']" in r.stdout, r.stdout
+
 _BROKEN_RENDER = """
 import runpy, r101.viz
 def render(*args, **kwargs):

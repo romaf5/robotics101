@@ -4,6 +4,8 @@ import platform
 import sys
 import tempfile
 
+os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # as r101.core does, before any check imports torch
+
 import numpy as np
 
 
