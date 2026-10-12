@@ -1,0 +1,250 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:05.891
+Every cart-pole in this course came with its
+
+2
+00:00:05.991 --> 00:00:08.520
+equations, derived by hand in Part five.
+
+3
+00:00:08.633 --> 00:00:12.520
+Most robots do not. Nobody writes down the equations of
+
+4
+00:00:12.620 --> 00:00:15.637
+a towel, a soft gripper, or a worn gearbox.
+
+5
+00:00:15.733 --> 00:00:19.216
+So let the robot learn its physics from what it sees, and
+
+6
+00:00:19.316 --> 00:00:22.737
+then plan inside what it learned. That is a world model.
+
+7
+00:00:22.833 --> 00:00:26.058
+Real and imagined start as one, then part. How
+
+8
+00:00:26.158 --> 00:00:28.877
+far can a robot trust what it imagines?
+
+9
+00:00:30.566 --> 00:00:33.377
+Start by recording what happens: a state, a
+
+10
+00:00:33.477 --> 00:00:36.490
+push, and the state twenty milliseconds later.
+
+11
+00:00:36.590 --> 00:00:41.109
+Twenty thousand such records train five small networks. Each one sees the
+
+12
+00:00:41.209 --> 00:00:44.842
+state and the push, and predicts how the state will change.
+
+13
+00:00:45.724 --> 00:00:48.943
+One step ahead, they are excellent. Their error is
+
+14
+00:00:49.043 --> 00:00:51.864
+well under one percent of the change itself.
+
+15
+00:00:53.364 --> 00:00:56.640
+But a planner asks about many steps ahead, and then
+
+16
+00:00:56.740 --> 00:00:59.288
+the model has to be fed its own guesses.
+
+17
+00:00:59.388 --> 00:01:03.707
+For half a second, the five imagined poles and the real one move as
+
+18
+00:01:03.807 --> 00:01:08.456
+one. Then the pole falls, and the networks no longer agree on which way.
+
+19
+00:01:08.556 --> 00:01:12.341
+Over a hundred starts, the drift after one second is about
+
+20
+00:01:12.441 --> 00:01:16.227
+two hundred times the error of a single step. Small errors
+
+21
+00:01:16.327 --> 00:01:19.376
+in speed pile up in the angle, step after step.
+
+22
+00:01:21.056 --> 00:01:24.770
+Planning is Part nine's method, unchanged. At every step,
+
+23
+00:01:24.870 --> 00:01:27.981
+sample a few hundred pushes for the next moment,
+
+24
+00:01:28.081 --> 00:01:31.060
+and imagine each one inside the learned model.
+
+25
+00:01:31.160 --> 00:01:34.554
+Weight the cheap futures most, average them, make one
+
+26
+00:01:34.654 --> 00:01:37.324
+real push, then look again and plan again.
+
+27
+00:01:38.224 --> 00:01:41.388
+Through the learned model, the real pole swings up
+
+28
+00:01:41.488 --> 00:01:44.391
+and stays up, just as with the true equations.
+
+29
+00:01:44.491 --> 00:01:48.570
+The price is computation: every decision imagines seven thousand
+
+30
+00:01:48.670 --> 00:01:51.900
+six hundred and eighty steps through five networks.
+
+31
+00:01:53.600 --> 00:01:56.877
+With little data there is a catch. Here the model has
+
+32
+00:01:56.977 --> 00:02:00.892
+seen only four seconds of random pushes, starting from hanging.
+
+33
+00:02:00.992 --> 00:02:05.153
+Where the data are dense, the five networks agree. Away from the data,
+
+34
+00:02:05.253 --> 00:02:09.172
+each one guesses in its own way, and their disagreement lights up.
+
+35
+00:02:09.890 --> 00:02:13.117
+A planner searching through such a model finds the places
+
+36
+00:02:13.217 --> 00:02:16.329
+where it is wrong in the planner's favour, and believes
+
+37
+00:02:16.429 --> 00:02:19.540
+them. Add the disagreement to the cost, and the planner
+
+38
+00:02:19.640 --> 00:02:21.934
+keeps to futures the model can vouch for.
+
+39
+00:02:22.034 --> 00:02:24.382
+The gap between what a plan expects and
+
+40
+00:02:24.482 --> 00:02:27.334
+what it actually does shrinks about four times.
+
+41
+00:02:28.234 --> 00:02:32.032
+One warning. Disagreement looks only at the inputs. Make the
+
+42
+00:02:32.132 --> 00:02:35.346
+real pole half as long again, and the five networks
+
+43
+00:02:35.446 --> 00:02:38.790
+agree exactly as before, while all of them are wrong.
+
+44
+00:02:40.490 --> 00:02:44.101
+Now let the robot learn while it acts. Plan with the current
+
+45
+00:02:44.201 --> 00:02:47.998
+model, act, add what happened to the data, retrain, and repeat.
+
+46
+00:02:48.083 --> 00:02:52.929
+The first planned attempt fails, because the model is wrong exactly where the
+
+47
+00:02:53.029 --> 00:02:57.683
+plan goes. Its data fix that. After six hundred real steps, twelve seconds
+
+48
+00:02:57.783 --> 00:03:01.087
+of the robot's life, the pole swings up and stays up.
+
+49
+00:03:01.954 --> 00:03:06.259
+Model-free reinforcement learning, the method of Part fourteen, needed
+
+50
+00:03:06.359 --> 00:03:09.342
+about a million real steps for the same swing-up.
+
+51
+00:03:09.454 --> 00:03:14.592
+That is the trade. A model turns real interactions into computation: worth
+
+52
+00:03:14.692 --> 00:03:19.194
+it when interactions are expensive, as they are on real hardware.
+
+53
+00:03:20.687 --> 00:03:23.601
+The same idea works from a camera. Encode two
+
+54
+00:03:23.701 --> 00:03:27.552
+frames into thirty two numbers, step those numbers forward,
+
+55
+00:03:27.652 --> 00:03:30.163
+and draw what the model expects to see.
+
+56
+00:03:30.263 --> 00:03:33.905
+Next to the real frames, the dreamed pole is blurred, but it
+
+57
+00:03:34.005 --> 00:03:37.771
+swings to the right angle, more than a second into the future.
+
+58
+00:03:39.671 --> 00:03:42.788
+A robot can practise inside a model it learned,
+
+59
+00:03:42.888 --> 00:03:45.115
+as long as it stays near its data.
+
+60
+00:03:46.015 --> 00:03:48.513
+A world model fills the model box of
+
+61
+00:03:48.613 --> 00:03:51.905
+the loop, learned from data instead of derived.
+
+62
+00:03:52.005 --> 00:03:56.019
+Next, robots with legs: humanoids and whole-body control.
+
