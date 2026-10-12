@@ -133,118 +133,118 @@ only three degrees of freedom. So robots use shorter
 descriptions too, and each has a catch.
 
 34
-00:02:03.992 --> 00:02:08.040
+00:02:03.966 --> 00:02:08.008
 The first: any rotation at all is a single turn about a single
 
 35
-00:02:08.140 --> 00:02:12.121
+00:02:08.108 --> 00:02:12.084
 axis. The two quarter turns from a moment ago are the same as
 
 36
-00:02:12.221 --> 00:02:16.871
+00:02:12.184 --> 00:02:16.827
 one turn of a hundred and twenty degrees about this diagonal. One arrow
 
 37
-00:02:16.971 --> 00:02:21.220
+00:02:16.927 --> 00:02:21.170
 holds it: its direction is the axis, and its length is the angle.
 
 38
-00:02:22.120 --> 00:02:25.780
+00:02:22.066 --> 00:02:25.727
 The second: three angles, called yaw, pitch and roll, each
 
 39
-00:02:25.880 --> 00:02:28.762
+00:02:25.827 --> 00:02:28.709
 with its own ring to turn about. They are easy
 
 40
-00:02:28.862 --> 00:02:31.356
+00:02:28.809 --> 00:02:31.302
 to read. Now pitch up to ninety degrees.
 
 41
-00:02:31.853 --> 00:02:35.513
+00:02:31.800 --> 00:02:35.460
 The roll ring has tipped over onto the yaw ring. Roll and
 
 42
-00:02:35.613 --> 00:02:39.537
+00:02:35.560 --> 00:02:39.483
 yaw now turn the frame about the same line. Three angles, but
 
 43
-00:02:39.637 --> 00:02:43.033
+00:02:39.583 --> 00:02:42.980
 only two different ways to turn. This is gimbal lock.
 
 44
-00:02:43.920 --> 00:02:46.816
+00:02:43.866 --> 00:02:46.762
 The third: a quaternion, four numbers that
 
 45
-00:02:46.916 --> 00:02:48.956
+00:02:46.862 --> 00:02:48.902
 encode the axis and the angle.
 
 46
-00:02:49.856 --> 00:02:55.071
+00:02:49.833 --> 00:02:55.048
 Its strength is blending two orientations. The quaternion path, called slerp,
 
 47
-00:02:55.171 --> 00:03:00.041
+00:02:55.148 --> 00:03:00.018
 turns steadily along the shortest route. Blend Euler angles instead, and
 
 48
-00:03:00.141 --> 00:03:03.700
+00:03:00.118 --> 00:03:03.677
 the frame wanders: a longer path, at an uneven speed.
 
 49
-00:03:04.589 --> 00:03:07.885
+00:03:04.566 --> 00:03:07.862
 A frame also sits somewhere. So a full pose is a
 
 50
-00:03:07.985 --> 00:03:11.564
+00:03:07.962 --> 00:03:11.541
 rotation and a position, and both fit in one four by
 
 51
-00:03:11.664 --> 00:03:15.526
+00:03:11.641 --> 00:03:15.503
 four matrix: the rotation in a three by three block, the
 
 52
-00:03:15.626 --> 00:03:19.417
+00:03:15.603 --> 00:03:19.394
 position in the last column. This is a rigid transform.
 
 53
-00:03:21.289 --> 00:03:24.384
+00:03:21.266 --> 00:03:24.361
 Now back to the cup. The camera reports the cup in
 
 54
-00:03:24.484 --> 00:03:27.835
+00:03:24.461 --> 00:03:27.812
 its own frame. The camera's pose on the gripper is one
 
 55
-00:03:27.935 --> 00:03:31.605
+00:03:27.912 --> 00:03:31.582
 transform. The gripper's pose in the base frame is another.
 
 56
-00:03:31.689 --> 00:03:35.427
+00:03:31.666 --> 00:03:35.405
 Multiply the cup's coordinates by the first, and you have the cup
 
 57
-00:03:35.527 --> 00:03:38.971
+00:03:35.505 --> 00:03:38.948
 as the gripper sees it. Multiply by the second, and you have
 
 58
-00:03:39.071 --> 00:03:42.101
+00:03:39.048 --> 00:03:42.078
 it in the base frame, where the arm can reach for it.
 
 59
-00:03:43.989 --> 00:03:46.439
+00:03:43.966 --> 00:03:46.417
 A transform is a change of viewpoint,
 
 60
-00:03:46.539 --> 00:03:49.817
+00:03:46.517 --> 00:03:49.794
 and chaining viewpoints is matrix multiplication.
 
 61
-00:03:50.717 --> 00:03:54.636
+00:03:50.666 --> 00:03:54.585
 Frames and transforms are how a robot models where things are.
 
 62
-00:03:54.736 --> 00:03:57.553
+00:03:54.685 --> 00:03:57.502
 In the next part, we chain them along an arm.
 
