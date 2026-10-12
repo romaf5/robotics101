@@ -18,8 +18,8 @@ same time, from the same noisy measurements, is called **SLAM**: simultaneous lo
 The idea that makes it work is a change of unknown. A filter asks "where am I *now*?" and forgets the past.
 SLAM asks "what was my **whole trajectory**?" and treats every pose the robot ever had as a variable. Each
 measurement then becomes a constraint between two of those poses, and the best trajectory is the one that
-violates the constraints least: a least-squares problem, solved by the Gauss–Newton method you already know as
-an optimiser.
+violates the constraints least: a nonlinear least-squares problem, solved by linearising and solving a linear
+system, again and again (the Gauss–Newton method, which 12.3 derives).
 
 **What you build**
 
@@ -116,6 +116,13 @@ def _tests(fn):
         "the direction the robot faced when it took the step")
     assert not np.allclose(got[:2], [1.0 + np.cos(0.3) * 2.0 - np.sin(0.3) * 1.0, 0.5 + np.sin(0.3) * 2.0 + np.cos(0.3) * 1.0]), (
         "that is b followed by a. Composition does not commute: a is the pose, b the step taken from it")
+    assert not np.allclose(got[:2], [2.5, 0.0]), (
+        "the step was rotated the wrong way round (by -a[2], the transpose of the rotation). The robot's x axis in "
+        "world axes is (cos, sin) of its heading and its y axis is (-sin, cos)")
+    new = a[2] + b[2]
+    assert not np.allclose(got[:2], a[:2] + [np.cos(new) * b[0] - np.sin(new) * b[1], np.sin(new) * b[0] + np.cos(new) * b[1]]), (
+        "the step was rotated by the new heading a[2] + b[2]. (dx, dy) is measured in the frame the robot had "
+        "before it turned: rotate by a[2] only")
     assert np.allclose(got[:2], want[:2]), f"position: expected {want[:2]}, got {got[:2].round(3)}"
     assert np.isclose(np.cos(got[2] - want[2]), 1.0), f"heading: expected {want[2]:.3f}, got {got[2]:.3f}"
     # a heading that crosses pi must come back wrapped
@@ -348,26 +355,32 @@ CELLS.append(md(r"""
 """))
 
 CELLS += quiz_cells("12.1",
-    "A delivery robot drives 200 m down a straight corridor and stops. It never sees the same place twice. You "
-    "build its pose graph from the 400 odometry measurements, start the optimiser at the dead-reckoned poses with "
-    "the first pose held fixed, and run Gauss-Newton. What does the optimiser change?",
-    ["Nothing: every spring is already at rest at the dead-reckoned poses",
-     "It shrinks the drift a little: combining 400 noisy measurements averages part of their noise away",
-     "It moves the last poses the most, because drift accumulates and they carry the largest error",
-     "It fails with a singular matrix: with no loop closure, nothing removes the freedom to move the whole path"], "A",
-    "A chain of odometry edges has exactly as many measurements as unknown steps, so the dead-reckoned path "
-    "satisfies all of them with zero error, and zero is the minimum of a sum of squares. Averaging helps only "
-    "when measurements are redundant (two sensors measuring the same step, or a loop closure): here there is one "
-    "measurement per step and nothing to average. The last poses do carry the largest error, but the optimiser "
-    "cannot see error, only disagreement between measurements, and there is none. The freedom to move the whole "
-    "path (the gauge freedom of 12.3) is removed by holding the first pose fixed, with or without a loop closure.")
+    "A delivery robot has two odometers: wheel encoders, and a camera that measures each step from the change "
+    "between two images. Both report every step, with similar noise, so its pose graph has two springs between "
+    "each pair of consecutive poses. It drives 200 m down a corridor and never sees the same place twice. You "
+    "start at the path dead-reckoned from the wheels alone, hold the first pose, and find the poses of least "
+    "energy. What happens to the path?",
+    ["It moves to a compromise between the two chains; the drift shrinks but is still there",
+     "Nothing: the path was built from the wheel measurements, so every spring is at rest and there is no energy to lose",
+     "The drift goes, as it did when the loop was closed: each sensor's error is now exposed by the other sensor",
+     "It follows the camera's chain: for each step the minimum keeps the measurement that disagrees least with the start"], "A",
+    "The wheel-built path leaves the wheel springs at rest, but the camera springs between the same poses "
+    "disagree with it, so there is energy to lose. Each step is now measured twice, and the minimum puts it at "
+    "the information-weighted average of its two measurements: the noise of a step shrinks (by about a third "
+    "for two equal sensors), and so does the drift. It does not go away, because nothing ties a late pose to an "
+    "early one except the chain itself: the averaged steps still accumulate. Only a measurement between distant "
+    "poses, a loop closure, can cancel accumulated error. 'Nothing' is the right answer for a single chain, "
+    "which has exactly one measurement per step and nothing to reconcile. A sum of squares never picks one of "
+    "two measurements; it averages them.")
 
 # ------------------------------------------------------------------------------------------------------ 12.3
 CELLS.append(md(r"""
 ## 12.3 Finding the least-energy configuration: Gauss–Newton
 
-$\chi^2$ is a sum of squared errors, and the errors are smooth functions of the poses. That is the setting of
-the Gauss–Newton method. What is new is only the unknown: one long vector
+$\chi^2$ is a sum of squared errors, and the errors are smooth functions of the poses. The standard tool for
+that is the **Gauss–Newton** method: replace every error by its linear approximation around the current guess,
+solve the linear least-squares problem that results, move there, and repeat. (The damped least-squares inverse
+kinematics of Part 4 took steps of this kind, with a damping term added.) The unknown here is one long vector
 $x = (x_0, \dots, x_{N-1})$ holding the whole trajectory, $3N$ numbers.
 
 **One step.** Linearise every edge error around the current poses, $e_{ij}(x + \Delta) \approx e_{ij} + J_{ij}\,\Delta$.
@@ -403,6 +416,12 @@ print(f"\nposition error (RMS over the lap):  dead reckoning {absolute_trajector
       f"  ->  optimised {absolute_trajectory_error(optimized, truth):.2f} m")
 print("chi-squared of the true poses, for comparison:", round(graph_error(truth, edges), 1))
 print("the first pose did not move:", np.allclose(optimized[0], odom[0]))
+
+fig, ax = plt.subplots(figsize=(6.4, 3.0))
+ax.semilogy(info["chi2"], "-o")
+ax.set_xticks(range(len(info["chi2"])))
+finish(ax, "Energy after each Gauss-Newton step (log scale)", "Gauss-Newton step", "chi-squared")
+plt.show()
 """))
 
 CELLS.append(md(r"""
@@ -420,9 +439,9 @@ ax.plot(truth[:, 0], truth[:, 1], "--", color=MUTED, lw=1.0)
 path, = ax.plot([], [], "-o", color=PALETTE[0], ms=3)
 spring, = ax.plot([], [], color=PALETTE[7], lw=2.5)
 ax.plot(*truth[0, :2], "s", color=INK2, ms=7)
-ax.set(xlim=(-5.2, 5.6), ylim=(-5.4, 5.4), aspect="equal", xticks=[], yticks=[])
-ax.grid(False)
-caption = ax.set_title("")
+ax.set(xlim=(-5.2, 5.6), ylim=(-5.4, 5.4), aspect="equal")
+ax.axis("off")
+caption = ax.text(-5.0, 5.0, "", color=INK, fontsize=11, fontweight="bold")
 
 def frame(poses, text, with_spring=True):
     path.set_data(poses[:, 0], poses[:, 1])
@@ -431,13 +450,13 @@ def frame(poses, text, with_spring=True):
     caption.set_text(text)
     return fig_to_frame(fig)
 
-frames = [frame(odom, "odometry only: every spring at rest", with_spring=False)] * 20
-frames += [frame(odom, f"a loop closure appears   chi² = {graph_error(odom, edges):.0f}")] * 20
+frames = [frame(odom, "odometry only: every spring at rest", with_spring=False)] * 15
+frames += [frame(odom, f"a loop closure appears   chi² = {graph_error(odom, edges):.0f}")] * 15
 for k in range(3):
-    steps = 30 if k == 0 else 6
+    steps = 30 if k == 0 else 5
     for s in np.linspace(0, 1, steps):
         frames.append(frame((1 - s) * iterates[k] + s * iterates[k + 1], f"Gauss-Newton step {k + 1}"))
-frames += [frame(iterates[3], f"relaxed   chi² = {graph_error(iterates[3], edges):.1f}")] * 30
+frames += [frame(iterates[3], f"relaxed   chi² = {graph_error(iterates[3], edges):.1f}")] * 25
 plt.close(fig)
 show_video(frames, fps=20, width=480)
 """))
@@ -466,8 +485,8 @@ CELLS.append(md(r"""
 * **The loop snaps shut.** One measurement between two poses changed the estimate of *every* pose on the
   lap. The optimiser moved pose 39 the most and the early poses hardly at all, yet no pose was moved "by
   hand": the correction is spread along the chain by the odometry springs, each giving a little.
-* The first Gauss–Newton step does almost all of the work: compare the first two numbers of the printed
-  $\chi^2$ sequence with the rest. For errors as small as these the problem is close to quadratic, which is
+* The first Gauss–Newton step does almost all of the work: the plot drops by more than two orders of magnitude
+  in one step and is flat from the second step on (the same numbers are printed above it). For errors as small as these the problem is close to quadratic, which is
   the case Gauss–Newton solves in one step. (Large heading errors make it harder; 12.4 has an example.)
 * The energy does not go to zero, and it should not. With noisy measurements no trajectory satisfies all 40
   springs at once. There are $40 \times 3 = 120$ error components and $39 \times 3 = 117$ free numbers, which
@@ -574,10 +593,14 @@ edge's error,
 
 $$S = J\,H^{-1}J^\top + \Omega^{-1}, \qquad d^2 = e^\top S^{-1} e .$$
 
-$d^2$ is the squared **Mahalanobis distance** of Part 11: the error measured in standard deviations. For a
-true closure it follows a chi-squared distribution with 3 degrees of freedom, which stays below 11.3 in 99%
-of cases. A candidate far above that is rejected. This is the same innovation test a Kalman filter uses to
-gate a measurement.
+$d^2$ is a squared **Mahalanobis distance**: the error measured in units of its own standard deviation (for a
+single number it would be $(e/\sigma)^2$). For a true closure it follows a chi-squared distribution with 3
+degrees of freedom, which stays below 11.3 in 99% of cases. A candidate far above that is rejected. A Kalman
+filter can gate a measurement in the same way, by testing its innovation before the update.
+
+The cell below inverts the whole of $H$, which is fine for 40 poses. A real system never forms that inverse
+(12.5 shows why); it recovers only the few covariance blocks the candidate edge needs from the sparse
+factorisation it already has.
 """))
 
 CELLS.append(code(r"""
@@ -658,12 +681,12 @@ finish(right, "Its inverse, the covariance: dense", "row (pose 1 to 39, three pe
 plt.tight_layout(); plt.show()
 
 print("fraction of nonzero entries in the covariance:", round(float((np.abs(covariance) > 1e-12).mean()), 3))
-print("\n poses   nonzero blocks   all blocks   fraction")
+print("\n poses   nonzero blocks   all blocks   filled")
 for N in [40, 80, 160]:
     _, odom_N, edges_N = make_loop(n=N, rng=np.random.default_rng(0))
     H_N = optimize_pose_graph(odom_N, edges_N, iters=1)[1]["H"]
     nonzero = int((np.abs(H_N).reshape(N, 3, N, 3).sum(axis=(1, 3)) > 1e-9).sum())
-    print(f"{N:6d} {nonzero:16d} {N * N:12d} {nonzero / (N * N):10.3f}")
+    print(f"{N:6d} {nonzero:16d} {N * N:12d} {100 * nonzero / (N * N):8.2f}%")
 """))
 
 CELLS.append(md(r"""
@@ -816,7 +839,13 @@ overlap. Keep the two positions and let the robot turn more between the scans:
 """))
 
 CELLS.append(code(r"""
-print("turn between the scans   ICP's position error   heading error   final RMS distance")
+def true_partners(source, target, T, T_true, tol=0.3):
+    '''Fraction of source points whose nearest target point (under T) is within tol of where the point really belongs.'''
+    moved, belongs = source @ T[:2, :2].T + T[:2, 2], source @ T_true[:2, :2].T + T_true[:2, 2]
+    nearest = target[np.argmin(np.sum((moved[:, None, :] - target[None, :, :]) ** 2, axis=2), axis=1)]
+    return np.mean(np.linalg.norm(nearest - belongs, axis=1) < tol)
+
+print("  true turn   ICP's turn   position error   final RMS distance   matched to the true partner: at first, at the end")
 results = {}
 for turn_deg in [10, 30, 60, 90, 120, 180]:
     pose_k = np.array([1.9, 1.4, pose_i[2] + np.deg2rad(turn_deg)])
@@ -824,8 +853,9 @@ for turn_deg in [10, 30, 60, 90, 120, 180]:
     T_k, info_k = icp_2d(scan_k, scan_i, iters=50)
     z_k, z_true_k = t2v(T_k), relative_pose(pose_i, pose_k)
     results[turn_deg] = (scan_k, T_k, z_true_k)
-    print(f"{turn_deg:14d}° {np.linalg.norm(z_k[:2] - z_true_k[:2]):22.3f} m {np.rad2deg(abs(wrap_angle(z_k[2] - z_true_k[2]))):13.1f}°"
-          f" {info_k['rmse'][-1]:16.3f} m")
+    first, last = true_partners(scan_k, scan_i, np.eye(3), v2t(z_true_k)), true_partners(scan_k, scan_i, T_k, v2t(z_true_k))
+    print(f"{turn_deg:10d}° {np.rad2deg(z_k[2]):11.1f}° {np.linalg.norm(z_k[:2] - z_true_k[:2]):14.3f} m {info_k['rmse'][-1]:18.3f} m"
+          f" {100 * first:27.0f}% {100 * last:9.0f}%")
 
 scan_k, T_fail, z_true_k = results[90]
 T_seeded, info_seeded = icp_2d(scan_k, scan_i, iters=50, T0=v2t(z_true_k + [0.15, -0.10, 0.20]))   # a rough guess, e.g. from odometry
@@ -846,13 +876,17 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* Up to a turn of 60° ICP still finds the motion to within a centimetre or two. From 90° on it converges
-  just as confidently to a *wrong* answer: the table's errors jump from centimetres to metres. The left
-  picture shows what happened: a room made of straight walls at right angles fits onto itself quite well
-  after a quarter turn, and nearest-neighbour matching slid into that fit. This is a local minimum, and ICP
+* Up to a turn of 60° ICP finds the motion to within a centimetre. Look at the "at first" column for those
+  rows: at 30° and 60° almost none of the first matches join a point to its true partner (within 30 cm of where it belongs),
+  and it works anyway. Wrong matches are harmless as long as they still agree, on average, about which way to
+  move, and each step then makes the next matches better; by the end every point has its true partner.
+* From 90° on they no longer agree. The "ICP's turn" column shows what happened: ICP rotated the scan by a
+  few degrees *the wrong way* and stopped. From the identity each wall was paired with the wrong wall, the
+  best rigid motion for those pairs was a small one, and ICP settled into the nearest local minimum, close to
+  where it started, with not one point matched to its true partner (last column, and the left picture). ICP
   never increases its error, so it cannot climb out.
-* The final RMS distance gives the failure away here (compare the last column for the good and the bad
-  rows), and real systems do check it. It is not a reliable alarm: in a symmetric or repetitive place a
+* The final RMS distance gives the failure away here (compare that column for the good and the bad rows), and
+  real systems do check it. It is not a reliable alarm: in a symmetric or repetitive place a
   wrong fit can be as tight as the right one. That is exactly how the wrong loop closure of 12.4 is born.
 * With a rough initial guess `T0` the same pair of scans aligns correctly. This is the division of labour in
   a real front end: odometry (or the current pose estimate) supplies the guess, and ICP refines it. For
@@ -883,9 +917,9 @@ about the landmarks.
   it corrects both, and through the correlations in $P$ it also corrects every landmark seen earlier.
 
 `ekf_slam_predict` and `ekf_slam_update` in `r101/slam.py` implement these three cases; they are Part 11's
-`ekf_predict` and `ekf_update` with a longer state. The experiment: the unicycle of Part 11 drives its
-figure-eight for three loops among the six landmarks, of which it is now told nothing, and it sees a landmark
-only within 4 m.
+`ekf_predict` and `ekf_update` with a longer state. The experiment: the unicycle of Part 11 drives three
+circles of its figure-eight (left, right, left: one and a half figure-eights) among the six landmarks, of
+which it is now told nothing, and it sees a landmark only within 4 m.
 """))
 
 CELLS.append(code(r"""
@@ -893,7 +927,7 @@ from r101.slam import ekf_slam_predict, ekf_slam_update
 from r101.envs.unicycle import LANDMARKS, unicycle_step, drive, observe, figure_eight
 
 rng = np.random.default_rng(0)
-dt, steps = 0.1, 330                                               # three loops of the figure-eight (11 s each)
+dt, steps = 0.1, 330                                               # three circles of the figure-eight (11 s each)
 motion_noise, meas_noise = np.array([0.15, 0.10]), np.array([0.10, 0.03])   # std of [v, omega] and of [range, bearing]
 M_noise, R_noise = np.diag(motion_noise ** 2), np.diag(meas_noise ** 2)
 U = figure_eight(steps, dt)
@@ -984,12 +1018,13 @@ CELLS.append(md(r"""
 ## 12.8 The landscape
 
 What you built is the skeleton of every SLAM system; real ones differ in the sensor, in what the map is made
-of, and in how much is learned. A short, dated map of the field (as of 2026):
+of, and in how much is learned. A short, dated map of the field (as of 2026; each year is that of the
+peer-reviewed publication, which for some systems is a year after the preprint):
 
 | Family | What the edges and the map are | Landmarks |
 |---|---|---|
-| **Factor graphs** | The general form of 12.2: any variables (poses, landmarks, velocities, sensor biases, calibration) and any measurements between them, with sparse and incremental solvers | g2o (2011), iSAM2 and GTSAM (2012), Ceres Solver |
-| **Feature-based visual SLAM** | Corner features matched between camera images; the map is a sparse cloud of 3-D points; the optimisation over camera poses and points is called *bundle adjustment* | PTAM (2007), ORB-SLAM (2015), ORB-SLAM3 (2020) |
+| **Factor graphs** | The general form of 12.2: any variables (poses, landmarks, velocities, sensor biases, calibration) and any measurements between them, with sparse and incremental solvers | g2o (2011), iSAM2 (2012) and the GTSAM library built around it, Ceres Solver |
+| **Feature-based visual SLAM** | Corner features matched between camera images; the map is a sparse cloud of 3-D points; the optimisation over camera poses and points is called *bundle adjustment* | PTAM (2007), ORB-SLAM (2015), ORB-SLAM3 (2021) |
 | **LiDAR odometry and mapping** | Scan matching as in 12.6, in 3-D and usually fused with an inertial sensor; the map is a point cloud or a voxel grid | Cartographer (2016, 2-D and 3-D), LOAM (2014), LIO-SAM (2020), FAST-LIO2 (2022), KISS-ICP (2023) |
 | **Learned front ends** | A network predicts the correspondences, the depth or the point maps; a classical optimiser (often differentiable) still does the geometry | DROID-SLAM (2021), DUSt3R (2024), MASt3R-SLAM (2025), VGGT (2025) |
 | **Dense and neural maps** | The map is a model that can render images, and is fitted to the camera frames while the camera is tracked against it | KinectFusion (2011), iMAP (2021), NICE-SLAM (2022), 3-D Gaussian splatting (2023) and SLAM built on it: SplaTAM, MonoGS (2024) |
@@ -1014,8 +1049,8 @@ CELLS.append(md(r"""
 > long-running ones marginalise or sparsify old parts of the graph.
 >
 > **Odometry is better than wheels.** Wheels slip. Production systems fuse an inertial measurement unit with
-> the camera or the LiDAR (visual-inertial or LiDAR-inertial odometry), which drifts by well under 1% of the
-> distance travelled. It still drifts: without loop closures, or an absolute reference such as GPS, the
+> the camera or the LiDAR (visual-inertial or LiDAR-inertial odometry). Good systems drift by around 1% of the
+> distance travelled, the best LiDAR-inertial ones by less. They still drift: without loop closures, or an absolute reference such as GPS, the
 > error grows without bound.
 >
 > **The information matrices matter.** The optimiser trusts each edge exactly as much as its $\Omega$ says. A
@@ -1050,7 +1085,8 @@ CELLS.append(md(r"""
 * The information matrix has a nonzero block only where two poses share an edge. That **sparsity** is why
   graphs with very many poses are solvable. The covariance, which EKF-SLAM carries, is dense.
 * Edges come from a **front end**. ICP aligns two scans by alternating nearest-neighbour matching with a
-  closed-form fit; it is accurate near the answer and wrong, without warning, far from it.
+  closed-form fit; it is accurate near the answer and wrong far from it, and its residual gives the failure
+  away only sometimes.
 
 **Next: Part 13, perception.** The scanner in this Part returned clean points on walls, and the landmarks of
 Part 11 came with their names attached. Real measurements start as pixels. Part 13 opens the *sense* box of the

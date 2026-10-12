@@ -3,7 +3,7 @@
 Hook: a robot drives one lap by adding up its own steps, and its estimate does not close the loop.  Act 1: why dead
 reckoning drifts.  Act 2: every pose becomes an unknown and every measured step a spring; the drifted path stores no
 energy.  Act 3: a loop closure is one stretched spring, and letting the network relax (Gauss-Newton) snaps the loop
-shut.  Act 4: the matrix behind the solve is as sparse as the graph.
+shut.  Act 4: the matrix behind the solve is as sparse as the graph, and sparser as the path grows.
 
 Every path, number and matrix cell on screen is computed by r101.slam when the scene renders.  The facts that the
 narration states in words are asserted below, so the script cannot drift from the mathematics.
@@ -38,6 +38,7 @@ OPT, INFO = optimize_pose_graph(ODOM.copy(), EDGES)
 assert np.allclose(ITERATES[3], OPT, atol=1e-3)                     # three steps are the relaxed network
 ATE_BEFORE, ATE_AFTER = absolute_trajectory_error(ODOM, TRUTH), absolute_trajectory_error(OPT, TRUTH)
 assert round(100 * ATE_BEFORE) == 71 and round(100 * ATE_AFTER) == 12      # "from seventy-one centimetres to twelve"
+assert INFO["chi2"][1] < 0.01 * INFO["chi2"][0]                     # "it gets there in essentially one step"
 MOVED = np.linalg.norm(OPT[:, :2] - ODOM[:, :2], axis=1)
 assert (MOVED[1:] > 0).all()                                        # "moved every pose on the lap"
 
@@ -45,6 +46,22 @@ BLOCKS = np.abs(INFO["H"]).reshape(N, 3, N, 3).sum(axis=(1, 3)) > 1e-9     # whi
 assert BLOCKS.sum() == 120 and BLOCKS.size == 1600                  # "a hundred and twenty cells out of sixteen hundred"
 assert BLOCKS[0, N - 1] and BLOCKS[N - 1, 0]                        # "two cells in the far corners"
 assert all(abs(i - j) <= 1 for i, j in zip(*np.nonzero(BLOCKS)) if {i, j} != {0, N - 1})   # "a thin band"
+
+
+
+
+def block_pattern(n):
+    """Which 3x3 blocks of H are nonzero for a lap of n poses with one loop closure (one Gauss-Newton step builds H)."""
+    _, odom, edges = make_loop(n=n, rng=np.random.default_rng(0))
+    H = optimize_pose_graph(odom, edges, iters=1)[1]["H"]
+    return np.abs(H).reshape(n, 3, n, 3).sum(axis=(1, 3)) > 1e-9
+
+
+PATTERNS = {n: block_pattern(n) for n in (40, 80, 160)}             # the path, twice as long, twice as long again
+assert np.array_equal(PATTERNS[40], BLOCKS)
+FILLED = {n: 100 * P.mean() for n, P in PATTERNS.items()}           # percent of the blocks that are nonzero
+assert np.isclose(FILLED[40], 7.5) and 3.5 < FILLED[80] < 4 and 1.5 < FILLED[160] < 2      # "seven and a half, under four, under two"
+assert all(max(abs(i - j) for i, j in zip(*np.nonzero(P)) if {i, j} != {0, n - 1}) == 1 for n, P in PATTERNS.items())  # "no wider"
 
 
 def blend(A, B, s):
@@ -87,6 +104,21 @@ def spring(a, b, color=INK, width=2.5, teeth=4, amp=0.07):
     return polyline([a, *zig, b], color, width)
 
 
+def bowed_spring(a, b, out, color=EMPH, width=4, teeth=6, amp=0.09, bow=0.9):
+    """A zigzag spring from a to b along an arc that bulges in the direction `out` by about half its length."""
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    c = (a + b) / 2 + bow * np.linalg.norm(b - a) * np.asarray(out, float)       # control point of a quadratic curve
+    ts = np.linspace(0.08, 0.92, 2 * teeth + 1)
+    points = [a]
+    for k, t in enumerate(ts):
+        q = (1 - t) ** 2 * a + 2 * t * (1 - t) * c + t ** 2 * b
+        d = 2 * (1 - t) * (c - a) + 2 * t * (b - c)                                # tangent of the curve
+        n = np.linalg.norm(d)
+        side = np.array([-d[1], d[0], 0.0]) / n if n > 1e-9 else np.zeros(3)
+        points.append(q + amp * side * (0 if k in (0, 2 * teeth) else (-1) ** k))
+    return polyline([*points, b], color, width)
+
+
 def robot(at, pose, color, size=0.2):
     """A small arrowhead at the screen position of `pose`, pointing along its heading."""
     c, s = np.cos(pose[2]), np.sin(pose[2])
@@ -113,9 +145,11 @@ def network(at, poses, spring_color=INK, amp=0.07):
 
 
 def closure_spring(at, poses, amp=0.09):
-    """The loop-closure spring: from the last pose to where the measurement says it is (a ring marks that place)."""
-    target = at(closure_target(poses))
-    return VGroup(spring(at(poses[CLOSURE.j]), target, EMPH, width=4, amp=amp),
+    """The loop-closure spring: from the last pose to where the measurement says it is (a ring marks that place).
+    It bows outward, away from the centre of the lap, so that it stays clear of the odometry springs."""
+    last, target = at(poses[CLOSURE.j]), at(closure_target(poses))
+    out = (last + target) / 2 - at([0.0, 0.0])
+    return VGroup(bowed_spring(last, target, out / np.linalg.norm(out), amp=amp),
                   Circle(radius=0.11, color=EMPH, stroke_width=3).move_to(target))
 
 
@@ -281,7 +315,9 @@ class Part12(R101Scene):
                           T("the last pose is here", size=28, color=EMPH)).arrange(DOWN, buff=0.12)
         seen_tag.next_to(clos[1], RIGHT, buff=0.3).shift(0.55 * DOWN)
         name = T("a loop closure", size=40, color=EMPH).move_to([3.5, 2.4, 0])
-        energy_at = np.array([3.5, 0.2, 0])
+        energy_at = np.array([3.7, 0.75, 0])
+        stretch_tag = T(f"stretched by {np.linalg.norm(STRETCH[:2]):.1f} m", size=30, color=EMPH)
+        stretch_tag.next_to(clos[0], RIGHT, buff=0.3)
         energy_tag = T("energy of all the springs", size=32, color=MUTED).move_to(energy_at + 0.75 * UP)
         energy = DecimalNumber(E_ODOM, num_decimal_places=0, font_size=64, color=EMPH).move_to(energy_at)
 
@@ -297,30 +333,32 @@ class Part12(R101Scene):
         with self.say("It becomes one more spring, and this one is stretched by more than a metre. Suddenly the "
                       "network holds a lot of energy.") as tr:
             self.play(FadeOut(first_tag), FadeOut(last_tag), Create(clos[0]), run_time=1.5)
-            self.play(Indicate(clos[0], color=EMPH, scale_factor=1.2), run_time=1.2)
+            self.play(FadeIn(stretch_tag, shift=0.2 * RIGHT), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.2))
             self.play(UpdateFromAlphaFunc(energy, lambda m, al: m.set_value(E_ODOM + al * (E_START - E_ODOM)).move_to(energy_at)),
                       run_time=1.2)
-        self.play(FadeOut(seen_tag), run_time=0.5)
+        self.play(FadeOut(seen_tag), FadeOut(stretch_tag), run_time=0.5)
 
         both = VGroup(net, clos)
         method = T("Gauss-Newton: find the least energy", size=30, color=MUTED).move_to([3.5, -1.3, 0])
-        with self.say("So let it go. Gauss-Newton, the least squares method you already know, searches for the "
-                      "poses with the least energy.") as tr:
+        with self.say("So let it go. Gauss-Newton searches for the poses with the least energy. It gets there in "
+                      "essentially one step; the picture slides between its steps, so that you can follow.") as tr:
             self.play(FadeIn(method), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
+            self.wait(max(0.1, tr.get_remaining_duration() - 6.2))
             self.play(rebuild(both, lambda al: VGroup(network(at, relaxing(al)), closure_spring(at, relaxing(al)))),
                       UpdateFromAlphaFunc(energy, lambda m, al: m.set_value(graph_error(relaxing(al), EDGES)).move_to(energy_at)),
-                      run_time=4.0)
+                      run_time=5.5)
 
         truth = DashedVMobject(polyline([at(p) for p in [*TRUTH, TRUTH[0]]], REF_C, 3), num_dashes=70)
-        truth_tag = label("the true path", size=26, color=REF_C).move_to(at([0, 0, 0]))
+        tag_text = label("the true path", size=26, color=REF_C).move_to(at([0, -2.6, 0]))
+        truth_tag = VGroup(tag_text, Line(tag_text.get_bottom() + 0.08 * DOWN, at(TRUTH[3 * N // 4]) + 0.1 * UP,
+                                          color=REF_C, stroke_width=2))
         rows = VGroup(*[VGroup(T(text, size=30, color=MUTED), T(f"{100 * value:.0f} cm", size=40, color=color))
                         .arrange(RIGHT, buff=0.3) for text, value, color in
-                        [("average error before", ATE_BEFORE, INK), ("after", ATE_AFTER, EST_C)]])
+                        [("typical error before", ATE_BEFORE, INK), ("after", ATE_AFTER, EST_C)]])
         rows.arrange(DOWN, buff=0.3, aligned_edge=RIGHT).move_to([3.5, -2.2, 0])
         with self.say("The loop snaps shut. One measurement between two poses has moved every pose on the lap, "
-                      "because the springs pass the correction along the chain. Against the true path, the average "
+                      "because the springs pass the correction along the chain. Against the true path, the typical "
                       "error drops from seventy-one centimetres to twelve.") as tr:
             self.play(Indicate(both[1], color=EMPH, scale_factor=1.6), run_time=1.5)
             self.play(LaggedStart(*[Indicate(d, color=INK, scale_factor=2.0) for d in reversed(both[0][1])], lag_ratio=0.12),
@@ -377,9 +415,40 @@ class Part12(R101Scene):
         count = VGroup(T(f"{BLOCKS.sum()}", size=44, color=EMPH), T(f"of {BLOCKS.size} cells are filled", size=32))
         count.arrange(RIGHT, buff=0.25, aligned_edge=DOWN).next_to(frame, DOWN, buff=0.4)
         with self.say("Everything else is exactly zero: here, a hundred and twenty cells are filled out of sixteen "
-                      "hundred. Sparse systems like this can be solved fast, and that is why this method scales.") as tr:
-            self.wait(1.5)
+                      "hundred.") as tr:
+            self.wait(1.2)
             self.play(FadeIn(count, shift=0.2 * UP), run_time=1.2)
-            self.play(Indicate(count[0], color=EMPH, scale_factor=1.25), run_time=1.5)
+            self.play(Indicate(count[0], color=EMPH, scale_factor=1.25), run_time=max(1.0, tr.get_remaining_duration()))
+
+        # the same pattern for a path twice as long, and twice as long again
+        size, centres = 3.3, {40: np.array([-4.2, 0.4, 0]), 80: np.array([0.0, 0.4, 0]), 160: np.array([4.2, 0.4, 0])}
+
+        def pattern(n):
+            c = size / n
+            corner_ul = centres[n] + np.array([-size / 2, size / 2, 0])
+            filled = VGroup(*[Square(side_length=c).set_fill(INK, 1).set_stroke(INK, 0.5)
+                              .move_to(corner_ul + np.array([(j + 0.5) * c, -(i + 0.5) * c, 0]))
+                              for i, j in zip(*np.nonzero(PATTERNS[n]))])
+            return VGroup(Square(side_length=size, color=MUTED, stroke_width=2).move_to(centres[n]), filled)
+
+        first = VGroup(frame, *band, corners)
+        longer = {n: pattern(n) for n in (80, 160)}
+        sizes = {n: T(f"{n} poses", size=30, color=MUTED).move_to(centres[n] + (size / 2 + 0.45) * DOWN) for n in PATTERNS}
+        shares = {n: T(f"{FILLED[n]:.2f}".rstrip("0").rstrip(".") + "% filled", size=36, color=EMPH)
+                  .move_to(centres[n] + (size / 2 + 1.05) * DOWN) for n in PATTERNS}
+        with self.say("Make the path twice as long, and twice as long again. The band gets longer, but no wider, so "
+                      "the filled share keeps falling: seven and a half percent, then under four, then under two. "
+                      "Sparse systems like this can be solved fast, and that is why this method scales.") as tr:
+            self.play(*[FadeOut(m) for m in (net, loop_spring, first_tag, last_tag, caption, row_tags, rings, count)],
+                      run_time=0.7)
+            self.play(first.animate.scale(size / side).move_to(centres[40]), run_time=1.0)
+            self.play(FadeIn(sizes[40]), FadeIn(longer[80]), FadeIn(sizes[80]), run_time=1.0)
+            self.play(FadeIn(longer[160]), FadeIn(sizes[160]), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration() - 9.9))
+            for n in PATTERNS:
+                self.play(FadeIn(shares[n], shift=0.2 * UP), run_time=1.3)
+            self.wait(max(0.1, tr.get_remaining_duration() - 3.5))
+            self.play(LaggedStart(*[Indicate(shares[n], color=EMPH, scale_factor=1.15) for n in PATTERNS], lag_ratio=0.4),
+                      run_time=2.5)
             self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(1.0)
