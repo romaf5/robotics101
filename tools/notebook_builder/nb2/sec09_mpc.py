@@ -164,7 +164,8 @@ CELLS.append(md(r"""
   feedback around a plan is a strong tool, and it costs almost nothing at run time.
 * Against 20 N it loses the pole. The gains come from a linearisation along the planned trajectory, and the
   push throws the system so far from that trajectory that the linearisation, and the old plan itself, no longer
-  describe what to do. At the end of the plan the pole is not where the LQR catch needs it to be.
+  describe what to do. At the end of the plan the system, pole and cart together, is not where the LQR catch
+  needs it to be.
 * The table does not show a clean threshold: read the rows for the larger pushes one by one. Once the system
   is far from the plan, whether the old plan still happens to work is luck. Steering back to the old
   trajectory is the wrong goal by then. What is needed is a *new plan from the new state*.
@@ -465,7 +466,8 @@ Each plan is poor, but only its first control is used, and the next plan starts 
 main practical lesson of MPC: **re-planning forgives a weak planner.** The remaining weakness is in the last two
 numbers. Holding a balanced pole should take almost no force. This controller keeps pushing, and its command
 jumps by several newtons from one step to the next, because every step applies the first control of a
-different random plan. The next two planners fix this by *learning from the samples*.
+different random plan. And it learns nothing: each plan starts from scratch, and every sample but the best is
+thrown away. The next two planners *use their samples*, and 9.5 measures what that buys in the loop.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 9.4
@@ -524,8 +526,7 @@ CELLS.append(md(r"""
   found its best plans.
 * The right panel shows what CEM has learned: a *shape* for the force over time (pull one way, then push the
   other), with a band narrower than the ± 8 N it started from; the last printed line gives the average width.
-  The band is narrowest at the start of the plan, where the elites agree most. That narrowing is also the
-  method's weak point. Once the standard deviation has collapsed, CEM cannot explore; if the elites agreed on
+  That narrowing is also the method's weak point. Once the standard deviation has collapsed, CEM cannot explore; if the elites agreed on
   a poor plan, it stays there.
 * The selection is all-or-nothing. A plan just inside the elite set counts fully, a plan just outside it counts
   for nothing, and within the elites the best counts no more than the worst. MPPI replaces that hard cut with
@@ -614,6 +615,14 @@ def _tests(fn):
     assert np.isclose(w_big.sum(), 1.0) and np.allclose(w_big, want_big, atol=1e-9), (
         f"large costs: expected {want_big.round(4)}, got {w_big.round(4)}")
 
+    spread = np.array([0.0, 2000.0, 2000.0])
+    w_spread = call(spread, 1.0)
+    assert np.all(np.isfinite(w_spread)), (
+        "costs [0, 2000, 2000], lam = 1: the weights are not finite. Some exp(...) overflowed to infinity, which happens "
+        "when a shifted cost is far below zero, as with subtracting the mean (the cheapest rollout gets exp(+1333)). "
+        "Subtract the smallest cost: then every exponent is at most 0")
+    assert np.allclose(w_spread, [1.0, 0.0, 0.0]), f"costs [0, 2000, 2000], lam = 1: expected [1, 0, 0], got {w_spread.round(4)}"
+
     w_hot = call(costs, 1e9)
     assert np.allclose(w_hot, 1 / 3, atol=1e-6), f"with a huge lam all weights should be nearly equal, got {w_hot}"
 """,
@@ -665,7 +674,7 @@ for k in order[::max(1, len(order) // 128)]:
     left.plot(DT * np.arange(H + 1), angle_from_upright(info_fan["X"][k]), color=shade[k], lw=0.8, alpha=0.7)
 left.plot(DT * np.arange(H + 1), angle_from_upright(rollout(cartpole_step, x_now, U_new)), color=INK, lw=2.2,
           label="the updated plan")
-finish(left, "Sampled futures from one state (dark = cheap)", "time ahead (s)", "angle from upright (rad)")
+finish(left, "Sampled futures from one state (bright = cheap)", "time ahead (s)", "angle from upright (rad)")
 for lam, color in zip([0.1, 1.0, 10.0, 1000.0], PALETTE):
     w = mppi_weights(costs, lam)
     right.plot(np.arange(1, len(w) + 1), np.cumsum(np.sort(w)[::-1]), color=color, label=f"λ = {lam:g}")
@@ -706,6 +715,10 @@ PUSH_AT = 160                                        # the push starts at step 1
 X_mppi, U_mppi = run_mpc(mppi_plan, pushed_world(20.0, start=PUSH_AT), X_HANG, np.zeros((H, 1)), scaled(275, 200))
 report("MPPI", X_mppi, U_mppi)
 report("random shooting", X_shoot, U_shoot)
+rng = np.random.default_rng(0)                       # random shooting once more, with MPPI's noise of 4 N in place of 8 N
+X_rs4, U_rs4 = run_mpc(lambda x, U: random_shooting(cartpole_step, swingup_cost, x, H, scaled(256, 64), SIGMA, rng,
+                                                    u_limit=U_MAX)[0], pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(200, 125))
+report("  ... σ = 4 N", X_rs4, U_rs4)
 print(f"MPPI after the push: largest angle from upright {angle_from_upright(X_mppi[PUSH_AT:]).max():.2f} rad, "
       f"and {angle_from_upright(X_mppi[-1]):.2f} rad at the end of the run")
 
@@ -729,15 +742,26 @@ CELLS.append(md(r"""
 
 * MPPI swings the pole up from a plan of zeros, with no derivative of anything and no initial guess. The first
   line of the report gives the time and the quality of the hold; the second line repeats random shooting from
-  9.3. Compare them number by number. Where MPPI is ahead, the reason is that its command at each step is an
-  average over samples around a plan it has refined for many steps, not the first entry of one fresh random
-  guess.
-* The third line and the plot show the push. It is a hard one for a balancing pole: read how far the pole was
+  9.3. Compare them number by number. MPPI arrives sooner (1.20 s against 1.52 s) and holds the pole more than
+  three times as tightly (largest angle 0.065 rad against 0.232 rad). Its command is not much calmer: the last
+  number, the jump from one step to the next, is 6.1 N against 7.5 N.
+* Where does the lead come from? Not from averaging: at $\lambda = 1$ the effective sample size was 1.4 (the
+  closer look above), and in the temperature sweep below $\lambda = 0.01$, which copies the best sample, holds
+  the pole at least as well as $\lambda = 1$. It comes from the plan. MPPI's command is the first entry of a plan that has been refined at
+  every step and handed on, shifted, as the next warm start; random shooting's is the first entry of a fresh
+  random guess.
+* The two runs also differ in their noise: random shooting drew forces with $\sigma = 8$ N, MPPI with
+  $\sigma = 4$ N. The third line runs random shooting with MPPI's 4 N: the pole comes near upright only at the
+  very end of the run, and is nowhere near balanced while the other two hold it. Every plan of random shooting
+  is a fresh guess of the size of its noise; MPPI's plan builds up over many updates, so its noise only has to
+  explore around it. The noise scale is not what puts MPPI ahead.
+* The fourth line and the plot show the push. It is a hard one for a balancing pole: read how far the pole was
   knocked. There is no special recovery mode. The planner finds itself in a state far from upright and does
   what it does from any such state: it swings up again. The force trace shows the second swing-up as a second
   burst.
-* Look at the force while the pole is balanced: it still flickers. The plan is an average of noisy samples, so
-  some noise survives. Real implementations smooth the noise in time or filter the output.
+* Look at the force while the pole is balanced: it flickers, as the report's last number said. Each update
+  moves the plan towards the best few noisy samples, and their noise comes with them. ("On a real robot"
+  below says what is done about it.)
 """))
 
 CELLS.append(md(r"""
@@ -810,13 +834,15 @@ CELLS += quiz_cells("9.2",
      "It never reaches the wall: with so short a window every plan costs the same, so the robot does not move at all"],
     "A",
     "Until the wall is 0.5 s away, every plan has the same collision cost (none), so nothing tells the planner to "
-    "brake. When the wall does enter the window, stopping takes 1.5 s: every possible plan collides, and re-planning "
-    "quickly or sampling more cannot find a plan that does not exist. The horizon must cover the time the system "
+    "brake. The danger becomes visible when the wall is 2 m/s × 0.5 s = 1 m away, but stopping from 2 m/s with "
+    "1.5 s of braking needs ½ × 2 m/s × 1.5 s = 1.5 m. From that moment the planner brakes, and too late: no plan "
+    "stops the robot short of the wall, and re-planning quickly or sampling more cannot find a plan that does not "
+    "exist. The horizon must cover the time the system "
     "needs to change the outcome. The alternative is a final cost that summarises what happens after the window, "
     "here 'speed that cannot be braked away is expensive': a value function at the end of the horizon, which is "
-    "exactly an n-step return with a bootstrap. The fourth option describes a different failure, the one in the "
-    "sweep above, where a short window hides the reward and the system stays put; here the short window hides the "
-    "danger, and the robot drives on.")
+    "exactly an n-step return with a bootstrap. The option that says the robot never reaches the wall describes a "
+    "different failure, the one in the horizon sweep above, where a short window hides the reward and the system "
+    "stays put; here the short window hides the danger, and the robot drives on.")
 
 CELLS += quiz_cells("9.3",
     "An MPPI controller works well with λ = 1. Someone then writes the same cost in other units, which multiplies "
@@ -861,7 +887,8 @@ def arm_step(Q, U):
     return Q + ARM_DT * U
 
 def arm_points(Q):
-    '''Elbow and tip positions (..., 2) for joint angles Q (..., 2): forward kinematics (Part 3), batched.'''
+    '''Elbow and tip positions (..., 2) for joint angles Q (..., 2): forward kinematics (Part 3), written out here
+    because `fk_planar` takes one configuration, and the planners need every step of every sampled plan at once.'''
     a, b = Q[..., 0], Q[..., 0] + Q[..., 1]
     elbow = ARM_L[0] * np.stack([np.cos(a), np.sin(a)], axis=-1)
     return elbow, elbow + ARM_L[1] * np.stack([np.cos(b), np.sin(b)], axis=-1)
@@ -886,9 +913,11 @@ print("tip at the start:", arm_points(Q_START)[1].round(2), "  target:", TARGET,
 """))
 
 CELLS.append(md(r"""
-First a gradient method, given every advantage. Plain gradient descent on the whole plan (80 steps, 4 s), with
-the gradient of *this exact cost* measured by finite differences, so no derivative has to exist in closed form.
-(All the perturbed plans are rolled out in one batch, the trick of 9.3 again.)
+First a gradient method, done carefully. Gradient descent on the whole plan (80 steps, 4 s), with the gradient
+of *this exact cost* measured by finite differences, so no derivative has to exist in closed form. (All the
+perturbed plans are rolled out in one batch, the trick of 9.3 again.) Each step goes through a **backtracking
+line search** on the true cost, as iLQR's forward pass does: try a step along the negative gradient, halve it
+until the cost falls by enough, and stop when no step size makes the cost fall at all.
 """))
 
 CELLS.append(code(r"""
@@ -899,45 +928,67 @@ def plan_gradient(cost, U, eps=1e-4):
     J = cost(rollout(arm_step, Q_START, U_all), U_all)
     return ((J[:U.size] - J[U.size:]) / (2 * eps)).reshape(U.shape)
 
-U_gd = np.zeros((80, 2))
-J_start = reach_cost(rollout(arm_step, Q_START, U_gd), U_gd)
+J_plan = lambda U: reach_cost(rollout(arm_step, Q_START, U), U)                  # the true cost of one plan
+hit_cost = lambda X, U: 100.0 * collides(X).sum(-1)                               # the collision term on its own
+
+U_gd, accepted, stalled, hit_slopes = np.zeros((80, 2)), 0, False, []
+J_start = J_plan(U_gd)
 for _ in range(scaled(200, 30)):
-    U_gd = np.clip(U_gd - 0.003 * plan_gradient(reach_cost, U_gd), -QD_MAX, QD_MAX)
+    g = plan_gradient(reach_cost, U_gd)                                           # 1. the slope of the true cost
+    hit_slopes.append(np.abs(plan_gradient(hit_cost, U_gd)).max())                #    (and of its collision term, to print)
+    for alpha in 0.01 * 0.5 ** np.arange(30):                                     # 2. try a step, then ever smaller ones
+        U_try = np.clip(U_gd - alpha * g, -QD_MAX, QD_MAX)
+        if J_plan(U_try) < J_plan(U_gd) - 1e-4 * alpha * np.sum(g * g):          # 3. accept it if the cost falls enough
+            break
+    else:                                                                         # 4. no step size lowers the cost: stop
+        stalled = True
+        break
+    U_gd, accepted = U_try, accepted + 1
 X_gd = rollout(arm_step, Q_START, U_gd)
 
-hit_cost = lambda X, U: 100.0 * collides(X).sum(-1)                               # the collision term on its own
-J_end, J_hit = reach_cost(X_gd, U_gd), hit_cost(X_gd, U_gd)
-print(f"gradient descent, total cost:        {J_start:4.0f} -> {J_end:4.0f}")
-print(f"   distance and effort terms:        {J_start:4.0f} -> {J_end - J_hit:4.0f}")
-print(f"   collision term:                   {0:4.0f} -> {J_hit:4.0f}   ({int(collides(X_gd).sum())} of {len(X_gd)} steps in collision)")
-print(f"   tip ends {np.linalg.norm(arm_points(X_gd[-1])[1] - TARGET):.3f} m from the target")
-print(f"   non-zero entries in the gradient of the collision term at the final plan: "
-      f"{np.count_nonzero(plan_gradient(hit_cost, U_gd))} of {U_gd.size}")
+elbow_gd, tip_gd = arm_points(X_gd)
+clearance = min(distance_to_segment(np.zeros(2), elbow_gd, OBSTACLE).min(), distance_to_segment(elbow_gd, tip_gd, OBSTACLE).min()) - RADIUS
+J_end, J_hit = J_plan(U_gd), hit_cost(X_gd, U_gd)
+print(f"gradient descent with a line search: {accepted} steps taken, then "
+      f"{'no step size lowered the cost' if stalled else 'the iteration limit'}")
+print(f"   total cost:        {J_start:4.0f} -> {J_end:4.0f}")
+print(f"   collision term:    {0:4.0f} -> {J_hit:4.0f}   ({int(collides(X_gd).sum())} of {len(X_gd)} steps in collision)")
+print(f"   tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target; the arm's closest approach to the obstacle: {clearance:.4f} m")
+print(f"   largest entry of the collision term's gradient, at each plan visited: {', '.join(f'{s:.0f}' for s in hit_slopes)}")
 """))
 
 CELLS.append(md(r"""
-Gradient descent does its job on the part of the cost it can feel: the distance and effort terms fall, and the
-tip arrives at the target. And it drives the arm straight through the obstacle on the way. Read the first line
-again: the *total* cost went **up**. The optimiser made the plan worse by its own measure and could not know,
-because the collision term has a gradient of exactly zero (last line): the 100 per step is paid, but nothing
-says in which direction it would stop being paid. iLQR would do no better; it too sees the cost only through
-its derivatives. (The plan it started from, all zeros, stands still and collides with nothing.)
+The line search does its job: the cost falls at every step taken, and the arm never touches the obstacle. Then
+the method stops, after a handful of steps, with the tip far from the target and the arm against the edge of
+the obstacle: read its closest approach. The last line says why. At every plan but the last, the gradient of the
+collision term is exactly zero: the obstacle gives no warning as the arm comes near. At the last plan the arm
+touches the edge, and finite differences see the jump of 100 between two perturbations $2\varepsilon$ apart,
+which gives an entry of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says "not
+this way", and points back out of the obstacle. Every step towards the target now touches the obstacle and costs 100,
+every step back raises the distance term, and nothing in the derivative points *round*. A careful gradient
+method stalls in front of the obstacle. iLQR would do no better: it too sees the cost only through its
+derivatives, and its forward pass refuses a step that raises the cost.
 
 MPPI does not differentiate the cost. It *evaluates* it, on plans different enough from each other that some
 collide and some do not. The same cost, the same loop as for the cart-pole:
 """))
 
 CELLS.append(code(r"""
-rng_arm = np.random.default_rng(0)
-ARM_SIGMA, ARM_LAM = 1.0, 10.0                       # noise (rad/s); a larger temperature, for a cost with larger steps in it
-arm_plan = lambda q, U: mppi(arm_step, reach_cost, q, U, scaled(256, 32), ARM_SIGMA, ARM_LAM, rng_arm, u_limit=QD_MAX)[0]
-X_arm, U_arm = run_mpc(arm_plan, lambda q, u, t: arm_step(q, u), Q_START, np.zeros((30, 2)), scaled(120, 12))
-for name, X in [("gradient descent", X_gd), ("MPPI in the loop", X_arm)]:
+ARM_SIGMA, ARM_LAM = 1.0, 10.0                       # noise (rad/s) and temperature (the last two lines try others)
+
+def arm_mpc(lam):
+    rng_arm = np.random.default_rng(0)
+    arm_plan = lambda q, U: mppi(arm_step, reach_cost, q, U, scaled(256, 32), ARM_SIGMA, lam, rng_arm, u_limit=QD_MAX)[0]
+    return run_mpc(arm_plan, lambda q, u, t: arm_step(q, u), Q_START, np.zeros((30, 2)), scaled(120, 12))
+
+X_arm, U_arm = arm_mpc(ARM_LAM)
+for name, X in [("gradient descent", X_gd), ("MPPI, λ = 10", X_arm),
+                ("MPPI, λ = 1", arm_mpc(1.0)[0]), ("MPPI, λ = 100", arm_mpc(100.0)[0])]:
     print(f"{name:18s} steps in collision: {int(collides(X).sum()):2d} of {len(X)}    "
           f"tip ends {np.linalg.norm(arm_points(X[-1])[1] - TARGET):.2f} m from the target")
 
 fig, axes = plt.subplots(1, 2, figsize=(9.5, 4.4))
-for ax, (name, X) in zip(axes, [("Gradient descent on the plan", X_gd), ("MPPI in the loop (horizon 1.5 s)", X_arm)]):
+for ax, (name, X) in zip(axes, [("Gradient descent with a line search", X_gd), ("MPPI in the loop (horizon 1.5 s)", X_arm)]):
     ax.add_patch(plt.Circle(OBSTACLE, RADIUS, color=PALETTE[7], alpha=0.35))
     elbow, tip = arm_points(X)
     along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(tip, axis=0), axis=1))])   # distance the tip has moved
@@ -958,16 +1009,19 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* The two printed lines are the result. Gradient descent reaches the target and collides on the way. MPPI
-  reaches it without touching the obstacle: in the right panel the arm folds its elbow, passes the obstacle
-  with the tip pulled in, and stretches out again. Nobody told it to fold. Samples that folded were cheaper.
+* The first two printed lines are the result. Gradient descent avoids the obstacle only by stopping in front
+  of it, far from the target. MPPI reaches the target without touching the obstacle: in the right panel the arm
+  folds its elbow, passes the obstacle with the tip pulled in, and stretches out again. Nobody told it to fold.
+  Samples that folded were cheaper.
 * MPPI used the indicator as it stands. No signed distance, no smooth barrier, no tuning of how soft the
   obstacle should feel. If you can compute a cost for a rollout, you can plan with it. That is why sampling
   planners are the default for contact, for costs written as rules, and for models that are black boxes.
-* The temperature here is 10, not 1. A collision adds 100 to a cost, so the differences between samples are
-  larger than on the cart-pole, and $\lambda$ follows the scale of the cost (the last quiz).
-* The tip's path under MPPI is not as clean as the arc that gradient descent drew: it wavers in front of the
-  obstacle before it commits to the way past. Sampled plans are noisy plans.
+* The temperature here is 10, not the 1 of the cart-pole. The last two lines show that this is not a delicate
+  choice: with $\lambda = 1$ the arm also reaches the target without a collision, so 10 is simply the softer of
+  two settings that work, letting a few more samples share the weight. With $\lambda = 100$ the arm ends far
+  from the target, the failure at the hot end of the temperature sweep in 9.5.
+* The tip's path under MPPI is not a clean arc: it wavers in front of the obstacle before it commits to the
+  way past. Sampled plans are noisy plans.
 * MPPI is still a local method. It samples around one plan, and finds the way round only if some samples reach
   it. Put the obstacle so that the detour is long and no sampler with a short window will find it. That
   problem, finding a route at all, is motion planning, and it is the subject of the next Part.
@@ -1006,8 +1060,8 @@ print(f"the control period is {1000 * DT:.0f} ms, so this controller runs at {DT
 """))
 
 CELLS.append(md(r"""
-Whatever the second line says on your laptop, the arithmetic of the first line is the point: tens of thousands
-of model steps for one control. That is why MPPI lives on GPUs in practice, where a batch of thousands of
+Whatever the second line says on your laptop, the arithmetic of the first line is the point: over ten thousand
+model steps for one control. That is why MPPI lives on GPUs in practice, where a batch of thousands of
 rollouts costs little more than one.
 
 ### The model can be wrong, too
@@ -1027,6 +1081,9 @@ wrong_plan = lambda x, U: mppi(wrong_step, swingup_cost, x, U, K_MPPI, SIGMA, LA
 X_wrong, U_wrong = run_mpc(wrong_plan, pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(200, 150))
 report("MPPI, wrong model", X_wrong, U_wrong)
 report("MPPI, true model", X_mppi, U_mppi)
+rng_seed2 = np.random.default_rng(2)                 # the true model once more, with another random seed
+seed2_plan = lambda x, U: mppi(cartpole_step, swingup_cost, x, U, K_MPPI, SIGMA, LAM, rng_seed2, u_limit=U_MAX)[0]
+report("  ... another seed", *run_mpc(seed2_plan, pushed_world(0.0), X_HANG, np.zeros((H, 1)), scaled(200, 150)))
 
 # How wrong is the model? Predict the true run's pole angle 1 step ahead and 50 steps ahead (one planning horizon),
 # from every state of the first 2 s, with the controls that were really applied.
@@ -1042,8 +1099,10 @@ print(f"largest error of the wrong model's predicted pole angle:  1 step ahead {
 
 CELLS.append(md(r"""
 **What to notice.** The first two lines compare the controller with the wrong model against the one with the
-true model (from 9.5): the pole still comes up and is held, and the two lines differ by no more than two runs
-with different random seeds do (compare the sweeps in 9.5). The last line shows why that is possible at all.
+true model (from 9.5): the pole still comes up and is held. The third line runs the true model again with
+another random seed, and the wrong model's arrival time and largest angle lie between those of the two
+true-model runs: by these two numbers the error in the model is lost in the luck of the draw. (It uses less force,
+too.) The last line shows why that is possible at all.
 Over the full horizon the wrong model's prediction of the pole angle is far off: a plan made with it would
 fail if it were played open loop. Over *one* step the prediction is close, and one step is all
 that is ever executed before the next plan starts from a measured state. Short predictions, corrected by
@@ -1063,8 +1122,9 @@ CELLS.append(md(r"""
 > (MIT Cheetah, ANYmal, Atlas) plan their contact forces this way; so do autonomous cars and chemical plants,
 > where MPC came from. Where the model is a simulator or a network and the cost is whatever the task needs,
 > sampling MPC rules. MPPI was introduced for a rally car driving at the limit of grip on a dirt track, with
-> thousands of rollouts per step on an on-board GPU, and it is the planner inside MuJoCo MPC, TD-MPC and many
-> model-based RL systems.
+> thousands of rollouts per step on an on-board GPU, and it is the planner inside TD-MPC and many model-based
+> RL systems. MuJoCo MPC's predictive sampling, which keeps the best of noisy copies of a plan, is the same
+> idea in its simplest form.
 >
 > **Real time is the constraint.** The plan must arrive before the next control is due. Hence warm starts, one
 > iteration per step ("real-time iteration"), GPUs for rollouts, and a fast low-level loop underneath: MPC
@@ -1074,7 +1134,8 @@ CELLS.append(md(r"""
 > ago is applied to a system that is no longer there. Real controllers predict the state forward by the
 > computation time before planning from it.
 >
-> **Noise in, noise out.** Sampled plans are jittery (you saw the force trace). Practical MPPI samples noise that
+> **Noise in, noise out.** Sampled plans are jittery (you saw the force traces of random shooting and of
+> MPPI). Practical MPPI samples noise that
 > is correlated in time, or spline knots in place of individual controls, and often filters the result.
 > Motors and gearboxes do not like white noise.
 >
@@ -1099,9 +1160,11 @@ CELLS.append(md(r"""
 
 | Planner | Uses the samples how | Typical trouble |
 |---|---|---|
-| Random shooting | keeps the single best | wasteful; jittery commands |
+| Random shooting | keeps the single best | wasteful: every plan starts from scratch |
 | CEM | refits a Gaussian to the elite few, over several rounds | the Gaussian collapses and stops exploring |
 | MPPI | averages all of them with weights $\propto \exp(-J/\lambda)$ around a running plan | $\lambda$ must match the scale of the cost |
+
+In the loop, random shooting and MPPI both sent jittery commands: on a real robot sampled plans are smoothed.
 
 * The horizon must be long enough to see the consequences that matter (or the final cost must stand in for
   them). No amount of sampling repairs a window that is too short.

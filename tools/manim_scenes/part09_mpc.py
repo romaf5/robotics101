@@ -4,7 +4,7 @@ Hook: the iLQR plan of Part 8 played back, then played back with a nudge it cann
 window sliding along time, a new plan from every measured state.  Act 2: one MPPI update, as a fan of sampled
 futures coloured by cost, whose weights collapse onto the good ones as the temperature falls.  Act 3: MPPI on the
 cart-pole: swing up, hold, a hard push, and the recovery.  Act 4: an arm and an obstacle with "touching costs 100"
-in the cost: a gradient method goes through, MPPI goes round.
+in the cost: a gradient method with a line search stalls in front of the obstacle, MPPI goes round.
 
 Everything drawn is simulated with r101.optimal when the scene renders, and the facts the narration states in words
 are asserted below.
@@ -46,8 +46,9 @@ assert from_upright(X_OPEN[N_PLAN]) > 1.0                       # "the pole miss
 assert NUDGE < 0.25 * np.abs(U_PLAN).max()                      # "a small nudge": well below the plan's own forces
 
 # ---- acts 1 and 3: MPPI in the receding-horizon loop, with a hard push while it balances
-H, K, SIGMA, LAM = 50, 512, 4.0, 1.0
-PUSH, PUSH_AT, N_RUN, T_FAN = 20.0, 130, 240, 18
+H, K, SIGMA, LAM = 50, 256, 4.0, 1.0                           # the notebook's settings and its run (9.5)
+PUSH, PUSH_AT, N_RUN, T_FAN = 20.0, 160, 275, 18
+T_WARM = 14                                                     # act 1 shows the warm start made at this step
 
 
 def cost(X, U):
@@ -56,10 +57,11 @@ def cost(X, U):
 
 
 _rng, _x, _U = np.random.default_rng(1), X_HANG, np.zeros((H, 1))
-X_RUN, PRED, U_BEFORE = [_x], [], []
+X_RUN, PRED, U_BEFORE, U_AFTER = [_x], [], [], []
 for _t in range(N_RUN + 1):
     U_BEFORE.append(_U)
     _U, _ = mppi(step, cost, _x, _U, K, SIGMA, LAM, _rng, u_limit=U_MAX)          # plan from the measured state
+    U_AFTER.append(_U)
     PRED.append(from_upright(rollout(step, _x, _U)))                               # what this plan expects
     if _t < N_RUN:
         _x = step(_x, _U[0] + (PUSH if PUSH_AT <= _t < PUSH_AT + PUSH_LEN else 0.0))  # apply the first control only
@@ -71,6 +73,9 @@ assert ANG[100:PUSH_AT + 1].max() < 0.2                         # "swings the po
 assert PRED[PUSH_AT - 1].max() < 0.2                            # "the plan before the push expected the pole to stay up"
 assert ANG[PUSH_AT:].max() > 1.5                                # "the world did something else"
 assert ANG[-10:].max() < 0.25                                   # "swing up again"
+assert np.array_equal(U_BEFORE[T_WARM + 1][:-1], U_AFTER[T_WARM][1:])   # "shifted by one step, it is the starting guess"
+BACK_UP = PUSH_AT + PUSH_LEN + int(np.argmax(ANG[PUSH_AT + PUSH_LEN:] < 0.2))   # the step the pole is near upright again
+assert ANG[PUSH_AT + PUSH_LEN:BACK_UP].max() > 1.5              # it gets there by a second swing-up
 
 # ---- act 2: one MPPI update at one state of that run
 X_NOW, U_NOM = X_RUN[T_FAN], U_BEFORE[T_FAN]
@@ -128,9 +133,27 @@ def _gradient(U, eps=1e-4):
     return ((J[:U.size] - J[U.size:]) / (2 * eps)).reshape(U.shape)
 
 
-_U = np.zeros((80, 2))
-for _ in range(200):                                            # gradient descent on the whole plan, same cost
-    _U = np.clip(_U - 0.003 * _gradient(_U), -QD_MAX, QD_MAX)
+def _plan_cost(U):
+    return reach_cost(rollout(arm_step, Q_START, U), U)
+
+
+def _clearance(Q):
+    """Smallest distance from either link to the obstacle's edge, over a trajectory."""
+    elbow, tip = arm_points(Q)
+    return min(_segment_distance(np.zeros(2), elbow, OBSTACLE).min(), _segment_distance(elbow, tip, OBSTACLE).min()) - RADIUS
+
+
+_U, GD_STEPS, GD_STALLED = np.zeros((80, 2)), 0, False
+for _ in range(200):                                            # gradient descent on the whole plan, same cost (notebook 9.6)
+    _g = _gradient(_U)                                          # the slope of the true cost
+    for _alpha in 0.01 * 0.5 ** np.arange(30):                  # backtracking: try a step, then ever smaller ones
+        _try = np.clip(_U - _alpha * _g, -QD_MAX, QD_MAX)
+        if _plan_cost(_try) < _plan_cost(_U) - 1e-4 * _alpha * np.sum(_g * _g):   # accept if the cost falls enough
+            break
+    else:                                                       # no step size lowers the cost: the method stops
+        GD_STALLED = True
+        break
+    _U, GD_STEPS = _try, GD_STEPS + 1
 Q_GD = rollout(arm_step, Q_START, _U)
 _rng, _q, _U, Q_MPPI = np.random.default_rng(0), Q_START, np.zeros((30, 2)), [Q_START]
 for _ in range(120):
@@ -141,7 +164,10 @@ for _ in range(120):
 Q_MPPI = np.array(Q_MPPI)
 HITS_GD, HITS_MPPI = np.cumsum(collides(Q_GD)), np.cumsum(collides(Q_MPPI))
 _miss = lambda Q: np.linalg.norm(arm_points(Q[-1])[1] - TARGET)
-assert HITS_GD[-1] > 0 and _miss(Q_GD) < 0.1                    # "straight through the obstacle", and it does arrive
+GD_MISS = _miss(Q_GD)
+assert GD_STALLED and GD_STEPS < 20                             # "and there it stops"
+assert HITS_GD[-1] == 0 and _clearance(Q_GD) < 1e-3             # "until the arm touches the obstacle" (and never enters it)
+assert GD_MISS > 1.0                                            # "far from the star"
 assert HITS_MPPI[-1] == 0 and _miss(Q_MPPI) < 0.1               # "slips past, and reaches the star"
 
 
@@ -150,14 +176,17 @@ def polyline(points, color=INK, stroke_width=4, opacity=1.0):
     return VMobject(color=color, stroke_width=stroke_width, stroke_opacity=opacity).set_points_as_corners(points)
 
 
-def cartpole(x, origin, s, push=False):
-    """The cart-pole at state x: cart, pole, bob and (visible only with `push`) an arrow shoving the cart."""
+def cartpole(x, origin, s, push=False, pull=False):
+    """The cart-pole at state x: cart, pole, bob and (visible only with `push`) an arrow shoving the cart to the
+    right, drawn on its left; with `pull` the arrow starts at the cart's right side instead (away from a bob that
+    hangs to the left)."""
     c = origin + s * x[0] * RIGHT
     tip = c + s * POLE * np.array([-np.sin(x[1]), np.cos(x[1]), 0.0])
     cart = RoundedRectangle(corner_radius=0.06, width=0.7, height=0.36).set_fill(FAINT, 1).set_stroke(LINK_C, 3).move_to(c)
     pole = Line(c, tip, color=Q_C, stroke_width=7)
     bob = Dot(tip, radius=0.13, color=Q_C)
-    shove = Arrow(c + 1.6 * LEFT, c + 0.4 * LEFT, buff=0, color=F_C, stroke_width=7, tip_length=0.25)
+    ends = (c + 0.4 * RIGHT, c + 1.6 * RIGHT) if pull else (c + 1.6 * LEFT, c + 0.4 * LEFT)
+    shove = Arrow(*ends, buff=0, color=F_C, stroke_width=7, tip_length=0.25)
     shove.set_opacity(1.0 if push else 0.0)
     return VGroup(shove, pole, cart, bob)
 
@@ -218,16 +247,16 @@ class Part09(R101Scene):
         pole = cartpole(X_PLAN[0], origin, s)
 
         # the plan, drawn as what it is: one force per time step
-        left, base, width, gain = -3.5, -2.45, 7.0, 0.75 / np.abs(U_PLAN).max()
+        left, base, width, gain = -3.5, -2.1, 7.0, 0.7 / np.abs(U_PLAN).max()
         bar_x = lambda t: left + width * (t + 0.5) / N_PLAN
         bars = VGroup(*[Line([bar_x(t), base, 0], [bar_x(t), base + gain * U_PLAN[t, 0], 0], color=F_C, stroke_width=4)
                         for t in range(N_PLAN)])
         zero = Line([left, base, 0], [left + width, base, 0], color=MUTED, stroke_width=2)
-        bars_tag = label("the plan: one force for every time step", size=28).move_to([0, base - 1.0, 0])
-        cursor = Line([bar_x(0), base - 0.85, 0], [bar_x(0), base + 0.85, 0], color=INK, stroke_width=3)
+        bars_tag = label("the plan: one force for every time step", size=28).move_to([0, base - 1.05, 0])
+        cursor = Line([bar_x(0), base - 0.75, 0], [bar_x(0), base + 0.75, 0], color=INK, stroke_width=3)
 
         def play_back(X, steps, run_time, nudge=False):
-            return [rebuild(pole, lambda al: cartpole(X[int(round(al * steps))], origin, s,
+            return [rebuild(pole, lambda al: cartpole(X[int(round(al * steps))], origin, s, pull=True,
                                                       push=nudge and NUDGE_AT <= int(round(al * steps)) < NUDGE_AT + PUSH_LEN),
                             rate_func=linear, run_time=run_time),
                     UpdateFromAlphaFunc(cursor, lambda m, al: m.set_x(bar_x(min(al * steps, N_PLAN - 1))), rate_func=linear,
@@ -243,7 +272,7 @@ class Part09(R101Scene):
         goal[0].set_opacity(0)
         goal_tag = label("where the plan ends", size=26).next_to(goal[3], UP, buff=0.2)
         nudge_tag = label(f"a nudge of {NUDGE:.0f} N", size=28, color=F_C)
-        nudge_tag.move_to(origin + s * X_OPEN[NUDGE_AT + 5, 0] * RIGHT + np.array([-1.7, 0.5, 0]))     # above the rail: the pole hangs below it here
+        nudge_tag.move_to(origin + s * X_OPEN[NUDGE_AT + 5, 0] * RIGHT + np.array([2.9, 0.45, 0]))     # right of the arrow and of the ghost's pole: the bob is on the left
         with self.say("Now play it again, and this time give the cart a small nudge on the way. The plan cannot "
                       "notice. It keeps pushing as if nothing had happened, and the pole misses.") as tr:
             self.add(goal)
@@ -255,7 +284,7 @@ class Part09(R101Scene):
             self.play(*play_back(X_OPEN[:NUDGE_AT + 1], NUDGE_AT, first))
             self.add(nudge_tag)
             rest = X_OPEN[NUDGE_AT:]
-            self.play(rebuild(pole, lambda al: cartpole(rest[int(round(al * (N_OPEN - NUDGE_AT)))], origin, s,
+            self.play(rebuild(pole, lambda al: cartpole(rest[int(round(al * (N_OPEN - NUDGE_AT)))], origin, s, pull=True,
                                                         push=int(round(al * (N_OPEN - NUDGE_AT))) < PUSH_LEN),
                               rate_func=linear),
                       UpdateFromAlphaFunc(cursor, lambda m, al: m.set_x(bar_x(min(NUDGE_AT + al * (N_OPEN - NUDGE_AT), N_PLAN - 1))),
@@ -270,7 +299,7 @@ class Part09(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 1: the sliding window
     def horizon(self):
-        tl = Timeline([-5.2, -2.3, 0], 6.6, 4.2, 0.0, (100 + H) * DT + 0.1)
+        tl = Timeline([-5.05, -2.2, 0], 6.6, 4.2, 0.0, (100 + H) * DT + 0.1)
         view = tl.state(0)
         now_tag = label("now", size=28, color=INK).next_to(view[3], UP, buff=0.2)
         window_tag = T("the horizon", size=30, color=EMPH).next_to(view[0], DOWN, buff=0.2)
@@ -296,14 +325,32 @@ class Part09(R101Scene):
             for k in range(3):                                   # three single steps, slowly: act, measure, re-plan
                 self.play(slide(k, k + 1), run_time=0.7)
                 self.wait(0.5)
-            self.play(FadeIn(steps[3]), slide(3, 14), run_time=max(2.0, tr.get_remaining_duration()))
+            self.play(FadeIn(steps[3]), slide(3, T_WARM), run_time=max(2.0, tr.get_remaining_duration()))
+
+        # the warm start: the plan just made, as one force per step; its first force is used, the rest move up one
+        strip_left, strip_w, strip_y, dx = 2.1, 4.2, -2.3, 4.2 / H
+        bars = lambda U: VGroup(*[Line([strip_left + dx * (j + 0.5), strip_y, 0],
+                                       [strip_left + dx * (j + 0.5), strip_y + 0.4 * U[j, 0] / U_MAX, 0],
+                                       color=F_C, stroke_width=3) for j in range(H)])
+        old = bars(U_AFTER[T_WARM])
+        strip = VGroup(Line([strip_left, strip_y, 0], [strip_left + strip_w, strip_y, 0], color=MUTED, stroke_width=2),
+                       label("the plan: one force per step", size=26).move_to([strip_left + strip_w / 2, strip_y + 0.75, 0]))
+        warm_end = bars(U_BEFORE[T_WARM + 1])[-1]                 # the far end of the warm start: the last force, repeated
+        used_tag = label("applied", size=26).move_to([strip_left + 0.45, strip_y - 0.7, 0])
+        end_tag = label("repeated", size=26).move_to([strip_left + strip_w - 0.5, strip_y - 0.7, 0])
         with self.say("And the old plan is not wasted: shifted by one step, it is the starting guess for the next "
                       "one.") as tr:
-            self.play(slide(14, 40), run_time=max(2.0, tr.get_remaining_duration()))
-        name = T("model-predictive control (MPC)", size=38, color=EMPH).move_to([0.6, -3.1, 0])
+            self.play(FadeIn(strip), FadeIn(old), run_time=0.8)
+            self.play(old[0].animate.set_stroke(INK, 6), FadeIn(used_tag), run_time=0.5)  # the force that is applied
+            self.play(FadeOut(old[0], shift=0.3 * DOWN), *[b.animate.shift(dx * LEFT) for b in old[1:]], run_time=1.2)
+            self.play(FadeIn(warm_end, shift=0.3 * DOWN), FadeIn(end_tag), run_time=0.8)
+            self.play(slide(T_WARM, 40), run_time=max(1.5, tr.get_remaining_duration()))
+        name = T("model-predictive control (MPC)", size=38, color=EMPH).move_to([0.6, -3.15, 0])
         with self.say("The window slides forward with time. Each plan on its own is open loop. But every plan "
                       "starts from a fresh measurement, and that makes the whole thing feedback. This is model "
                       "predictive control, MPC for short.") as tr:
+            self.play(FadeOut(strip), *[FadeOut(b) for b in old[1:]], FadeOut(warm_end), FadeOut(used_tag),
+                      FadeOut(end_tag), run_time=0.6)
             self.play(slide(40, 100), run_time=max(4.0, tr.get_remaining_duration() - 3.6))
             self.play(Indicate(steps[0], color=EMPH, scale_factor=1.08), run_time=1.4)
             self.play(Write(name), run_time=1.6)
@@ -312,7 +359,7 @@ class Part09(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 2: one MPPI update
     def sampling(self):
-        tl = Timeline([-5.2, -2.5, 0], 5.6, 4.6, 0.0, H * DT)
+        tl = Timeline([-5.05, -2.5, 0], 5.6, 4.6, 0.0, H * DT)
         ahead = label("time ahead", size=26).next_to(tl.at(H * DT, 0), DOWN, buff=0.2).shift(0.7 * LEFT)
         frame = VGroup(*tl.frame[:3], tl.frame[3][0], tl.frame[3][1], ahead)
         times = DT * np.arange(H + 1)
@@ -351,7 +398,8 @@ class Part09(R101Scene):
             self.play(samples.animate.become(fan()), FadeIn(legend), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration()))
 
-        rule = MathTex(r"\text{weight} \;\propto\; e^{-\,\text{cost}\,/\,\text{temperature}}", font_size=40).move_to([3.7, -1.1, 0])
+        rule = MathTex(r"\text{weight} \;\propto\; \exp\!\left(-\,\frac{\text{cost}}{\text{temperature}}\right)", font_size=40)
+        fit(rule, 5.3).move_to([3.7, -0.85, 0])                 # full-size words: no exponent smaller than the text
         knob = Line([2.0, -2.1, 0], [5.4, -2.1, 0], color=MUTED, stroke_width=4)
         knob_tags = VGroup(label("cold", size=26).next_to(knob, LEFT, buff=0.2), label("hot", size=26).next_to(knob, RIGHT, buff=0.2))
         knob_name = label("temperature", size=28, color=INK).next_to(knob, UP, buff=0.25)
@@ -415,10 +463,11 @@ class Part09(R101Scene):
             self.play(FadeIn(band), FadeIn(band_tag), run_time=0.5)
             run(PUSH_AT - 1, PUSH_AT + PUSH_LEN, 1.4)
             self.play(FadeIn(ghost), FadeIn(ghost_tag), run_time=0.8)
-            run(PUSH_AT + PUSH_LEN, PUSH_AT + 22, max(1.5, tr.get_remaining_duration()))
+            run(PUSH_AT + PUSH_LEN, PUSH_AT + PUSH_LEN + 2, max(0.5, tr.get_remaining_duration()))
         with self.say("There is no recovery mode. The next plan simply starts from where the pole really is. And "
                       "from there, the best thing to do is to swing up again.") as tr:
-            run(PUSH_AT + 22, N_RUN, max(5.0, tr.get_remaining_duration()))
+            run(PUSH_AT + PUSH_LEN + 2, BACK_UP, max(5.0, tr.get_remaining_duration() - 1.5))   # the fall and the swing-up
+            run(BACK_UP, N_RUN, 1.5)                                                           # then it holds again
         self.wait(1.0)
         end_act(self)
 
@@ -442,7 +491,8 @@ class Part09(R101Scene):
             a = planar_arm(Q[k], ARM_L, base=bases[i], scale=s)
             if collides(Q[k]):
                 a.links.set_color(EMPH)
-            trail = polyline([p(t) for t in arm_points(Q[:max(k, 1) + 1])[1]], color=X_C, stroke_width=3)
+            trail = polyline([p(t) for t in arm_points(Q[:max(k, 1) + 1])[1]], color=X_C, stroke_width=3,
+                             opacity=1.0 if k > 0 else 0.0)      # no trail before the run starts
             return VGroup(trail, a)
 
         worlds = [world(b) for b in bases]
@@ -454,6 +504,19 @@ class Part09(R101Scene):
             counters.append(row.move_to(b + np.array([1.5, 3.35, 0])))
         cost_line = VGroup(T("cost  =  distance to the star", size=30), T(f"+  {HIT_COST:.0f} for every step in contact", size=30, color=EMPH))
         fit(cost_line.arrange(RIGHT, buff=0.3), 12.8).move_to([0, -3.1, 0])
+
+        # the collision term on its own: a step, with nothing in between
+        o, half, h = np.array([-0.6, 2.25, 0.0]), 2.0, 0.9
+        jump = VGroup(Line(o + [-half, -h / 2, 0], o + [half, -h / 2, 0], color=MUTED, stroke_width=3),
+                      Line(o + [-half, h / 2, 0], o + [0, h / 2, 0], color=EMPH, stroke_width=6),
+                      Line(o + [0, -h / 2, 0], o + [half, -h / 2, 0], color=EMPH, stroke_width=6),
+                      DashedLine(o + [0, -h / 2, 0], o + [0, h / 2, 0], color=EMPH, stroke_width=3))
+        jump.add(label(f"{HIT_COST:.0f}", size=26).next_to(jump[1], LEFT, buff=0.2),
+                 label("0", size=26).next_to(jump[2], RIGHT, buff=0.2),
+                 label("touching", size=26).next_to(o + [-half / 2, -h / 2, 0], DOWN, buff=0.15),
+                 label("not touching", size=26).next_to(o + [half / 2, -h / 2, 0], DOWN, buff=0.15),
+                 label("cost of one step", size=28, color=INK).next_to(o + [0, h / 2, 0], UP, buff=0.25))
+        stall_tag = label(f"stopped {GD_MISS:.1f} m from the star", size=28, color=INK).move_to(bases[0] + np.array([1.5, -1.05, 0]))
 
         def sweep(i, run_time):
             last = len(runs[i]) - 1
@@ -469,11 +532,17 @@ class Part09(R101Scene):
             self.play(FadeIn(cost_line[0]), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             self.play(FadeIn(cost_line[1]), *[Indicate(w[0][0], color=EMPH, scale_factor=1.15) for w in worlds], run_time=1.6)
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.2))
+            self.play(FadeIn(jump), run_time=1.0)                                      # "touching or not touching"
             self.wait(max(0.1, tr.get_remaining_duration()))
-        with self.say("A gradient method feels only slopes. It follows the distance to the star, straight through "
-                      "the obstacle.") as tr:
+        with self.say("A gradient method feels only slopes. It follows the distance to the star until the arm touches "
+                      "the obstacle. Any step closer would cost a hundred, and no slope points round, so there it "
+                      "stops.") as tr:
+            self.play(FadeOut(jump), run_time=0.6)
             self.play(FadeIn(titles[0]), FadeIn(counters[0]), run_time=0.8)
-            sweep(0, max(3.0, tr.get_remaining_duration() - 0.2))
+            sweep(0, max(3.0, tr.get_remaining_duration() - 2.2))
+            self.play(FadeIn(stall_tag), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         with self.say("MPPI does not need a slope. Some of its samples collide and some do not, and the ones that do "
                       "not are cheaper. So the arm folds, slips past, and reaches the star.") as tr:
             self.play(FadeIn(titles[1]), FadeIn(counters[1]), run_time=0.8)
