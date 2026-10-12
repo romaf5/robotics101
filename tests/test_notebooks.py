@@ -1,7 +1,7 @@
 """Every registered notebook, in both variants, executes in fast mode on the CPU with no error cell; it has one
 check cell per exercise of its sections (at least one if it has a Part), and in the solutions variant every one
 prints PASS."""
-import importlib, subprocess, sys
+import importlib, re, subprocess, sys
 import nbformat, pytest
 import assemble, common
 
@@ -143,20 +143,32 @@ def test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all():
     assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"
 
 
+# a number followed by a unit of time ("0.05 s", "66 microseconds", "1,200 years"), and the one number that Part 10's
+# timing cell prints without its unit ("... per call instead of 66"): what a cell says about how long it took here
+_TIME_VALUE = re.compile(r"\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?\s*(?:µs|us|ms|microseconds?|seconds?|minutes?|hours?|days?|years?|s)\b"
+                         r"|(?<=instead of )\d+")
+
+
+def _text_without_times(cell):
+    return re.sub(r"[ \t]+", " ", _TIME_VALUE.sub("<time>", _outputs(cell, "text")))     # columns are padded to the width of the time
+
+
 @pytest.mark.slow
-def test_notebook_3_cells_of_earlier_parts_can_be_rerun_after_run_all():
-    # As for notebook 1: after Run All, every code cell of Parts 10 to 12 again, alone and then Part by Part. The
+def test_notebook_3_cells_of_all_four_parts_can_be_rerun_after_run_all():
+    # As for notebook 1: after Run All, every code cell of Parts 10 to 13 again, alone and then Part by Part. The
     # static checks are tests/test_cross_part_names.py (a later Part's rebinding, and the stricter both-ways rule).
-    cells, reruns = _rerun_notebook(3, parts=(10, 11, 12))
-    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (10, 11, 12) and "rerun_of" not in c.metadata
+    cells, reruns = _rerun_notebook(3, parts=(10, 11, 12, 13))
+    n_code = sum(c.cell_type == "code" and c.metadata.get("part") in (10, 11, 12, 13) and "rerun_of" not in c.metadata
                  for c in cells)
-    assert n_code > 80 and len(reruns) == 2 * n_code
+    assert n_code > 100 and len(reruns) == 2 * n_code
     errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
-    assert not errors, f"re-running cells of Parts 10 to 12 after Run All raised: {errors}"
-    timed = lambda i: "perf_counter" in cells[i].source or "Timer(" in cells[i].source
-    changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
-               if _outputs(c, kind) != _outputs(cells[i], kind)
-               # a cell that prints how long something took on this machine is compared by its figures only, and a
-               # clip MuJoCo renders by its printed output and figures (see the notebook 1 test)
-               and not (kind == "text" and timed(i)) and not (kind == "text/html" and "render(" in cells[i].source)]
+    assert not errors, f"re-running cells of Parts 10 to 13 after Run All raised: {errors}"
+
+    def differs(i, c, kind):
+        if kind == "text":                               # the time values a cell prints are masked, the rest compared
+            return _text_without_times(c) != _text_without_times(cells[i])
+        return _outputs(c, kind) != _outputs(cells[i], kind)
+    changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html") if differs(i, c, kind)
+               # a clip MuJoCo renders is compared by its printed output and figures (see the notebook 1 test)
+               and not (kind == "text/html" and "render(" in cells[i].source)]
     assert not changed, f"re-run cells whose output differs from the first run (cell, output): {changed}"

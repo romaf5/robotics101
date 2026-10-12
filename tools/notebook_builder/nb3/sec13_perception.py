@@ -878,8 +878,8 @@ above the cube, and one with the hand point 12 mm *below* the top face, so that 
 
 CELLS.append(code(r"""
 detected = detect_cubes(depth, rgb, K_cam, T_world_cam, np.random.default_rng(0))  # perception: one RGB-D image in, poses out
-T_world_red = detected["red"]
-print("perception says the red cube's top face is at", T_world_red[:3, 3].round(4))
+T_world_red_top = detected["red"]
+print("perception says the red cube's top face is at", T_world_red_top[:3, 3].round(4))
 
 def hand_pose_above(T_world_top, h):
     '''Hand pose for a grasp from above: palm down, fingers parallel to the faces, hand point h above the top face.'''
@@ -887,8 +887,8 @@ def hand_pose_above(T_world_top, h):
     return T_world_top @ T_top_hand                                            # world <- top face <- hand
 
 arm_chain = panda_chain(model)
-q_hover, info_hover = ik_dls(arm_chain, hand_pose_above(T_world_red, 0.10), PANDA_ASIDE, q_posture=PANDA_HOME)
-q_grasp, info_grasp = ik_dls(arm_chain, hand_pose_above(T_world_red, -0.012), q_hover, q_posture=PANDA_HOME)
+q_hover, info_hover = ik_dls(arm_chain, hand_pose_above(T_world_red_top, 0.10), PANDA_ASIDE, q_posture=PANDA_HOME)
+q_grasp, info_grasp = ik_dls(arm_chain, hand_pose_above(T_world_red_top, -0.012), q_hover, q_posture=PANDA_HOME)
 for name, info in [("hover", info_hover), ("grasp", info_grasp)]:
     print(f"IK for the {name} pose: converged = {info['converged']} after {info['iters']} iterations, pose error {info['error']:.1e}")
 """))
@@ -906,7 +906,8 @@ import copy
 kp = model.actuator_gainprm[:7, 0].copy()                      # stiffness of the seven joint servos
 tcp = model.site("tcp").id                                     # the hand point, between the fingertips
 # The reach runs on a copy of the scene, so that `data` keeps the cubes where the camera saw them (the cells above
-# read their true poses from it), and running this cell again starts the reach again.
+# read their true poses from it), and running this cell again starts the reach again (copying an MjData copies the
+# whole simulation state; `data` itself is left untouched).
 reach_data, clip = copy.copy(data), []
 
 def move(q_from, q_to, seconds, gripper_open=True):
@@ -925,12 +926,15 @@ z_before = cube_pose(model, reach_data, "red")[2, 3]
 move(PANDA_ASIDE, q_hover, 1.6)                                # swing over the cube
 move(q_hover, q_grasp, 0.9)                                    # descend
 true_centre = cube_pose(model, reach_data, "red")[:3, 3]
-print("hand point after the descent:", reach_data.site_xpos[tcp].round(4), f"  (its target height was {1000 * (T_world_red[2, 3] - 0.012):.0f} mm)")
+print("hand point after the descent:", reach_data.site_xpos[tcp].round(4), f"  (its target height was {1000 * (T_world_red_top[2, 3] - 0.012):.0f} mm)")
 print("true centre of the red cube: ", true_centre.round(4))
 print(f"horizontal distance between them: {1000 * np.linalg.norm(reach_data.site_xpos[tcp][:2] - true_centre[:2]):.1f} mm")
+after_descent, clip_descent = copy.copy(reach_data), list(clip)   # a snapshot of the simulation and of the frames so far
 """))
 
 CELLS.append(code(r"""
+# Start from the end of the descent, however often this cell is run: a cell should give the same result every time.
+reach_data, clip = copy.copy(after_descent), list(clip_descent)
 move(q_grasp, q_grasp, 0.5, gripper_open=False)                # close the fingers
 move(q_grasp, q_hover, 1.0, gripper_open=False)                # lift
 move(q_hover, q_hover, 0.4, gripper_open=False)                # hold
