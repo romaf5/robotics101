@@ -349,9 +349,9 @@ class Part03(R101Scene):
     def downstream(self):
         base, s = np.array([-4.7, -2.4, 0.0]), 2.4
         r = rig(Q3, LENGTHS3, base, s)
-        prod = MathTex(r"T_{\text{base},\text{tip}}", "=", r"T_1(q_1)", r"\,T_2(q_2)", r"\,T_3(q_3)", r"\,T_{\text{tip}}",
-                       font_size=46)
-        fit(prod, 6.2).move_to([3.4, 2.0, 0])
+        prod = MathTex(r"T_{\text{base},\text{tip}}", "=", r"T_{\text{base},1}(q_1)", r"\,T_{12}(q_2)", r"\,T_{23}(q_3)",
+                       r"\,T_{3,\text{tip}}", font_size=46)                 # the notebook's names: T_base_1 T_1_2 T_2_3 T_3_tip
+        fit(prod, 6.8).move_to([3.1, 2.0, 0])                             # 3.1 + 3.4 = 6.5; the arm stays left of -0.5
         factors = prod[2:]
         joint_names = ["the shoulder turns", "the elbow turns", "the wrist turns"]
 
@@ -519,8 +519,9 @@ class Part03(R101Scene):
             self.play(FadeIn(recipe[2]), *[Indicate(t.axes[2], color=AXIS_COLORS[2], scale_factor=1.5) for t in sk.triads],
                       run_time=1.6)
 
-        prod = MathTex(r"T_{\text{base},\text{tool}}", "=", r"T_1(q_1)\,T_2(q_2)\,\cdots\,T_7(q_7)\,T_{\text{tool}}", font_size=40)
-        fit(prod, 5.8).move_to([3.5, 2.9, 0])
+        prod = MathTex(r"T_{\text{base},\text{tcp}}", "=",                 # the notebook's T_base_tcp, one factor per joint
+                       r"T_{\text{base},1}(q_1)\,T_{12}(q_2)\,\cdots\,T_{67}(q_7)\,T_{7,\text{tcp}}", font_size=40)
+        fit(prod, 6.4).move_to([3.3, 2.9, 0])                             # 3.3 + 3.2 = 6.5
         M = num_matrix(fk(CHAIN, Q_HOME)[1], places=2, size=34, colors=[*AXIS_COLORS, X_C], cell=(1.3, 0.8)).move_to([3.7, 0.3, 0])
         for e in M.entries[3]:
             e.set_color(MUTED)
