@@ -836,8 +836,10 @@ PANDA_DATA.qvel[:7] = 1.0                                                   # ev
 mujoco.mj_forward(PANDA, PANDA_DATA)
 print("\njoint damping, model.dof_damping (N m s/rad):  ", PANDA.dof_damping[:7])
 print("qfrc_passive with every joint at 1 rad/s (N m): ", PANDA_DATA.qfrc_passive[:7].round(3))
+diag_home = np.diag(mj_mass_matrix(PANDA, PANDA_DATA))[:7]
 print("armature, model.dof_armature (kg m^2):         ", PANDA.dof_armature[:7])
-print("diagonal of the mass matrix at home (kg m^2):  ", np.diag(mj_mass_matrix(PANDA, PANDA_DATA))[:7].round(3))
+print("diagonal of the mass matrix at home (kg m^2):  ", diag_home.round(3))
+print("the armature's share of that diagonal:         ", (PANDA.dof_armature[:7] / diag_home).round(2))
 """))
 
 CELLS.append(md(r"""
@@ -857,9 +859,9 @@ CELLS.append(md(r"""
   than 0.1 kg·m², so its feedback is a soft spring of roughly $0.1 \times 100 = 10$ N·m per radian, and a damping
   torque of 1 N·m per rad/s stretches it by degrees. The PD controller's 100 N·m per radian shrugs the same
   torque off.
-* That wrist inertia is almost all **armature**: the inertia of the motor's rotor as the joint feels it through
-  the gearbox, 0.1 kg·m² per joint in this model (compare the last two rows). Armature is *not* a missing term:
-  `mj_fullM`, and so `mj_mass_matrix`, already includes it.
+* That wrist inertia is mostly **armature** (about two thirds at joints 5 and 6, nearly all at joint 7: the last
+  row): the inertia of the motor's rotor as the joint feels it through the gearbox, 0.1 kg·m² per joint in this
+  model. Armature is *not* a missing term: `mj_fullM`, and so `mj_mass_matrix`, already includes it.
 * Put the missing term into the bias (third row of the table) and all seven joints track to a few hundredths of
   a degree.
 

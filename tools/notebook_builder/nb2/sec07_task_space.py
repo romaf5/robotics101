@@ -480,10 +480,11 @@ outside, by subtracting $\dot J \dot q$ (a finite difference of `jacobian` along
 ask for.
 
 **2. A force the model has that `mj_bias` does not report.** This Panda model has joint damping,
-`model.dof_damping`, 1 N·m·s/rad in every joint: a passive force in `qfrc_passive`, not part of `qfrc_bias` /
-`mj_bias`. MuJoCo's equation of motion is $M \ddot q + \texttt{qfrc\_bias} = \texttt{qfrc\_passive} +
-\texttt{qfrc\_actuator}$ (plus constraint forces), and "cancel the bias" cancels only the second term. Part 6
-found the same for computed torque in joint space, where the cure is to add `dof_damping * qvel` to the bias.
+`model.dof_damping`, 1 N·m·s/rad in every joint: a passive force in `qfrc_passive`, not part of
+`qfrc_bias`/`mj_bias`. MuJoCo's equation of motion is
+$M\ddot q + \texttt{qfrc\_bias} = \texttt{qfrc\_passive} + \texttt{qfrc\_actuator}$ (plus constraint forces),
+and "cancel the bias" cancels only the second term. Section 6.5 found the same for computed torque in joint
+space, where the cure is to add `dof_damping * qvel` to the bias.
 
 Here that cure needs one refinement. Adding $D \dot q$ in *every* joint direction would also cancel the damping of
 the elbow's spare motion, which no part of this controller looks after: the arm would never come to rest. So we
