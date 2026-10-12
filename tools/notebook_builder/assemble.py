@@ -18,6 +18,8 @@ NOTEBOOKS = {
                                              "nb3.sec12_slam", "nb3.sec13_perception"]),
     4: ("04_learning_to_act.ipynb", ["nb4.sec00_setup", "nb4.sec14_rl", "nb4.sec15_sim2real", "nb4.sec16_imitation",
                                      "nb4.sec17_act", "nb4.sec18_diffusion"]),
+    5: ("05_the_frontier.ipynb", ["nb5.sec00_setup", "nb5.sec19_vla", "nb5.sec20_world_models",
+                                  "nb5.sec21_humanoids", "nb5.sec22_map"]),
 }
 
 

@@ -93,12 +93,12 @@ def test_part_contract_skips_only_notebooks_without_parts(monkeypatch):
     _check_part_contract(1)                     # notebook 1 has Parts: checked, not skipped
 
 
-@pytest.mark.parametrize("n", [2, 3, 4])
+@pytest.mark.parametrize("n", [2, 3, 4, 5])
 def test_notebook_shells_open_with_setup_and_earlier_imports(n):
     cells = assemble.build(n).cells
     assert cells[0].source.startswith(f"# Robotics 101 · Notebook {n} · ") and "| Part | What you build |" in cells[0].source
     assert "from r101.geometry import *\nfrom r101.kinematics import *" in cells[3].source
-    if n == 4:
+    if n in (4, 5):
         assert cells[-1].source.startswith('TRAIN = os.environ.get("R101_TRAIN", "0") == "1"')
 
 
