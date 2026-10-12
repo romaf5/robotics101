@@ -22,8 +22,10 @@ That cycle is the subject of this Part, and the skeleton of the whole course:
 
 If you come from reinforcement learning you already know its outline: it is the agent-environment loop, with the
 agent opened up into separate boxes. Classical robotics builds each box by hand from a model of the robot, and
-the first three notebooks do that. The last two replace some of the boxes, or all of them at once, by networks
-trained from data. Either way the loop is the same, and every later Part of the course fills in one of its boxes.
+the first three notebooks do that. The last two replace boxes by networks trained from data, up to four at once
+(sense, estimate, plan and control, in one network from observation to motor command). The fifth box, act, is the
+motors and the world, which you do not write: a simulator plays it. Either way the loop is the same, and every later
+Part of the course rebuilds a piece of it.
 
 **What you build**
 
@@ -523,8 +525,8 @@ def _tests(fn):
     for centre in ([0.31415927, 0.019999999], [0.61803399, -0.019999999], [0.14142136, 0.019999999], [1.019999999, 0.27182818]):
         assert fn(q, L, np.array(centre), 0.02), (
             f"a small disc (radius 0.02, centre {centre}) just reaches a link and was missed. If you test sample "
-            "points along the link, a contact can fall between two samples however many you take: compute the "
-            "closest point exactly, from s")
+            "points along the link, a contact can fall between two of them at any practical number of samples: "
+            "compute the closest point exactly, from s")
     assert not fn(q, L, np.array([0.31415927, 0.020000001]), 0.02), (
         "a small disc (radius 0.02) whose centre is 0.020000001 above link 1 does not reach it, but was reported "
         "as a collision. Compare the exact distance with the radius, without a safety margin")

@@ -157,7 +157,7 @@ Now describe each frame *from the one before it*:
 
 * frame 1 from the base: same origin, turned by $q_1$. So $T_{\text{base},1} = T(q_1, 0, 0)$.
 * frame 2 from frame 1: the elbow is at the end of link 1, which in frame 1 is the point $(l_1, 0)$ whatever the
-  shoulder is doing, and it is turned by $q_2$. So $T_{12} = T(q_2, l_1, 0)$.
+  shoulder is doing, and it is turned by $q_2$. So $T_{12} = T(q_2, l_1, 0)$ (the video writes it $T_{1,2}$).
 * the tip from frame 2: at $(l_2, 0)$, not turned. So $T_{2,\text{tip}} = T(0, l_2, 0)$, a constant.
 
 Each transform has a part that is fixed by how the arm was built (a slide along a link) and a part that depends
@@ -246,14 +246,16 @@ CELLS += quiz_cells("3.1",
     "which transform acts on them first?",
     ["T_3_tip: the matrix next to the point acts on it first",
      "T_base_1: the chain is built outward from the base, so the base joint's transform reaches the point first",
-     "T_base_1: joint 1 carries every other joint, so its turn must be applied before the turns it carries",
+     "T_2_3: the joints act before the fixed tip offset, so the joint nearest the tip goes first",
      "Any of them: transforms of one planar arm commute, as the planar rotations of 2.1 did"], "A",
     "A product applied to a point is evaluated from the right: T_3_tip re-expresses the point in frame 3, then "
     "T_2_3 in frame 2, and so on inward to the base, one frame per step, exactly as the cup went camera -> "
     "gripper -> base in Part 2. We *describe* the arm from the base outward (left to right, moving axes), but "
     "the numbers of a point travel from the tip inward (right to left). Both readings are the same matrix. "
     "Joint 1 does carry everything, and that is the reason its transform is the outermost one: it is applied "
-    "last, to a point that the other transforms have already placed in frame 1. Pure rotations in the plane "
+    "last, to a point that the other transforms have already placed in frame 1. T_3_tip is a constant, but a "
+    "constant factor still acts where it stands: next to the point, so first, before any joint's turn (T_2_3 "
+    "comes second). Pure rotations in the plane "
     "commute, but these transforms also slide, and a slide and a turn do not commute: "
     "se2(0.5, 0, 0) @ se2(0, 1, 0) and se2(0, 1, 0) @ se2(0.5, 0, 0) put the origin in different places.")
 
@@ -368,6 +370,7 @@ the x axis of joint 1's frame, and the tip $l_2$ along the x axis of joint 2's f
 """))
 
 CELLS.append(code(r"""
+l1, l2 = lengths                                  # the arm of 3.1 (lengths and q are defined there)
 z_axis = np.array([0.0, 0.0, 1.0])
 planar_chain = Chain(T_fixed=np.array([np.eye(4), make_T(np.eye(3), [l1, 0, 0])]),
                      axes=np.array([z_axis, z_axis]),
@@ -441,7 +444,7 @@ pointing down at the table. `fk` returns the seven joint frames and the pose of 
 """))
 
 CELLS.append(code(r"""
-def draw_panda(ax, q, alpha=1.0, frame_length=0.09):
+def draw_panda(ax, chain, q, alpha=1.0, frame_length=0.09):
     '''The Panda's skeleton at joint angles q: the joint frames from fk, joined by straight lines.'''
     frames, T_tip = fk(chain, q)
     origins = np.array([np.zeros(3)] + [T[:3, 3] for T in frames] + [T_tip[:3, 3]])
@@ -457,7 +460,7 @@ print("T_base_tcp at the home configuration =\n", T_base_tcp.round(3) + 0.0)
 
 fig = plt.figure(figsize=(6.0, 5.6))
 ax = axes_3d(fig, lim=((-0.45, 0.55), (-0.5, 0.5), (0.0, 1.0)), title="The Panda's seven joint frames at home")
-draw_panda(ax, PANDA_HOME)
+draw_panda(ax, chain, PANDA_HOME)
 ax.text(*(T_base_tcp[:3, 3] + [0.05, 0.0, -0.06]), "tcp", color=INK2)
 plt.show()
 """))
@@ -473,7 +476,7 @@ origin. The dark line joins the frame origins; it is a skeleton, not the shape o
 
 In `fk`, joint $i$'s angle enters one factor of the product, and every frame after it is that product
 continued. So a change in $q_i$ must move the frames from $i$ on and leave the earlier ones alone, as the
-elbow did in 3.1. The cell bends the Panda's elbow, joint 4, by 0.5 rad and measures what happened to each
+elbow did in 3.1. The cell straightens the Panda's elbow, joint 4, by 0.5 rad and measures what happened to each
 frame.
 """))
 
@@ -491,8 +494,8 @@ for name, A, B in zip([f"joint {i} frame" for i in range(1, 8)] + ["tool (tcp)  
 
 fig = plt.figure(figsize=(6.0, 5.6))
 ax = axes_3d(fig, lim=((-0.45, 0.55), (-0.5, 0.5), (0.0, 1.0)), title="Home (faint) and joint 4 turned by 0.5 rad")
-draw_panda(ax, PANDA_HOME, alpha=0.25)
-draw_panda(ax, q_bent)
+draw_panda(ax, chain, PANDA_HOME, alpha=0.25)
+draw_panda(ax, chain, q_bent)
 plt.show()
 """))
 
@@ -563,7 +566,7 @@ show_video(clip, fps=12, width=480)
 
 CELLS.append(md(r"""
 Joint 1 carries the whole arm round. Joint 4 leaves the upper arm still and swings the forearm and the hand.
-Joint 6 moves the hand alone. It is the rule of 3.3 again, on the rendered robot.
+Joint 6 moves only the wrist: the last two links and the hand. It is the rule of 3.3 again, on the rendered robot.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 3.5
@@ -581,6 +584,9 @@ the elbow bending one way only, up to 150°).
 """))
 
 CELLS.append(code(r"""
+lengths = np.array([1.0, 0.7])                                                    # l1, l2 (quiz 3.2 swaps them)
+l1, l2 = lengths
+q_arm = np.deg2rad([25.0, 40.0])                                                  # the arm drawn on top, as in 3.1
 rng = np.random.default_rng(0)
 n = 20_000
 q_free = rng.uniform(-np.pi, np.pi, size=(n, 2))                                   # both joints turn freely
@@ -590,15 +596,15 @@ hands_limited = np.array([fk_planar(q_k, lengths)[-1] for q_k in q_limited])
 
 reach = np.linalg.norm(hands_free, axis=1)                                        # distance of the hand from the base
 print(f"free joints: the hand's distance from the base ranges from {reach.min():.3f} m to {reach.max():.3f} m")
-print(f"l1 - l2 = {l1 - l2:.1f} m,   l1 + l2 = {l1 + l2:.1f} m")
+print(f"|l1 - l2| = {abs(l1 - l2):.1f} m,   l1 + l2 = {l1 + l2:.1f} m")
 
 fig, axes = plt.subplots(1, 2, figsize=(10.5, 5.0))
 circle = np.array([np.cos(np.linspace(0, 2 * np.pi, 200)), np.sin(np.linspace(0, 2 * np.pi, 200))])
 for ax, hands, title in [(axes[0], hands_free, "Joints that turn freely"), (axes[1], hands_limited, "With joint limits")]:
     ax.scatter(*hands.T, s=1, color=PALETTE[3], alpha=0.5, rasterized=True)
-    for radius in (l1 - l2, l1 + l2):
+    for radius in (abs(l1 - l2), l1 + l2):
         ax.plot(*(radius * circle), color=MUTED, lw=1.2, ls="--")
-    draw_arm(ax, q, lengths)
+    draw_arm(ax, q_arm, lengths)
     ax.set(xlim=(-1.85, 1.85), ylim=(-1.85, 1.85), aspect="equal")
     finish(ax, title, "x (m)", "y (m)", legend=False)
 plt.tight_layout(); plt.show()
@@ -608,7 +614,7 @@ CELLS.append(md(r"""
 **What to notice**
 
 * With free joints the workspace is a **ring** (an annulus). Its outer edge is the arm stretched straight,
-  radius $l_1 + l_2$. Its inner edge is the arm folded back on itself, radius $l_1 - l_2$: the hand cannot get
+  radius $l_1 + l_2$. Its inner edge is the arm folded back on itself, radius $|l_1 - l_2|$: the hand cannot get
   closer to the base than that, so there is a hole in the middle. The printed distances come within a
   millimetre of the two radii (the dashed circles).
 * The samples are uniform in joint space, but the dots are **not uniform in the ring**: they crowd towards
@@ -682,7 +688,7 @@ CELLS += quiz_cells("3.2",
     "the shoulder carries that point round a circle of radius 0.3 m: the hole is still there. The hole closes "
     "only when the two links are equal, which is one reason many arms (your own included) have an upper arm and "
     "a forearm of about the same length. The outer radius is always the sum of the lengths, 1.7 m. Check it: "
-    "rerun the sampling cell with lengths = np.array([0.7, 1.0]).")
+    "in the sampling cell, set lengths = np.array([0.7, 1.0]) on its first line and rerun it.")
 
 # ------------------------------------------------------------------------------------------------------ real robot
 CELLS.append(md(r"""
@@ -711,12 +717,13 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(code(r"""
+_, T_home = fk(chain, PANDA_HOME)                            # the tool at home, as in 3.3
 rng = np.random.default_rng(0)
 for offset_deg in [0.02, 0.1, 0.5]:
     errors = []
     for _ in range(200):                                     # 200 random arms, each with its own encoder offsets
         offsets = np.deg2rad(offset_deg) * rng.choice([-1.0, 1.0], size=7)
-        errors.append(np.linalg.norm(fk(chain, PANDA_HOME + offsets)[1][:3, 3] - T_base_tcp[:3, 3]))
+        errors.append(np.linalg.norm(fk(chain, PANDA_HOME + offsets)[1][:3, 3] - T_home[:3, 3]))
     print(f"every encoder zero off by {offset_deg:4.2f}°  ->  the hand is misplaced by {1000 * np.mean(errors):4.1f} mm on average,"
           f" {1000 * np.max(errors):4.1f} mm at worst")
 """))
