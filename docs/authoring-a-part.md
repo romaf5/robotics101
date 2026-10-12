@@ -251,10 +251,12 @@ Notebook
 3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
 4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
    `python -m pytest -q tests/test_cross_part_names.py` passes: no cell reads a name that a later Part rebinds
-   (the test lists each cell, name and rebinding cell). Notebook 1 also has the executed check,
-   `tests/test_notebooks.py::test_notebook_1_cells_of_earlier_parts_can_be_rerun_after_run_all` (slow, about two
-   minutes): after Run All it re-runs every code cell of Parts 1 to 3, alone and then Part by Part, and expects
-   no error and the same outputs.
+   (the test lists each cell, name and rebinding cell). Every notebook has two checks: a static test of names in
+   both directions (`tests/test_cross_part_names.py`) and an executed re-run test over all its Parts
+   (`tests/test_notebooks.py`, slow: after Run All it re-runs every code cell, alone and then Part by Part, and
+   expects no error and the same outputs). The static test cannot see one rule, so check it by hand: a cell must
+   not continue mutable state that another cell left behind (a simulation's data, a list it appends to, a random
+   generator advanced elsewhere); a cell that needs such state restores it from a snapshot first.
 5. No quiz has its correct option as the longest; no quiz repeats the example just worked; no exercise can be
    answered by copying a cell above it. The exercise tests were run against wrong solutions.
 

@@ -191,7 +191,7 @@ tests, `pip install pytest` is enough (the times are for 4 CPU threads of a desk
 ```bash
 pip install pytest
 python -m pytest -q tests -m "not slow and not video"   # the quick run, about 4 minutes
-python -m pytest -q tests -m "slow and not video"       # only the long tests, about 15 minutes
+python -m pytest -q tests -m "slow and not video"       # only the long tests, about 20 minutes
 ```
 
 The long tests execute every notebook in both variants in fast mode on the CPU and check that every exercise
@@ -217,15 +217,15 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 ## Layout
 
 ```
-01_geometry.ipynb      notebook 1, executed (notebooks 2, 4 and 5 will sit beside it)
-03_planning_and_estimation.ipynb  notebook 3, executed
-r101/                  the shared package the notebooks import (python -m r101.doctor is the environment check)
-assets/                robot models (MJCF) with their licences
-checkpoints/           small pre-trained weights
-videos/                partNN.mp4 with .srt and .vtt captions
-tools/notebook_builder/  one section file per Part, assemble.py and run_nb.py
-tools/manim_scenes/    the video scenes, the voice and the render tools
-tools/train/           the scripts that write checkpoints/
-tests/                 pytest suite
-docs/                  voice samples, the authoring guide, the design and plans
+01_geometry.ipynb                  notebook 1, executed (notebooks 2, 4 and 5 will sit beside it)
+03_planning_and_estimation.ipynb   notebook 3, executed
+r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
+assets/                            robot models (MJCF) with their licences
+checkpoints/                       small pre-trained weights
+videos/                            partNN.mp4 with .srt and .vtt captions
+tools/notebook_builder/            one section file per Part, assemble.py and run_nb.py
+tools/manim_scenes/                the video scenes, the voice and the render tools
+tools/train/                       the scripts that write checkpoints/
+tests/                             pytest suite
+docs/                              voice samples, the authoring guide, the design and plans
 ```
