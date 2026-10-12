@@ -107,7 +107,9 @@ ones that render short video clips.
   `R101_DEVICE=mps jupyter lab` or `R101_DEVICE=cpu jupyter lab`. The setup cell of every notebook prints the
   device it uses.
 * MuJoCo renders through macOS's own OpenGL. There is no environment variable to set; if you have set
-  `MUJOCO_GL` yourself, unset it.
+  `MUJOCO_GL` yourself, unset it. On a Mac that offers no hardware-accelerated OpenGL (a virtual machine, some
+  remote sessions) the course falls back by itself to Apple's software renderer, which draws the same pictures more
+  slowly, and the doctor's "render" line says so; on a MacBook's own screen you should not see that note.
 * Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
   `imageio-ffmpeg` package.
 * The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's Apple Silicon runner and only when you start
@@ -115,9 +117,14 @@ ones that render short video clips.
   (add `-f long=true` for the long job). Its quick job (limit 30 minutes, always run) is the doctor, a line that
   prints whether PyTorch sees MPS, and the quick test command of "Tests" below; its long job (limit 60 minutes,
   only when the input `long` is true, false by default) is the long tests command, which executes every notebook.
-  It does not run on every push because macOS minutes count tenfold on a private repository. How long the first run
-  took and whether the runner exposes MPS are not recorded yet; until someone records them,
-  `python -m r101.doctor` on your MacBook is the check of the MPS path.
+  It does not run on every push because macOS minutes count tenfold on a private repository.
+* What the quick job showed when it was last run (12 October 2026, macOS 15 on Apple silicon, PyTorch 2.14.1,
+  MuJoCo 3.15.0): PyTorch saw MPS, the doctor chose the `mps` device and its training step converged there, and
+  the quick tests passed (649 passed, 7 skipped, in 3 minutes 28 seconds; the whole job took four and a half
+  minutes). GitHub's Mac is a virtual machine without accelerated OpenGL, so MuJoCo rendered there through the
+  software fallback. What it did not show: the tests run their PyTorch code on the CPU, so the only thing that ran
+  on the Apple GPU was the doctor's small network; and the long job, which executes every notebook, has not been
+  run on a Mac yet. `python -m r101.doctor` on your own MacBook remains the check of your machine.
 
 ## Devices
 
