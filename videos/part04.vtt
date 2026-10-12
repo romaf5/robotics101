@@ -1,0 +1,202 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:08.379
+Forward kinematics answers one question: the joints are at these angles, so where is
+
+2
+00:00:08.479 --> 00:00:12.541
+the hand? A robot that wants to pick up a cup needs the opposite.
+
+3
+00:00:12.641 --> 00:00:16.128
+The cup is there. Which joint angles put the hand on it?
+
+4
+00:00:16.200 --> 00:00:19.764
+For this small arm, geometry gives the answer, and it gives
+
+5
+00:00:19.864 --> 00:00:22.993
+two: elbow on one side, or on the other. Bigger arms
+
+6
+00:00:23.093 --> 00:00:26.409
+have more answers, and usually no formula at all. So we
+
+7
+00:00:26.509 --> 00:00:30.260
+take a different road, and start with a simpler question: when
+
+8
+00:00:30.360 --> 00:00:33.428
+a joint moves a little, which way does the hand go?
+
+9
+00:00:34.300 --> 00:00:38.568
+Hold the arm still and turn only the first joint. Everything swings
+
+10
+00:00:38.668 --> 00:00:42.414
+around that joint, so the hand moves at right angles to the
+
+11
+00:00:42.514 --> 00:00:46.392
+line between them. The longer that line, the faster the hand.
+
+12
+00:00:46.500 --> 00:00:50.484
+Draw that velocity as an arrow, and write it down as a column
+
+13
+00:00:50.584 --> 00:00:55.104
+of two numbers. Now turn only the second joint. Its arrow is shorter,
+
+14
+00:00:55.204 --> 00:00:59.456
+because the joint is closer to the hand. That is a second column.
+
+15
+00:00:59.533 --> 00:01:04.238
+Side by side, the columns form a matrix called the Jacobian. Multiply it
+
+16
+00:01:04.338 --> 00:01:08.375
+by the joint speeds, and you get the velocity of the hand. And
+
+17
+00:01:08.475 --> 00:01:12.513
+it is only valid here: move the arm, and every number changes.
+
+18
+00:01:14.000 --> 00:01:17.588
+The Jacobian also tells you what the arm is good at. Give
+
+19
+00:01:17.688 --> 00:01:21.276
+the joints a fixed budget of speed, and spend it in every
+
+20
+00:01:21.376 --> 00:01:25.612
+possible way. The hand velocities you can buy trace out an ellipse.
+
+21
+00:01:25.700 --> 00:01:29.989
+Now straighten the elbow. The two arrows turn towards each other, and
+
+22
+00:01:30.089 --> 00:01:34.569
+the ellipse gets thinner. With the arm fully straight, it collapses into
+
+23
+00:01:34.669 --> 00:01:38.322
+a line. The hand can still move sideways, but not along the
+
+24
+00:01:38.422 --> 00:01:42.712
+arm, however fast the joints turn. This pose is called a singularity.
+
+25
+00:01:44.400 --> 00:01:48.341
+Now back to the cup. Measure the error: the arrow from the hand
+
+26
+00:01:48.441 --> 00:01:52.833
+to the target. Ask the Jacobian which small change of the joints moves
+
+27
+00:01:52.933 --> 00:01:57.260
+the hand along that arrow. Take that step, measure again, and repeat.
+
+28
+00:01:57.333 --> 00:02:02.021
+Each step uses a fresh Jacobian, because the old one is out of date as
+
+29
+00:02:02.121 --> 00:02:06.331
+soon as the arm moves. A few more steps, and the hand is on the
+
+30
+00:02:06.431 --> 00:02:11.393
+target. This is inverse kinematics as iteration, and it works for any arm.
+
+31
+00:02:12.283 --> 00:02:15.487
+But watch what happens when the target is just out of
+
+32
+00:02:15.587 --> 00:02:19.102
+reach. The arm stretches towards it, and a straight arm is
+
+33
+00:02:19.202 --> 00:02:23.279
+a singularity. Solving for the step now means dividing by something
+
+34
+00:02:23.379 --> 00:02:26.583
+close to zero, and the arm is thrown across the room.
+
+35
+00:02:27.083 --> 00:02:31.431
+The fix is called damped least squares. Find the step that reduces
+
+36
+00:02:31.531 --> 00:02:36.283
+the error, with a penalty on large joint motion. Away from singularities
+
+37
+00:02:36.383 --> 00:02:40.798
+almost nothing changes. Near them the steps stay small, and the arm
+
+38
+00:02:40.898 --> 00:02:43.831
+settles as close to the target as it can get.
+
+39
+00:02:45.300 --> 00:02:49.698
+The same loop drives a real arm. The Panda has seven joints, and
+
+40
+00:02:49.798 --> 00:02:54.758
+its hand has a position and an orientation: six numbers. So the Jacobian
+
+41
+00:02:54.858 --> 00:02:58.976
+has six rows and seven columns, and the error has six parts.
+
+42
+00:02:59.066 --> 00:03:03.351
+Seven joints for six numbers leaves one freedom to spare. The elbow
+
+43
+00:03:03.451 --> 00:03:07.605
+can swing while the hand stays exactly where it is. These motions
+
+44
+00:03:07.705 --> 00:03:11.335
+are the null space of the Jacobian, and a robot uses them
+
+45
+00:03:11.435 --> 00:03:14.542
+to stay comfortable while its hand does the work.
+
+46
+00:03:16.233 --> 00:03:19.849
+The Jacobian tells you how the hand moves when the joints
+
+47
+00:03:19.949 --> 00:03:24.413
+move. Inverse kinematics follows it backwards, in small, damped steps.
+
+48
+00:03:25.313 --> 00:03:29.501
+Kinematics completes the geometric model of the robot, and this
+
+49
+00:03:29.601 --> 00:03:33.654
+solver will return later as the teacher for learned policies.
+
+50
+00:03:33.754 --> 00:03:36.853
+Next, the model gets mass and forces: dynamics.
+
