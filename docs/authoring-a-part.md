@@ -197,6 +197,15 @@ class PartPP(R101Scene):
     after.
   - An updater runs only on a mobject that is in the scene: `self.add` the mobject that carries it.
   - After `set_value`, re-anchor the number (`.next_to(label, RIGHT)`); `set_values` does this itself.
+- **One animation, several things changing:** for each `play`, Manim paints once, into a static background,
+  every mobject that comes before the first moving one in the scene's drawing order, and redraws only the rest on
+  each frame. Moving are the mobjects the animations are built on (with their submobjects), anything that has an
+  updater or contains one, foreground mobjects, and everything drawn after the first of these. A mobject changed
+  only from inside another mobject's update function (`row.set_values(...)`, `counter.set_value(...)`,
+  `figure.become(...)` inside an `UpdateFromAlphaFunc` or a `rebuild` built on something else) is not seen as
+  moving, and if it was added before the first moving one it stays frozen until the animation ends. Build the
+  animation on one `VGroup` holding everything that changes, so that nothing depends on the order of `add` calls,
+  and check frames from the middle of every such animation.
 - **`always_redraw` and intro animations do not mix:** grow a static copy, then swap in the live mobject.
 - **3-D:** no `ThreeDScene`. Build with `triad`, `box3d`, `ring3d`, `path3d` at the origin and `.shift(o)` to a
   screen position; `proj` sends +y up and to the right, so leave room there. A 3-D helper that other Parts could
@@ -237,7 +246,8 @@ Video
    area; leftovers from the previous act; a triad that reads left-handed; a stretch of more than about 4 seconds
    where the narration has no picture; a label that sits nearer to something else than to what it names.
 9. Wherever text meets a box, a bracket or an arrow, look at a 720p (or larger) frame from the final video: a
-   480-pixel tile hides a line through a digit.
+   480-pixel tile hides a line through a digit. Look also at frames from the middle of every animation whose update
+   function changes more than one mobject: nothing in them may stay frozen.
 10. Yellow appears only on task-space quantities, the hook question, the takeaway and the lit loop box.
 11. `videos/partPP.mp4` (under 15 MB; video, audio and subtitle streams), `.srt` and `.vtt` exist.
 
