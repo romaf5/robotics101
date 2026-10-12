@@ -14,6 +14,9 @@
 # One network, Denoiser, serves both: it reads a sample, a time in [0, 1] and an optional condition (an
 # observation, for a policy) and returns a vector of the sample's size (noise for DDPM, velocity for flow).
 #
+# A policy is the same machinery with the observation as the condition and a chunk of H future actions,
+# standardised and flattened to H·a numbers, as the sample: it generates one whole plan at a time.
+#
 # Devices: tensors on the device are float32. Samplers draw their noise from an optional torch.Generator that
 # lives on the CPU and move it to the model's device, so one seed gives the same samples on one device.
 # ---------------------------------------------------------------------------------------------------------------
@@ -22,9 +25,12 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from r101.learn.act import make_chunks
+from r101.learn.bc import Normalizer
+
 __all__ = ["cosine_schedule", "time_embedding", "ResidualBlock", "Denoiser", "ddpm_loss", "ddpm_sample",
-           "ddim_sample", "flow_loss", "flow_sample", "toy_dataset", "generative_train", "save_generative",
-           "load_generative"]
+           "ddim_sample", "flow_loss", "flow_sample", "toy_dataset", "generative_train", "policy_train",
+           "make_chunk_policy", "save_generative", "load_generative"]
 
 
 def cosine_schedule(T, s=0.008, max_beta=0.5):
@@ -223,14 +229,68 @@ def generative_train(kind, x, cond, steps, batch_size=256, lr=1e-3, hidden=128, 
     return model.eval(), log
 
 
-def save_generative(path, model, config=None, metrics=None):
-    """Save a Denoiser as {"state_dict", "config", "metrics"}; `config` adds e.g. the kind and T to the network's."""
+def policy_train(kind, obs, act, episode, horizon, steps, batch_size=256, lr=1e-3, hidden=256, n_blocks=3,
+                 time_dim=64, T=100, device=None, seed=0, log_every=100):
+    """A generative chunk policy: (model, normalizers, extras, log), the model generating H actions given obs."""
+    # 1. pair every step with the next `horizon` actions of its episode (padded with the episode's last action)
+    obs, chunks, _ = make_chunks(obs, act, episode, horizon)
+    # 2. standardise observations and actions with the demonstrations' statistics; flatten each chunk to H·a
+    normalizers = {"obs": Normalizer().fit(obs), "act": Normalizer().fit(act)}
+    x = normalizers["act"](chunks).reshape(len(chunks), -1)
+    cond = normalizers["obs"](obs)
+    # 3. the toys' training loop, with the observation as the condition
+    model, log = generative_train(kind, x, cond, steps, batch_size=batch_size, lr=lr, hidden=hidden,
+                                  n_blocks=n_blocks, time_dim=time_dim, T=T, device=device, seed=seed,
+                                  log_every=log_every)
+    extras = {"kind": kind, "horizon": horizon, "act_dim": chunks.shape[2], "T": T}
+    return model, normalizers, extras, log
+
+
+def make_chunk_policy(kind, model, normalizers, extras, sample_steps, device, seed=0):
+    """chunk_fn(obs) -> (H, a) NumPy actions, one whole plan sampled by "ddpm", "ddim" or "flow" in sample_steps."""
+    if kind not in ("ddpm", "ddim", "flow") or (kind == "flow") != (extras["kind"] == "flow"):
+        raise ValueError(f"a {extras['kind']!r} model samples with " +
+                         ("'flow'" if extras["kind"] == "flow" else "'ddpm' or 'ddim'") + f", not {kind!r}")
+    if kind == "ddpm" and sample_steps not in (None, extras["T"]):
+        raise ValueError(f"DDPM takes all T={extras['T']} steps; use 'ddim' for {sample_steps}")
+    H, a = extras["horizon"], extras["act_dim"]
+    schedule = cosine_schedule(extras["T"])
+    generator = torch.Generator().manual_seed(seed)  # one stream of noise for every plan this policy makes
+    model = model.to(device).eval()
+
+    def chunk_fn(obs):
+        # 1. the standardised observation is the condition (one row per observation)
+        cond = torch.as_tensor(normalizers["obs"](np.atleast_2d(obs)), device=device)
+        shape = (cond.shape[0], H * a)
+        # 2. sample a whole chunk from noise
+        if kind == "ddpm":
+            x = ddpm_sample(model, cond, shape, schedule, generator)
+        elif kind == "ddim":
+            x = ddim_sample(model, cond, shape, schedule, sample_steps, generator)
+        else:
+            x = flow_sample(model, cond, shape, sample_steps, generator)
+        # 3. back to action units; a non-finite sample becomes 0 and actions are clipped to [-1, 1]
+        chunk = normalizers["act"].inverse(x.cpu().numpy().reshape(-1, H, a))
+        chunk = np.clip(np.nan_to_num(chunk, nan=0.0, posinf=0.0, neginf=0.0), -1.0, 1.0)
+        return chunk[0] if np.ndim(obs) == 1 else chunk
+
+    return chunk_fn
+
+
+def save_generative(path, model, config=None, metrics=None, normalizers=None):
+    """Save a Denoiser as {"state_dict", "config", "metrics"}; config adds e.g. the kind, T or a policy's extras."""
+    config = {**model.config, **(config or {})}
+    if normalizers is not None:  # a policy's: stored as their statistics
+        config["normalizers"] = {k: n.state_dict() for k, n in normalizers.items()}
     torch.save({"state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
-                "config": {**model.config, **(config or {})}, "metrics": dict(metrics or {})}, path)
+                "config": config, "metrics": dict(metrics or {})}, path)
 
 
 def load_generative(path, device="cpu"):
-    """Load a checkpoint written by save_generative: (model on `device`, config, metrics)."""
+    """Load a checkpoint written by save_generative: (model on `device`, config, metrics).
+
+    A policy's config["normalizers"] comes back as Normalizer objects, so the config serves as its extras too.
+    """
     try:
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except FileNotFoundError:
@@ -239,4 +299,6 @@ def load_generative(path, device="cpu"):
     config = checkpoint["config"]
     model = Denoiser(**{k: config[k] for k in ("x_dim", "cond_dim", "hidden", "n_blocks", "time_dim")})
     model.load_state_dict(checkpoint["state_dict"])
+    if "normalizers" in config:
+        config["normalizers"] = {k: Normalizer().load_state_dict(s) for k, s in config["normalizers"].items()}
     return model.to(device).eval(), config, checkpoint["metrics"]

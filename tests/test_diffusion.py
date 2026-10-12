@@ -8,9 +8,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 import r101.learn.diffusion as diffusion
+from r101.envs.reach2d import collect_reach_demos
+from r101.learn.act import ChunkExecutor, make_chunks
+from r101.learn.bc import Normalizer, evaluate_reach
 from r101.learn.diffusion import (Denoiser, cosine_schedule, ddim_sample, ddpm_loss, ddpm_sample, flow_loss,
-                                  flow_sample, generative_train, load_generative, save_generative, time_embedding,
-                                  toy_dataset)
+                                  flow_sample, generative_train, load_generative, make_chunk_policy, policy_train,
+                                  save_generative, time_embedding, toy_dataset)
 
 RING_RADIUS, RING_STD = 2.0, 0.1  # the "ring" toy: eight Gaussians on a circle (as documented in toy_dataset)
 
@@ -268,6 +271,110 @@ def test_loading_a_missing_checkpoint_names_the_file_and_the_command(tmp_path):
     assert "ring_flow.pt" in str(err.value) and "python tools/train/nb4.py ring_flow" in str(err.value)
 
 
+# ------------------------------------------------------------------------------------------------------ policies
+
+H = 16  # the chunk length of Parts 17 and 18
+
+
+@pytest.fixture(scope="module")
+def few_demos():
+    return collect_reach_demos(6, seed=0)
+
+
+def _small_policy(demos, kind, **kw):
+    kw = {"steps": 20, "hidden": 32, "n_blocks": 1, "device": "cpu", **kw}
+    return policy_train(kind, demos["obs"], demos["action"], demos["episode"], H, **kw)
+
+
+@pytest.mark.parametrize("kind", ["ddpm", "flow"])
+def test_policy_train_fits_a_conditioned_denoiser_to_standardised_chunks(few_demos, kind):
+    model, normalizers, extras, log = _small_policy(few_demos, kind)
+    assert model.config["x_dim"] == H * 2 and model.config["cond_dim"] == 4
+    assert extras == {"kind": kind, "horizon": H, "act_dim": 2, "T": 100}
+    assert set(normalizers) == {"obs", "act"} and all(isinstance(n, Normalizer) for n in normalizers.values())
+    assert np.allclose(normalizers["act"].mean, few_demos["action"].mean(0), atol=1e-5)
+    assert np.isfinite(log["loss"]).all() and log["step"][-1] == 20
+
+
+@pytest.mark.parametrize("kind,steps", [("ddpm", 100), ("ddpm", None), ("ddim", 5), ("flow", 5)])
+def test_a_chunk_policy_returns_a_clipped_numpy_plan_for_one_or_many_observations(few_demos, kind, steps):
+    model, normalizers, extras, _ = _small_policy(few_demos, "flow" if kind == "flow" else "ddpm")
+    chunk_fn = make_chunk_policy(kind, model, normalizers, extras, steps, "cpu")
+    plan = chunk_fn(few_demos["obs"][0])
+    assert isinstance(plan, np.ndarray) and plan.shape == (H, 2)
+    assert np.isfinite(plan).all() and np.abs(plan).max() <= 1.0
+    assert chunk_fn(few_demos["obs"][:3]).shape == (3, H, 2)
+
+
+def test_a_diverging_chunk_policy_gives_zeros_not_nan(few_demos):
+    model, normalizers, extras, _ = _small_policy(few_demos, "flow")
+    with torch.no_grad():
+        model.out[-1].bias.fill_(float("nan"))
+    plan = make_chunk_policy("flow", model, normalizers, extras, 5, "cpu")(few_demos["obs"][0])
+    assert np.array_equal(plan, np.zeros((H, 2)))
+
+
+def test_chunk_policies_are_reproducible_given_a_seed(few_demos):
+    model, normalizers, extras, _ = _small_policy(few_demos, "ddpm")
+    o = few_demos["obs"][0]
+    plans = [make_chunk_policy("ddim", model, normalizers, extras, 5, "cpu", seed=s)(o) for s in (1, 1, 2)]
+    assert np.array_equal(plans[0], plans[1]) and not np.allclose(plans[0], plans[2])
+    chunk_fn = make_chunk_policy("ddim", model, normalizers, extras, 5, "cpu", seed=1)
+    assert not np.allclose(chunk_fn(o), chunk_fn(o))  # successive plans draw fresh noise
+
+
+def test_a_chunk_policy_rejects_a_sampler_its_model_was_not_trained_for(few_demos):
+    flow = _small_policy(few_demos, "flow", steps=1)
+    ddpm = _small_policy(few_demos, "ddpm", steps=1)
+    for kind, (model, normalizers, extras, _) in (("ddim", flow), ("ddpm", flow), ("flow", ddpm), ("gan", ddpm)):
+        with pytest.raises(ValueError):
+            make_chunk_policy(kind, model, normalizers, extras, 5, "cpu")
+    with pytest.raises(ValueError, match="ddim"):
+        make_chunk_policy("ddpm", ddpm[0], ddpm[1], ddpm[2], 10, "cpu")  # DDPM takes all T steps
+
+
+POLICY_STEPS = 3000  # the measured recipe (hidden 256, 3 blocks, 200 two-sided demonstrations)
+
+
+@pytest.fixture(scope="module")
+def reach_policies():
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)  # small networks: one thread is fast and does not stall on a busy machine
+    try:
+        demos = collect_reach_demos(200, seed=0)
+        args = (demos["obs"], demos["action"], demos["episode"], H, POLICY_STEPS)
+        return {kind: policy_train(kind, *args, device="cpu", seed=0) for kind in ("ddpm", "flow")}
+    finally:
+        torch.set_num_threads(threads)
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("sampler,steps", [("ddpm", 100), ("ddim", 20), ("flow", 10)])
+@pytest.mark.parametrize("execute", [16, 8])
+def test_generative_chunk_policies_reach_the_goal_round_both_sides(reach_policies, sampler, steps, execute):
+    # The regression chunk predictor of Part 17 collides on these demonstrations in every episode when it runs its
+    # 16 actions open loop; a sampled chunk commits to one side. Measured on demonstration seeds 0–2 (50 episodes
+    # each): DDPM-100 100 %, DDIM-20 90–96 %, flow-10 100 % success; each side 34–66 % of episodes.
+    model, normalizers, extras, _ = reach_policies["flow" if sampler == "flow" else "ddpm"]
+    chunk_fn = make_chunk_policy(sampler, model, normalizers, extras, steps, "cpu")
+    result = evaluate_reach(ChunkExecutor(chunk_fn, H, mode="receding", execute=execute), 50, seed=100)
+    left, right = np.mean(result["sides"] == -1), np.mean(result["sides"] == 1)
+    print(f"{sampler}-{steps} execute {execute}: success {result['success']:.2f}, left {left:.2f}, right {right:.2f}")
+    assert result["success"] >= 0.85
+    assert left >= 0.25 and right >= 0.25
+
+
+def test_a_policy_checkpoint_round_trips_with_its_normalizers(few_demos, tmp_path):
+    model, normalizers, extras, _ = _small_policy(few_demos, "flow")
+    save_generative(tmp_path / "reach_flow.pt", model, extras, {"success": 1.0}, normalizers=normalizers)
+    loaded, config, metrics = load_generative(tmp_path / "reach_flow.pt")
+    assert metrics == {"success": 1.0} and config["horizon"] == H
+    o = few_demos["obs"][0]
+    a = make_chunk_policy("flow", model, normalizers, extras, 5, "cpu")(o)
+    b = make_chunk_policy("flow", loaded, config["normalizers"], config, 5, "cpu")(o)
+    assert np.array_equal(a, b)
+
+
 # -------------------------------------------------------------------------------------------- devices, notebooks
 
 DEVICES = ["cpu"] + [d for d, ok in (("cuda", torch.cuda.is_available()), ("mps", torch.backends.mps.is_available()))
@@ -298,9 +405,19 @@ def test_training_and_sampling_run_on_every_device(device, kind):
             assert torch.allclose(outs[0].cpu(), ref, atol=1e-3)
 
 
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_chunk_policy_trains_and_plans_on_every_device(device, few_demos):
+    model, normalizers, extras, log = _small_policy(few_demos, "flow", steps=5, device=device)
+    assert next(model.parameters()).device.type == device and np.isfinite(log["loss"]).all()
+    plan = make_chunk_policy("flow", model, normalizers, extras, 5, device)(few_demos["obs"][0])
+    assert isinstance(plan, np.ndarray) and plan.shape == (H, 2) and np.isfinite(plan).all()
+
+
 def test_pasted_sources_run_in_a_namespace_with_only_np_torch_nn_F_and_dataclass():
-    # The notebook pastes these sources into cells: they must not need any other module-level name.
-    namespace = {"np": np, "torch": torch, "nn": nn, "F": F, "dataclass": dataclass}
+    # The notebook pastes these sources into cells: they must not need any other module-level name, apart from
+    # Normalizer (Part 16) and make_chunks (Part 17), which earlier cells define.
+    namespace = {"np": np, "torch": torch, "nn": nn, "F": F, "dataclass": dataclass, "Normalizer": Normalizer,
+                 "make_chunks": make_chunks}
     for name in diffusion.__all__:
         exec(inspect.getsource(getattr(diffusion, name)), namespace)
     model = _tiny()
@@ -319,3 +436,10 @@ def test_pasted_sources_run_in_a_namespace_with_only_np_torch_nn_F_and_dataclass
     m, _ = namespace["generative_train"]("flow", toy_dataset("ring", 64, np.random.default_rng(0)), None, steps=3,
                                          hidden=16, n_blocks=1, device="cpu")
     assert isinstance(m, nn.Module)
+    demos = collect_reach_demos(3, seed=0)
+    args = ("flow", demos["obs"], demos["action"], demos["episode"], H, 3)
+    model, norms, extras, _ = policy_train(*args, hidden=16, n_blocks=1, device="cpu")
+    pmodel, pnorms, pextras, _ = namespace["policy_train"](*args, hidden=16, n_blocks=1, device="cpu")
+    assert extras == pextras and torch.equal(model.inp.weight, pmodel.inp.weight)
+    assert np.array_equal(make_chunk_policy("flow", model, norms, extras, 4, "cpu")(demos["obs"][0]),
+                          namespace["make_chunk_policy"]("flow", pmodel, pnorms, pextras, 4, "cpu")(demos["obs"][0]))
