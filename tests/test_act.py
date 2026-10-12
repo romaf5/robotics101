@@ -1,5 +1,6 @@
 import numpy as np, pytest, torch
 from r101.learn.act import *
+from r101.learn.bc import Normalizer
 
 @pytest.fixture(autouse=True, scope="module")
 def few_threads():
@@ -69,7 +70,7 @@ def test_gradients_reach_every_parameter_of_act_and_chunk_mlp():
         loss.backward()
         for name, p in model.named_parameters():
             assert p.grad is not None and p.grad.abs().sum() > 0, name
-        assert set(parts) == {"l1", "kl"} and all(isinstance(v, float) for v in parts.values())
+        assert set(parts) == {"recon", "kl"} and all(isinstance(v, float) for v in parts.values())
 
 def test_chunk_mlp_has_the_same_call_as_act_without_a_latent():
     model = ChunkMLP(4, 2, 16)
@@ -86,7 +87,7 @@ def test_act_loss_ignores_padded_steps_and_adds_beta_times_the_kl():
     mu, logvar = torch.randn(4, 3), torch.randn(4, 3)
     loss, parts = act_loss(pred, chunk, mask, mu, logvar, beta=0.0)
     expected = (pred - chunk).abs()[~mask].mean()
-    assert torch.isclose(loss, expected) and abs(parts["l1"] - expected.item()) < 1e-6
+    assert torch.isclose(loss, expected) and abs(parts["recon"] - expected.item()) < 1e-6
     junk_pred, junk_chunk = pred.clone(), chunk.clone()
     junk_pred[mask], junk_chunk[mask] = 100.0, -100.0                     # padded steps can hold anything
     assert torch.isclose(act_loss(junk_pred, junk_chunk, mask, mu, logvar, beta=0.0)[0], loss)
@@ -116,7 +117,7 @@ def test_with_beta_zero_act_overfits_32_chunks():
         opt.zero_grad(); value.backward(); opt.step(); anneal.step()
     model.eval()
     with torch.no_grad():
-        assert loss()[1]["l1"] < 0.01
+        assert loss()[1]["recon"] < 0.01
 
 # --- ChunkExecutor -----------------------------------------------------------------------------------------------
 class Planner:
@@ -177,15 +178,183 @@ def test_executor_cleans_non_finite_and_out_of_range_actions_and_checks_its_argu
     with pytest.raises(ValueError):
         ChunkExecutor(lambda obs: chunk, 2, mode="receding", execute=3)
 
+# --- Training, checkpoints, devices ------------------------------------------------------------------------------
+def tiny_demos():
+    """Ten short episodes of a smooth 2-D motion that depends on the observation."""
+    rng = np.random.default_rng(0)
+    lengths = rng.integers(8, 14, 10); episode = np.repeat(np.arange(10), lengths)
+    t = np.concatenate([np.arange(n) for n in lengths]); phase = rng.uniform(0, 6, 10)[episode]
+    obs = np.column_stack([np.cos(phase), np.sin(phase), t / 10, np.ones_like(t)])
+    act = 0.8 * np.column_stack([np.sin(0.3 * t + phase), np.cos(0.2 * t + phase)])
+    return obs, act, episode
+
+def test_act_train_returns_a_model_normalizers_and_a_falling_loss():
+    obs, act, episode = tiny_demos()
+    for use_latent, kind in ((True, ACT), (False, ChunkMLP)):
+        model, normalizers, log = act_train(obs, act, episode, 8, epochs=30, batch_size=32, device="cpu",
+                                            use_latent=use_latent, **({"d_model": 32} if use_latent else {}))
+        assert isinstance(model, kind) and not model.training and set(normalizers) == {"obs", "act"}
+        assert len(log["loss"]) == len(log["recon"]) == len(log["kl"]) == 30 and log["seconds"] > 0
+        assert log["recon"][-1] < 0.5 * log["recon"][0] and np.all(np.isfinite(log["loss"]))
+        assert (log["kl"][-1] > 0) == use_latent
+        chunk = act_chunk_fn(model, normalizers)(obs[0])
+        assert chunk.shape == (8, 2) and chunk.dtype.kind == "f" and np.all(np.abs(chunk) <= 1)
+    print(f"act_train, 30 tiny epochs: {log['seconds']:.1f} s")
+
+def test_act_train_is_seeded_and_takes_the_mse_loss():
+    obs, act, episode = tiny_demos()
+    run = lambda **kw: act_train(obs, act, episode, 8, epochs=2, batch_size=32, device="cpu", d_model=32, **kw)
+    a, b, c = run(seed=3), run(seed=3), run(seed=4)
+    x = torch.tensor(a[1]["obs"](obs[:5]))
+    assert torch.equal(a[0].sample(x), b[0].sample(x)) and not torch.equal(a[0].sample(x), c[0].sample(x))
+    assert run(recon="mse")[2]["recon"][-1] != a[2]["recon"][-1]
+    with pytest.raises(KeyError):
+        run(recon="huber")
+
+def test_act_chunk_fn_samples_z_reproducibly_and_cleans_its_output():
+    torch.manual_seed(0)
+    model = ACT(4, 2, 6, d_model=32)
+    big = {"obs": Normalizer(), "act": Normalizer(0.0, 10.0)}            # actions scaled up 10x: they clip
+    o = np.ones(4)
+    assert np.all(np.abs(act_chunk_fn(model, big)(o)) == 1)
+    norms = {"obs": Normalizer(), "act": Normalizer(0.0, 0.1)}
+    mean = act_chunk_fn(model, norms)
+    assert np.array_equal(mean(o), mean(o)) and np.all(np.abs(mean(o)) < 1)
+    first, second = act_chunk_fn(model, norms, sample_z=True, seed=1), act_chunk_fn(model, norms, sample_z=True, seed=1)
+    draws = [first(o) for _ in range(3)]
+    assert not np.array_equal(draws[0], draws[1])                        # a fresh z for every chunk
+    assert all(np.array_equal(d, second(o)) for d in draws)              # the same draws for the same seed
+    assert act_chunk_fn(ChunkMLP(4, 2, 6), norms, sample_z=True)(o).shape == (6, 2)
+
+def test_checkpoints_round_trip_and_a_missing_one_names_the_command(tmp_path):
+    obs, act, episode = tiny_demos()
+    for use_latent in (True, False):
+        model, normalizers, _ = act_train(obs, act, episode, 8, epochs=1, batch_size=32, device="cpu",
+                                          use_latent=use_latent, **({"d_model": 32, "latent_dim": 4} if use_latent else {"hidden": (16,)}))
+        path = tmp_path / "sub" / "reach_act.pt"
+        save_act(path, model, normalizers, {"horizon": 8, "beta": 10.0}, {"success": 0.9})
+        loaded, norms, config, metrics = load_act(path, device="cpu")
+        assert type(loaded) is type(model) and not loaded.training and config["horizon"] == 8
+        assert metrics == {"success": 0.9} and config["model"]["kind"] == type(model).__name__
+        x = torch.tensor(normalizers["obs"](obs[:5]))
+        z = torch.randn(5, 4)
+        assert torch.equal(loaded.sample(x, z), model.sample(x, z))
+        assert np.array_equal(norms["act"].std, normalizers["act"].std)
+        raw = torch.load(path, map_location="cpu", weights_only=True)
+        assert set(raw) == {"state_dict", "config", "metrics"}
+    with pytest.raises(FileNotFoundError, match=r"reach_chunk\.pt.*python tools/train/nb4\.py reach_chunk"):
+        load_act(tmp_path / "reach_chunk.pt")
+
+DEVICES = ["cpu"] + ["cuda"] * torch.cuda.is_available() + ["mps"] * torch.backends.mps.is_available()
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_act_trains_and_acts_on_every_device(device, tmp_path):
+    obs, act, episode = tiny_demos()
+    for use_latent in (True, False):
+        model, normalizers, log = act_train(obs, act, episode, 8, epochs=2, batch_size=32, device=device,
+                                            use_latent=use_latent, **({"d_model": 32} if use_latent else {}))
+        assert all(p.device.type == device and p.dtype == torch.float32 for p in model.parameters())
+        assert np.all(np.isfinite(log["loss"]))
+        for sample_z in (False, True):
+            run = ChunkExecutor(act_chunk_fn(model, normalizers, device, sample_z=sample_z), 8, mode="ensemble")
+            a = run(obs[0])
+            assert isinstance(a, np.ndarray) and a.shape == (2,) and np.all(np.isfinite(a))
+        save_act(tmp_path / "d.pt", model, normalizers, {}, {})
+        loaded, *_ = load_act(tmp_path / "d.pt", device=device)
+        assert next(loaded.parameters()).device.type == device
+        x = torch.tensor(normalizers["obs"](obs[:3]), device=device)
+        assert torch.allclose(loaded.sample(x).cpu(), model.sample(x).cpu(), atol=1e-6)
+        if device != "cpu":                                               # the same function as on the CPU
+            cpu, *_ = load_act(tmp_path / "d.pt", device="cpu")
+            assert torch.allclose(cpu.sample(x.cpu()), model.sample(x).cpu(), atol=1e-4)
+
+# --- What chunking does on the reaching task (slow: each test trains on 200 demonstrations) ----------------------
+# Measured on demonstration seeds 0, 1 and 2 with 100 evaluation episodes each (see the task report); these tests
+# fix seed 1. Evaluation starts come from rollout(seed=1000 + SEED), a stream disjoint from the demonstrations'
+# (collect_reach_demos draws from children of SeedSequence(seed)). Chunks of 16 run open loop to their end.
+from r101.envs.reach2d import FORK, collect_reach_demos, rollout
+
+SEED, H = 1, 16
+ACT_REACH = dict(epochs=40, beta=0.01, d_model=32)                       # about 150 s on one CPU thread
+MLP_REACH = dict(epochs=100, use_latent=False)                            # about 15 s
+
+def train_reach(sides=(-1, 1), **kw):
+    demos = collect_reach_demos(200, seed=SEED, sides=sides)
+    return act_train(demos["obs"], demos["action"], demos["episode"], H, device="cpu", seed=SEED, **kw)
+
+def reach_eval(model, norms, sample_z=False, episodes=100):
+    run = ChunkExecutor(act_chunk_fn(model, norms, sample_z=sample_z, seed=SEED), H, mode="receding", execute=H)
+    return rollout(run, episodes, seed=1000 + SEED)
+
+def sides(result):
+    return {side: float(np.mean(result["sides"] == s)) for side, s in (("left", -1), ("right", 1))}
+
+@pytest.fixture(scope="module")
+def chunk_mlp_two_sided():
+    model, norms, log = train_reach(**MLP_REACH)
+    print(f"ChunkMLP: {log['seconds']:.0f} s")
+    return model, norms, reach_eval(model, norms)
+
+@pytest.mark.slow
+def test_a_chunk_mlp_plans_the_mean_of_the_two_sides_into_the_obstacle(chunk_mlp_two_sided):
+    model, norms, result = chunk_mlp_two_sided
+    print("ChunkMLP, two sides:", {k: result[k] for k in ("success", "collision")}, sides(result))
+    assert result["collision"] >= 0.6                                    # measured 0.99 (seeds 0-2: 0.99 0.99 0.81)
+    # the plan made at the start: past the fork the demonstrations swerve hard left or right, the plan barely does
+    demos = collect_reach_demos(200, seed=SEED)
+    starts = demos["obs"][np.flatnonzero(np.diff(demos["episode"], prepend=-1))]
+    swerve = lambda chunks: np.abs(chunks[:, 9:, 0].sum(1))              # sideways travel over steps 9-15
+    _, demo_chunks, _ = make_chunks(demos["obs"], demos["action"], demos["episode"], H)
+    planned = np.array([act_chunk_fn(model, norms)(o) for o in starts[:20]])
+    first = demo_chunks[np.flatnonzero(np.diff(demos["episode"], prepend=-1))]
+    assert np.median(swerve(planned)) < 0.25 * np.median(swerve(first))
+
+@pytest.mark.slow
+def test_a_chunk_mlp_on_one_side_alone_succeeds():
+    result = reach_eval(*train_reach(sides=(-1,), **MLP_REACH)[:2])
+    print("ChunkMLP, left only:", result["success"])
+    assert result["success"] >= 0.9                                      # measured 1.00 on seeds 0-2
+
+@pytest.mark.slow
+def test_act_with_a_light_kl_weight_succeeds_and_samples_both_sides(chunk_mlp_two_sided):
+    model, norms, log = train_reach(**ACT_REACH)
+    kl_per_dim = log["kl"][-1] / model.latent_dim
+    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms)
+    print(f"ACT beta=0.01: {log['seconds']:.0f} s, KL per dim {kl_per_dim:.3f}; sampled z {sampled['success']:.2f}"
+          f" {sides(sampled)}; z = 0 {zero['success']:.2f} {sides(zero)}")
+    assert kl_per_dim > 0.01                                              # measured 0.059: z holds the side
+    assert sampled["success"] >= 0.85 and min(sides(sampled).values()) >= 0.2   # measured 0.96, left 0.63 right 0.33
+    assert zero["success"] >= 0.85                                        # measured 1.00, every episode on the left
+    assert sampled["success"] - chunk_mlp_two_sided[2]["success"] >= 0.3  # ChunkMLP: 0.01
+
+@pytest.mark.slow
+def test_with_the_papers_kl_weight_the_latent_collapses_and_act_averages_like_chunk_mlp():
+    model, norms, log = train_reach(**{**ACT_REACH, "beta": 10.0})
+    kl_per_dim = log["kl"][-1] / model.latent_dim
+    sampled, zero = reach_eval(model, norms, sample_z=True), reach_eval(model, norms)
+    print(f"ACT beta=10: KL per dim {kl_per_dim:.5f}; collisions {sampled['collision']:.2f} {zero['collision']:.2f}")
+    assert kl_per_dim < 1e-3                                              # measured below 5e-5 on seeds 0-2
+    assert sampled["collision"] >= 0.6 and zero["collision"] >= 0.6     # measured 1.00 and 1.00
+
 # --- The notebook pastes these sources ---------------------------------------------------------------------------
-def test_pasted_sources_run_in_a_namespace_with_only_np_torch_nn_f_and_dataclass():
-    import inspect
+def test_pasted_sources_run_in_the_notebook_namespace():
+    # The notebook's namespace: np, torch, nn, F, dataclass, time and pathlib, r101.core's pick_device and
+    # seed_everything (setup cell), and Normalizer (Part 16); nothing else of this module's imports.
+    import inspect, pathlib, time
     from dataclasses import dataclass
     import torch.nn as nn, torch.nn.functional as F
     import r101.learn.act as act
-    namespace = {"np": np, "torch": torch, "nn": nn, "F": F, "dataclass": dataclass}
+    from r101.core import pick_device, seed_everything
+    namespace = {"np": np, "torch": torch, "nn": nn, "F": F, "dataclass": dataclass, "time": time,
+                 "pathlib": pathlib, "pick_device": pick_device, "seed_everything": seed_everything,
+                 "Normalizer": Normalizer}
     for name in act.__all__:
         exec(inspect.getsource(getattr(act, name)), namespace)
+    o, a, e = tiny_demos()
+    pasted = namespace["act_train"](o, a, e, 8, epochs=1, batch_size=32, device="cpu", d_model=32)
+    imported = act_train(o, a, e, 8, epochs=1, batch_size=32, device="cpu", d_model=32)
+    assert pasted[2]["loss"] == imported[2]["loss"]
+    assert np.array_equal(namespace["act_chunk_fn"](*pasted[:2])(o[0]), act_chunk_fn(*imported[:2])(o[0]))
     episode = np.repeat(np.arange(3), [4, 7, 5])
     obs, act_ = np.random.default_rng(0).normal(size=(16, 4)), np.random.default_rng(1).normal(size=(16, 2))
     for a, b in zip(namespace["make_chunks"](obs, act_, episode, 6), make_chunks(obs, act_, episode, 6)):
