@@ -95,7 +95,7 @@ class Part02(R101Scene):
         self.chain()
         end_act(self)                                  # clear first: no word of the takeaway plays over the old stage
         with self.say("A transform is a change of viewpoint, and chaining viewpoints is matrix multiplication.") as tr:
-            takeaway(self, "A transform changes the viewpoint. A chain of them multiplies.", keep=[self.header],
+            takeaway(self, "Transforms change viewpoints. To chain them, multiply.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
         with self.say("Frames and transforms are how a robot models where things are. In the next part, we chain "
                       "them along an arm."):
@@ -529,7 +529,8 @@ class Part02(R101Scene):
         with self.say("Its strength is blending two orientations. The quaternion path, called slerp, turns "
                       "steadily along the shortest route. Blend Euler angles instead, and the frame wanders: a "
                       "longer path, at an uneven speed.") as tr:
-            self.play(*[FadeIn(m) for m in (*bodies, *ghosts, *titles, *counters)], run_time=1.0)
+            # ghosts first, so they lie under the bodies: a body that has arrived stays drawn on top of its ghost
+            self.play(*[FadeIn(m) for m in (*ghosts, *bodies, *titles, *counters)], run_time=1.0)
             self.play(Indicate(ghosts[0], color=INK, scale_factor=1.06), Indicate(ghosts[1], color=INK, scale_factor=1.06),
                       run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.8))
@@ -543,6 +544,9 @@ class Part02(R101Scene):
         o, L = np.array([-5.7, -2.5, 0]), 1.6
         world = triad(np.eye(3), length=L, labels=True).shift(o)
         world.axes.set_opacity(0.35)
+        # The moving frame starts on the world triad and is as long, so it sweeps every spot near the letters; they
+        # are drawn in front of it instead, with an outline in the background colour that masks an arrow under them.
+        world.labels.set_stroke(BG_C, width=8, background=True)
         w = log_so3(R_POSE)
 
         def pose_at(al, be):
@@ -576,7 +580,7 @@ class Part02(R101Scene):
         with self.say("A frame also sits somewhere. So a full pose is a rotation and a position, and both fit in "
                       "one four by four matrix: the rotation in a three by three block, the position in the last "
                       "column. This is a rigid transform.") as tr:
-            self.play(FadeIn(world), FadeIn(body), run_time=1)
+            self.play(FadeIn(world.axes), FadeIn(body), FadeIn(world.labels), run_time=1)   # labels in front
             self.play(FadeIn(rot_block), FadeIn(rot_tag), run_time=0.8)
             self.play(rebuild(body, lambda al: frame(pose_at(al, 0))),
                       UpdateFromAlphaFunc(rot_block, lambda m, al: M.set_values(pose_at(al, 0))), run_time=2.6)
