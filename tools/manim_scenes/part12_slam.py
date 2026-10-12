@@ -349,10 +349,12 @@ class Part12(R101Scene):
         with self.say("So let it go. Gauss-Newton searches for the poses with the least energy. It gets there in "
                       "essentially one step; the picture slides between its steps, so that you can follow.") as tr:
             self.play(FadeIn(method), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 6.2))
-            self.play(rebuild(both, lambda al: VGroup(network(at, relaxing(al)), closure_spring(at, relaxing(al)))),
-                      UpdateFromAlphaFunc(energy, lambda m, al: m.set_value(graph_error(relaxing(al), EDGES)).move_to(energy_at)),
-                      run_time=5.5)
+            # released on "go" and sliding at a steady pace under the whole sentence, so that the motion lasts as long as the words
+            self.play(rebuild(both, lambda al: VGroup(network(at, relaxing(al)), closure_spring(at, relaxing(al))),
+                              rate_func=linear),
+                      UpdateFromAlphaFunc(energy, lambda m, al: m.set_value(graph_error(relaxing(al), EDGES)).move_to(energy_at),
+                                          rate_func=linear),
+                      run_time=max(5.5, tr.get_remaining_duration() - 0.3))
 
         truth = DashedVMobject(polyline([at(p) for p in [*TRUTH, TRUTH[0]]], REF_C, 3), num_dashes=70)
         tag_text = label("the true path", size=26, color=REF_C).move_to(at([0, -2.6, 0]))
@@ -367,7 +369,7 @@ class Part12(R101Scene):
                       "error drops from seventy-one centimetres to twelve.") as tr:
             self.play(Indicate(both[1], color=EMPH, scale_factor=1.6), run_time=1.5)
             self.play(LaggedStart(*[Indicate(d, color=INK, scale_factor=2.0) for d in reversed(both[0][1])], lag_ratio=0.12),
-                      run_time=3.5)
+                      run_time=7.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.6))
             self.play(FadeOut(method), FadeOut(name), Create(truth), FadeIn(truth_tag), run_time=1.6)
             self.play(FadeIn(rows[0]), run_time=1.0)
