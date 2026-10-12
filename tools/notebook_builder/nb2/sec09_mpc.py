@@ -971,7 +971,8 @@ print(f"   collision term:    {0:4.0f} -> {J_hit:4.0f}   ({int(collides(X_gd).su
 print(f"   tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target; the arm's closest approach to the obstacle: {clearance:.4f} m")
 print(f"   largest entry of the collision term's gradient, at each plan visited: {', '.join(f'{s:.0f}' for s in hit_slopes)}")
 
-# the plan where it stopped: where the last gradient leads, and where the slope of the distance alone would lead
+# the plan where it stopped: where the last gradient leads, and where the slope of the cost without its collision
+# term would lead
 alphas = 0.01 * 0.5 ** np.arange(30)                                              # the line search's step sizes
 dist_cost = lambda X, U: reach_cost(X, U) - hit_cost(X, U)                        # the cost without its collision term
 J_dist = lambda U: dist_cost(rollout(arm_step, Q_START, U), U)
@@ -982,15 +983,16 @@ X_out = rollout(arm_step, Q_START, U_gd - 1e-8 * g_last)
 out = min(distance_to_segment(np.zeros(2), arm_points(X_out)[0], OBSTACLE).min(),
           distance_to_segment(*arm_points(X_out), OBSTACLE).min()) - RADIUS
 print(f"at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to {g_last[spiked].max():.0f} "
-      f"(the spike, plus the slope of the rest of the cost),")
+      f"(the spike, plus the slope of the cost without its collision term),")
 print(f"   and the largest of the other {(~spiked).sum()} is {np.abs(g_last[~spiked]).max():.1f}")
 print(f"   along minus this gradient: a step of size 1e-8 moves the arm out to {out:.4f} m from the obstacle,")
 print(f"   and every step size the line search tried raises the cost without its collision term (by {min(rises):.4f} or more)")
-g_dist = plan_gradient(dist_cost, U_gd)                                           # the slope of the distance alone
+g_dist = plan_gradient(dist_cost, U_gd)                                           # the slope of the cost without its collision term
 for a in alphas:                                                                  # from the largest step size down
     if not collides(rollout(arm_step, Q_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
         break
-print(f"   along minus the slope of the distance alone: every step size tried from {2 * a:.1e} up enters the obstacle;")
+print(f"   along minus the slope of the cost without its collision term: every step size tried from {2 * a:.1e} up "
+      "enters the obstacle;")
 print(f"   the largest that stays out lowers the cost by {J_plan(U_gd) - J_plan(np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX)):.4f}")
 """))
 
@@ -1003,8 +1005,8 @@ arm has reached the edge of the obstacle, so closely that the finite differences
 plans $2\varepsilon$ apart, one puts the arm in contact and the other does not. The jump of 100 between them
 gives entries of $100 / (2 \times 10^{-4}) = 500\,000$. That is not a slope either; it only says "not this way",
 and the step it calls for points back out of the obstacle. These entries dwarf the rest of the gradient, so they
-turn the search direction backwards: along it, every step size the line search tries raises the distance part
-of the cost, and none is accepted. Following the slope of the distance alone is no better: any step towards the
+turn the search direction backwards: along it, every step size the line search tries raises the cost without its
+collision term, and none is accepted. Following its slope instead is no better: any step towards the
 target large enough to matter enters the obstacle and costs 100 (the last two lines). Nothing in the derivative
 points *round*. A careful gradient method stalls in front of the obstacle. iLQR would do no better: it too sees the cost only through its
 derivatives, and its forward pass refuses a step that raises the cost.

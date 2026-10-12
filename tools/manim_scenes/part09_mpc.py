@@ -256,9 +256,8 @@ class Part09(R101Scene):
                       "guesses into a controller.") as tr:
             self.takeaway_over_window(tr)
         with self.say("That fills in planning and control in the loop, and it closes notebook two. Next, we plan "
-                      "paths through a cluttered world.") as tr:
-            outro = loop_outro(self, 9)
-            until(self, tr, 5.6)                                                       # "we plan paths"
+                      "paths through a cluttered world."):
+            outro = loop_outro(self, 9)        # the shared helper returns 6 s in, already past "we plan paths"
             self.play(outro[1].boxes["plan"].animate(rate_func=there_and_back).scale(1.15), run_time=1.2)
 
     # ------------------------------------------------------------------------------------- takeaway
@@ -401,7 +400,7 @@ class Part09(R101Scene):
             self.play(FadeOut(head[0], shift=0.3 * DOWN), *[b.animate.shift(dx * LEFT) for b in head[1:]],
                       FadeIn(incoming, shift=dx * LEFT), FadeOut(tail[0], shift=dx * LEFT),
                       *[b.animate.shift(dx * LEFT) for b in tail[1:]], run_time=1.2)
-            self.play(FadeIn(warm_end, shift=0.3 * DOWN), FadeIn(end_tag), run_time=0.8)
+            self.play(FadeIn(warm_end), FadeIn(end_tag), run_time=0.8)                    # in place: a negative bar stays below zero
             self.play(slide(T_WARM, 40), run_time=max(1.5, tr.get_remaining_duration()))
         old = VGroup(*head[1:], incoming, *tail[1:])              # what is left on the strip: the warm start but its end
         name = T("model-predictive control (MPC)", size=38, color=EMPH).move_to([0.6, -3.15, 0])
@@ -484,7 +483,7 @@ class Part09(R101Scene):
                                           .next_to(count[0], RIGHT, buff=0.3), rate_func=linear), run_time=5.5)
         with self.say("If you come from reinforcement learning, you have seen this before: it is a softmax over "
                       "returns.") as tr:
-            self.play(Indicate(rule, color=EMPH, scale_factor=1.1), run_time=max(1.0, tr.get_remaining_duration() - 0.2))
+            self.play(Indicate(rule, color=EMPH, scale_factor=1.05), run_time=max(1.0, tr.get_remaining_duration() - 0.2))
         updated = curve(rollout(step, X_NOW, U_NEW), color=INK, stroke_width=6)
         name = T("MPPI", size=44, color=EMPH).move_to([-2.2, 2.95, 0])
         new_tag = fit(label("the new plan: the weighted average", size=28, color=INK), 6.5).next_to(name, RIGHT, buff=0.5)
@@ -494,7 +493,7 @@ class Part09(R101Scene):
             self.play(Create(updated), FadeIn(new_tag), run_time=2.0)
             until(self, tr, 3.7)                          # "sample, weigh, average": the samples, the rule, the new plan
             self.play(samples.animate(rate_func=in_turn(0.0, 0.8, 1.8)).set_stroke(opacity=0.8),
-                      Indicate(rule, color=EMPH, scale_factor=1.1, rate_func=in_turn(0.35, 1.15, 1.8)),
+                      Indicate(rule, color=EMPH, scale_factor=1.05, rate_func=in_turn(0.35, 1.15, 1.8)),
                       Indicate(updated, color=EMPH, scale_factor=1.0, rate_func=in_turn(0.95, 1.8, 1.8)),
                       Indicate(new_tag, color=EMPH, scale_factor=1.08, rate_func=in_turn(0.95, 1.8, 1.8)), run_time=1.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.0))                    # "that is MPPI"
