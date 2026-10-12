@@ -83,134 +83,134 @@ Now the hand is pulled to the target. Nobody solved inverse kinematics.
 The spring only needs to know which way the target is.
 
 22
-00:01:26,193 --> 00:01:29,882
+00:01:26,200 --> 00:01:29,889
 And the spring is still there when the hand has arrived. Push
 
 23
-00:01:29,982 --> 00:01:33,423
+00:01:29,989 --> 00:01:33,429
 the hand with five newtons, and it gives way by the force
 
 24
-00:01:33,523 --> 00:01:36,653
+00:01:33,529 --> 00:01:36,660
 divided by the stiffness. Let go, and it comes back.
 
 25
-00:01:36,726 --> 00:01:40,252
+00:01:36,733 --> 00:01:40,259
 The stiffness is a number in our code. Make it ten times
 
 26
-00:01:40,352 --> 00:01:44,461
+00:01:40,359 --> 00:01:44,467
 larger, and the same push moves the hand ten times less. Choosing
 
 27
-00:01:44,561 --> 00:01:48,410
+00:01:44,567 --> 00:01:48,417
 how the hand responds to a force is called impedance control.
 
 28
-00:01:50,310 --> 00:01:53,387
+00:01:50,300 --> 00:01:53,377
 Back to the table, this time with a real arm in
 
 29
-00:01:53,487 --> 00:01:57,578
+00:01:53,477 --> 00:01:57,568
 a simulator. Its hand holds a ball, two centimeters in radius.
 
 30
-00:01:57,678 --> 00:02:01,431
+00:01:57,668 --> 00:02:01,421
 The robot lowers its target, the yellow ring, to where it
 
 31
-00:02:01,531 --> 00:02:05,690
+00:02:01,521 --> 00:02:05,680
 believes the surface is: three centimeters inside the real one.
 
 32
-00:02:05,777 --> 00:02:09,367
+00:02:05,766 --> 00:02:09,356
 On the left, a stiff position controller, like the one from
 
 33
-00:02:09,467 --> 00:02:12,807
+00:02:09,456 --> 00:02:12,796
 part six. The hand stops at the table, the target keeps
 
 34
-00:02:12,907 --> 00:02:16,309
+00:02:12,896 --> 00:02:16,298
 going, and the force climbs to more than eighty newtons.
 
 35
-00:02:16,377 --> 00:02:18,740
+00:02:16,366 --> 00:02:18,729
 On the right, the soft spring. The same
 
 36
-00:02:18,840 --> 00:02:21,644
+00:02:18,829 --> 00:02:21,634
 table, the same mistake, and the force settles
 
 37
-00:02:21,744 --> 00:02:25,181
+00:02:21,734 --> 00:02:25,170
 at nine newtons: the stiffness, times three centimeters.
 
 38
-00:02:25,277 --> 00:02:28,278
+00:02:25,266 --> 00:02:28,268
 A stiff hand turns every error in what the robot
 
 39
-00:02:28,378 --> 00:02:32,026
+00:02:28,368 --> 00:02:32,015
 believes about the world into force. A soft hand forgives.
 
 40
-00:02:32,126 --> 00:02:36,032
+00:02:32,115 --> 00:02:36,022
 And the stiffness can be chosen separately for each direction:
 
 41
-00:02:36,132 --> 00:02:38,617
+00:02:36,122 --> 00:02:38,606
 firm along the table, gentle against it.
 
 42
-00:02:40,310 --> 00:02:43,702
+00:02:40,300 --> 00:02:43,691
 One more thing. The pose of the hand is six numbers,
 
 43
-00:02:43,802 --> 00:02:46,858
+00:02:43,791 --> 00:02:46,848
 and this arm has seven joints. One is to spare.
 
 44
-00:02:46,944 --> 00:02:50,573
+00:02:46,933 --> 00:02:50,562
 So a second controller can ask for something else, here a
 
 45
-00:02:50,673 --> 00:02:54,695
+00:02:50,662 --> 00:02:54,685
 swinging elbow. Its torques go through a filter, the null space
 
 46
-00:02:54,795 --> 00:02:59,537
+00:02:54,785 --> 00:02:59,527
 projector, which removes whatever would disturb the hand. The elbow moves.
 
 47
-00:02:59,637 --> 00:03:02,874
+00:02:59,627 --> 00:03:02,864
 The hand stays. A robot uses this to keep its elbow
 
 48
-00:03:02,974 --> 00:03:05,492
+00:03:02,964 --> 00:03:05,481
 clear of obstacles while the hand works.
 
 49
-00:03:10,377 --> 00:03:13,420
+00:03:10,366 --> 00:03:13,409
 The transpose of the Jacobian turns a force at the
 
 50
-00:03:13,520 --> 00:03:16,563
+00:03:13,509 --> 00:03:16,552
 hand into torques at the joints. So the motors can
 
 51
-00:03:16,663 --> 00:03:19,517
+00:03:16,652 --> 00:03:19,506
 make the hand behave like any spring we design.
 
 52
-00:03:20,417 --> 00:03:23,792
+00:03:20,400 --> 00:03:23,774
 This is the control box of the loop, for a robot that
 
 53
-00:03:23,892 --> 00:03:27,791
+00:03:23,874 --> 00:03:27,773
 touches the world. Every gain here was chosen by hand. In the
 
 54
-00:03:27,891 --> 00:03:31,069
+00:03:27,873 --> 00:03:31,052
 next part, we choose a cost, and the gains follow.
 
