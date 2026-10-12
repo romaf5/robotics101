@@ -69,7 +69,8 @@ class BatchedCartPole:
         # constants of the start distribution: uniform in centre ± spread
         self._start_centre = torch.tensor([0.0, math.pi if task == "swingup" else 0.0, 0.0, 0.0], **f32)
         self._start_spread = torch.tensor([0.05, 0.1, 0.05, 0.05], **f32)
-        # privileged() scales each parameter to [-1, 1] over DEFAULT_RANGES
+        # privileged() scales each parameter relative to DEFAULT_RANGES: -1 and 1 at their ends, outside [-1, 1]
+        # for a value outside them
         lo, hi = (torch.tensor([DEFAULT_RANGES[k][i] for k in _PRIVILEGED], **f32) for i in (0, 1))
         self._priv_mid, self._priv_half = (lo + hi) / 2, (hi - lo) / 2
         self.state = torch.zeros(n_envs, 4, **f32)
@@ -182,7 +183,8 @@ class BatchedCartPole:
                 raise ValueError(f"unknown parameter {name!r}; expected one of {_PRIVILEGED}")
 
     def privileged(self):
-        """(N, 5) physics [mc, mp, l, gain, delay] of each environment, scaled to [-1, 1] over DEFAULT_RANGES."""
+        """(N, 5) physics [mc, mp, l, gain, delay] of each environment, each scaled relative to DEFAULT_RANGES: -1
+        and 1 at the ends of its range, so a value outside the range falls outside [-1, 1]."""
         raw = torch.stack([self.params["mc"], self.params["mp"], self.params["l"], self.params["gain"],
                            self.delay.float()], dim=-1)
         return (raw - self._priv_mid) / self._priv_half

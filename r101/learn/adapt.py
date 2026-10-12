@@ -3,8 +3,10 @@
 # Teacher and student, in two stages.
 #   1. The teacher is an ordinary PPO policy trained across randomised physics (Redrawn: a new robot every episode,
 #      as for plain domain randomisation) with one extra input: the true physics of its environment,
-#      env.privileged() (ppo_train(..., extra_obs=lambda e: e.privileged())). Knowing the pole's length, the
-#      motor's strength and its delay, it need not play safe: it can act for the robot it is on.
+#      env.privileged() (ppo_train(..., extra_obs=lambda e: e.privileged())). Each quantity is scaled relative to
+#      the cart-pole's default ranges (DEFAULT_RANGES): -1 and 1 at their ends, and outside [-1, 1] beyond them
+#      (on Part 15's wide family, up to about ±2). Knowing the pole's length, the motor's strength and its delay, it need not play
+#      safe: it can act for the robot it is on.
 #   2. A real robot does not tell us its physics, but its recent past does: how far the cart moved after each push
 #      says how strong the motor is, how long the push took to show says how late it arrives, how fast the pole
 #      swings says how long it is. The student is a network that reads the last H (observation, action) pairs and
@@ -126,7 +128,8 @@ class Student:
         if ids is None:
             ids = torch.arange(len(self.steps), device=self.steps.device)
         self.history.reset(ids)
-        self.last_action, self.steps = self.last_action.clone(), self.steps.clone()  # copies: callers keep the old
+        # copies: callers keep the old tensors
+        self.last_action, self.steps = self.last_action.clone(), self.steps.clone()
         self.last_action[ids] = 0.0
         self.steps[ids] = 0.0  # the next guess starts a new mean
 

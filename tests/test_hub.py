@@ -104,15 +104,26 @@ def test_load_student_refuses_a_student_built_on_other_teacher_weights(ckdir):
     printed = hub.fingerprint(hub.load_checkpoint("teacher.pt")["state_dict"])
     assert hub.policy_fingerprint(teacher, norm) == printed  # the weights as trained = the weights as saved
     est = Estimator(horizon=4, hidden=(16,))
-    save_student(ckdir / "student.pt", est, {"teacher_fingerprint": printed}, {"upright": 1.0})
+    save_student(ckdir / "student.pt", est, {"teacher_fingerprint": printed, "teacher": "teacher.pt"},
+                 {"upright": 1.0})
     for t in ("teacher.pt", (teacher, norm)):  # the teacher's file, or the teacher as trained in the notebook
         est2, config, metrics = hub.load_student("student.pt", t, expected={"horizon": 4})
         x = torch.randn(3, 4, 6)
         assert torch.equal(est(x), est2(x)) and metrics == {"upright": 1.0}
     with torch.no_grad():
         teacher.actor[0].weight[0, 0] += 1e-3  # a retrained teacher: the student's estimates mean nothing to it
+    # another teacher's file: rebuilding the student pairs it with the shipped teacher again
+    save_policy(ckdir / "other.pt", teacher, norm, {"task": "swingup"}, {})
     with pytest.raises(ValueError, match=r"teacher_fingerprint.*rebuild it with: python tools/train/nb4\.py student"):
+        hub.load_student("student.pt", "other.pt")
+    # a teacher trained in the notebook: rebuilding the student would pair it with the shipped teacher, not this one
+    with pytest.raises(ValueError) as e:
         hub.load_student("student.pt", (teacher, norm))
+    message = str(e.value)
+    assert "checkpoints/student.pt was trained for another teacher" in message
+    assert printed in message and hub.policy_fingerprint(teacher, norm) in message
+    assert "hub.load_ppo('teacher.pt')" in message and "r101.learn.adapt.train_student" in message
+    assert "nb4.py" not in message
     with pytest.raises(FileNotFoundError, match=r"checkpoints/cartpole_student\.pt is missing; rebuild it with"):
         hub.load_student("cartpole_student.pt", "teacher.pt")
 

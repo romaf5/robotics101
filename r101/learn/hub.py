@@ -91,9 +91,18 @@ def load_student(name, teacher, expected=None, device="cpu"):
     from r101.learn.adapt import load_student as load
     if isinstance(teacher, str):
         printed = fingerprint(load_checkpoint(teacher)["state_dict"])
-    else:
-        printed = policy_fingerprint(*teacher)
-    load_checkpoint(name, {**(expected or {}), "teacher_fingerprint": printed})  # missing, damaged, stale, unpaired
+        load_checkpoint(name, {**(expected or {}), "teacher_fingerprint": printed})  # missing, damaged, stale, unpaired
+        return load(checkpoint_path(name), device)
+    # A teacher trained in the notebook: rebuilding the student would pair it with the shipped teacher, not this one.
+    printed = policy_fingerprint(*teacher)
+    config = load_checkpoint(name, expected)["config"]  # missing, damaged, stale
+    if config.get("teacher_fingerprint") != printed:
+        partner = config.get("teacher", "the teacher named in its config")
+        raise ValueError(
+            f"checkpoints/{name} was trained for another teacher (its teacher_fingerprint is "
+            f"{config.get('teacher_fingerprint')!r}, this teacher's is {printed!r}): load the shipped teacher it was "
+            f"trained with, hub.load_ppo({partner!r}), or train a student for this teacher with "
+            f"r101.learn.adapt.train_student")
     return load(checkpoint_path(name), device)
 
 

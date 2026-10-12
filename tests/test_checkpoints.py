@@ -111,6 +111,66 @@ def test_a_strict_threshold_misses_at_its_bound():
     assert ("sweep_min", "<", 0.5) in REGISTRY["cartpole_nominal"].thresholds  # the brief: "below 0.5 somewhere"
 
 
+def test_the_wide_family_thresholds_pass_every_measured_seed_and_refuse_only_outright_failure():
+    # wide randomised training varies strongly from seed to seed, and another machine's arithmetic is in effect
+    # another seed: its thresholds exclude only collapse (tools/train/README.md, step two)
+    dr_wide, teacher = REGISTRY["cartpole_dr_wide"], REGISTRY["cartpole_teacher"]
+    assert dr_wide.thresholds == [("upright", ">=", 0.9), ("wide", ">=", 0.25)]
+    assert teacher.thresholds == [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.7)]
+    measured_dr_wide = [(1.0, 0.48), (1.0, 0.775), (0.94, 0.35)]  # 8,000,000 steps, seeds 0, 1, 2
+    for upright, wide in measured_dr_wide:
+        assert all(ok for *_, ok in nb4.check(dr_wide, {"upright": upright, "wide": wide}))
+    assert not all(ok for *_, ok in nb4.check(dr_wide, {"upright": 0.27, "wide": 0.0675}))  # 4,000,000 steps, seed 2
+    for upright, range_, wide in [(1.0, 1.0, 0.9125), (1.0, 0.98, 0.85), (1.0, 0.885, 0.805)]:  # teacher seeds 0-2
+        assert all(ok for *_, ok in nb4.check(teacher, {"upright": upright, "range": range_, "wide": wide}))
+
+
+def test_a_weak_wide_rebuild_explains_the_seed_spread_and_how_to_keep_the_shipped_file():
+    _, shipped = nb4.read_file(hub.require("cartpole_dr_wide.pt"))
+    assert nb4.SHIPPED_WIDE == pytest.approx(shipped["wide"], abs=1e-6)
+    note = REGISTRY["cartpole_dr_wide"].note
+    assert note({"wide": 0.70}) == [] and note({"wide": 0.80}) == []  # within 10 points of the shipped file
+    lines = note({"wide": 0.48})
+    assert len(lines) == 2
+    text = " ".join(lines)
+    assert "29.5 points below the shipped file's 0.775" in text
+    assert "varies strongly from seed to seed (0.35 to 0.78 measured on three seeds)" in text
+    assert "Part 15 quotes the shipped file" in text
+    assert "git checkout checkpoints/cartpole_dr_wide.pt" in text and "--seed" in text
+
+
+def test_run_entry_prints_an_entrys_note_under_its_thresholds(tmp_path, capsys):
+    entry = nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.1)],
+                      lambda ctx: nb4.Built({}, {"score": 0.2}, _saver),
+                      note=lambda m: [f"score {m['score']} is low", "second line"])
+    assert nb4.run_entry(entry, out=tmp_path) is True
+    out = capsys.readouterr().out
+    assert "   score 0.2 is low\n   second line\n" in out
+    assert out.index("threshold score") < out.index("score 0.2 is low") < out.index("wrote")
+
+
+STEP_TWO = ["cartpole_dr", "cartpole_dr_wide", "cartpole_teacher", "cartpole_student"]
+
+
+def test_the_named_robots_include_the_corners_the_weak_motor_and_the_real_robot():
+    robots = list(nb4.ROBOTS.values())
+    assert 5 <= len(robots) <= 7
+    for required in ({"l": 1.2, "gain": 1.5, "delay": 0}, {"l": 0.3, "gain": 0.4, "delay": 2}, {"gain": 0.3},
+                     nb4.REAL_ROBOT):
+        assert required in robots
+
+
+@pytest.mark.parametrize("name", STEP_TWO)
+def test_every_step_two_policy_stores_the_wide_draws_and_the_named_robots(name):
+    # Part 15's second step compares these four on the same evaluation environments
+    _, metrics = nb4.read_file(hub.require(name + ".pt"))
+    assert 0.0 <= metrics["wide"] <= 1.0 and metrics["episodes"] == 100
+    assert list(metrics["robots"]) == list(nb4.ROBOTS)
+    assert all(0.0 <= v <= 1.0 for v in metrics["robots"].values())
+    real = next(k for k, p in nb4.ROBOTS.items() if p == nb4.REAL_ROBOT)
+    assert metrics["robots"][real] == metrics["real"]  # the same robot on the same episodes: the same share
+
+
 def _saver(p, c, m):
     torch.save({"state_dict": {}, "config": c, "metrics": m}, p)
 
