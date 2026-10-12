@@ -65,162 +65,162 @@ every extra joint makes the formula longer, and in three dimensions, with
 joints turning about different axes, it gets out of hand.
 
 17
-00:01:03.586 --> 00:01:07.446
+00:01:03.566 --> 00:01:07.426
 Here is a better way, with the transforms from the last part.
 
 18
-00:01:07.546 --> 00:01:11.145
+00:01:07.526 --> 00:01:11.125
 Give every link its own frame. One fixed to the base. One
 
 19
-00:01:11.245 --> 00:01:15.040
+00:01:11.225 --> 00:01:15.020
 at the shoulder, riding on the first link. One at the elbow,
 
 20
-00:01:15.140 --> 00:01:17.766
+00:01:15.120 --> 00:01:17.746
 riding on the second. And one at the hand.
 
 21
-00:01:17.853 --> 00:01:22.192
+00:01:17.833 --> 00:01:22.172
 Each frame is described from the frame before it, by one transform.
 
 22
-00:01:22.292 --> 00:01:26.499
+00:01:22.272 --> 00:01:26.479
 That transform has two steps. A slide along the link, which never
 
 23
-00:01:26.599 --> 00:01:29.945
+00:01:26.579 --> 00:01:29.925
 changes. Then a turn by the joint angle, which does.
 
 24
-00:01:30.620 --> 00:01:34.036
+00:01:30.600 --> 00:01:34.016
 Multiply the transforms in order, from the base to the
 
 25
-00:01:34.136 --> 00:01:37.356
+00:01:34.116 --> 00:01:37.336
 tip. The last column of the product is the position
 
 26
-00:01:37.456 --> 00:01:40.742
+00:01:37.436 --> 00:01:40.722
 of the hand: the same two numbers that the triangles
 
 27
-00:01:40.842 --> 00:01:44.584
+00:01:40.822 --> 00:01:44.564
 gave. And the other columns give its orientation, for free.
 
 28
-00:01:47.086 --> 00:01:50.952
+00:01:47.066 --> 00:01:50.932
 Now watch what the product means. Turn only the last joint, and
 
 29
-00:01:51.052 --> 00:01:55.170
+00:01:51.032 --> 00:01:55.150
 only the hand moves. Turn the elbow, and everything after the elbow
 
 30
-00:01:55.270 --> 00:01:58.506
+00:01:55.250 --> 00:01:58.486
 swings with it, while the link before it stays still.
 
 31
-00:01:58.586 --> 00:02:02.806
+00:01:58.566 --> 00:02:02.786
 Turn the shoulder, and the whole arm goes. Each joint angle sits in
 
 32
-00:02:02.906 --> 00:02:07.320
+00:02:02.886 --> 00:02:07.300
 one factor of the product, and that factor carries every factor to its
 
 33
-00:02:07.420 --> 00:02:11.446
+00:02:07.400 --> 00:02:11.426
 right. A joint moves everything after it, and nothing before it.
 
 34
-00:02:13.320 --> 00:02:16.447
+00:02:13.300 --> 00:02:16.427
 Now ask the question for every pair of angles at
 
 35
-00:02:16.547 --> 00:02:20.279
+00:02:16.527 --> 00:02:20.259
 once. Sweep the shoulder round and round, while the elbow
 
 36
-00:02:20.379 --> 00:02:23.708
+00:02:20.359 --> 00:02:23.688
 slowly folds, and mark every place the hand visits.
 
 37
-00:02:25.320 --> 00:02:28.316
+00:02:25.300 --> 00:02:28.296
 The marks fill a ring. Its outer edge is the arm
 
 38
-00:02:28.416 --> 00:02:32.445
+00:02:28.396 --> 00:02:32.425
 stretched out straight: the two lengths added. Its inner edge is
 
 39
-00:02:32.545 --> 00:02:36.188
+00:02:32.525 --> 00:02:36.168
 the arm folded back on itself: the two lengths subtracted.
 
 40
-00:02:36.286 --> 00:02:39.932
+00:02:36.266 --> 00:02:39.912
 This ring is the workspace: every place the hand can reach.
 
 41
-00:02:40.032 --> 00:02:44.250
+00:02:40.012 --> 00:02:44.230
 A target outside it cannot be reached, whatever the controller does.
 
 42
-00:02:46.120 --> 00:02:49.804
+00:02:46.100 --> 00:02:49.784
 A real arm is the same idea in three dimensions. This is
 
 43
-00:02:49.904 --> 00:02:53.588
+00:02:49.884 --> 00:02:53.568
 the skeleton of the Franka Panda, the arm we use for the
 
 44
-00:02:53.688 --> 00:02:57.642
+00:02:53.668 --> 00:02:57.622
 rest of the course. Seven joints, so seven frames. Each is a
 
 45
-00:02:57.742 --> 00:03:02.170
+00:02:57.722 --> 00:03:02.150
 fixed offset from the one before, read from the robot's model file,
 
 46
-00:03:02.270 --> 00:03:05.076
+00:03:02.250 --> 00:03:05.056
 followed by a turn about its own blue axis.
 
 47
-00:03:05.153 --> 00:03:09.381
+00:03:05.133 --> 00:03:09.361
 Multiply seven four by four matrices, and out comes the pose of the
 
 48
-00:03:09.481 --> 00:03:13.450
+00:03:09.461 --> 00:03:13.430
 hand: where it is, and which way it points. Bend the elbow, and
 
 49
-00:03:13.550 --> 00:03:18.037
+00:03:13.530 --> 00:03:18.017
 the forearm and the hand follow, while the shoulder stays where it was.
 
 50
-00:03:18.153 --> 00:03:21.388
+00:03:18.133 --> 00:03:21.368
 In the notebook, you check this product against
 
 51
-00:03:21.488 --> 00:03:24.937
+00:03:21.468 --> 00:03:24.917
 the simulator, MuJoCo, on a thousand random poses.
 
 52
-00:03:25.037 --> 00:03:27.989
+00:03:25.017 --> 00:03:27.969
 They agree to about fifteen decimal places.
 
 53
-00:03:29.886 --> 00:03:32.990
+00:03:29.866 --> 00:03:32.970
 Forward kinematics is one transform per joint,
 
 54
-00:03:33.090 --> 00:03:35.498
+00:03:33.070 --> 00:03:35.478
 multiplied from the base to the tip.
 
 55
-00:03:36.398 --> 00:03:40.499
+00:03:36.366 --> 00:03:40.467
 This chain is the robot's model of its own body. In the next part,
 
 56
-00:03:40.599 --> 00:03:45.082
+00:03:40.567 --> 00:03:45.050
 we run it backwards: from where the hand should be, to the joint angles.
 
