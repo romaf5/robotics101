@@ -207,10 +207,10 @@ A camera turns the world into rays. Depth turns the rays back into
 points, and one rigid transform puts those points in the robot's frame.
 
 53
-00:03:25,401 --> 00:03:28,956
+00:03:25,400 --> 00:03:28,955
 Perception is the sense box of the loop, and it completes
 
 54
-00:03:29,056 --> 00:03:33,125
+00:03:29,055 --> 00:03:33,124
 the classical robot. In the next notebook, robots start to learn.
 
