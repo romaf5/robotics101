@@ -1,5 +1,6 @@
 """The imitation-learning files of notebook 4 (Parts 16-18): each loads through its own module's loader, carries the
 measurements its Part quotes, and acts. tests/test_checkpoints.py checks every registry file's thresholds and size."""
+import dataclasses
 import importlib.util
 import math
 import os
@@ -21,10 +22,20 @@ REACH_RATES = {"success", "collision", "timeout", "left", "right", "rarer_side"}
 PICK_RATES = {"above", "reached", "lifted", "success", "ended_above", "parked", "stalled", "median_final_distance",
               "action_change", "per_task", "reasons", "episodes"}
 REACH_OBS = np.array([0.5, 0.08, 0.5, 0.94], dtype=np.float32)  # START and GOAL
+BUDGET = {"n_parameters", "gradient_steps", "train_wall_seconds", "train_cpu_seconds"}
+NETWORKS = ["reach_bc", "reach_chunk", "reach_act", "reach_diffusion", "reach_flow", "pick_bc_20", "pick_bc_300",
+            "pick_dagger", "pick_act", "pick_diffusion", "pick_flow"]
 
 
 def _metrics(name):
     return nb4.read_file(hub.require(name + ".pt"))[1]
+
+
+def _stored_parameters(name):
+    """Number of weights in a file's network (none of these networks has buffers)."""
+    state = torch.load(hub.require(name + ".pt"), map_location="cpu", weights_only=True)["state_dict"]
+    state = state.get("model", state)  # save_bc and save_act nest the network; save_generative does not
+    return sum(t.numel() for t in state.values())
 
 
 def _pick_obs():
@@ -155,6 +166,102 @@ def test_pick_chunk_policies_load_compare_with_cloning_and_act(name):
     assert chunk.shape == (config["horizon"], 4) and not math.isnan(float(chunk.sum()))
 
 
+@pytest.mark.parametrize("name", NETWORKS)
+def test_every_imitation_file_states_its_network_size_gradient_steps_and_training_time(name):
+    metrics = _metrics(name)
+    assert BUDGET <= set(metrics) and metrics["threads"] >= 1
+    assert metrics["n_parameters"] == _stored_parameters(name)
+    assert metrics["gradient_steps"] > 0 and metrics["train_wall_seconds"] > 0
+
+
+@pytest.mark.parametrize("name, controls", [("reach_chunk", ["one_side"]), ("reach_act", ["collapsed"]),
+                                            ("pick_dagger", ["matched"]), ("pick_act", ["chunk_mlp", "collapsed"]),
+                                            ("pick_flow", ["single_step"])])
+def test_every_trained_control_states_its_size_and_budget(name, controls):
+    metrics = _metrics(name)
+    for control in controls:
+        assert BUDGET <= set(metrics[control]), control
+    if name == "reach_chunk":
+        for h, rates in metrics["by_horizon"].items():
+            assert {"n_parameters", "gradient_steps"} <= set(rates), h
+        assert metrics["by_horizon"]["16"]["n_parameters"] == metrics["n_parameters"]
+
+
+def test_the_cloning_steps_and_sizes_are_those_of_the_recipe():
+    for name in ("pick_bc_20", "pick_bc_300"):
+        metrics = _metrics(name)
+        assert metrics["gradient_steps"] == metrics["adam_steps"] and metrics["n_parameters"] == 72_452
+    curve = _metrics("pick_bc_curve")
+    assert curve["gradient_steps"] == curve["adam_steps"] and curve["n_parameters"] == 72_452
+    assert np.shape(curve["train_wall_seconds"]) == np.shape(curve["success"])
+    dagger = _metrics("pick_dagger")
+    assert dagger["gradient_steps"] == dagger["adam_steps"] and dagger["matched"]["n_parameters"] == 72_452
+    assert dagger["gradient_steps_all_rounds"] > dagger["gradient_steps"]  # it retrains from scratch every round
+    assert _metrics("pick_act")["chunk_mlp"]["settings"]["hidden"] == [256, 256]
+
+
+@pytest.mark.parametrize("name", ["reach_diffusion", "reach_flow"])
+def test_every_reaching_time_is_labelled_with_its_network_width(name):
+    from r101.learn.diffusion import load_generative
+    _, config, metrics = load_generative(hub.require(name + ".pt"))
+    assert metrics["network_width"] == config["hidden"]
+    for sampler, rates in metrics["samplers"].items():
+        assert rates["network_width"] == config["hidden"] and rates["ms_per_chunk"] > 0, sampler
+
+
+def test_pick_dagger_ships_the_median_seed_and_stores_the_range_over_seeds():
+    metrics, runs = _metrics("pick_dagger"), _metrics("pick_dagger")["seed_runs"]
+    median_seed = sorted(zip(runs["above_gain"], runs["seeds"]))[len(runs["seeds"]) // 2][1]
+    assert metrics["seed"] == median_seed == runs["shipped"] == nb4.REGISTRY["pick_dagger"].seed
+    assert round(metrics["above_gain"], 2) == runs["above_gain"][runs["seeds"].index(metrics["seed"])]
+    assert round(metrics["parked_drop"], 2) == runs["parked_drop"][runs["seeds"].index(metrics["seed"])]
+    assert metrics["above_gain_range"] == [min(runs["above_gain"]), max(runs["above_gain"])]
+    assert metrics["parked_drop_range"] == [min(runs["parked_drop"]), max(runs["parked_drop"])]
+    for rates in (metrics, metrics["matched"]):  # every way an episode ends is a key, even when none ended so
+        assert set(nb4.PICK_END_REASONS) <= set(rates["reasons"])
+
+
+def test_pick_dagger_bounds_parking_by_what_the_lesson_says():
+    # "DAgger parks less often than cloning trained for as many steps": the drop may not be negative
+    assert ("parked_drop", ">=", 0.0) in nb4.REGISTRY["pick_dagger"].thresholds
+
+
+def test_pick_act_holds_the_collapsed_act_replanning_every_step():
+    collapsed = _metrics("pick_act")["collapsed"]
+    for key in ("execute_8", "replan_every_step"):
+        assert PICK_RATES <= set(collapsed[key]), key
+
+
+def test_pick_flow_holds_the_size_matched_deterministic_control_on_three_seeds():
+    metrics = _metrics("pick_flow")
+    wide, single = metrics["wide_cloning"], metrics["single_step"]
+    assert len(wide["seeds"]) == len(wide["runs"]) == 3 and wide["seeds"][0] == metrics["seed"]
+    assert abs(wide["n_parameters"] / single["n_parameters"] - 1) < 0.01  # about the flow denoiser's size
+    assert wide["n_parameters"] > 10 * _metrics("pick_bc_300")["n_parameters"]
+    assert wide["gradient_steps"] >= single["gradient_steps"]  # at least as many steps as the flow policy had
+    for run in wide["runs"]:
+        assert PICK_RATES <= set(run) and BUDGET <= set(run)
+    assert wide["success"] == [run["success"] for run in wide["runs"]]
+    assert wide["stalled"] == [run["stalled"] for run in wide["runs"]]
+
+
+@pytest.mark.parametrize("name, bound", [("reach_chunk", 0.4), ("pick_bc_20", 0.15)])
+def test_a_missed_upper_bound_is_refused_with_a_message_that_reads_correctly(name, bound, tmp_path, capsys):
+    def train(ctx):
+        return nb4.Built({}, {"success": bound + 0.1, "one_side_success": 1.0}, lambda *a: pytest.fail("wrote"))
+    entry = dataclasses.replace(nb4.REGISTRY[name], train=train)
+    assert ("success", "<=", bound) in entry.thresholds
+    assert nb4.run_entry(entry, out=tmp_path) is False
+    out = capsys.readouterr().out
+    assert f"NOT written: success {bound + 0.1:.4g} is 0.1 above the threshold {bound:.4g}" in out
+    assert "success is an upper bound here" in out and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["reach_chunk", "pick_bc_20"])
+def test_an_upper_bound_that_holds_adds_no_note(name):
+    assert nb4.REGISTRY[name].note({"success": 0.0}) == []
+
+
 @pytest.mark.parametrize("name", ["reach_bc", "reach_chunk", "reach_act", "reach_diffusion", "reach_flow"])
 def test_a_fast_run_of_a_reach_entry_writes_only_into_out(name, tmp_path):
     before = {p.name: p.stat().st_mtime_ns for p in hub.CHECKPOINTS.iterdir()}
@@ -171,8 +278,11 @@ def test_a_fast_run_of_a_reach_entry_writes_only_into_out(name, tmp_path):
 @pytest.mark.parametrize("name", ["pick_bc_20", "pick_bc_300", "pick_bc_curve", "pick_dagger", "pick_act",
                                   "pick_diffusion", "pick_flow"])
 def test_a_fast_run_of_a_pick_entry_writes_only_into_out(name, tmp_path):
+    before = {p.name: p.stat().st_mtime_ns for p in hub.CHECKPOINTS.iterdir()}
     result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), name, "--fast", "--out",
                              str(tmp_path), "--threads", "1"], env=_cpu_env(), capture_output=True, text=True,
                             timeout=900)
     assert result.returncode == 0, result.stdout + result.stderr
     assert [p.name for p in tmp_path.iterdir()] == [name + ".pt"]
+    assert nb4.read_file(tmp_path / (name + ".pt"))[1]["fast"] is True
+    assert {p.name: p.stat().st_mtime_ns for p in hub.CHECKPOINTS.iterdir()} == before
