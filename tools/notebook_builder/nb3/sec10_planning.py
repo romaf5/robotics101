@@ -133,6 +133,7 @@ right.plot(*np.array([Q_START, Q_GOAL]).T, "--", color=MUTED, lw=1.5, label="the
 right.plot(*Q_START, "o", color=BLUE, ms=9, label="start"); right.plot(*Q_GOAL, "o", color=GREEN, ms=9, label="goal")
 right.legend(loc="lower left"); plt.tight_layout(); plt.show()
 print(f"{OCCUPIED.sum()} of {N * N} configurations collide ({100 * OCCUPIED.mean():.1f}%)")
+print(f"shoulder angles q1 at which every elbow angle q2 collides: {OCCUPIED.all(axis=1).sum()} of {N}")
 """))
 
 CELLS.append(md(r"""
@@ -199,11 +200,22 @@ CELLS += quiz_cells("10.1",
      "A band that runs through every value of q1, over an interval of q2, because the elbow must stay clear"], "A",
     "While link 1 itself crosses the disc, the arm collides whatever the elbow does. Link 1 touches the disc when "
     "its direction is within about 16° of the disc's direction (45°), so every configuration with q1 in that "
-    "interval is forbidden: a band from the bottom of the map to the top. (Link 2 adds bulges on both sides of "
-    "it.) A round blob is what a point robot would see; an arm is not a point in the room. A slanted stripe is "
+    "interval is forbidden: a band from the bottom of the map to the top. This is the wall of Part 1's section "
+    "1.3, whose disc was also within reach of link 1. (Link 2 adds bulges on both sides of it: Part 1's hooks.) "
+    "A round blob is what a point robot would see; an arm is not a point in the room. A slanted stripe is "
     "what a disc makes when only link 2 can reach it. And a band over an interval of q2 would mean that some "
     "elbow angles collide for every direction of link 1, which is what a ring around the base would do. Note "
     "the consequence: the band cuts the box in two, and only the wrap-around at ±π still joins the halves.")
+
+CELLS.append(md(r"""
+**Why Part 1's picture looked different.** In Part 1 (section 1.3) a single disc became *a wall with two hooks*;
+here the discs became stripes. The difference is where the discs are. Part 1's disc was within reach of link 1.
+While link 1 lies across a disc, no elbow angle helps, so for a band of shoulder angles every value of $q_2$
+collides: a wall from the bottom of the map to the top, like the band in the quiz above. The hooks were the
+postures in which link 1 is clear but link 2 reaches the disc. The discs of this Part are out of link 1's reach
+(every point of them is more than 1.0 m, the length of link 1, from the base), so only link 2 can touch them. Only the hooks are left, and here they are the slanted stripes: no shoulder angle collides for every elbow
+angle (the last line printed under the map).
+"""))
 
 # ------------------------------------------------------------------------------------------------------ 10.2
 CELLS.append(md(r"""
@@ -235,7 +247,7 @@ CELLS += exercise_cells("10.1",
 
 On a grid where a straight step costs 1 and a diagonal step costs $\sqrt 2$, what does the cheapest path between
 two cells cost when no cell is occupied? Implement `octile_distance(a, b)` for two cells `a = (i, j)` and
-`b = (i, j)`.
+`b = (k, l)`.
 
 Think of the two cells as the corners of a rectangle that is $d_i$ cells wide and $d_j$ cells tall. Each diagonal
 step makes progress along both sides at once. How many diagonal steps are worth taking, and how many straight
@@ -344,7 +356,9 @@ CELLS.append(md(r"""
   nearly every free cell of the map (compare its count with the number of free cells printed above). A\* is
   pulled towards the goal and leaves most of the map untouched.
 * Both paths have the **same cost**. The heuristic changed the order of the work, not the answer. That is the
-  guarantee an admissible heuristic buys.
+  guarantee an admissible heuristic buys. They are not the same path, though: on a grid many routes tie for the
+  shortest, so equal cost does not mean the same cells, and which of the tied routes a search returns depends
+  on the order in which it expanded the cells.
 * Doubling the heuristic makes it overestimate. The search becomes greedier and expands far fewer cells again,
   and the printed cost is now slightly higher: the guarantee is gone. This trade (a little optimality for a lot
   of speed) is used on purpose in practice, under the name weighted A\*.
@@ -374,7 +388,10 @@ path dives under the lower ends of both stripes. The last cell shows what the bo
 search may step off the left edge of the map and come back on the right, and it finds a much shorter path that
 way: link 1 turns *clockwise* from the start, through the negative x axis ($q_1 = \pm\pi$), and reaches the
 goal from the side where no stripe is in the way. Whether that motion is allowed depends on the robot. A joint with a cable running through it cannot keep
-turning. From here on the box is treated as having walls, as if both joints had limits at $\pm\pi$.
+turning. From here on the box is treated as having walls, as if both joints had limits at $\pm\pi$. Note what
+that rules out: Part 1's only free route was of exactly this kind, through $\pm\pi$, because its wall cut the
+box in two, so in a box with walls Part 1's problem has no solution at all. A planner therefore has to be told
+each joint's real limits: walls where the joint has end stops, the wrap-around where it can turn freely.
 """))
 
 CELLS += quiz_cells("10.2",
@@ -649,8 +666,9 @@ def branches(tree):
     '''A tree's edges as segments, in the order its nodes were added (node 0 is the root and has none).'''
     return [tree["nodes"][[k, tree["parent"][k]]] for k in range(1, len(tree["nodes"]))]
 
-def growth_clip(per_frame=20):
-    '''Frames of a clip: both planners' trees, each gaining the same number of nodes per frame.'''
+def growth_clip(slow=2, fast=20):
+    '''Frames of a clip: both planners' trees, gaining the same number of nodes per frame: `slow` per frame until
+    RRT-Connect is done, so that its two trees can be seen taking turns, then `fast` per frame for the RRT.'''
     fig, axes = plt.subplots(1, 2, figsize=(6.4, 3.5), dpi=75)
     draw_cspace(axes[0], "RRT"); draw_cspace(axes[1], "RRT-Connect")
     start_tree, goal_tree = (branches(t) for t in con_info["trees"])
@@ -663,7 +681,8 @@ def growth_clip(per_frame=20):
         ax.plot(*Q_START, "o", color=BLUE); ax.plot(*Q_GOAL, "o", color=GREEN)
     plt.tight_layout()
     frames = []
-    for m in range(0, len(plans[0][0]) + per_frame, per_frame):
+    switch = len(both) + slow                              # by this many branches RRT-Connect is done: speed up
+    for m in [*range(0, switch, slow), *range(switch, len(plans[0][0]) + fast, fast)]:
         for ax, lines, (segments, colour, path) in zip(axes, drawn, plans):
             lines.set_segments(segments[:m]); lines.set_color(colour[:m])
             if m >= len(segments) and len(ax.lines) == 2:                        # this planner is done: draw its path once
@@ -678,8 +697,9 @@ show_video(growth_clip(), fps=20, width=480)
 CELLS.append(md(r"""
 On the left, one tree spreads from the start until it has filled most of the box; only then does a branch get
 round the second stripe and reach the goal, which sits in a pocket behind it. On the right, the blue tree grows
-from the start and the green tree from the goal, and they are done while the single tree is still young. One
-run proves little about a randomised algorithm, so repeat both over twenty random seeds.
+from the start and the green tree from the goal, taking turns, and they are done while the single tree is still
+young. (Both sides gain the same number of branches per frame. The clip runs slowly until the two trees meet,
+then ten times faster.) One run proves little about a randomised algorithm, so repeat both over twenty random seeds.
 """))
 
 CELLS.append(code(r"""
@@ -869,6 +889,11 @@ print(f"after shortcut: {len(short_path):2d} waypoints, length {path_length(shor
 DT = 0.001                                                 # the controller's time step (s)
 t_ref, q_ref, qd_ref = time_parametrize(short_path, v_max=1.5, a_max=3.0, dt=DT)
 print(f"timed: {t_ref[-1]:.2f} s at up to 1.5 rad/s along the path")
+speed = np.linalg.norm(qd_ref, axis=1)                     # the speed along the path (rad/s)
+accel = np.abs(np.diff(speed)) / DT                         # how fast that speed changes (rad/s²)
+print(f"speed along the path: peak {speed.max():.3f} rad/s, within v_max = 1.5: {speed.max() <= 1.5 + 1e-9};  "
+      f"each joint's peak: {abs(qd_ref).max():.3f} rad/s, within 1.5: {abs(qd_ref).max() <= 1.5 + 1e-9}")
+print(f"acceleration along the path: peak {accel.max():.3f} rad/s², within a_max = 3.0: {accel.max() <= 3.0 + 1e-6}")
 
 fig, (left, right) = plt.subplots(1, 2, figsize=(10.5, 4.2))
 draw_cspace(left, "Before and after shortcutting")
@@ -884,7 +909,8 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice.** Shortcutting removed most of the waypoints and some of the length; what is left is three
 straight segments. It is not the shortest path, since a shortcut can only join waypoints the tree happened to
-have, but it is simple. The black speed profile is the trapezoid.
+have, but it is simple. The black speed profile is the trapezoid, and the two lines printed under the timing
+check it: the speed along the path never exceeds $v_\max$, and it never changes faster than $a_\max$.
 The joint velocities are that speed split between the joints according to the direction of the segment, so
 they **jump** at each waypoint, where the direction changes while the speed stays the same. A jump in velocity
 is an infinite acceleration, which no motor can produce. The controller will show what that costs.
@@ -1095,8 +1121,9 @@ show_video(frames + [frames[-1]] * 10, fps=12.5, width=480)
 CELLS.append(md(r"""
 The arm lifts its hand over the box and sets it down on the other side. Nobody told it to go *over*: the
 planner found some path through seven-dimensional free space, the shortcut straightened it, and going over is
-what came out. Run the planning cell with another seed and you may see it swing round the end of the box
-instead.
+what came out. Another seed gives another path, but not another way round: we ran the planning cell with
+twenty seeds (0 to 19), and on every one the hand crossed the plane of the box between 47 and 65 cm above the
+floor, well over the box's 30 cm. None went round its end.
 
 The servo lags behind the moving reference (the printed lag) and catches up at the end, and the last line says
 whether the lag ever ate into the margin. That is the argument of 10.7 again, on a real robot's model.
@@ -1116,7 +1143,7 @@ CELLS.append(md(r"""
 ## On a real robot
 
 > **Collision checking is the cost.** A planner's running time is almost entirely collision checks: you
-> measured tens to hundreds of microseconds each, and a plan needs hundreds to many thousands. Real systems
+> measured a few to tens of microseconds each here, and a plan needs hundreds to many thousands. Real systems
 > approximate each link by a few spheres or capsules, keep distance fields of the scene, check edges lazily
 > (only on the path that is about to be returned), and increasingly run thousands of checks in parallel on a
 > GPU. The `step` of `edge_free` is a real risk: a segment is only as safe as the spacing of its checks, so

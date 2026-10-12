@@ -5,7 +5,8 @@ Act 1: the arm's two joint angles as the axes of a second picture, in which the 
 Act 2: every posture is tested for collision, and the two discs become two curved stripes: configuration space.
 Act 3: the picture as a grid: Dijkstra's flood, A* heading for the goal, and the arm replaying the path.
 Act 4: why grids die: the number of cells for 2, 3 and 7 joints.
-Act 5: sampling instead: an RRT growing step by step, then RRT* on the same random points.
+Act 5: sampling instead: an RRT growing step by step, then RRT* on the same random points, with one rewiring
+       shown step by step and each stage of the tree drawn with the parents it had at that stage.
 Act 6: shortcut the path and let the arm replay it.
 
 Everything drawn is computed by r101.planning when the scene renders: the stripes, the searches, the trees, the
@@ -19,6 +20,7 @@ from r101.planning import (arm_collides, cspace_grid, astar, edge_free, path_len
 LENGTHS = [1.0, 0.8]
 OBSTACLES = np.array([[1.2, 0.9, 0.30], [-0.9, 1.2, 0.25]])          # discs: centre x, centre y, radius
 Q_START, Q_GOAL = np.array([-0.5, 0.5]), np.array([2.8, -0.8])
+DISC_C = [EMPH, interpolate_color(EMPH, BG_C, 0.4)]                 # each disc and its stripe: two shades, light and deep
 
 
 def is_free(q):
@@ -110,11 +112,53 @@ for point, near, new, k in DEMO_STEPS:                              # they are s
     assert np.allclose(RRT["nodes"][k], new) and np.allclose(RRT["nodes"][RRT["parent"][k]], near)
     assert np.linalg.norm(new - near) <= STEP + 1e-9 and np.linalg.norm(point - new) < np.linalg.norm(point - near)
 
-STAR_ITERS = 2000
-STAR_PATH, STAR = rrt_star(Q_START, Q_GOAL, sample, is_free, STEP, STAR_ITERS, np.random.default_rng(0), radius=0.8)
-SHARED = len(RRT["nodes"]) - 1                                      # every RRT node but the goal it joined at the end
-assert np.allclose(RRT["nodes"][:SHARED], STAR["nodes"][:SHARED])            # "the same random points"
+def star_at(iters):
+    """RRT* on the RRT's random numbers, stopped after `iters` iterations: (path or None, info).  A run with a
+    smaller budget repeats the first iterations of a longer one exactly (the same draws from the same seed), so
+    its `parent` array is the tree as it was at that iteration, before any later rewiring."""
+    return rrt_star(Q_START, Q_GOAL, sample, is_free, STEP, iters, np.random.default_rng(0), radius=0.8)
+
+
+STAR_ITERS = RRT["iters"]                                           # RRT* stopped where the RRT stopped
+STAR_PATH, STAR = star_at(STAR_ITERS)
+assert np.isfinite(STAR["best_cost"][-1]) and not np.isfinite(STAR["best_cost"][-2])   # its first path, at that iteration
+assert len(STAR["nodes"]) == len(RRT["nodes"]) and np.allclose(RRT["nodes"], STAR["nodes"])  # "the same random points"
 assert path_length(STAR_PATH) < 0.8 * path_length(RRT_PATH)                   # "a shorter path"
+
+
+def route(info, j):
+    """The tree's route from node j back to the start, as configurations."""
+    walk = [j]
+    while info["parent"][walk[-1]] >= 0:
+        walk.append(info["parent"][walk[-1]])
+    return info["nodes"][walk]
+
+
+# One rewiring, shown step by step: at iteration REWIRE_AT the new node becomes the parent of one older node.
+REWIRE_AT = 142
+_, BEFORE = star_at(REWIRE_AT - 1)
+_, AFTER = star_at(REWIRE_AT)
+NEW = len(BEFORE["nodes"])                                          # the index of the node added at REWIRE_AT
+assert len(AFTER["nodes"]) == NEW + 1
+REWIRED = np.flatnonzero(AFTER["parent"][:NEW] != BEFORE["parent"])
+assert len(REWIRED) == 1                                            # exactly one branch changes parent
+J = int(REWIRED[0])
+assert AFTER["parent"][J] == NEW and AFTER["cost"][J] < BEFORE["cost"][J] - 0.05    # "rewired through it", "shorter"
+for info in (BEFORE, AFTER):
+    assert np.isclose(path_length(route(info, J)), info["cost"][J])
+
+# The tree as it was at each shown iteration, its parents included: before the rewiring, and after it.
+EARLY = [star_at(k)[1] for k in np.unique(np.linspace(1, REWIRE_AT - 1, 24).astype(int))]
+LATE = [star_at(k)[1] for k in np.unique(np.linspace(REWIRE_AT, STAR_ITERS, 40).astype(int))]
+
+
+def then_hold(run_time, hold):
+    """Keywords for play(): the animations take `run_time` seconds, then the picture holds still for `hold` seconds,
+    all in one animation.  Each separate play or wait starts the video file afresh with a full key frame, which
+    costs 0.1 to 0.2 MB while the dense trees of the RRT* act are on screen; this keeps the act under the size limit."""
+    total = run_time + max(hold, 0.0)
+    return dict(run_time=total, rate_func=lambda t: smooth(min(1.0, t * total / run_time)))
+assert np.array_equal(LATE[-1]["parent"], STAR["parent"])
 
 # ---- Act 6: RRT-Connect, then shortcutting
 RAW_PATH, _ = rrt_connect(Q_START, Q_GOAL, sample, is_free, STEP, 5000, np.random.default_rng(0))
@@ -178,7 +222,8 @@ class CSpace:
     def stripes(self, upto=N):
         """Pixels of the two stripes, for the q1 columns before `upto`."""
         pixels = np.zeros((N, N, 4), dtype=np.uint8)
-        pixels[on_screen(OCCUPIED)] = rgba(EMPH, 255)
+        for blob, colour in zip(BLOBS, DISC_C):
+            pixels[on_screen(blob)] = rgba(colour, 255)
         pixels[:, upto:] = 0
         return pixels
 
@@ -205,15 +250,21 @@ def room_point(xy):
 
 
 def discs():
-    return VGroup(*[Circle(radius=SCALE * r).set_fill(EMPH, 0.85).set_stroke(EMPH, 2).move_to(room_point((cx, cy)))
-                    for cx, cy, r in OBSTACLES])
+    return VGroup(*[Circle(radius=SCALE * r).set_fill(c, 0.85).set_stroke(c, 2).move_to(room_point((cx, cy)))
+                    for (cx, cy, r), c in zip(OBSTACLES, DISC_C)])
+
+
+def touched(q):
+    """The index of the first disc the arm at q touches, or None."""
+    return next((k for k in range(len(OBSTACLES)) if arm_collides(q, LENGTHS, OBSTACLES[k:k + 1])), None)
 
 
 def arm(q, opacity=1.0):
-    """The arm at q; its links take the obstacles' colour while it touches one."""
+    """The arm at q; its links take the colour of the disc it touches while it touches one."""
     a = planar_arm(q, LENGTHS, base=BASE, scale=SCALE)
-    if arm_collides(q, LENGTHS, OBSTACLES):
-        a.links.set_color(EMPH)
+    k = touched(q)
+    if k is not None:
+        a.links.set_color(DISC_C[k])
     return a.set_opacity(opacity) if opacity < 1 else a
 
 
@@ -259,13 +310,14 @@ class Part10(R101Scene):
 
     # ------------------------------------------------------------------------------------- shared pieces
     def room(self):
-        """The discs, the arm at the start, a faint arm at the goal and the two names; stored on self."""
+        """The discs, the arm at the start, faint arms at the start and the goal (so that each name keeps naming a
+        posture once the arm has moved away) and the two names; stored on self."""
         self.discs, self.arm = discs(), arm(Q_START)
-        self.ghost = arm(Q_GOAL, opacity=0.3)
-        start_name = label("start", size=28, color=INK).next_to(self.arm.ee, DOWN, buff=0.25)
+        self.start_ghost, self.ghost = arm(Q_START, opacity=0.3), arm(Q_GOAL, opacity=0.3)
+        start_name = label("start", size=28, color=INK).next_to(self.start_ghost.ee, DOWN, buff=0.25)
         goal_name = label("goal", size=28, color=INK).next_to(self.ghost.ee, LEFT, buff=0.3)
         self.names = VGroup(start_name, goal_name)
-        return VGroup(self.discs, self.ghost, self.arm, self.names)
+        return VGroup(self.discs, self.start_ghost, self.ghost, self.arm, self.names)
 
     def move(self, q_of, run_time, cs=None, dot=None, trail=None, marks=None, rate_func=smooth):
         """Play the arm (and, when given, its point, the point's trail and the angle marks) along q_of(alpha)."""
@@ -303,7 +355,7 @@ class Part10(R101Scene):
         with self.say("This arm has to move from here, to here. A controller can take it there: just turn both "
                       "joints steadily. But a controller does not look where it is going, and this motion runs "
                       "straight through an obstacle.") as tr:
-            self.play(FadeIn(self.discs), FadeIn(self.arm), FadeIn(self.names[0]), run_time=1.2)
+            self.play(FadeIn(self.discs), FadeIn(self.start_ghost), FadeIn(self.arm), FadeIn(self.names[0]), run_time=1.2)
             self.play(FadeIn(self.ghost), FadeIn(self.names[1]), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
             self.play(rebuild(self.arm, lambda al: arm(Q_START + al * (Q_GOAL - Q_START)).shift(shift), rate_func=linear),
@@ -356,14 +408,18 @@ class Part10(R101Scene):
         marks = VGroup()
 
         def probe(k, run_time):
-            """Jump the arm to PROBES[k] and mark its point: filled in the obstacles' colour if the arm touches."""
+            """Jump the arm to PROBES[k] and mark its point: filled in the colour of the disc the arm touches, if any."""
             q, q_from = PROBES[k], (PROBES[k - 1] if k else Q_START)
             self.move(lambda al: q_from + al * (q - q_from), run_time, cs, dot)
-            hit = not is_free(q)
+            hit = touched(q)
             mark = Square(side_length=0.2).move_to(cs.at(q))
-            mark.set_fill(EMPH, 1).set_stroke(EMPH, 2) if hit else mark.set_fill(BG_C, 1).set_stroke(MUTED, 2)
+            if hit is None:
+                mark.set_fill(BG_C, 1).set_stroke(MUTED, 2)
+            else:
+                mark.set_fill(DISC_C[hit], 1).set_stroke(DISC_C[hit], 2)
             marks.add(mark)
-            self.play(FadeIn(mark, scale=2.5), *([Indicate(self.discs, color=EMPH, scale_factor=1.1)] if hit else []),
+            self.play(FadeIn(mark, scale=2.5),
+                      *([Indicate(self.discs[hit], color=DISC_C[hit], scale_factor=1.1)] if hit is not None else []),
                       run_time=0.7)
 
         with self.say("Now bring in the obstacles. Take any point, put the arm in that posture, and ask one question: "
@@ -412,7 +468,8 @@ class Part10(R101Scene):
         with self.say("This picture is called configuration space. In it, planning is easy to state: take a point "
                       "from the start to the goal without crossing a stripe. The steady motion was this straight "
                       "line, and it crosses.") as tr:
-            self.play(FadeOut(cs_name), Write(name), run_time=1.3)
+            self.play(FadeOut(cs_name), run_time=0.5)          # one title after the other: they would overprint
+            self.play(Write(name), run_time=0.8)
             self.move(lambda al: q_from + al * (Q_START - q_from), 1.4, cs, dot)
             self.play(FadeIn(ends), FadeIn(self.ghost), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.2))
@@ -587,24 +644,68 @@ class Part10(R101Scene):
         dots = [self.ends(cs)[:2] for cs, _ in panels]
         for (cs, parts) in panels:
             parts.remove(parts[1])                              # no axis names here: two pictures side by side
-        cs_star, total = panels[1][0], len(STAR["nodes"])
-        growing = cs_star.tree(STAR, upto=1, color=Q_C, stroke_width=1.6)
-        with self.say("That path wanders. A variant called RRT* repairs the tree while it grows: each new point "
-                      "connects by the cheapest route back to the start, and nearby branches are rewired through "
-                      "it when that is shorter.") as tr:
+        cs_star = panels[1][0]
+
+        def stage(infos, opacity=1.0):
+            """The RRT* tree at one of the recorded iterations, drawn with the parents it had then."""
+            return cs_star.tree(infos, color=Q_C, stroke_width=1.6).set_stroke(opacity=opacity)
+
+        def grow(stages, run_time):
+            """Show the recorded stages one after another, evenly in time."""
+            self.play(rebuild(growing, lambda al: stage(stages[min(int(al * len(stages)), len(stages) - 1)]),
+                              rate_func=linear), run_time=run_time)
+
+        growing = stage(EARLY[0])
+        with self.say("That path wanders. A variant called RRT* repairs the tree while it grows. Each new point "
+                      "joins the tree by the cheapest route back to the start.") as tr:
             self.play(FadeIn(panels[0][1]), FadeIn(trees[0]), FadeIn(lines[0]), FadeIn(dots[0]), FadeIn(heads[0]), run_time=1.2)
             self.play(Indicate(lines[0], color=EMPH, scale_factor=1.03), run_time=1.3)
             self.play(FadeIn(panels[1][1]), FadeIn(dots[1]), FadeIn(heads[1]), run_time=1.0)
             self.add(growing)
-            self.play(rebuild(growing, lambda al: cs_star.tree(STAR, upto=1 + int(al * (total - 1)), color=Q_C, stroke_width=1.6),
-                              rate_func=linear), run_time=max(4.0, tr.get_remaining_duration() - 0.2))
-        with self.say("The same random points give a much straighter tree, and a shorter path.") as tr:
+            grow(EARLY, max(3.0, tr.get_remaining_duration() + 0.05))     # to the end of the line: no wait after it
+
+        # one rewiring: the new node, the old route of node J (a detour), its new route through the new node
+        new_at, parent_at = cs_star.at(AFTER["nodes"][NEW]), cs_star.at(AFTER["nodes"][AFTER["parent"][NEW]])
+        ring = Circle(radius=0.13, color=INK, stroke_width=3).move_to(new_at)
+        joins = Line(parent_at, new_at, color=Q_C, stroke_width=5)
+        old_route = cs_star.polyline(route(BEFORE, J), color=EMPH, stroke_width=5)
+        new_route = cs_star.polyline(route(AFTER, J), color=EMPH, stroke_width=5)
+        old_edge = Line(cs_star.at(BEFORE["nodes"][J]), cs_star.at(BEFORE["nodes"][BEFORE["parent"][J]]), color=EMPH,
+                        stroke_width=7)
+        new_edge = Line(cs_star.at(AFTER["nodes"][J]), new_at, color=EMPH, stroke_width=7)
+        caption = label("its route back to the start", size=28).move_to([RIGHT_PANEL[0], -2.9, 0])
+        old_cost = T(f"{BEFORE['cost'][J]:.2f} rad", size=32, color=EMPH)
+        arrow = MathTex(r"\rightarrow", font_size=36, color=MUTED)
+        new_cost = T(f"{AFTER['cost'][J]:.2f} rad", size=32, color=EMPH)
+        costs = VGroup(old_cost, arrow, new_cost).arrange(RIGHT, buff=0.25).move_to([RIGHT_PANEL[0], -3.3, 0])
+        with self.say("Then the new point is offered to its neighbors as a shortcut. This branch reached the start "
+                      "by a detour. Through the new point, its way back is shorter. So it drops its old parent, and "
+                      "is rewired through the new point.") as tr:
+            # (each play below also holds its last picture until the next clause: see then_hold)
+            self.play(growing.animate.set_stroke(opacity=0.3), FadeIn(ring, scale=2), Create(joins),
+                      **then_hold(1.4, tr.get_remaining_duration() - 1.4 - 9.5))
+            self.play(Create(old_route), FadeIn(caption), FadeIn(old_cost),
+                      **then_hold(1.6, tr.get_remaining_duration() - 1.6 - 6.8))
+            self.play(old_route.animate.set_stroke(color=MUTED), old_cost.animate.set_color(MUTED), Create(new_route),
+                      FadeIn(arrow), FadeIn(new_cost),                # the detour turns grey, the new route is lit
+                      **then_hold(1.8, tr.get_remaining_duration() - 1.8 - 4.0))
+            self.play(FadeIn(old_edge), run_time=0.6)            # the edge that is about to go
+            growing.become(stage(AFTER, opacity=0.3))           # the tree as it is after this iteration: old edge gone
+            self.play(FadeOut(old_edge), FadeOut(old_route), Create(new_edge),
+                      **then_hold(1.6, tr.get_remaining_duration() - 1.6 + 0.05))
+        with self.say("Repeat that for every new point, and the whole tree straightens out.") as tr:
+            self.play(growing.animate.set_stroke(opacity=1.0),
+                      *[FadeOut(m) for m in (ring, joins, new_route, new_edge, caption, costs)], run_time=0.8)
+            grow(LATE, max(3.0, tr.get_remaining_duration() + 0.05))
+        same = label(f"both stopped after {STAR_ITERS} iterations, on the same random points", size=28)
+        same.move_to([0, 3.05, 0])
+        with self.say("After the same number of steps, on the same random points, RRT* has a much straighter tree, "
+                      "and a shorter path.") as tr:
             self.bring_to_front(dots[1])
-            self.play(Create(lines[1]), run_time=1.5)
-            self.play(FadeIn(lengths[0]), FadeIn(lengths[1]), run_time=1.0)
-            self.play(Indicate(lengths[1][1], color=EMPH, scale_factor=1.2), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration()))
-        self.wait(0.8)
+            self.play(FadeIn(same), Create(lines[1]), run_time=1.5)
+            lengths[1][1].set_color(EMPH)                       # the shorter length, in the emphasis colour
+            self.play(FadeIn(lengths[0]), FadeIn(lengths[1][0]), FadeIn(lengths[1][1], shift=0.25 * UP),
+                      **then_hold(1.2, tr.get_remaining_duration() - 1.2 + 0.8))
         end_act(self)
 
     # ------------------------------------------------------------------------------------- act 6: replay
