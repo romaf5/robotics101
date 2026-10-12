@@ -1,0 +1,194 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:06.456
+In the last part, iLQR gave us a plan: a list of
+
+2
+00:00:06.556 --> 00:00:10.704
+forces that swings the pole up. Play it back, and it works.
+
+3
+00:00:10.800 --> 00:00:13.680
+Now play it again, and this time give the cart a
+
+4
+00:00:13.780 --> 00:00:17.158
+small nudge on the way. The plan cannot notice. It keeps
+
+5
+00:00:17.258 --> 00:00:20.636
+pushing as if nothing had happened, and the pole misses.
+
+6
+00:00:20.733 --> 00:00:24.809
+So what should a robot do when the world disagrees with its plan?
+
+7
+00:00:26.300 --> 00:00:30.431
+The answer is to stop trusting the plan. Measure where you are.
+
+8
+00:00:30.531 --> 00:00:34.528
+Then plan only a short way ahead: this window is the horizon.
+
+9
+00:00:34.600 --> 00:00:38.636
+Apply the first control of that plan, and throw the rest away. Then
+
+10
+00:00:38.736 --> 00:00:42.588
+measure again, and plan again, from the state you are really in.
+
+11
+00:00:42.700 --> 00:00:45.724
+And the old plan is not wasted: shifted by one
+
+12
+00:00:45.824 --> 00:00:48.984
+step, it is the starting guess for the next one.
+
+13
+00:00:49.100 --> 00:00:53.348
+The window slides forward with time. Each plan on its own is open
+
+14
+00:00:53.448 --> 00:00:58.165
+loop. But every plan starts from a fresh measurement, and that makes the
+
+15
+00:00:58.265 --> 00:01:02.848
+whole thing feedback. This is model predictive control, MPC for short.
+
+16
+00:01:04.533 --> 00:01:07.868
+Planning at every step has to be fast. So here is a
+
+17
+00:01:07.968 --> 00:01:13.054
+planner that is almost embarrassingly simple. Take the current plan, and make
+
+18
+00:01:13.154 --> 00:01:17.297
+hundreds of copies, each with random noise added to its forces.
+
+19
+00:01:17.366 --> 00:01:20.922
+Simulate every copy with the model. All that takes is one
+
+20
+00:01:21.022 --> 00:01:24.898
+function, which steps a whole batch of states forward at once.
+
+21
+00:01:24.966 --> 00:01:28.610
+Score each future with the cost. The bright ones are cheap.
+
+22
+00:01:28.700 --> 00:01:31.775
+Now give each copy a weight. The cheaper its future,
+
+23
+00:01:31.875 --> 00:01:35.317
+the larger its weight, and a number called the temperature
+
+24
+00:01:35.417 --> 00:01:38.493
+sets how sharply the weights fall off. Turn it down,
+
+25
+00:01:38.593 --> 00:01:41.608
+and the weight collapses onto the few best samples.
+
+26
+00:01:41.700 --> 00:01:45.110
+If you come from reinforcement learning, you have seen
+
+27
+00:01:45.210 --> 00:01:47.840
+this before: it is a softmax over returns.
+
+28
+00:01:47.933 --> 00:01:51.949
+The new plan is the weighted average of all the copies.
+
+29
+00:01:52.049 --> 00:01:56.665
+Sample, weigh, average, and repeat at every step. That is MPPI.
+
+30
+00:01:58.333 --> 00:02:01.674
+Here it is on the cart-pole, starting from a plan of
+
+31
+00:02:01.774 --> 00:02:04.785
+all zeros. It swings the pole up, and holds it.
+
+32
+00:02:04.900 --> 00:02:08.172
+Now a hard shove. The plan made just before the push
+
+33
+00:02:08.272 --> 00:02:12.000
+expected the pole to stay up. The world did something else.
+
+34
+00:02:12.133 --> 00:02:15.510
+There is no recovery mode. The next plan simply starts
+
+35
+00:02:15.610 --> 00:02:18.730
+from where the pole really is. And from there, the
+
+36
+00:02:18.830 --> 00:02:21.177
+best thing to do is to swing up again.
+
+37
+00:02:23.100 --> 00:02:27.471
+Sampling has one more advantage. This arm must reach the star, and
+
+38
+00:02:27.571 --> 00:02:31.604
+the cost adds a large penalty for every moment it touches the
+
+39
+00:02:31.704 --> 00:02:36.008
+obstacle. Touching or not touching: there is no slope in between.
+
+40
+00:02:36.100 --> 00:02:39.208
+A gradient method feels only slopes. It follows the
+
+41
+00:02:39.308 --> 00:02:42.480
+distance to the star, straight through the obstacle.
+
+42
+00:02:42.566 --> 00:02:46.212
+MPPI does not need a slope. Some of its samples collide
+
+43
+00:02:46.312 --> 00:02:49.276
+and some do not, and the ones that do not are
+
+44
+00:02:49.376 --> 00:02:53.362
+cheaper. So the arm folds, slips past, and reaches the star.
+
+45
+00:02:55.233 --> 00:02:58.343
+Plan a short way ahead, act on the first step, and
+
+46
+00:02:58.443 --> 00:03:02.645
+look again: re-planning turns even rough guesses into a controller.
+
+47
+00:03:03.533 --> 00:03:07.032
+That fills in planning and control in the loop, and it
+
+48
+00:03:07.132 --> 00:03:11.497
+closes notebook two. Next, we plan paths through a cluttered world.
+
