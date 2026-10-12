@@ -149,98 +149,98 @@ The equation of motion gives only an arrow at each point: where the
 state is heading. A simulator has to follow those arrows in small steps.
 
 38
-00:02:27.900 --> 00:02:31.481
+00:02:27.933 --> 00:02:31.515
 The obvious way is Euler's method: take each step straight
 
 39
-00:02:31.581 --> 00:02:35.227
+00:02:31.615 --> 00:02:35.260
 along the current direction. But the curve bends away under
 
 40
-00:02:35.327 --> 00:02:38.718
+00:02:35.360 --> 00:02:38.751
 a straight step. Every step lands a little outside, and
 
 41
-00:02:38.818 --> 00:02:42.464
+00:02:38.851 --> 00:02:42.497
 the pendulum spirals outwards, gaining energy from nowhere.
 
 42
-00:02:42.566 --> 00:02:46.669
+00:02:42.600 --> 00:02:46.702
 Now change one detail: update the velocity first, then move
 
 43
-00:02:46.769 --> 00:02:50.658
+00:02:46.802 --> 00:02:50.691
 the position with the new velocity. It costs exactly the
 
 44
-00:02:50.758 --> 00:02:54.077
+00:02:50.791 --> 00:02:54.110
 same, and the point stays on a closed loop. This
 
 45
-00:02:54.177 --> 00:02:57.994
+00:02:54.210 --> 00:02:58.028
 is the semi-implicit Euler step, the default in MuJoCo.
 
 46
-00:02:59.700 --> 00:03:03.820
+00:02:59.733 --> 00:03:03.854
 So what does a physics engine do in one step? First, kinematics:
 
 47
-00:03:03.920 --> 00:03:08.107
+00:03:03.954 --> 00:03:08.141
 from the joint angles, where is every body? Second, it builds the
 
 48
-00:03:08.207 --> 00:03:12.856
+00:03:08.241 --> 00:03:12.889
 mass matrix, and the gravity and velocity terms. Third, if bodies touch,
 
 49
-00:03:12.956 --> 00:03:16.088
+00:03:12.989 --> 00:03:16.121
 it finds the contact forces that keep them apart.
 
 50
-00:03:16.166 --> 00:03:21.185
+00:03:16.200 --> 00:03:21.218
 Fourth, it solves the manipulator equation for the accelerations. And fifth,
 
 51
-00:03:21.285 --> 00:03:24.754
+00:03:21.318 --> 00:03:24.788
 it integrates one small step, and has the next state.
 
 52
-00:03:24.833 --> 00:03:28.378
+00:03:24.866 --> 00:03:28.411
 Then it starts again. MuJoCo, the engine used in this
 
 53
-00:03:28.478 --> 00:03:32.917
+00:03:28.511 --> 00:03:32.950
 course, repeats this loop five hundred times per simulated second.
 
 54
-00:03:34.833 --> 00:03:38.268
+00:03:34.866 --> 00:03:38.302
 The same loop drives every system in this course. One of
 
 55
-00:03:38.368 --> 00:03:41.236
+00:03:38.402 --> 00:03:41.269
 them you will meet again and again: a pole on a
 
 56
-00:03:41.336 --> 00:03:44.645
+00:03:41.369 --> 00:03:44.678
 cart, which falls over unless a controller catches it.
 
 57
-00:03:46.566 --> 00:03:50.112
+00:03:46.600 --> 00:03:50.145
 Dynamics is F equals m a, written in joint space.
 
 58
-00:03:50.212 --> 00:03:54.650
+00:03:50.245 --> 00:03:54.684
 And a simulation is that equation, integrated in small steps.
 
 59
-00:03:55.550 --> 00:03:58.408
+00:03:55.566 --> 00:03:58.424
 Dynamics is the model in the middle of the loop:
 
 60
-00:03:58.508 --> 00:04:01.365
+00:03:58.524 --> 00:04:01.381
 it predicts how the robot will move. In the next
 
 61
-00:04:01.465 --> 00:04:04.138
+00:04:01.481 --> 00:04:04.154
 part, feedback makes it move the way we want.
 
