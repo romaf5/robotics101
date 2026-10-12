@@ -18,7 +18,8 @@
 # A latent model learns from pixels: an encoder turns two frames, one latent step apart, into a vector z; a small
 # network steps z forward under the action; a decoder draws the frame back from z; a head predicts the reward cos θ.
 # One latent step spans several simulator steps (the force held in between), so that the two input frames differ
-# enough to show the velocity, and five latent steps cover a visible part of a swing.
+# enough to show the velocity, and five latent steps cover a visible part of a swing. Judge it by the pole's angle in
+# the imagined frames (angle_tracking), not by pixel error alone: a frozen, blurred picture can score well on pixels.
 # ---------------------------------------------------------------------------------------------------------------
 import numpy as np
 import torch
@@ -32,7 +33,7 @@ from r101.optimal import mppi, quadratic_cost, rollout
 __all__ = ["to_device", "featurize", "EnsembleLinear", "DynamicsEnsemble", "collect", "train_ensemble",
            "model_step_fn", "open_loop_error", "swingup_cost", "episode_summary", "mbrl_swingup", "render_cartpole",
            "render_trajectories", "estimate_angle", "trajectories", "LatentModel", "latent_train", "imagine",
-           "latent_prediction_error", "angle_tracking", "save_worldmodel", "load_worldmodel"]
+           "latent_prediction_error", "angle_errors", "angle_tracking", "save_worldmodel", "load_worldmodel"]
 
 
 def to_device(a, device):
@@ -74,26 +75,15 @@ class DynamicsEnsemble(nn.Module):
         self.register_buffer("in_std", torch.ones(n_in))
         self.register_buffer("out_mean", torch.zeros(state_dim))
         self.register_buffer("out_std", torch.ones(state_dim))
-        self.register_buffer("fitted", torch.zeros((), dtype=torch.bool))  # have the statistics been set yet?
 
     def fit_normalization(self, x, u, x_next):
-        """Set the statistics from data; once trained, rescale the first and last layers so the function stays the same."""
+        """Set the input and target statistics from training data (x (N, 4), u (N, 1), x_next (N, 4))."""
         with torch.no_grad():
             inp, dx = torch.cat([featurize(x), u], -1), x_next - x
-            in_mean, in_std = inp.mean(0), inp.std(0).clamp_min(1e-3)  # an input that never varied: no division by 0
-            out_mean, out_std = dx.mean(0), dx.std(0).clamp_min(1e-6)
-            if self.fitted:
-                first, last = self.layers[0], self.layers[-1]
-                # the first layer now sees (a - in_mean) / in_std: give it the same pre-activation as before
-                first.bias += (((in_mean - self.in_mean) / self.in_std) @ first.weight)[:, None]
-                first.weight *= (in_std / self.in_std)[:, None]
-                # the last layer's output is now read as y · out_std + out_mean: keep that value the same
-                last.bias.copy_((last.bias * self.out_std + self.out_mean - out_mean) / out_std)
-                last.weight *= self.out_std / out_std
-            for buffer, value in ((self.in_mean, in_mean), (self.in_std, in_std), (self.out_mean, out_mean),
-                                  (self.out_std, out_std)):
-                buffer.copy_(value)
-            self.fitted.fill_(True)
+            self.in_mean.copy_(inp.mean(0))
+            self.in_std.copy_(inp.std(0).clamp_min(1e-3))  # an input that never varied must not divide by zero
+            self.out_mean.copy_(dx.mean(0))
+            self.out_std.copy_(dx.std(0).clamp_min(1e-6))
 
     def inputs(self, x, u):
         """Normalised network inputs (..., 6) for states x (..., 4) and actions u (..., 1)."""
@@ -115,7 +105,7 @@ class DynamicsEnsemble(nn.Module):
         return (x.reshape(1, -1, x.shape[-1]) + dx).reshape(self.n_models, *x.shape)
 
     def disagreement(self, preds):
-        """Largest standard deviation across members (axis 0) over the state components, in normalised units."""
+        """Largest std across members (axis 0) over the state components, each in units of out_std (its data spread)."""
         return (preds / self.out_std).std(0, correction=0).amax(-1)
 
     def predict(self, x, u):
@@ -136,17 +126,17 @@ def collect(env_step, policy, x0, steps, rng):
     return {"x": np.array(xs), "u": np.array(us), "x_next": np.array(nexts)}
 
 
-def train_ensemble(model, data, epochs, batch_size=256, lr=1e-3, seed=0, device=None, refit_normalization=False):
+def train_ensemble(model, data, epochs, batch_size=256, lr=1e-3, seed=0, device=None):
     """Fit every member to its own bootstrap resample of data {"x", "u", "x_next"}; returns {"loss": per epoch}.
 
-    The normalisation statistics are fitted on the first call only, so that warm-started retraining keeps its
-    scale; refit_normalization=True refits them to this data and rescales the weights to compute the same function.
+    The normalisation statistics are refitted to `data` on every call, so they follow the data as it spreads to new
+    states. A warm-started model sees its inputs rescaled for a moment; the training that follows adapts the
+    weights. (Measured on the swing-up: as fast as or faster than fixed physical scales or a weight-rescaling refit.)
     """
     device = pick_device(device)
     model.to(device)
     x, u, x_next = (to_device(data[k], device) for k in ("x", "u", "x_next"))
-    if refit_normalization or not model.fitted:
-        model.fit_normalization(x, u, x_next)
+    model.fit_normalization(x, u, x_next)
     with torch.no_grad():
         inp, target = model.inputs(x, u), (x_next - x - model.out_mean) / model.out_std  # normalised
     gen = torch.Generator().manual_seed(seed)  # on the CPU: the same draws on every device
@@ -268,8 +258,7 @@ def mbrl_swingup(true_step, episodes, steps_per_episode=200, seed=0, uncertainty
         batch = collect(true_step, random_policy if episode == 0 else planner, x0, steps_per_episode, rng)
         data = batch if data is None else {k: np.concatenate([data[k], batch[k]]) for k in data}
         epochs = int(np.ceil(grad_steps * 256 / len(data["x"])))  # about grad_steps updates, whatever the data size
-        # the planner keeps reaching new states, so refit the statistics (the weights are rescaled to match)
-        loss = train_ensemble(model, data, epochs, seed=seed + episode, device=device, refit_normalization=True)
+        loss = train_ensemble(model, data, epochs, seed=seed + episode, device=device)  # warm start: same weights
         ret, upright = episode_summary(batch)
         log["real_steps"].append(len(data["x"]))  # cumulative real interactions: one per call of true_step
         log["returns"].append(ret)
@@ -318,7 +307,8 @@ def estimate_angle(frames, n_angles=72, n_positions=25):
     grid = np.array([[p, t, 0.0, 0.0] for p in ps for t in thetas])  # every (p, θ) pair on the grid
     unit = lambda a: (a - a.mean(-1, keepdim=True)) / (a - a.mean(-1, keepdim=True)).norm(dim=-1, keepdim=True)
     templates = unit(render_cartpole(torch.tensor(grid), frames.shape[-1]).flatten(1))
-    best = (unit(frames.flatten(1) + 1e-6 * torch.rand(frames.flatten(1).shape)) @ templates.T).argmax(1).numpy()
+    noise = torch.rand(frames.flatten(1).shape, generator=torch.Generator().manual_seed(0))  # own generator
+    best = (unit(frames.flatten(1) + 1e-6 * noise) @ templates.T).argmax(1).numpy()
     return grid[best, 1], grid[best, 0]  # (tiny noise keeps a blank frame from dividing by zero)
 
 
@@ -439,7 +429,8 @@ def latent_prediction_error(model, data, horizon):
     """Mean squared pixel error (horizon,) of imagined frames on trajectories, and of two baselines that never move.
 
     "model": imagined from frames 0 and 1; "repeat": frame 1 repeated; "no_dynamics": the decoded first latent
-    repeated (the same encoder and decoder, without the dynamics).
+    repeated (the same encoder and decoder, without the dynamics). A sanity check, not proof of dynamics: a frozen,
+    blurred picture of a hanging pole scores about as well; angle_tracking is the test that the pole moves.
     """
     device = next(model.parameters()).device
     frames, u = render_trajectories(data["x"], device), to_device(data["u"], device)
@@ -457,24 +448,33 @@ def latent_prediction_error(model, data, horizon):
     return {k: np.array(v) for k, v in err.items()}
 
 
-def angle_tracking(model, data, steps=5, min_motion=0.5):
-    """Does the imagined pole move? (mean |θ error| of the imagined frame, of the start angle, sequences used).
+def angle_errors(theta_hat, data, steps=5, min_motion=0.5):
+    """Mean |θ error| (predicted, start angle, always hanging, sequences) after `steps` from frame 1 of each trajectory.
 
-    From frames 0 and 1 of each trajectory, imagine `steps` latent steps, read the pole angle off the decoded
-    frame with estimate_angle and compare it with the true angle then; only sequences whose pole turned by more
-    than min_motion radians in the meantime count. Holding the start angle scores the second number.
+    theta_hat (n,) holds a predicted pole angle per trajectory. Only sequences whose pole turned by more than
+    min_motion radians count. Two guesses that ignore the dynamics set the bar: holding the start angle, and
+    "the pole hangs" (θ = π), which is right more often than not because most poles end near the bottom.
+    """
+    x = np.asarray(data["x"])
+    truth, start = x[:, 1 + steps, 1], x[:, 1, 1]
+    moved = np.abs(wrap_angle(truth - start)) > min_motion
+    if not moved.any():
+        return float("nan"), float("nan"), float("nan"), 0
+    error = lambda guess: float(np.abs(wrap_angle(guess - truth))[moved].mean())
+    return error(theta_hat), error(start), error(np.pi), int(moved.sum())
+
+
+def angle_tracking(model, data, steps=5, min_motion=0.5):
+    """Does the imagined pole move? angle_errors of the pole read off the frame imagined `steps` latent steps ahead.
+
+    This is the evidence that the model learned the dynamics: a frozen, blurred picture of a hanging pole can match
+    the pixel errors of latent_prediction_error, but not the angle of a pole that swings.
     """
     x = np.asarray(data["x"])
     imagined = torch.stack([imagine(model, render_cartpole(torch.tensor(x[i, :2])), data["u"][i, 1:1 + steps])[-1]
                             for i in range(len(x))])
     theta_hat, _ = estimate_angle(imagined)
-    truth, start = x[:, 1 + steps, 1], x[:, 1, 1]
-    moved = np.abs(wrap_angle(truth - start)) > min_motion
-    if not moved.any():
-        return float("nan"), float("nan"), 0
-    err_model = np.abs(wrap_angle(theta_hat - truth))[moved].mean()
-    err_start = np.abs(wrap_angle(start - truth))[moved].mean()
-    return float(err_model), float(err_start), int(moved.sum())
+    return angle_errors(theta_hat, data, steps, min_motion)
 
 
 def save_worldmodel(model, path, metrics=None):

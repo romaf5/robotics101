@@ -5,8 +5,10 @@
 The same calls as the notebook: trajectories() for the data, latent_train() for the training, and the three checks
 on 100 held-out sequences at 5 latent steps: (a) pixel error at most 0.8 × repeating the last frame, (b) at most
 0.8 × the no-dynamics ablation (the decoded first latent held), (c) the pole angle read off the imagined frame at
-most 0.5 × as far from the truth as the start angle (sequences whose pole turned by more than 0.5 rad). A model
-that misses any check is not written unless --force is given. Deterministic for a seed and device type.
+most 0.5 × as far from the truth as the better of two static guesses, the start angle and "always hanging"
+(sequences whose pole turned by more than 0.5 rad). (c) is the evidence of dynamics; (a) and (b) are sanity limits,
+which a frozen blurred picture can meet. A model that misses any check is not written unless --force is given.
+Deterministic for a seed and device type.
 """
 import argparse
 import pathlib
@@ -50,16 +52,18 @@ def main():
     wall, cpu = time.time() - wall, time.process_time() - cpu
     model = model.cpu()
     err = latent_prediction_error(model, test, 10)
-    angle_model, angle_start, n = angle_tracking(model, test, steps=5)
+    angle_model, angle_start, angle_hanging, n = angle_tracking(model, test, steps=5)
     metrics = {"steps": args.steps, "seed": args.seed, "device": device.type, "wall_seconds": wall, "cpu_seconds": cpu,
                "pixel_mse": err, "angle_error_model": angle_model, "angle_error_start": angle_start,
-               "angle_sequences": n, "vs_repeat": err["model"][4] / err["repeat"][4],
-               "vs_no_dynamics": err["model"][4] / err["no_dynamics"][4], "angle_ratio": angle_model / angle_start}
+               "angle_error_hanging": angle_hanging, "angle_sequences": n,
+               "vs_repeat": err["model"][4] / err["repeat"][4], "vs_no_dynamics": err["model"][4] / err["no_dynamics"][4],
+               "angle_ratio": angle_model / min(angle_start, angle_hanging)}
     print(f"wall {wall:.0f} s, cpu {cpu:.0f} s")
     print("pixel MSE at latent steps 1, 5, 10:")
     for k, v in err.items():
         print(f"  {k:12s} {v[0]:.5f} {v[4]:.5f} {v[9]:.5f}")
-    print(f"angle error after 5 steps: imagined {angle_model:.3f} rad, start angle {angle_start:.3f} rad ({n} sequences)")
+    print(f"angle error after 5 steps: imagined {angle_model:.3f} rad, start angle {angle_start:.3f} rad, "
+          f"always hanging {angle_hanging:.3f} rad ({n} sequences)")
     failed = [k for k, limit in THRESHOLDS.items() if not metrics[k] <= limit] + ([] if n >= 20 else ["angle_sequences"])
     for k, limit in THRESHOLDS.items():
         print(f"  {k:15s} {metrics[k]:.3f} (must be <= {limit})")

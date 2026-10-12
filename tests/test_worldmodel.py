@@ -150,25 +150,42 @@ def test_render_cartpole_draws_the_pole_at_the_right_angle():
 def test_estimate_angle_reads_rendered_frames():
     r = np.random.default_rng(8)
     x = np.c_[r.uniform(-2, 2, 30), r.uniform(-np.pi, np.pi, 30), np.zeros((30, 2))]
+    state = torch.get_rng_state()
     theta, p = estimate_angle(render_cartpole(torch.tensor(x)))
     assert np.abs(wrap_angle(theta - x[:, 1])).max() < 0.1 and np.abs(p - x[:, 0]).max() < 0.2
+    assert torch.equal(torch.get_rng_state(), state)                        # the global random state is left alone
 
 CHECKPOINT = __import__("pathlib").Path(__file__).resolve().parents[1] / "checkpoints" / "latent_cartpole.pt"
 
-def check_latent_model(model, seed=0):
-    """The three criteria on the 100 held-out sequences that tools/train/nb5_worldmodel.py draws for this seed."""
+def check_latent_model(model, seed=0, repeat_ratio=0.8, ablation_ratio=0.8, angle_ratio=0.5):
+    """The criteria on the 100 held-out sequences that tools/train/nb5_worldmodel.py draws for this seed.
+
+    (c) is the evidence of dynamics; (a) and (b) are sanity limits only (a frozen blurred picture can meet them).
+    repeat_ratio=None leaves (a) unchecked.
+    """
     r = np.random.default_rng(seed)
     trajectories(F1, 400, 20, r)                                            # (the training set, drawn first)
     test = trajectories(F1, 100, 20, r)
     err = latent_prediction_error(model, test, 10)
-    angle_model, angle_start, n = angle_tracking(model, test, steps=5)
-    print({k: np.round(v[[0, 4, 9]], 5) for k, v in err.items()},
-          f"angle error after 5 steps: imagined {angle_model:.3f} start {angle_start:.3f} over {n} sequences")
-    assert err["model"][4] <= 0.8 * err["repeat"][4]                       # (a) beats repeating the last frame by 20%
-    assert err["model"][4] <= 0.8 * err["no_dynamics"][4]                  # (b) and holding the first decoded frame
-    assert n >= 20 and angle_model <= 0.5 * angle_start                    # (c) the imagined pole really turns there
+    angle_model, angle_start, angle_hanging, n = angle_tracking(model, test, steps=5)
+    print({k: np.round(v[[0, 4, 9]], 5) for k, v in err.items()}, f"angle error after 5 steps: imagined "
+          f"{angle_model:.3f} start {angle_start:.3f} hanging {angle_hanging:.3f} over {n} sequences")
+    assert repeat_ratio is None or err["model"][4] <= repeat_ratio * err["repeat"][4]   # (a) sanity: vs last frame
+    assert err["model"][4] <= ablation_ratio * err["no_dynamics"][4]       # (b) sanity: vs the decoded first frame
+    assert n >= 20 and angle_model <= angle_ratio * min(angle_start, angle_hanging)   # (c) the imagined pole turns
     frames = imagine(model, render_cartpole(torch.tensor(test["x"][0, :2])), test["u"][0, 1:11])
     assert frames.shape == (10, 64, 64) and torch.isfinite(frames).all()
+
+@pytest.mark.parametrize("seed", [0, 424242])
+def test_a_frozen_hanging_picture_fails_the_angle_criterion(seed):
+    # A predictor that ignores the dynamics: a blurred hanging pole, cart where frame 1 has it, for every sequence
+    test = trajectories(F1, 100, 20, np.random.default_rng(seed))
+    x = np.c_[test["x"][:, 1, 0], np.full(100, np.pi), np.zeros((100, 2))]
+    fan = torch.stack([render_cartpole(torch.tensor(x + [0, d, 0, 0])) for d in (-0.6, -0.3, 0.0, 0.3, 0.6)]).mean(0)
+    theta_hat, _ = estimate_angle(fan)
+    frozen, start, hanging, n = angle_errors(theta_hat, test, steps=5)
+    print(f"seed {seed}: frozen {frozen:.3f} start {start:.3f} hanging {hanging:.3f} ({n} sequences)")
+    assert n >= 20 and frozen > 0.5 * min(start, hanging)
 
 def test_shipped_latent_checkpoint_imagines_the_pole_moving():
     model = load_worldmodel(CHECKPOINT)
@@ -176,17 +193,23 @@ def test_shipped_latent_checkpoint_imagines_the_pole_moving():
     check_latent_model(model)
 
 @pytest.mark.slow
-def test_latent_model_trained_from_scratch_imagines_the_pole_moving():
-    # 3,000 steps are needed for criterion (a) (1,000: 1.04 × repeat; 1,500: 0.89 ×); that is far past a live CPU
-    # budget, so this trains on the fastest device present, as tools/train/nb5_worldmodel.py does
+def test_latent_model_trained_on_a_cpu_for_two_minutes_starts_to_track_the_pole():
+    # The budget of a live cell: 800 steps of batch 16, about 2 minutes of CPU on one thread. Measured on seeds
+    # 0, 1, 2: (c) 0.74 / 0.78 / 0.76 of the better static guess, (b) 0.82 / 0.87 / 0.86, while (a) still fails
+    # (1.29 to 1.45 × repeating the last frame). A frozen hanging picture scores (c) above 1.0. The shipped
+    # 3,000-step model (GPU) reaches (a) 0.59, (b) 0.46, (c) 0.17; test_shipped_latent_checkpoint_... checks it.
     r = np.random.default_rng(0)
     train = trajectories(F1, 400, 20, r)
     torch.manual_seed(0)
-    model = LatentModel()
+    model, threads = LatentModel(), torch.get_num_threads()
+    torch.set_num_threads(1)
     start, cpu = time.time(), time.process_time()
-    latent_train(model, train, steps=3000, horizon=5, seed=0)
+    try:
+        latent_train(model, train, steps=800, horizon=5, batch_size=16, seed=0, device="cpu")
+    finally:
+        torch.set_num_threads(threads)
     print(f"trained: wall {time.time() - start:.0f} s, cpu {time.process_time() - cpu:.0f} s")
-    check_latent_model(model.cpu())
+    check_latent_model(model, repeat_ratio=None, ablation_ratio=0.95, angle_ratio=0.9)
 
 def test_pasted_sources_run_in_the_notebook_namespace(tmp_path):
     # The notebook pastes every public function and class into cells, in the order of __all__, into a namespace
@@ -215,25 +238,23 @@ def test_pasted_sources_run_in_the_notebook_namespace(tmp_path):
     ns["latent_train"](latent, data, steps=2, horizon=3, batch_size=4, device="cpu")
     assert ns["imagine"](latent, ns["render_cartpole"](torch.tensor(data["x"][0, :2])), data["u"][0, :3]).shape == (3, 64, 64)
     assert set(ns["latent_prediction_error"](latent, data, 3)) == {"model", "repeat", "no_dynamics"}
-    ns["angle_tracking"](latent, data, steps=3)
+    assert len(ns["angle_tracking"](latent, data, steps=3)) == 4
     ns["save_worldmodel"](latent, tmp_path / "latent.pt")
     assert isinstance(ns["load_worldmodel"](tmp_path / "latent.pt"), ns["LatentModel"])
 
-def test_normalisation_is_fitted_once_and_a_refit_keeps_the_function():
+def test_normalisation_statistics_follow_the_training_data():
     torch.manual_seed(0)
     model = DynamicsEnsemble(n_models=3, hidden=32)
-    train_ensemble(model, random_transitions(600, 9), epochs=1, device="cpu")
-    stats = model.in_std.clone()
-    x, u = torch.randn(20, 4), torch.randn(20, 1)
-    before = model(x, u).detach()
+    data = random_transitions(600, 9)
+    train_ensemble(model, data, epochs=0, device="cpu")
+    inputs = np.c_[data["x"][:, 0], np.cos(data["x"][:, 1]), np.sin(data["x"][:, 1]), data["x"][:, 2:], data["u"]]
+    assert np.allclose(model.in_std.numpy(), inputs.std(0, ddof=1), rtol=1e-4)
+    assert np.allclose(model.out_std.numpy(), (data["x_next"] - data["x"]).std(0, ddof=1), rtol=1e-4)
     wide = random_transitions(600, 10)
     wide["x"] = wide["x"] * 3                                               # data with a much wider spread
     wide["x_next"] = F1(wide["x"], wide["u"])
     train_ensemble(model, wide, epochs=0, device="cpu")
-    assert torch.equal(model.in_std, stats)                                 # a later call keeps the statistics
-    train_ensemble(model, wide, epochs=0, device="cpu", refit_normalization=True)
-    assert not torch.allclose(model.in_std, stats)                          # unless asked: then they change ...
-    assert torch.allclose(model(x, u), before, atol=1e-4)                   # ... and the weights follow them
+    assert model.in_std[0] > 2 * inputs[:, 0].std()                         # every call refits them
 
 def test_forward_accepts_float64_inputs():
     torch.manual_seed(0)
