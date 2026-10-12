@@ -20,8 +20,11 @@ import nbformat
 from nbclient import NotebookClient
 
 nb = nbformat.read(args.src, as_version=4)
+# The kernel's own log stops at errors: at warning level it prints "Kernel is running over TCP without encryption"
+# on every start (the kernel listens on this machine only). Cells that raise are reported from their outputs below.
 client = NotebookClient(nb, timeout=1800, kernel_name="python3", allow_errors=True, record_timing=True,
-                        resources={"metadata": {"path": str(ROOT)}})
+                        resources={"metadata": {"path": str(ROOT)}},
+                        extra_arguments=["--IPKernelApp.log_level=ERROR"])
 t0 = time.time()
 client.execute()
 elapsed = time.time() - t0

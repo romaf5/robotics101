@@ -163,6 +163,8 @@ def test_run_nb_exports_env_and_runs_in_repo_root(tmp_path):
     r = _run_nb(src, dst, "--fast", "--device", "cpu")
     assert r.returncode == 0, r.stdout + r.stderr
     assert _stdout(nbformat.read(str(dst), as_version=4)).split() == ["1", "cpu", str(REPO)]
+    # The kernel's "running over TCP without encryption" warning is noise for a learner following the README.
+    assert "without encryption" not in r.stderr, r.stderr
 
 
 def test_run_nb_exits_1_but_saves_notebook_on_error(tmp_path):
@@ -172,6 +174,7 @@ def test_run_nb_exits_1_but_saves_notebook_on_error(tmp_path):
     nbformat.write(nb, str(src))
     r = _run_nb(src, dst)
     assert r.returncode == 1, r.stdout + r.stderr
+    assert "--- ERROR in cell 0: ValueError: boom" in r.stdout and ", 1 errors, saved " in r.stdout, r.stdout
     out = nbformat.read(str(dst), as_version=4)
     assert any(o.output_type == "error" and o.ename == "ValueError" for o in out.cells[0].outputs)
 
