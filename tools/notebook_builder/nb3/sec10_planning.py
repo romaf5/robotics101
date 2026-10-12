@@ -213,8 +213,9 @@ here the discs became stripes. The difference is where the discs are. Part 1's d
 While link 1 lies across a disc, no elbow angle helps, so for a band of shoulder angles every value of $q_2$
 collides: a wall from the bottom of the map to the top, like the band in the quiz above. The hooks were the
 postures in which link 1 is clear but link 2 reaches the disc. The discs of this Part are out of link 1's reach
-(every point of them is more than 1.0 m, the length of link 1, from the base), so only link 2 can touch them. Only the hooks are left, and here they are the slanted stripes: no shoulder angle collides for every elbow
-angle (the last line printed under the map).
+(every point of them is more than 1.0 m, the length of link 1, from the base), so link 1 is never the one in
+the way, and what is left of Part 1's picture is the hooks. Here they are the slanted stripes: no shoulder angle
+collides for every elbow angle (the last line printed under the map).
 """))
 
 # ------------------------------------------------------------------------------------------------------ 10.2
@@ -388,7 +389,8 @@ path dives under the lower ends of both stripes. The last cell shows what the bo
 search may step off the left edge of the map and come back on the right, and it finds a much shorter path that
 way: link 1 turns *clockwise* from the start, through the negative x axis ($q_1 = \pm\pi$), and reaches the
 goal from the side where no stripe is in the way. Whether that motion is allowed depends on the robot. A joint with a cable running through it cannot keep
-turning. From here on the box is treated as having walls, as if both joints had limits at $\pm\pi$. Note what
+turning. From here on the box is treated as having walls, as if both joints had limits at $\pm\pi$.
+Note what
 that rules out: Part 1's only free route was of exactly this kind, through $\pm\pi$, because its wall cut the
 box in two, so in a box with walls Part 1's problem has no solution at all. A planner therefore has to be told
 each joint's real limits: walls where the joint has end stops, the wrap-around where it can turn freely.
@@ -1080,9 +1082,28 @@ print(f"path: {len(panda_raw)} waypoints, {path_length(panda_raw):.2f} rad;  "
       f"after shortcut: {len(panda_path)} waypoints, {path_length(panda_path):.2f} rad")
 print(f"planning and shortcutting together: {panda_free.calls} collision checks, {seconds:.2f} s")
 
-runs = [rrt_connect(q_a, q_b, panda_sample, panda_free, 0.5, 3000, np.random.default_rng(seed))[1]["iters"]
-        for seed in range(scaled(20, 3))]
+hand_id = panda.body("hand").id
+runs, heights, past_end = [], [], 0
+for seed in range(scaled(20, 3)):
+    raw, info = rrt_connect(q_a, q_b, panda_sample, panda_free, 0.5, 3000, np.random.default_rng(seed))
+    runs.append(info["iters"])
+    seed_path = shortcut(raw, panda_free, iters=100, rng=np.random.default_rng(seed))
+    dense = np.concatenate([np.linspace(a, b, 30, endpoint=False) for a, b in zip(seed_path[:-1], seed_path[1:])]
+                           + [seed_path[-1:]])              # about 30 postures per segment
+    hand = []
+    for q in dense:
+        set_arm(q)
+        hand.append(panda_data.xpos[hand_id].copy())
+    hand = np.array(hand)
+    k = np.flatnonzero(np.sign(hand[:-1, 1]) != np.sign(hand[1:, 1]))[0]     # where the hand passes the box's plane y = 0
+    s = hand[k, 1] / (hand[k, 1] - hand[k + 1, 1])
+    crossing = hand[k] + s * (hand[k + 1] - hand[k])
+    heights.append(crossing[2])
+    past_end += crossing[0] > 0.65                          # beyond the box's far end (x = 0.5 + 0.15)
 print(f"iterations over {len(runs)} seeds: median {np.median(runs):.0f}, from {min(runs)} to {max(runs)}")
+print(f"the hand crosses the box's plane between {min(heights) * 100:.0f} and {max(heights) * 100:.0f} cm above the floor "
+      f"(box top: 30 cm), over {len(heights)} seeds;"
+      f" crossing beyond the box's far end in x: {past_end}")
 """))
 
 CELLS.append(md(r"""
@@ -1121,9 +1142,10 @@ show_video(frames + [frames[-1]] * 10, fps=12.5, width=480)
 CELLS.append(md(r"""
 The arm lifts its hand over the box and sets it down on the other side. Nobody told it to go *over*: the
 planner found some path through seven-dimensional free space, the shortcut straightened it, and going over is
-what came out. Another seed gives another path, but not another way round: we ran the planning cell with
-twenty seeds (0 to 19), and on every one the hand crossed the plane of the box between 47 and 65 cm above the
-floor, well over the box's 30 cm. None went round its end.
+what came out. Another seed gives another path, but not another way round: the planning cell's last line
+took the seeds above through the same pipeline, and on every one the hand passed the plane of the box higher than
+the box's 30 cm (read the lowest height off that line). The seeds counted at the end
+of that line cross over the box's far corner, the others over the box itself. None went under.
 
 The servo lags behind the moving reference (the printed lag) and catches up at the end, and the last line says
 whether the lag ever ate into the margin. That is the argument of 10.7 again, on a real robot's model.

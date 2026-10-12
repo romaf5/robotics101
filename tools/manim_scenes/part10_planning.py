@@ -150,6 +150,8 @@ for info in (BEFORE, AFTER):
 # The tree as it was at each shown iteration, its parents included: before the rewiring, and after it.
 EARLY = [star_at(k)[1] for k in np.unique(np.linspace(1, REWIRE_AT - 1, 24).astype(int))]
 LATE = [star_at(k)[1] for k in np.unique(np.linspace(REWIRE_AT, STAR_ITERS, 40).astype(int))]
+assert np.array_equal(LATE[-1]["parent"], STAR["parent"])
+
 
 
 def then_hold(run_time, hold):
@@ -158,7 +160,6 @@ def then_hold(run_time, hold):
     costs 0.1 to 0.2 MB while the dense trees of the RRT* act are on screen; this keeps the act under the size limit."""
     total = run_time + max(hold, 0.0)
     return dict(run_time=total, rate_func=lambda t: smooth(min(1.0, t * total / run_time)))
-assert np.array_equal(LATE[-1]["parent"], STAR["parent"])
 
 # ---- Act 6: RRT-Connect, then shortcutting
 RAW_PATH, _ = rrt_connect(Q_START, Q_GOAL, sample, is_free, STEP, 5000, np.random.default_rng(0))
