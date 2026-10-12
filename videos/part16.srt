@@ -1,220 +1,240 @@
 1
-00:00:03,100 --> 00:00:06,052
+00:00:03,100 --> 00:00:06,144
 This robot arm is putting a red cube in a yellow
 
 2
-00:00:06,152 --> 00:00:09,676
+00:00:06,244 --> 00:00:09,878
 zone. Nobody wrote a reward for it: the motion comes from
 
 3
-00:00:09,776 --> 00:00:12,792
-a short program that can see where everything is.
+00:00:09,978 --> 00:00:13,416
+a short program that reads the simulator's true state.
 
 4
-00:00:12,866 --> 00:00:16,597
+00:00:13,500 --> 00:00:17,230
 Writing this task as a reward is hard. Showing it is easy.
 
 5
-00:00:16,697 --> 00:00:21,022
+00:00:17,330 --> 00:00:21,656
 So can a network learn the task just by copying the demonstrations?
 
 6
-00:00:22,522 --> 00:00:25,969
+00:00:23,133 --> 00:00:26,637
 The teacher is your own controller. Every step it picks a
 
 7
-00:00:26,069 --> 00:00:30,698
-waypoint from the simulator's true state, and Part four's inverse kinematics
+00:00:26,737 --> 00:00:31,252
+waypoint from the simulator's true state, and Part 4's inverse kinematics
 
 8
-00:00:30,798 --> 00:00:34,182
+00:00:31,352 --> 00:00:34,793
 turns the hand motion into joint targets for the servos.
 
 9
-00:00:34,278 --> 00:00:38,848
+00:00:34,866 --> 00:00:39,436
 Each step of a demonstration becomes one training pair: twenty one numbers
 
 10
-00:00:38,948 --> 00:00:43,139
+00:00:39,536 --> 00:00:43,727
 that describe the scene, and the four numbers the teacher chose: how
 
 11
-00:00:43,239 --> 00:00:46,610
+00:00:43,827 --> 00:00:47,198
 far to move the hand, and whether to close the fingers.
 
 12
-00:00:46,710 --> 00:00:50,316
+00:00:47,266 --> 00:00:50,872
 Behaviour cloning is plain regression on those pairs. Then
 
 13
-00:00:50,416 --> 00:00:53,894
+00:00:50,972 --> 00:00:54,450
 the trained network takes the teacher's place and drives
 
 14
-00:00:53,994 --> 00:00:56,258
+00:00:54,550 --> 00:00:56,814
 the arm on layouts it has never seen.
 
 15
-00:00:57,658 --> 00:01:01,449
-With three hundred demonstrations it succeeds about four
+00:00:58,200 --> 00:01:02,405
+With three hundred demonstrations it succeeds about four times in
 
 16
-00:01:01,549 --> 00:01:04,576
-times in five. With twenty, almost never. Why
+00:01:02,505 --> 00:01:06,644
+five, depending on the training seed. With twenty, almost never.
 
 17
-00:01:04,676 --> 00:01:07,494
-does the small dataset fail so completely?
+00:01:06,744 --> 00:01:09,692
+Why does the small dataset fail so completely?
 
 18
-00:01:08,891 --> 00:01:11,792
-Look at the task from the side: how far the hand
+00:01:11,066 --> 00:01:13,601
+Look at the task from the side: how far the
 
 19
-00:01:11,892 --> 00:01:15,355
-is from the cube, and how high it is. Every demonstration
+00:01:13,701 --> 00:01:16,174
+hand is from the cube, and how high it is.
 
 20
-00:01:15,455 --> 00:01:18,731
-comes in from above, lines up over the cube, and drops
+00:01:16,266 --> 00:01:19,371
+Every demonstration comes in from above, lines up
 
 21
-00:01:18,831 --> 00:01:21,919
-straight onto it. Together they form a narrow tube.
+00:01:19,471 --> 00:01:22,118
+over the cube, and drops straight onto it.
 
 22
-00:01:22,019 --> 00:01:25,820
-Now the learner trained on those twenty. It starts inside the
+00:01:22,200 --> 00:01:24,524
+Together they form a narrow tube.
 
 23
-00:01:25,920 --> 00:01:29,402
-tube. But each action is slightly off, so the next state
+00:01:24,600 --> 00:01:28,401
+Now the learner trained on those twenty. It starts inside the
 
 24
-00:01:29,502 --> 00:01:33,175
-is slightly outside the data, and the next action is worse.
+00:01:28,501 --> 00:01:31,982
+tube. But each action is slightly off, so the next state
 
 25
-00:01:33,275 --> 00:01:36,926
-The errors compound. The hand comes down beside the cube,
+00:01:32,082 --> 00:01:35,756
+is slightly outside the data, and the next action is worse.
 
 26
-00:01:37,026 --> 00:01:41,204
-somewhere no demonstration ever went, and there it stays. Nothing
+00:01:35,833 --> 00:01:39,484
+The errors compound. The hand comes down beside the cube,
 
 27
-00:01:41,304 --> 00:01:43,375
-in the data says how to get back.
+00:01:39,584 --> 00:01:43,761
+somewhere no demonstration ever went, and there it stays. Nothing
 
 28
-00:01:44,775 --> 00:01:48,491
-DAgger fixes the data, not the network. Run the learner, and
+00:01:43,861 --> 00:01:45,933
+in the data says how to get back.
 
 29
-00:01:48,591 --> 00:01:51,989
-in every state it visits, ask the teacher what it would
+00:01:47,333 --> 00:01:51,049
+DAgger fixes the data, not the network. Run the learner, and
 
 30
-00:01:52,089 --> 00:01:56,123
-have done. Add those answers to the dataset, retrain, and repeat.
+00:01:51,149 --> 00:01:54,547
+in every state it visits, ask the teacher what it would
 
 31
-00:01:56,209 --> 00:01:58,947
-Low and beside the cube, the teacher says:
+00:01:54,647 --> 00:01:58,681
+have done. Add those answers to the dataset, retrain, and repeat.
 
 32
-00:01:59,047 --> 00:02:01,987
-open the fingers, rise first, then move over.
+00:01:58,766 --> 00:02:01,504
+Low and beside the cube, the teacher says:
 
 33
-00:02:02,087 --> 00:02:05,637
-Those are exactly the pairs the demonstrations lacked.
+00:02:01,604 --> 00:02:04,545
+open the fingers, rise first, then move over.
 
 34
-00:02:06,537 --> 00:02:09,705
-With the teacher's labels, the hand parks beside the
+00:02:04,645 --> 00:02:08,194
+Those are exactly the pairs the demonstrations lacked.
 
 35
-00:02:09,805 --> 00:02:12,721
-cube less often than plain cloning, and it comes
+00:02:09,066 --> 00:02:12,900
+With the teacher's labels the hand comes to pass over the cube
 
 36
-00:02:12,821 --> 00:02:15,173
-to pass over the cube in most episodes.
+00:02:13,000 --> 00:02:17,150
+in most episodes, far more often than cloning trained just as long.
 
 37
-00:02:15,270 --> 00:02:18,778
-But it still does not grasp. Success stays near zero,
+00:02:17,233 --> 00:02:21,237
+It also parks beside the cube less often than that cloning.
 
 38
-00:02:18,878 --> 00:02:23,338
-while a hundred fresh demonstrations, with fewer labels than DAgger
+00:02:21,333 --> 00:02:24,841
+But it still does not grasp. Success stays near zero,
 
 39
-00:02:23,438 --> 00:02:26,810
-collected, already succeed about four times in ten.
+00:02:24,941 --> 00:02:29,401
+while a hundred fresh demonstrations, with fewer labels than DAgger
 
 40
-00:02:28,703 --> 00:02:32,771
-With three hundred demonstrations the hand reaches the cube, and
+00:02:29,501 --> 00:02:32,873
+collected, already succeed about four times in ten.
 
 41
-00:02:32,871 --> 00:02:36,157
-most of the failures left are stalls: the hand stops
+00:02:34,766 --> 00:02:38,516
+With three hundred demonstrations the hand reaches the cube,
 
 42
-00:02:36,257 --> 00:02:39,739
-just above the cube, fingers open, until time runs out.
+00:02:38,616 --> 00:02:41,146
+and most of the failures left are stalls.
 
 43
-00:02:39,839 --> 00:02:43,571
-Swap in the teacher for one part at a time. If the teacher
+00:02:41,233 --> 00:02:45,114
+In most of them the hand stops with its open fingers around the
 
 44
-00:02:43,671 --> 00:02:48,459
-decides the grip, success does not improve. If the teacher moves the hand,
+00:02:45,214 --> 00:02:49,917
+cube, about a centimetre above where they should close, until time runs out.
 
 45
-00:02:48,559 --> 00:02:52,819
-it succeeds in almost every episode. So the problem is the motion.
+00:02:51,100 --> 00:02:54,831
+Swap in the teacher for one part at a time. If the teacher
 
 46
-00:02:54,219 --> 00:02:57,014
-The teacher slows down as it arrives, then
+00:02:54,931 --> 00:02:59,720
+decides the grip, success does not improve. If the teacher moves the hand,
 
 47
-00:02:57,114 --> 00:03:00,599
-stops and closes. Regression rounds that corner off.
+00:02:59,820 --> 00:03:04,080
+it succeeds in almost every episode. So the problem is the motion.
 
 48
-00:03:00,699 --> 00:03:03,832
-In a stall, the network's motion reaches zero a few
+00:03:05,466 --> 00:03:09,590
+The teacher slows down as it arrives, then stops and closes.
 
 49
-00:03:03,932 --> 00:03:07,571
-millimetres above the height where its grip would close. So
+00:03:09,666 --> 00:03:12,974
+One reading: regression rounds that corner off.
 
 50
-00:03:07,671 --> 00:03:10,487
-the hand hovers there, fingers open, for ever.
+00:03:13,066 --> 00:03:17,115
+In this reading, a stall is where the network's motion reaches zero
 
 51
-00:03:12,387 --> 00:03:16,072
-A cloned policy copies where the teacher went. When its own
+00:03:17,215 --> 00:03:21,203
+a few millimetres above the height where its own grip would close.
 
 52
-00:03:16,172 --> 00:03:19,535
-errors take it somewhere else, it has nothing to copy.
+00:03:21,303 --> 00:03:24,918
+So the hand hovers there, fingers open, until time runs out.
 
 53
-00:03:20,435 --> 00:03:24,685
-This policy fills the plan and control boxes, from the true state
+00:03:25,800 --> 00:03:28,756
+Push the hand one centimetre down at a stall,
 
 54
-00:03:24,785 --> 00:03:28,900
-to a motion command. Next, the policy predicts a whole chunk of
+00:03:28,856 --> 00:03:32,151
+and the same network closes, lifts and finishes in
 
 55
-00:03:29,000 --> 00:03:32,647
+00:03:32,251 --> 00:03:35,276
+most stalls. Pushed up instead, it never does.
+
+56
+00:03:37,166 --> 00:03:40,851
+A cloned policy copies where the teacher went. When its own
+
+57
+00:03:40,951 --> 00:03:44,314
+errors take it somewhere else, it has nothing to copy.
+
+58
+00:03:45,200 --> 00:03:49,449
+This policy fills the plan and control boxes, from the true state
+
+59
+00:03:49,549 --> 00:03:53,664
+to a motion command. Next, the policy predicts a whole chunk of
+
+60
+00:03:53,764 --> 00:03:57,412
 motion at once. Does that carry the hand past the stall?
 
