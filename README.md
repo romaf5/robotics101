@@ -1,0 +1,188 @@
+# Robotics 101: from a two-link arm to vision-language-action models
+
+A self-study robotics course for someone who knows machine learning and is new to robotics. Every algorithm is
+built from scratch in NumPy or PyTorch, run, plotted and quizzed, from rigid transforms up to today's learned
+robot policies. Each Part opens with a narrated lesson video, then works through the idea in small code cells
+with quizzes and coding exercises along the way. Everything runs on a laptop: an Apple Silicon MacBook, or Linux
+with or without an NVIDIA GPU. After `pip install` a clone needs no network: the robot models and videos are in
+the repository.
+
+## What is finished
+
+**Notebook 1 (Parts 1 to 4) is complete**: `01_geometry.ipynb` is committed with its outputs, and every Part has
+its narrated video. Notebooks 2 to 5 are being written. A Part marked *written* has its notebook section and
+its video in the repository; a Part marked *coming* does not exist yet. This table is regenerated as notebooks
+land.
+
+| Notebook | Part | Topic | State |
+|---|---|---|---|
+| `01_geometry.ipynb` | 1 | The robot loop and the map of the stack | complete |
+| | 2 | Rotations and rigid transforms | complete |
+| | 3 | Forward kinematics | complete |
+| | 4 | Jacobians and inverse kinematics | complete |
+| `02_physics_and_control.ipynb` | 5 | Dynamics and simulation | written |
+| | 6 | Feedback control: PID, gravity compensation, computed torque | written |
+| | 7 | Task-space and impedance control | coming |
+| | 8 | Optimal control: LQR and iLQR | written |
+| | 9 | MPC and MPPI | coming |
+| `03_planning_and_estimation.ipynb` | 10 | Motion planning: A*, PRM, RRT, RRT* | coming |
+| | 11 | State estimation: Bayes, Kalman, EKF, particle filters | coming |
+| | 12 | SLAM | coming |
+| | 13 | Perception: cameras, depth, point clouds | written |
+| `04_learning_to_act.ipynb` | 14 | RL for robots | coming |
+| | 15 | Sim-to-real | coming |
+| | 16 | Imitation learning: behaviour cloning and DAgger | coming |
+| | 17 | Action chunking and ACT | coming |
+| | 18 | Diffusion and flow-matching policies | coming |
+| `05_the_frontier.ipynb` | 19 | Vision-language-action models | coming |
+| | 20 | World models | coming |
+| | 21 | Humanoids and whole-body control | coming |
+| | 22 | The map: comparison, decision guide, reading list, final quiz | coming |
+
+Only notebook 1 is committed as a notebook. To read the Parts of notebooks 2 and 3 that are written so far,
+build the notebook yourself (see "Regenerating notebooks and videos"); it contains the written Parts only.
+
+## Setup
+
+You need Python 3.12 and git. Clone the repository, then, from inside its folder:
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt && python -m r101.doctor && jupyter lab
+```
+
+This is the same on a Mac and on Linux. It creates a virtual environment in `.venv/`, installs the eight
+packages the course needs (NumPy, Matplotlib, PyTorch, MuJoCo, imageio with its own ffmpeg, JupyterLab), runs the
+environment check, and opens JupyterLab in your browser. Open `01_geometry.ipynb` there. Next time, only
+`source .venv/bin/activate && jupyter lab` is needed.
+
+On a Mac, `python3 --version` may print an older Python (the one that comes with Apple's command-line tools).
+Install 3.12 from python.org or with `brew install python@3.12`, and start the line with `python3.12 -m venv
+.venv` instead; inside the activated environment `python` is then 3.12.
+
+`python -m r101.doctor` prints the Python, PyTorch and MuJoCo versions and the device it chose, fits a small
+network on that device, renders one MuJoCo frame and encodes a short video. It ends with `OK`, or names the
+check that failed (with a one-line hint when rendering fails) and exits with status 1. Run it first whenever
+something looks wrong.
+
+## How to study
+
+* **Go in order**: notebook 1, then 2, 3, 4, 5. Each Part builds on the ones before it.
+* **Watch the lesson first.** Each Part starts with a cell `lesson(N)`; run it and the video plays in the
+  notebook. Then read and run the cells below it, top to bottom.
+* **Quizzes**: a cell that starts with `register_quiz(...)` prints a question; put your letter into the
+  `answer(...)` cell under it and run it. A right answer reveals the explanation.
+* **Exercises**: you implement a function in the cell that raises `NotImplementedError`; the cell after it runs
+  the tests and prints `PASS` or what went wrong. `solution('N.M')` (commented out in that cell) prints the
+  reference solution. The whole notebook with every solution filled in is
+  `python tools/notebook_builder/assemble.py N --solutions --out solutions.ipynb`.
+* **A quick pass**: `R101_FAST=1 jupyter lab` shrinks every training loop so a notebook runs through in a few
+  minutes; numbers that come from training then no longer match the text.
+* **Captions**: the CC button on the video (after running its cell), or `videos/partNN.srt`.
+
+The committed `01_geometry.ipynb` already shows every output, figure and clip, so you can read before you run.
+Running it top to bottom took 45 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
+ones that render short video clips.
+
+## On a MacBook
+
+* Run `python -m r101.doctor` first.
+* Nothing in notebooks 1 to 3 needs a GPU: they use NumPy and MuJoCo, which run on the CPU.
+* PyTorch code picks Apple's GPU (`mps`) automatically when it is there. To choose, start Jupyter with
+  `R101_DEVICE=mps jupyter lab` or `R101_DEVICE=cpu jupyter lab`. The setup cell of every notebook prints the
+  device it uses.
+* MuJoCo renders through macOS's own OpenGL. There is no environment variable to set; if you have set
+  `MUJOCO_GL` yourself, unset it.
+* No Homebrew packages are needed: the video encoder (ffmpeg) comes inside the `imageio-ffmpeg` package.
+* The test workflow `.github/workflows/mac-smoke.yml` runs the doctor and the test suite (which executes every
+  notebook) on GitHub's Apple Silicon runner. Whether that runner exposes MPS is not recorded yet; until it is,
+  `python -m r101.doctor` on your MacBook is the check of the MPS path.
+
+## Devices
+
+`r101.core.pick_device()` returns `cuda` if an NVIDIA GPU is available, else `mps` on an Apple Silicon Mac, else
+`cpu`. The environment variable `R101_DEVICE` (`cuda`, `mps` or `cpu`) overrides the choice; asking for a device
+that is not there is an error that says so. Before PyTorch is imported, `r101` sets
+`PYTORCH_ENABLE_MPS_FALLBACK=1`, so an operation that MPS lacks runs on the CPU instead of failing. Tensors on a
+device are float32 (MPS has no float64); the classical Parts do their linear algebra in NumPy in float64.
+Physics always runs on the CPU in MuJoCo.
+
+MuJoCo rendering on Linux without a display uses EGL: `r101.viz` sets `MUJOCO_GL=egl` before MuJoCo is imported,
+unless you have set `MUJOCO_GL` yourself (your value wins; `osmesa` is a software fallback if its library is
+installed). On macOS nothing
+is set.
+
+## Training: `TRAIN` and `R101_FAST`
+
+Training that takes under about two minutes on a laptop always runs live in the notebook. Longer training was
+done ahead of time with the same code and ships as small checkpoints in `checkpoints/`. Notebook 4 has a cell
+`TRAIN = ...` near its top, which is `False` by default: the notebook loads the checkpoints.
+Set `TRAIN = True` in that cell, or start Jupyter with `R101_TRAIN=1`, to retrain instead; each training cell
+prints how long it expects to take.
+
+`R101_FAST=1`, independently, shrinks every training loop and rollout to a few steps. It is meant for checking
+that every cell runs (the tests use it), not for learning from the results.
+
+## Videos and captions
+
+Each Part's lesson is `videos/partNN.mp4` (1080p, H.264 and AAC, 3 to 5 minutes, under 15 MB), with its
+captions beside it as `partNN.srt` and `partNN.vtt` and also inside the mp4 as a soft subtitle track. Parts 1 to
+4 are about 15 minutes in all.
+
+The `lesson(N)` cell embeds the video by its relative path, `videos/partNN.mp4`, with the `.vtt` file as its
+caption track. It plays inline in JupyterLab started from the repository folder, after you run the cell. GitHub's notebook preview does not play it, and other notebook front ends may not load a local
+video; in those cases open `videos/partNN.mp4` in any video player (QuickTime and VLC show the built-in
+captions).
+
+## Regenerating notebooks and videos
+
+The notebooks are generated from one Python file per Part in `tools/notebook_builder/nbN/` (see its README).
+The section files contain the quiz answers and the exercise solutions in plain text, so do not read them before
+you have done the quizzes.
+
+```bash
+python tools/notebook_builder/assemble.py 1                                     # 01_geometry.ipynb, without outputs
+python tools/notebook_builder/assemble.py 1 --solutions --out solutions.ipynb   # the same with the solutions filled in
+python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb     # execute it and keep the outputs
+python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fast --device cpu   # quick, on the CPU
+```
+
+`assemble.py 2` and `assemble.py 3` build notebooks 2 and 3 with the Parts written so far. `run_nb.py` prints the
+number of cells that raised an error and exits with status 1 if there were any.
+
+The videos are Manim scenes in `tools/manim_scenes/` with a local text-to-speech voice. Rendering them needs the
+development packages (`pip install -r requirements-dev.txt`), LaTeX and a few system libraries; it has been set
+up on Linux only. `tools/manim_scenes/README.md` lists what to install and the commands; the final render of
+Part 3, for example, is `python tools/manim_scenes/render.py --final 3`.
+
+Tests: `python -m pytest -q tests -m "not slow"` is the quick run (a few minutes). `-m slow` adds the long tests,
+among them `tests/test_notebooks.py`, which executes every notebook in both variants in fast mode on the CPU.
+The tests marked `video` need the development packages.
+
+## The voice
+
+The narration uses the Kokoro voice `af_heart`. Twenty-second samples of three voices are in
+`docs/voice_samples/` (`af_heart.mp3`, `am_michael.mp3`, `bm_george.mp3`). To switch, set `VOICE` in
+`tools/manim_scenes/voice.py` to another Kokoro voice and render the videos again.
+
+## Licences of the vendored models
+
+The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoCo Menagerie; each folder's
+`SOURCE.md` names the upstream commit and its `LICENSE` file holds the licence.
+
+* `assets/franka_emika_panda/`: the Franka Emika Panda, Apache License 2.0.
+* `assets/unitree_g1/`: the Unitree G1 humanoid, BSD 3-Clause licence (Unitree Robotics).
+
+## Layout
+
+```
+01_geometry.ipynb      notebook 1, executed (notebooks 2 to 5 will sit beside it)
+r101/                  the shared package the notebooks import (python -m r101.doctor is the environment check)
+assets/                robot models (MJCF) with their licences
+checkpoints/           small pre-trained weights
+videos/                partNN.mp4 with .srt and .vtt captions
+tools/notebook_builder/  one section file per Part, assemble.py and run_nb.py
+tools/manim_scenes/    the video scenes, the voice and the render tools
+tools/train/           the scripts that write checkpoints/
+tests/                 pytest suite
+docs/                  voice samples, the authoring guide, the design and plans
+```

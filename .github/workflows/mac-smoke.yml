@@ -1,0 +1,22 @@
+# The course on an Apple Silicon Mac: the doctor (a training step on the default device, a MuJoCo render, an
+# H.264 encode), whether PyTorch sees MPS, then every test except the video pipeline's, which includes executing
+# every notebook in both variants in fast mode on the CPU. Runs by hand and on pushes that touch code, not
+# videos: macOS minutes on a private repository count tenfold.
+name: mac-smoke
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["r101/**", "tests/**", "tools/notebook_builder/**", "requirements.txt", ".github/workflows/mac-smoke.yml"]
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -r requirements.txt nbformat nbclient pytest
+      - run: python -m r101.doctor
+      - run: python -c "import torch; print('mps available:', torch.backends.mps.is_available())"
+      - run: R101_FAST=1 python -m pytest -q tests -m "not video"
