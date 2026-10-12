@@ -9,6 +9,7 @@ Every number on screen is computed by r101 when the scene renders.  The facts th
 are asserted below, so the script cannot drift from the mathematics.
 """
 from style import *
+import mujoco
 from r101 import robots
 from r101.geometry import rot2
 from r101.kinematics import fk
@@ -72,19 +73,20 @@ assert len(CHAIN.axes) == 7                                         # "seven joi
 _home, _bent = fk(CHAIN, Q_HOME), fk(CHAIN, Q_BENT)
 assert all(np.allclose(a, b) for a, b in zip(_home[0][:3], _bent[0][:3]))      # "the shoulder stays where it was"
 assert all(not np.allclose(a, b) for a, b in zip(_home[0][3:], _bent[0][3:])) and not np.allclose(_home[1], _bent[1])
+_origins = [F[:3, 3] for F in _home[0]]                             # "1 and 2 share an origin, as do 5 and 6"
+assert np.allclose(_origins[0], _origins[1]) and np.allclose(_origins[4], _origins[5])
+assert all(np.linalg.norm(_origins[k] - _origins[k + 1]) > 0.05 for k in (1, 2, 3, 5))       # the others stand apart
 
 N_CHECK = 1000                                                      # "a thousand random poses"
 
 
 def mujoco_difference():
-    """Largest distance between our tool position and MuJoCo's over N_CHECK random configurations.
-
-    MuJoCo's own forward kinematics is reached through r101.robots (scenes import only style, numpy and r101)."""
+    """Largest distance between our tool position and MuJoCo's over N_CHECK random configurations."""
     rng, site, worst = np.random.default_rng(0), MODEL.site("tcp").id, 0.0
     for _ in range(N_CHECK):
         q = rng.uniform(CHAIN.lower, CHAIN.upper)
         DATA.qpos[:7] = q
-        robots.mujoco.mj_kinematics(MODEL, DATA)
+        mujoco.mj_kinematics(MODEL, DATA)
         worst = max(worst, np.linalg.norm(fk(CHAIN, q)[1][:3, 3] - DATA.site_xpos[site]))
     return worst
 
@@ -288,7 +290,7 @@ class Part03(R101Scene):
                 self.wait(pause)
 
         ghost = frame2d(B, Q_A[0], width=8)
-        name = MathTex(r"T_{1,2}", "(", "q_2", ")", font_size=52).move_to([3.4, 2.2, 0])
+        name = MathTex(r"T_{12}", "(", "q_2", ")", font_size=52).move_to([3.4, 2.2, 0])
         name[2].set_color(Q_C)
         what = label("frame 2, described from frame 1", size=28).next_to(name, DOWN, buff=0.3)
         steps = VGroup(VGroup(T("slide along the link", size=34), T("fixed by how the arm is built", size=28, color=MUTED))
@@ -307,7 +309,7 @@ class Part03(R101Scene):
             self.play(rebuild(ghost, lambda al: frame2d(E, Q_A[0] + al * Q_A[1], width=8)), FadeIn(steps[1]), run_time=2.2)
         self.play(FadeOut(ghost), FadeOut(steps), FadeOut(name), FadeOut(what), run_time=0.6)
 
-        prod = MathTex(r"T_{\text{base},\text{tip}}", "=", r"T_{\text{base},1}(q_1)", r"\,T_{1,2}(q_2)", r"\,T_{2,\text{tip}}",
+        prod = MathTex(r"T_{\text{base},\text{tip}}", "=", r"T_{\text{base},1}(q_1)", r"\,T_{12}(q_2)", r"\,T_{2,\text{tip}}",
                        font_size=44)
         fit(prod, 6.2).move_to([3.4, 2.7, 0])
         M = num_matrix(product2(Q_A), places=2, size=40, colors=[*AXIS_COLORS[:2], X_C], cell=(1.5, 0.85)).move_to([3.9, 0.4, 0])
@@ -405,10 +407,21 @@ class Part03(R101Scene):
         tips = np.array([fk_planar(q_of(al), LENGTHS)[-1] for al in alphas])
         trail_pts = c + s * np.hstack([tips, np.zeros((n + 1, 1))])
 
+        def bare_arm(q, base_opacity=0.0):
+            """The arm of this act, its pedestal faded out so that it does not cover the hole of the ring."""
+            arm = planar_arm(q, LENGTHS, base=c, scale=s)
+            arm.base.set_opacity(base_opacity)
+            return arm
+
+        def swing(arm, q0, q1):
+            """arm_to for the bare arm (arm_to would draw the pedestal again)."""
+            q0, q1 = np.asarray(q0, float), np.asarray(q1, float)
+            return rebuild(arm, lambda al: bare_arm(q0 + al * (q1 - q0)))
+
         def stage(al):
             k = max(1, int(round(al * n)))
             trail = VMobject(color=X_C, stroke_width=3, stroke_opacity=0.75).set_points_as_corners(trail_pts[:k + 1])
-            return VGroup(trail, planar_arm(q_of(alphas[k]), LENGTHS, base=c, scale=s))
+            return VGroup(trail, bare_arm(q_of(alphas[k]), base_opacity=max(0.0, 1.0 - al / 0.15)))   # gone early in the sweep
 
         st = stage(0)
         with self.say("Now ask the question for every pair of angles at once. Sweep the shoulder round and round, "
@@ -418,7 +431,7 @@ class Part03(R101Scene):
             self.play(rebuild(st, stage, rate_func=linear), run_time=max(8.0, tr.get_remaining_duration() + 1.5))
 
         trail = st[0]
-        arm = planar_arm([0.0, PI], LENGTHS, base=c, scale=s)            # the same pose as the end of the sweep
+        arm = bare_arm([0.0, PI])                                       # the same pose as the end of the sweep
         self.remove(st)
         self.add(trail, arm)
         ring = Annulus(inner_radius=s * R_IN, outer_radius=s * R_OUT, color=X_C, fill_opacity=0.28, stroke_width=0).move_to(c)
@@ -437,9 +450,9 @@ class Part03(R101Scene):
             self.bring_to_front(arm)
             self.play(FadeIn(ring), trail.animate.set_stroke(opacity=0.3), run_time=1.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.6))
-            self.play(arm_to(arm, [0.9, 0.0]), Create(outer), FadeIn(rows[0]), run_time=2.2)
+            self.play(swing(arm, [0.0, PI], [0.9, 0.0]), Create(outer), FadeIn(rows[0]), run_time=2.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.4))
-            self.play(arm_to(arm, [0.9, PI]), Create(inner), FadeIn(rows[1]), run_time=2.2)
+            self.play(swing(arm, [0.9, 0.0], [0.9, PI]), Create(inner), FadeIn(rows[1]), run_time=2.2)
 
         target = c + s * np.append(TARGET, 0)
         cross = VGroup(Line(UL, DR), Line(UR, DL)).scale(0.16).set_stroke(INK, 6).move_to(target)
@@ -450,7 +463,7 @@ class Part03(R101Scene):
             self.play(Write(title), Indicate(ring, color=X_C, scale_factor=1.03), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
             self.play(FadeIn(cross, scale=2.0), run_time=0.8)
-            self.play(arm_to(arm, [aim, 0.0]), run_time=1.8)
+            self.play(swing(arm, [0.9, PI], [aim, 0.0]), run_time=1.8)
             self.play(FadeIn(out), Indicate(cross, color=EMPH, scale_factor=1.4), run_time=1.0)
         self.wait(1.0)
         end_act(self)
@@ -476,6 +489,14 @@ class Part03(R101Scene):
         count = VGroup(Integer(len(CHAIN.axes), font_size=56, color=Q_C), T("joints,", size=36),
                        Integer(len(sk.triads), font_size=56), T("frames", size=36)).arrange(RIGHT, buff=0.25)
         count.move_to([3.4, 2.3, 0])
+        # a number beside every frame, so that all seven can be counted where two share an origin
+        pair12, pair56 = T("1, 2", size=28), T("5, 6", size=28)
+        numbers = [pair12[0], pair12[1:], T("3", size=28), T("4", size=28), pair56[0], pair56[1:], T("7", size=28)]
+        at = [t.axes[0].get_start() for t in sk.triads]                     # the frame origins on screen
+        for tag, k, offset in [(pair12, 0, (-0.55, -0.25)), (numbers[2], 2, (-0.44, -0.16)), (numbers[3], 3, (0.0, 0.43)),
+                               (pair56, 4, (-0.62, 0.41)), (numbers[6], 6, (0.27, 0.33))]:
+            tag.move_to(at[k] + np.array([*offset, 0.0]))
+        shared = label("1 and 2 share an origin, as do 5 and 6", size=26).move_to([3.4, 1.55, 0])
         recipe = VGroup(T("each frame:", size=32, color=MUTED), T("a fixed offset, from the model file", size=32),
                         T("then a turn about its blue axis", size=32, color=Q_C)).arrange(DOWN, buff=0.3)
         recipe.move_to([3.4, 0.2, 0])
@@ -487,7 +508,9 @@ class Part03(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 18.0))
             self.play(FadeIn(robot_name), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 11.0))
-            self.play(LaggedStart(*[FadeIn(t, scale=0.5) for t in sk.triads], lag_ratio=0.5), FadeIn(count), run_time=3.5)
+            self.play(LaggedStart(*[AnimationGroup(FadeIn(t, scale=0.5), FadeIn(n)) for t, n in zip(sk.triads, numbers)],
+                                  lag_ratio=0.5), FadeIn(count), run_time=3.5)
+            self.play(FadeIn(shared), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             self.play(FadeIn(recipe[:2]), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 2.4))
@@ -513,7 +536,7 @@ class Part03(R101Scene):
         with self.say("Multiply seven four by four matrices, and out comes the pose of the hand: where it is, and "
                       "which way it points. Bend the elbow, and the forearm and the hand follow, while the "
                       "shoulder stays where it was.") as tr:
-            self.play(FadeOut(count), FadeOut(recipe), run_time=0.5)
+            self.play(FadeOut(count), FadeOut(recipe), FadeOut(shared), *[FadeOut(n) for n in numbers], run_time=0.5)
             self.play(Write(prod), FadeIn(M), FadeIn(eq), run_time=1.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 9.4))
             self.play(Create(pos_box), FadeIn(pos_tag), Indicate(sk.tool, color=X_C, scale_factor=1.8), run_time=1.2)
