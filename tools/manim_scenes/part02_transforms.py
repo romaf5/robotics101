@@ -545,8 +545,10 @@ class Part02(R101Scene):
         world = triad(np.eye(3), length=L, labels=True).shift(o)
         world.axes.set_opacity(0.35)
         # The moving frame starts on the world triad and is as long, so it sweeps every spot near the letters; they
-        # are drawn in front of it instead, with an outline in the background colour that masks an arrow under them.
-        world.labels.set_stroke(BG_C, width=8, background=True)
+        # are drawn in front of it instead.  Only "y" has a red shaft running under it for seconds, so only "y" gets
+        # an outline in the background colour that masks the arrow under it: on "z", which the green arrowhead only
+        # crosses, an outline would cut a notch out of that head.
+        world.labels[1].set_stroke(BG_C, width=8, background=True)
         w = log_so3(R_POSE)
 
         def pose_at(al, be):
