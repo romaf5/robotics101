@@ -33,7 +33,7 @@ optimisation: measure the error at the hand, convert it into a small change of t
 
 This is also where a thread of the course starts: **your controller becomes the teacher**. The IK solver of this
 Part is what later drives the scripted expert that demonstrates pick-and-place to the learned policies of
-notebook 4.
+Parts 16 to 19.
 
 **Notation.** $q$ is the vector of joint angles (the configuration), in radians, each measured counter-clockwise
 from the previous link. $x$ is where the hand is (task space): a position in metres for the planar arm, a full
@@ -53,7 +53,7 @@ from r101.geometry import make_T, exp_so3, log_so3, rotz       # Part 2
 from r101.kinematics import fk_planar, Chain, fk               # Part 3
 from r101.robots import load_panda, panda_chain, PANDA_HOME
 
-links = np.array([1.0, 0.8])                                 # link links of this Part's planar arm, in metres
+links = np.array([1.0, 0.8])                                 # link lengths of this Part's planar arm, in metres
 TIP = PALETTE[3]                                               # the hand is drawn in yellow, here and in the video
 
 def sketch_arm(ax, q, color=INK2, label=None, alpha=1.0):
@@ -227,7 +227,7 @@ circle in the plane of $(\dot q_1, \dot q_2)$. A matrix maps a circle to an elli
 $J \dot q$ that this budget can buy form an ellipse. It is called the **manipulability ellipse**.
 
 The singular value decomposition, $J = U\,\Sigma\,V^\top$, describes it exactly: the axes of the ellipse point
-along the columns of $U$, and their half-links are the singular values $\sigma_1 \ge \sigma_2$. Along the
+along the columns of $U$, and their half-lengths are the singular values $\sigma_1 \ge \sigma_2$. Along the
 long axis the tip is fast for little joint motion. Along the short axis it is slow.
 """))
 
@@ -251,7 +251,7 @@ for i in range(2):
 right.set(xlim=(-1.6, 2.4), ylim=(-0.6, 3.0), aspect="equal")
 finish(right, "The tip velocities they produce (m/s), drawn at the tip", "x (m)", "y (m)")
 plt.tight_layout(); plt.show()
-print("singular values of J:", S.round(3), "  = the half-links of the two black axes")
+print("singular values of J:", S.round(3), "  = the half-lengths of the two black axes")
 """))
 
 CELLS.append(md(r"""
@@ -276,7 +276,7 @@ for bend in np.deg2rad(np.r_[np.linspace(110, 0, 34), np.zeros(8)]):           #
     arm_line.set_data(*points.T)
     ellipse_line.set_data(*(points[-1][:, None] + 0.35 * J @ joint_rates))      # drawn at 0.35 of its true size
     s = np.linalg.svd(J, compute_uv=False)
-    ax.set_title(f"elbow {np.rad2deg(bend):3.0f}°    singular values {s[0]:.2f} and {s[1]:.2f}")
+    ax.set_title(f"elbow {np.rad2deg(bend):3.0f}°    σ = {s[0]:.2f}, {s[1]:.2f}")
     clip.append(fig_to_frame(fig))
 plt.close(fig)
 show_video(clip, fps=12, width=480)
@@ -337,7 +337,7 @@ CELLS += quiz_cells("4.1",
      "The hand is at the outer edge of the workspace: a Jacobian only loses rank where the arm is fully stretched",
      "Nothing is lost for the hand: only one combination of joint speeds has become redundant, as on a 7-joint arm"],
     "A",
-    "The singular values are the half-links of the manipulability ellipsoid. A zero means the ellipsoid is flat: "
+    "The singular values are the half-lengths of the manipulability ellipsoid. A zero means the ellipsoid is flat: "
     "the hand velocities the arm can produce no longer fill all six dimensions, and the direction along the "
     "missing axis (a translation, a rotation, or a mix) cannot be produced at any joint speed. Joint limits do "
     "not appear in the Jacobian at all: it is a derivative of the forward kinematics, which knows nothing about "
@@ -444,6 +444,13 @@ def _tests(fn):
     assert not np.allclose(got, q + [0.0, -0.1]), "that is alpha * J @ e; the step uses the transpose, alpha * J.T @ e"
     assert not (np.allclose(got, q + [0.5, 0.0]) or np.allclose(got, q + [0.1, 0.0])), (
         "that is a pseudo-inverse (or solve) step; this exercise asks for the transpose, alpha * J.T @ e")
+    for name, other in globals().items():            # a notebook variable used where the argument `lengths` belongs
+        if name != "lengths" and isinstance(other, (list, tuple, np.ndarray)) and np.shape(other) == (2,) \
+                and np.issubdtype(np.asarray(other).dtype, np.number) and not np.allclose(other, L):
+            with_global = q + alpha * jacobian_planar(q, other).T @ (target - fk_planar(q, other)[-1])
+            assert not np.allclose(got, with_global), (
+                f"the result matches an arm with link lengths {np.asarray(other)}, the notebook variable `{name}`: "
+                f"use the `lengths` argument of the function (here {L})")
     assert np.allclose(got, q + [0.2, 0.1]), f"expected {(q + [0.2, 0.1]).round(4)}, got {got.round(4)}"
 
     # At the target the error is zero, so nothing moves.
@@ -497,6 +504,7 @@ def _tests(fn):
         "that is the undamped pseudo-inverse step (1/s per direction): the damping term is missing")
     assert not np.allclose(got, [2 / 4.1, 0.1 / 0.11]), "the damping enters squared: J J^T + damping**2 * I"
     assert not np.allclose(got, [2.0, 0.1]), "that is J.T @ e: the factor (J J^T + damping^2 I)^-1 is missing"
+    assert not np.allclose(got, [1 / 4.01, 1 / 0.02]), "that is (J J^T + damping^2 I)^-1 e: the J.T in front is missing"
     want = np.array([2 / 4.01, 0.1 / 0.02])
     assert np.allclose(got, want), f"diagonal J: expected {want.round(4)} from s / (s^2 + damping^2), got {got.round(4)}"
 
@@ -508,7 +516,12 @@ def _tests(fn):
     # More joints than task dimensions (6 x 7, as on the Panda): the identity matrix must be m x m, not n x n.
     rng = np.random.default_rng(0)
     J67, e6 = rng.normal(size=(6, 7)), rng.normal(size=6)
-    wide = np.asarray(fn(J67, e6, 0.2), dtype=float)
+    try:
+        wide = fn(J67, e6, 0.2)
+    except ValueError as error:
+        raise AssertionError("6 x 7 Jacobian: the shapes do not fit. J J^T is m x m (6 x 6 here), so the identity "
+                             f"added to it must be m x m too, not n x n ({error})") from None
+    wide = np.asarray(wide, dtype=float)
     assert wide.shape == (7,), f"for a 6 x 7 Jacobian return 7 numbers, got shape {wide.shape}"
     U, S, Vt = np.linalg.svd(J67, full_matrices=False)
     closed_form = Vt.T @ (S / (S**2 + 0.2**2) * (U.T @ e6))
@@ -611,16 +624,18 @@ CELLS.append(md(r"""
   for zero, and asks for joint moves of up to 17 radians (almost three full turns) in one step. The arm is flung
   across the workspace, the error jumps to several metres, and the cycle starts again. It never settles.
 * **Damping with $\lambda = 0.1$** keeps every step below one radian, but the arm is still restless: the error
-  hops between about 0.2 and 0.3 m, and the joints are still moving in the last step. **With $\lambda = 0.3$**
+  hops between about 0.2 and 0.3 m, and the joints are still moving in the last step. Each step overshoots
+  through the straight pose, so the elbow keeps flipping from one side to the other. **With $\lambda = 0.3$**
   the arm reaches the closest point in under ten iterations and stops there (its joint move in the last step is
   zero).
 * The **transpose** is calm, as promised, and slow: it never moves a joint by more than a tenth of a radian,
   and after 40 steps it is still creeping towards the closest point.
 
-So $\lambda$ is a dial. Small: fast, and twitchy near a singularity. Large: calm, and a little slower
-everywhere (two more iterations on the ordinary target above). Together with the limit on the error it caps
-the joint move of any single step at $\text{max\_error} / (2\lambda)$: here 1 rad for $\lambda = 0.1$ and a third
-of that for $\lambda = 0.3$.
+So $\lambda$ is a dial. Small: fast, and twitchy near a singularity. Large: calm, and slower along weak
+directions (two more iterations on the ordinary target above). How much damping is enough depends on how large
+an error the step is asked to remove at the singularity: with the 20 cm limit used here, the arm settles for
+$\lambda$ of about 0.2 and above. Together with that limit, $\lambda$ caps the joint move of any single step at
+$\text{max\_error} / (2\lambda)$: here 1 rad for $\lambda = 0.1$ and a third of that for $\lambda = 0.3$.
 """))
 
 CELLS += quiz_cells("4.2",
@@ -743,9 +758,11 @@ plt.tight_layout(); plt.show()
 
 CELLS.append(md(r"""
 **What to notice.** The error starts at 0.78 (metres and radians mixed) and for three iterations falls by 0.2
-each time: that is the limit on the error per step. Once the error is below the limit the method is nearly
-Newton's: 0.18, then 0.016, then 0.0008, then below the tolerance of 0.0001. Six iterations in all, and each
-one costs a forward-kinematics pass, a Jacobian and a 6×6 linear solve.
+each time: that is the limit on the error per step. Once the error is below the limit it falls by a roughly
+constant factor, about twenty per step: 0.18, then 0.016, then 0.0008, then below the tolerance of 0.0001. That
+is the straight line of damped least squares from 4.4 (here with $\lambda = 0.05$), not the digit-doubling of
+Newton's method. Six iterations in all, and each one costs a forward-kinematics pass, a Jacobian and a 6×6
+linear solve.
 """))
 
 CELLS.append(md(r"""
@@ -780,7 +797,8 @@ CELLS.append(md(r"""
 **What to notice**
 
 * From a start near the answer, every target of this sample is solved. From the home pose, roughly three in
-  four are. (This is a small sample. Over 600 targets the package's tests measured 98% and 83%.)
+  four are. (This is a small sample. Over 600 targets, measured when the package was built: 98% from near the
+  goal and 83% from home.)
 * Every target here is reachable, so each failure is a failure of the method, not of the arm. Damped least
   squares is a **local** method, like gradient descent on a non-convex loss: where it ends up depends on where
   it starts.
@@ -854,9 +872,9 @@ CELLS.append(md(r"""
 * A circle for the hand is seven smooth curves for the joints, and none of them looks like a circle. Joints 4
   and 6 (the elbow and the wrist) do most of the work here.
 * **This is the teacher taking shape.** The scripted pick-and-place expert of notebook 4 works exactly like
-  this cell: a short list of hand poses (above the cube, down, lift, above the zone), `ik_dls` from the
-  previous solution, and the joint angles that come out are what the arm is told to follow. The policies of
-  Parts 16 to 19 learn by imitating its demonstrations.
+  this cell: a short list of hand poses (above the cube, down, lift, above the zone), computed from the cube's
+  true position in the simulator, then `ik_dls` from the previous solution, and the joint angles that come out
+  are what the arm is told to follow. The policies of Parts 16 to 19 learn by imitating its demonstrations.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 4.6
@@ -1016,7 +1034,7 @@ CELLS.append(md(r"""
 > carry a large load along its length with little joint torque, which is why you lock your elbows to hold
 > something heavy.
 >
-> **The model is the limit of accuracy.** IK returns joint angles for the arm in the model. Link links that
+> **The model is the limit of accuracy.** IK returns joint angles for the arm in the model. Link lengths that
 > are off by a millimetre and encoders that are off by a tenth of a degree move the real hand by millimetres,
 > so precise tasks close the loop with a camera or a touch sensor instead of trusting kinematics alone.
 """))
@@ -1030,7 +1048,7 @@ CELLS.append(md(r"""
 * **The Jacobian is the local linear map from joint velocity to hand velocity. Column $i$ is what joint $i$
   does to the hand when it turns alone**: axis crossed with lever arm, and (in 3-D) the axis itself.
 * A **singularity** is a pose where $J$ loses rank: the hand loses a direction, and inverting $J$ asks for
-  unbounded joint speeds. The singular values of $J$ are the half-links of the manipulability ellipse, and
+  unbounded joint speeds. The singular values of $J$ are the half-lengths of the manipulability ellipse, and
   they show a singularity coming.
 * **IK follows the Jacobian backwards in small steps.**
 

@@ -117,6 +117,11 @@ _HANDS = [fk(CHAIN, q)[1] for q in SWEEP]
 assert max(np.linalg.norm(T[:3, 3] - T_GOAL[:3, 3]) for T in _HANDS) < 1e-4                 # "the hand stays exactly where it is"
 assert max(np.linalg.norm(log_so3(T[:3, :3] @ T_GOAL[:3, :3].T)) for T in _HANDS) < 1e-3
 assert np.linalg.norm(SWEEP_ELBOW[0] - SWEEP_ELBOW[-1]) > 0.3                               # "the elbow can swing"
+# The sweep takes equal steps in joint space, and near the solution those steps hardly move the drawn arm: joints 1
+# and 3 are almost coaxial there and counter-rotate, so the elbow covers under half a millimetre per step, against
+# five further out.  The video therefore moves along the sweep by the distance the elbow has travelled.
+SWEEP_ARC = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(SWEEP_ELBOW, axis=0), axis=1))]
+assert min(SWEEP_ARC[-1] - SWEEP_ARC[SWEEP_MID], SWEEP_ARC[SWEEP_MID]) > 0.25              # a visible swing to either side
 
 
 def deg(q):
@@ -178,7 +183,7 @@ class Part04(R101Scene):
         angle_tag = T("joint angles", size=30, color=MUTED).move_to([3.5, 2.4, 0])
         hand_tag = T("where the hand is (metres)", size=30, color=MUTED).move_to([3.5, -0.2, 0])
         down = Arrow([3.5, 1.2, 0], [3.5, 0.3, 0], buff=0, color=INK, stroke_width=4, tip_length=0.22)
-        fk_tag = label("forward kinematics", size=28).next_to(down, RIGHT, buff=0.25)
+        fk_tag = label("forward kinematics", size=28).next_to(down, LEFT, buff=0.25)     # on the left: 3.5 - 0.25 - width stays inside
         readout = VGroup(angle_tag, angles, down, fk_tag, hand_tag, hand)
 
         goal = at(base, TARGET_HOOK, s)
@@ -282,7 +287,7 @@ class Part04(R101Scene):
 
         product = VGroup(T("hand velocity", size=32, color=X_C), T("=", size=32), T("J", size=36, slant=ITALIC),
                          T("×", size=32), T("joint speeds", size=32, color=Q_C)).arrange(RIGHT, buff=0.22)
-        product.move_to([3.6, -1.6, 0])
+        fit(product, 5.8).move_to([3.6, -1.6, 0])            # 3.6 + 2.9 = 6.5: inside the safe area
         local = fit(T("valid at this pose only", size=32, color=EMPH), 5.6).next_to(product, DOWN, buff=0.5)
         live = [always_redraw(lambda i=i: velocity_arrow(arm.ee.get_center(), jacobian_planar(arm.q, L)[:, i], k))
                 for i in range(2)]
@@ -377,7 +382,8 @@ class Part04(R101Scene):
                       "thinner. With the arm fully straight, it collapses into a line. The hand can still move "
                       "sideways, but not along the arm, however fast the joints turn. This pose is called a "
                       "singularity.") as tr:
-            self.play(FadeOut(side), FadeIn(width), run_time=1.0)
+            self.play(FadeOut(side), run_time=0.5)
+            self.play(FadeIn(width), run_time=0.5)
             self.play(rebuild(drawn, lambda al: stage(BEND_0 * (1 - al))),
                       UpdateFromAlphaFunc(width[1], set_width), run_time=7.5)
             self.wait(max(0.1, tr.get_remaining_duration() - 7.4))
@@ -445,7 +451,7 @@ class Part04(R101Scene):
             advance(2, 1.4)
         with self.say("Each step uses a fresh Jacobian, because the old one is out of date as soon as the arm "
                       "moves. A few more steps, and the hand is on the target. This is inverse kinematics as "
-                      "iteration, and it works for any arm.") as tr:
+                      "iteration, and it applies to any arm.") as tr:
             self.wait(1.0)
             for i in range(3, len(IN_Q)):
                 advance(i, 1.0)
@@ -574,22 +580,30 @@ class Part04(R101Scene):
                       "error has six parts.") as tr:
             self.play(FadeIn(floor), FadeIn(robot), FadeIn(goal), FadeIn(goal_tag), run_time=1.2)
             self.play(rebuild(robot, along_history), run_time=3.2)
-            self.play(FadeIn(n_joints[0]), Indicate(robot[2], color=Q_C, scale_factor=1.3), run_time=1.2)
+            self.play(FadeIn(n_joints[0]),
+                      LaggedStart(*[Indicate(ring, color=Q_C, scale_factor=1.5) for ring in robot[2]], lag_ratio=0.3),
+                      run_time=1.4)
             self.wait(max(0.1, tr.get_remaining_duration() - 7.6))
             self.play(FadeIn(n_hand[0]), FadeIn(n_hand[1]), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.8))
             self.play(FadeIn(grid), FadeIn(j_tag), FadeIn(n_hand[2]), FadeIn(n_joints[1]), run_time=1.4)
             self.wait(max(0.1, tr.get_remaining_duration()))
 
-        # The elbow's tour: from the solution to one end of the null-space sweep, to the other end, and back.
-        last = len(SWEEP) - 1
-        tour = np.r_[np.arange(SWEEP_MID, last + 1), np.arange(last, -1, -1), np.arange(0, SWEEP_MID + 1)]
-        lowest, highest = np.minimum.accumulate(tour), np.maximum.accumulate(tour)
+        # The elbow's tour: from the solution to one end of the null-space sweep, to the other end, and back,
+        # at a steady speed of the elbow on screen (see SWEEP_ARC).
+        seen = {"lo": SWEEP_MID, "hi": SWEEP_MID}
 
-        def along_tour(alpha):
-            n = int(round(alpha * (len(tour) - 1)))
-            lo, hi = lowest[n], max(highest[n], lowest[n] + 1)
-            return sketch(SWEEP[tour[n]], trail=SWEEP_ELBOW[lo:hi + 1])
+        def leg(arc_from, arc_to):
+            """Animation builder: the arm along the sweep from elbow distance `arc_from` to `arc_to`."""
+            def build(alpha):
+                arc = arc_from + alpha * (arc_to - arc_from)
+                n = int(np.clip(np.searchsorted(SWEEP_ARC, arc), 0, len(SWEEP) - 1))
+                seen["lo"], seen["hi"] = min(seen["lo"], n), max(seen["hi"], n)
+                lo, hi = seen["lo"], max(seen["hi"], seen["lo"] + 1)
+                return sketch(SWEEP[n], trail=SWEEP_ELBOW[lo:hi + 1])
+            return build
+
+        arc_mid, arc_end = SWEEP_ARC[SWEEP_MID], SWEEP_ARC[-1]
 
         spare = T(f"{cols} − {rows} = {cols - rows} freedom to spare", size=34, color=EMPH).move_to([3.7, 2.0, 0])
         name = T("the null space", size=46, color=EMPH).move_to([3.7, 0.6, 0])
@@ -601,9 +615,8 @@ class Part04(R101Scene):
             self.play(FadeIn(spare), run_time=0.6)
             self.wait(max(0.1, tr.get_remaining_duration() - 12.6))
             self.play(Indicate(robot[2][1], color=Q_C, scale_factor=1.8), FadeIn(still), run_time=1.0)
-            half = len(tour) // 2
-            self.play(rebuild(robot, lambda al: along_tour(al * half / (len(tour) - 1)), rate_func=smooth), run_time=5.0)
+            self.play(rebuild(robot, leg(arc_mid, arc_end)), run_time=3.4)
             self.play(Write(name), run_time=1.2)
-            self.play(rebuild(robot, lambda al: along_tour((half + al * (len(tour) - 1 - half)) / (len(tour) - 1)),
-                              rate_func=smooth), run_time=max(3.0, tr.get_remaining_duration() - 0.2))
+            self.play(rebuild(robot, leg(arc_end, 0.0)), run_time=4.2)
+            self.play(rebuild(robot, leg(0.0, arc_mid)), run_time=max(2.4, tr.get_remaining_duration() - 0.2))
         self.wait(0.8)
