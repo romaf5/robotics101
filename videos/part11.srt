@@ -80,7 +80,7 @@ belief is a bell curve, and only two numbers are needed:
 
 21
 00:01:20,305 --> 00:01:22,841
-where its center is, and how wide it is.
+where its centre is, and how wide it is.
 
 22
 00:01:22,933 --> 00:01:27,177
@@ -100,7 +100,7 @@ bell curve, narrower than both. This is the Kalman filter.
 
 26
 00:01:39,300 --> 00:01:44,074
-Where does the new center land? Between the prediction and the measurement, and
+Where does the new centre land? Between the prediction and the measurement, and
 
 27
 00:01:44,174 --> 00:01:48,147
