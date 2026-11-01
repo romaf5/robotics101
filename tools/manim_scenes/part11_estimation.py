@@ -336,7 +336,7 @@ class Part11(R101Scene):
         axis_tag = T("position", size=26, color=MUTED).move_to([5.7, self.AX_Y - 0.35, 0])
         belief = self.bell(MU_0[0], P_0[0, 0], EST_C, fill=0.35)
         center = Dot([MU_0[0], self.AX_Y, 0], radius=0.09, color=EST_C)
-        center_tag = T("center", size=28, color=EST_C).next_to(center, DOWN, buff=0.2)
+        center_tag = T("centre", size=28, color=EST_C).next_to(center, DOWN, buff=0.2)
         half = self.AX_Y + self.HS * 0.6 / np.sqrt(2 * np.pi * P_0[0, 0])       # the curve's height one sigma out
         sd0 = np.sqrt(P_0[0, 0])
         width = DoubleArrow([MU_0[0] - sd0, half, 0], [MU_0[0] + sd0, half, 0], buff=0, color=INK, stroke_width=3, tip_length=0.15)
@@ -346,7 +346,7 @@ class Part11(R101Scene):
         count = T(f"{N_CELLS} numbers", size=34, color=MUTED).move_to([2.6, 0.2, 0])       # clear of the curve's own labels
         two = T("2 numbers", size=34, color=MUTED).move_to(count)
         with self.say("Storing a probability for every place is expensive. So assume the belief is a bell curve, and "
-                      "only two numbers are needed: where its center is, and how wide it is.") as tr:
+                      "only two numbers are needed: where its centre is, and how wide it is.") as tr:
             self.play(FadeIn(axis), FadeIn(axis_tag), FadeIn(cells), FadeIn(count), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 8.0))
             self.play(FadeOut(cells), FadeOut(count), FadeIn(belief), FadeIn(two), run_time=1.5)
@@ -412,7 +412,7 @@ class Part11(R101Scene):
                       UpdateFromAlphaFunc(readout[1], lambda m, al: m.set_value(fuse(sig(al))[2]).next_to(readout[0], DOWN, buff=0.25)),
                       run_time=run_time)
 
-        with self.say("Where does the new center land? Between the prediction and the measurement, and how far "
+        with self.say("Where does the new centre land? Between the prediction and the measurement, and how far "
                       "across is a single number, the Kalman gain. With a precise sensor the gain is near one, and "
                       "the estimate jumps to the measurement. With a poor sensor it is near zero, and the estimate "
                       "stays with the prediction. The gain is a dial for trust.") as tr:

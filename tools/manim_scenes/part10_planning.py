@@ -1,6 +1,7 @@
 """Part 10 - motion planning.
 
-Hook: a controller follows the steady motion straight through an obstacle; which motion should be commanded?
+Hook: a tracking controller follows the steady motion straight through an obstacle, and MPPI's variations of its
+      plan cannot tell whether a route exists at all; which motion should be commanded?
 Act 1: the arm's two joint angles as the axes of a second picture, in which the whole arm is one point.
 Act 2: every posture is tested for collision, and the two discs become two curved stripes: configuration space.
 Act 3: the picture as a grid: Dijkstra's flood, A* heading for the goal, and the arm replaying the path.
@@ -353,14 +354,17 @@ class Part10(R101Scene):
         room = self.room()
         room.shift(3.7 * RIGHT)                                 # centred for the hook
         shift = np.array([3.7, 0, 0])
-        with self.say("This arm has to move from here, to here. A controller can take it there: just turn both "
-                      "joints steadily. But a controller does not look where it is going, and this motion runs "
-                      "straight through an obstacle.") as tr:
+        with self.say("This arm has to move from here, to here. A tracking controller follows any path, even through "
+                      "an obstacle. MPPI varied its plan to get round one obstacle, but cannot tell if a cluttered "
+                      "room has a route at all.") as tr:
             self.play(FadeIn(self.discs), FadeIn(self.start_ghost), FadeIn(self.arm), FadeIn(self.names[0]), run_time=1.2)
             self.play(FadeIn(self.ghost), FadeIn(self.names[1]), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 9.0))
+            # the steady motion, from "A tracking controller" to "MPPI", through one disc and then the other; the
+            # discs are lit on "a cluttered room"
+            self.wait(max(0.1, tr.get_remaining_duration() - 11.1))
             self.play(rebuild(self.arm, lambda al: arm(Q_START + al * (Q_GOAL - Q_START)).shift(shift), rate_func=linear),
                       run_time=5.0)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.9))
             self.play(Indicate(self.discs, color=EMPH, scale_factor=1.15), run_time=1.2)
         question = T("Which motion should we command?", size=44, color=LIT_C).move_to([0, 3.0, 0])
         with self.say("So which motion should we command? Choosing it is called planning. And the idea that makes "
@@ -424,7 +428,7 @@ class Part10(R101Scene):
                       run_time=0.7)
 
         with self.say("Now bring in the obstacles. Take any point, put the arm in that posture, and ask one question: "
-                      "does the arm touch something? If it does, color the point in.") as tr:
+                      "does the arm touch something? If it does, colour the point in.") as tr:
             self.play(FadeIn(self.discs), run_time=1.0)
             self.wait(1.0)
             probe(0, 1.6)
@@ -521,7 +525,7 @@ class Part10(R101Scene):
             row[1].set_value(total)                             # lay the row out for the widest value it will show
             row.arrange(RIGHT, buff=0.25).move_to([RIGHT_PANEL[0], y, 0])
             row[1].set_value(0).next_to(row[0], RIGHT, buff=0.25)
-        with self.say("The picture is a grid of cells, so it can be searched. Dijkstra's algorithm floods outward "
+        with self.say("The picture is a grid of cells, so it can be searched. Dijkstra's algorithm floods outwards "
                       "from the start in every direction, until the flood reaches the goal.") as tr:
             self.wait(1.5)
             self.play(FadeIn(rows[0][0]), FadeIn(rows[0][1]), run_time=0.6)
@@ -587,7 +591,7 @@ class Part10(R101Scene):
         cs, panel = self.panel()
         ends = self.ends(cs)
         recipe = VGroup(T("1.  pick a random point", size=34), T("2.  find the nearest tree point", size=34),
-                        T("3.  step toward it, if free", size=34))
+                        T("3.  step towards it, if free", size=34))
         recipe.arrange(DOWN, buff=0.6, aligned_edge=LEFT)
         fit(recipe, 5.6).move_to([-3.5, 0.2, 0])
         name = T("a rapidly-exploring random tree", size=32, color=EMPH).next_to(recipe, UP, buff=0.8)
@@ -611,7 +615,7 @@ class Part10(R101Scene):
 
         with self.say("So do not fill in the picture. Sample it. A rapidly exploring random tree starts as a single "
                       "point. Pick a random spot. Find the nearest point of the tree. And grow one short step "
-                      "toward the spot, if that step is free.") as tr:
+                      "towards the spot, if that step is free.") as tr:
             self.play(FadeIn(panel), FadeIn(ends), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 11.8))
             self.play(FadeIn(name), FadeIn(recipe), Indicate(ends[0], color=INK, scale_factor=1.5), run_time=1.5)
@@ -679,7 +683,7 @@ class Part10(R101Scene):
         arrow = MathTex(r"\rightarrow", font_size=36, color=MUTED)
         new_cost = T(f"{AFTER['cost'][J]:.2f} rad", size=32, color=EMPH)
         costs = VGroup(old_cost, arrow, new_cost).arrange(RIGHT, buff=0.25).move_to([RIGHT_PANEL[0], -3.3, 0])
-        with self.say("Then the new point is offered to its neighbors as a shortcut. This branch reached the start "
+        with self.say("Then the new point is offered to its neighbours as a shortcut. This branch reached the start "
                       "by a detour. Through the new point, its way back is shorter. So it drops its old parent, and "
                       "is rewired through the new point.") as tr:
             # (each play below also holds its last picture until the next clause: see then_hold)
