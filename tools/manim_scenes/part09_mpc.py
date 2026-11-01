@@ -46,7 +46,7 @@ assert from_upright(X_OPEN[N_PLAN]) > 1.0                       # "the pole miss
 assert NUDGE < 0.25 * np.abs(U_PLAN).max()                      # "a small nudge": well below the plan's own forces
 
 # ---- acts 1 and 3: MPPI in the receding-horizon loop, with a hard push while it balances
-H, K, SIGMA, LAM = 50, 256, 4.0, 1.0                           # the notebook's settings and its run (9.5)
+H, N, SIGMA, LAM = 50, 256, 4.0, 1.0                           # the notebook's settings and its run (9.5); N sampled plans
 PUSH, PUSH_AT, N_RUN, T_FAN = 20.0, 160, 275, 18
 T_WARM = 14                                                     # act 1 shows the warm start made at this step
 
@@ -60,7 +60,7 @@ _rng, _x, _U = np.random.default_rng(1), X_HANG, np.zeros((H, 1))
 X_RUN, PRED, U_BEFORE, U_AFTER = [_x], [], [], []
 for _t in range(N_RUN + 1):
     U_BEFORE.append(_U)
-    _U, _ = mppi(step, cost, _x, _U, K, SIGMA, LAM, _rng, u_limit=U_MAX)          # plan from the measured state
+    _U, _ = mppi(step, cost, _x, _U, N, SIGMA, LAM, _rng, u_limit=U_MAX)          # plan from the measured state
     U_AFTER.append(_U)
     PRED.append(from_upright(rollout(step, _x, _U)))                               # what this plan expects
     if _t < N_RUN:
@@ -82,10 +82,10 @@ assert np.all(np.diff(ANG[PUSH_AT + PUSH_LEN:FALLING + 1]) > 0) and FALLING < BA
 
 # ---- act 2: one MPPI update at one state of that run
 X_NOW, U_NOM = X_RUN[T_FAN], U_BEFORE[T_FAN]
-U_NEW, FAN = mppi(step, cost, X_NOW, U_NOM, K, SIGMA, LAM, np.random.default_rng(2), u_limit=U_MAX)
+U_NEW, FAN = mppi(step, cost, X_NOW, U_NOM, N, SIGMA, LAM, np.random.default_rng(2), u_limit=U_MAX)
 EPS = FAN["U"] - U_NOM
 N_SHOWN = 64
-SHOWN = np.argsort(FAN["costs"])[np.linspace(0, K - 1, N_SHOWN).astype(int)][::-1]     # expensive first, cheapest on top
+SHOWN = np.argsort(FAN["costs"])[np.linspace(0, N - 1, N_SHOWN).astype(int)][::-1]     # expensive first, cheapest on top
 GOODNESS = 1 - (FAN["costs"] - FAN["costs"].min()) / np.ptp(FAN["costs"])              # 1 = cheapest sample
 LAM_HOT = 10000.0
 
@@ -95,8 +95,8 @@ def counted(lam):
     return 1.0 / np.sum(mppi_weights(FAN["costs"], lam) ** 2)
 
 
-assert K >= 200                                                 # "hundreds of copies"
-assert counted(LAM_HOT) > 0.95 * K and counted(LAM) < 10        # "the weight collapses onto the few best samples"
+assert N >= 200                                                 # "hundreds of copies"
+assert counted(LAM_HOT) > 0.95 * N and counted(LAM) < 10        # "the weight collapses onto the few best samples"
 
 # ---- act 4: a kinematic two-link arm, an obstacle, and a cost with a collision indicator in it
 ARM_L, ARM_DT, QD_MAX, HIT_COST = np.array([1.0, 1.0]), 0.05, 2.0, 100.0
@@ -255,7 +255,7 @@ class Part09(R101Scene):
         with self.say("Plan a short way ahead, act on the first step, and look again: re-planning turns even rough "
                       "guesses into a controller.") as tr:
             self.takeaway_over_window(tr)
-        with self.say("That fills in planning and control in the loop, and it closes notebook two. Next, we plan "
+        with self.say("That fills in planning and control in the loop, and it closes notebook 2. Next, we plan "
                       "paths through a cluttered world."):
             outro = loop_outro(self, 9)        # the shared helper returns 6 s in, already past "we plan paths"
             self.play(outro[1].boxes["plan"].animate(rate_func=there_and_back).scale(1.15), run_time=1.2)
@@ -428,14 +428,14 @@ class Part09(R101Scene):
 
         def fan(lam=None, coloured=True):
             """The shown samples; with `lam`, each one's opacity and width follow its MPPI weight."""
-            w = np.ones(K) if lam is None else mppi_weights(FAN["costs"], lam) / mppi_weights(FAN["costs"], lam).max()
+            w = np.ones(N) if lam is None else mppi_weights(FAN["costs"], lam) / mppi_weights(FAN["costs"], lam).max()
             return VGroup(*[curve(FAN["X"][k], color=shade(k) if coloured else MUTED, stroke_width=1.5 + 3.5 * w[k] * (lam is not None),
                                   opacity=0.07 + 0.93 * w[k]) for k in SHOWN])
 
         samples = fan(coloured=False)
-        copies_tag = T(f"{K} noisy copies of the plan", size=32).move_to([3.7, 2.4, 0])
+        copies_tag = T(f"{N} noisy copies of the plan", size=32).move_to([3.7, 2.4, 0])
         box = VGroup(T("next states  =  step(states, controls)", size=28, color=EMPH),
-                     label(f"{K} states in, {K} states out, in one call", size=26)).arrange(DOWN, buff=0.2)
+                     label(f"{N} states in, {N} states out, in one call", size=26)).arrange(DOWN, buff=0.2)
         fit(box, 5.4).move_to([3.7, 1.2, 0])                   # the plot ends at x = 0.4; this column is 1.0 to 6.4
 
         with self.say("Planning at every step has to be fast. So here is a planner that is almost embarrassingly "
@@ -570,7 +570,8 @@ class Part09(R101Scene):
         for b in bases:
             row = VGroup(label("steps in contact:", size=28, color=INK), Integer(0, font_size=44, color=EMPH)).arrange(RIGHT, buff=0.3)
             counters.append(row.move_to(b + np.array([1.5, 3.35, 0])))
-        cost_line = VGroup(T("cost  =  distance to the star", size=30), T(f"+  {HIT_COST:.0f} for every step in contact", size=30, color=EMPH))
+        cost_line = VGroup(T("cost  =  (distance to the star)²  +  effort", size=30),       # reach_cost, as in the notebook's 9.6
+                           T(f"+  {HIT_COST:.0f} for every step in contact", size=30, color=EMPH))
         fit(cost_line.arrange(RIGHT, buff=0.3), 12.8).move_to([0, -3.1, 0])
 
         # the collision term on its own: a step, with nothing in between

@@ -81,11 +81,14 @@ while ANGLE_GOOD is None:
     _real, _lin = STEP(_real, np.zeros(1)), A_UP @ _lin
     if abs(_lin[1] - _real[1]) > 0.01 * abs(_real[1]):
         ANGLE_GOOD = _real[1]                                     # the pole's angle when the two first differ by 1 %
-assert np.deg2rad(15) < ANGLE_GOOD < np.deg2rad(60)               # fifteen degrees is inside, sixty is outside
+LEAN_OK = 0.25                                                    # the notebook's balance experiment (8.4), in radians
+LEAN_OK_DEG = np.rad2deg(LEAN_OK)
+assert LEAN_OK == 0.25 and round(LEAN_OK_DEG) == 14              # "a quarter of a radian, about fourteen degrees"
+assert LEAN_OK < ANGLE_GOOD < np.deg2rad(60)                      # that lean is inside, sixty degrees is outside
 
-X_OK, U_OK = closed_loop(K_LQR, lean(np.deg2rad(15.0)), 175)
+X_OK, U_OK = closed_loop(K_LQR, lean(LEAN_OK), 175)
 X_BAD, U_BAD = closed_loop(K_LQR, lean(np.deg2rad(60.0)), 150)
-assert np.abs(X_OK[-1]).max() < 0.05 and np.abs(X_BAD[-1, 1]) > np.pi      # fifteen degrees: back; sixty: lost
+assert np.abs(X_OK[-1]).max() < 0.05 and np.abs(X_BAD[-1, 1]) > np.pi      # a quarter of a radian: back; sixty: lost
 N_BAD = int(np.argmax(np.abs(X_BAD[:, 0]) > 1.05))               # show the failure until the cart leaves the rail drawn
 
 ANGLES, RATES = np.deg2rad(np.linspace(-90, 90, 61)), np.linspace(-6, 6, 61)
@@ -355,7 +358,7 @@ class Part08(R101Scene):
             marker.move_to([x_end + (x_far - x_end) * n / N4, y, 0])
             count[1].set_value(n).next_to(count[0], RIGHT, buff=0.3)
 
-        with self.say("The cart-pole works the same way, with a four dimensional bowl. Near upright its dynamics "
+        with self.say("The cart-pole works the same way, with a four-dimensional bowl. Near upright its dynamics "
                       "are almost linear, and the recursion returns all four gains. No samples and no training: for "
                       "the linear model, the value function is exact.") as tr:
             self.play(FadeIn(row), FadeIn(lhs), FadeIn(heads), Create(line), FadeIn(end), FadeIn(marker), FadeIn(count),
@@ -372,11 +375,11 @@ class Part08(R101Scene):
         o, s = np.array([0.0, -0.9, 0]), 2.2
         track = rail(o, s, half=1.2)
         cp = cartpole(X_OK[0], 0.0, o, s)
-        tag = T("start: 15°", size=32).move_to([o[0], 1.9, 0])
+        tag = T(f"start: {LEAN_OK:g} rad ({LEAN_OK_DEG:.0f}°)", size=32).move_to([o[0], 1.9, 0])
         force = VGroup(Line(ORIGIN, 0.6 * RIGHT, color=F_C, stroke_width=9), T("force", size=28, color=F_C)).arrange(RIGHT, buff=0.2)
         force.move_to([o[0], -2.3, 0])
-        with self.say("Put those gains on the real cart-pole. From a lean of fifteen degrees, the cart drives under "
-                      "the pole and brings it back.") as tr:
+        with self.say("Put those gains on the real cart-pole. From a lean of a quarter of a radian, about "
+                      "fourteen degrees, the cart drives under the pole and brings it back.") as tr:
             self.play(FadeIn(track), FadeIn(cp), FadeIn(tag), FadeIn(force), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 4.6))
             play_rollout(self, cp, X_OK, U_OK, o, s, run_time=4.6)
@@ -414,8 +417,8 @@ class Part08(R101Scene):
         ticks = VGroup(*[T(f"{d}°".replace("-", "−"), size=26, color=MUTED).move_to(at(np.deg2rad(d), 0) + (hh + 0.3) * DOWN)
                          for d in (-90, 0, 90)])
         cross = VGroup(Line(at(-np.pi / 2, 0), at(np.pi / 2, 0)), Line(at(0, -6), at(0, 6))).set_stroke(MUTED, 1.5)
-        dots = VGroup(Dot(at(np.deg2rad(15), 0), radius=0.07, color=INK), Dot(at(np.deg2rad(60), 0), radius=0.07, color=INK))
-        dot_tags = VGroup(T("15°", size=26).next_to(dots[0], UP, buff=0.12), T("60°", size=26).next_to(dots[1], UP, buff=0.12))
+        dots = VGroup(Dot(at(LEAN_OK, 0), radius=0.07, color=INK), Dot(at(np.deg2rad(60), 0), radius=0.07, color=INK))
+        dot_tags = VGroup(T(f"{LEAN_OK_DEG:.0f}°", size=26).next_to(dots[0], UP, buff=0.12), T("60°", size=26).next_to(dots[1], UP, buff=0.12))
         wins = T("recovers", size=30, color=INK).move_to(at(np.deg2rad(-38), 1.9))
         loses = T("falls", size=30, color=MUTED).move_to(at(np.deg2rad(52), 4.6))
         far = VGroup(T("hanging down: 180°", size=28, color=EMPH),
@@ -521,8 +524,8 @@ class Part08(R101Scene):
 
     # ------------------------------------------------------------------------------------- takeaway
     def takeaway_over_recap(self, tr):
-        """The takeaway line above the two controllers of this Part at work again: LQR catching the lean of fifteen
-        degrees ("exactly when the model is linear"), then the iLQR swing-up ("by repeated linearisation when it
+        """The takeaway line above the two controllers of this Part at work again: LQR catching the lean of a quarter
+        of a radian ("exactly when the model is linear"), then the iLQR swing-up ("by repeated linearisation when it
         is not").  Timed like `takeaway`: in for 1 s, out for 1 s, gone 0.8 s after the narration ends."""
         o, s, drop = np.array([0.0, -0.75, 0]), 2.2, 0.68
         text = fit(T("State the cost. The controller is computed.", size=36, color=LIT_C)).move_to([0, 1.9, 0])

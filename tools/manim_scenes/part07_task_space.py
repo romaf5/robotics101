@@ -203,7 +203,7 @@ _first = round(SWING_PERIOD * FPS) + 1               # the numbers shown are tho
 HAND_DRIFT = np.linalg.norm(SWING[:_first, -1] - T_HOME[:3, 3], axis=1).max()
 ELBOW_TRAVEL = np.ptp(SWING[:_first, 4, 1])
 assert HAND_DRIFT < 0.01 and ELBOW_TRAVEL > 0.2                        # "the elbow moves, the hand stays"
-assert BALL == 0.02 and DEPTH == 0.03                                  # "two centimeters in radius", "three centimeters"
+assert BALL == 0.02 and DEPTH == 0.03                                  # "two centimetres in radius", "three centimetres"
 assert MODEL.nu - 1 == 7 and len(pose_error(T_HOME, T_HOME)) == 6      # "seven joints", "six numbers"
 
 
@@ -582,8 +582,8 @@ class Part07(R101Scene):
                           rate_func=linear), run_time=seconds)
 
         with self.say("Back to the table, this time with a real arm in a simulator. Its hand holds a ball, two "
-                      "centimeters in radius. The robot lowers its target, the yellow ring, to where it believes "
-                      "the surface is: three centimeters inside the real one.") as tr:
+                      "centimetres in radius. The robot lowers its target, the yellow ring, to where it believes "
+                      "the surface is: three centimetres inside the real one.") as tr:
             self.play(FadeIn(table), *[FadeIn(m) for m in mobs], *[FadeIn(h) for h in heads], run_time=1.4)
             mid, y0 = (columns[0][0] + columns[1][0]) / 2, y_of(STIFF["hand"][0])
             ball_tag = label(f"ball, {100 * BALL:.0f} cm", size=28, color=INK).move_to([mid, y0 + 0.25, 0])
@@ -606,7 +606,7 @@ class Part07(R101Scene):
             tags[0].next_to(curves[0].get_end(), DOWN, buff=0.2).shift(0.5 * LEFT)
             self.play(FadeIn(tags[0]), Indicate(reads[0], color=INK, scale_factor=1.2), run_time=1.0)
         with self.say("On the right, the soft spring. The same table, the same mistake, and the force settles at "
-                      "nine newtons: the stiffness, times three centimeters.") as tr:
+                      "nine newtons: the stiffness, times three centimetres.") as tr:
             self.play(Indicate(heads[1], color=EMPH, scale_factor=1.08), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 7.8))
             advance(1, 5.0)
