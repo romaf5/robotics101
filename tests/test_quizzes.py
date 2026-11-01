@@ -101,7 +101,6 @@ def test_an_explanation_that_points_at_a_place_or_a_letter_is_found():
 
 
 _KNOWN = {      # notebooks written under the earlier rule ("never the longest"), whose quizzes are being rewritten
-    2: "the correct option is the shortest in most quizzes of notebook 2 (its final-review fix round)",
 }
 
 
