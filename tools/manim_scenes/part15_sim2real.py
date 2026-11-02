@@ -415,8 +415,8 @@ class Part15(R101Scene):
     # ------------------------------------------------------------------------------------- act 1: cliffs
     def cliffs(self):
         l_axes = success_axes([0.25, 1.05, 0.1], 5.0, "pole length", [-3.2, -0.2, 0], [0.3, 0.5, 0.8, 1.0], "metres")
-        d_axes = success_axes([0.2, 3.8, 1], 3.6, "command delay", [3.4, -0.2, 0], D_VALUES, "control steps",
-                              shift=0.5)
+        d_axes = success_axes([0.2, 3.8, 1], 4.6, "command delay", [3.4, -0.2, 0], D_VALUES, "control steps",
+                              shift=0.5)                       # wide enough for the simulator's tag under delay 0
         y_tag = label("success", size=26).rotate(PI / 2).next_to(l_axes.ax.y_axis, LEFT, buff=0.55)
         real_l = DashedLine(l_axes.ax.c2p(REAL["l"], 0), l_axes.ax.c2p(REAL["l"], 1.0), color=EMPH, stroke_width=3)
         x_real = REAL["delay"] + d_axes.x_shift
@@ -426,24 +426,57 @@ class Part15(R101Scene):
         robot_tag_l = label("the real robot", size=26, color=EMPH)
         robot_tag_l.next_to(real_l.get_end(), RIGHT, buff=0.12).align_to(real_l, UP)
         nom_l, nom_d = curve(l_axes, L_VALUES, L_NOM, MUTED), curve(d_axes, D_VALUES, D_NOM, MUTED)
-        inside(l_axes, d_axes, y_tag, robot_tag, robot_tag_l)
+        # the sweep starts at the simulator's own robot (its point on each panel, tagged), then measures the shorter
+        # poles while "measure how often" is spoken; the longer ones come with the line that names the cliff
+        sim_l = nom_l[1 + L_VALUES.index(NOMINAL["l"])]
+        sim_d = nom_d[1 + D_VALUES.index(NOMINAL["delay"])]
+        short_l = [nom_l[1 + k] for k, v in enumerate(L_VALUES) if v < REAL["l"] and v != NOMINAL["l"]]
+        long_l = [nom_l[1 + k] for k, v in enumerate(L_VALUES) if v >= REAL["l"]]
+        sim_tag_l = label("simulator", size=26).next_to(sim_l, DOWN, buff=0.45)
+        sim_tag_d = label("simulator", size=26).next_to(sim_d, DOWN, buff=0.45)
+        sim_tag_d.align_to(d_axes.ax.y_axis, LEFT).shift(0.15 * RIGHT)     # clear of the vertical axis
+
+        def under(tag, axes, xs, ys, gap=0.15):
+            """Assert that the curve passes at least `gap` above `tag` over its width, and `gap` beyond it."""
+            pts = np.array([axes.ax.c2p(x + axes.x_shift, y) for x, y in zip(xs, ys)])
+            sx = np.linspace(tag.get_left()[0] - gap, tag.get_right()[0] + gap, 50)
+            assert np.interp(sx, pts[:, 0], pts[:, 1]).min() > tag.get_top()[1] + gap, tag
+        under(sim_tag_l, l_axes, L_VALUES, L_NOM)                           # the tags under the curves' flat
+        under(sim_tag_d, d_axes, D_VALUES, D_NOM)                           # starts, clear of the drops
+        # a thin leader from each tag up to its point (the 0.3 m point sits beside the pole-length tag), as in act 2
+        def lead(tag, dot):
+            assert tag.get_left()[0] < dot.get_x() < tag.get_right()[0]
+            return VGroup(tag, Line([dot.get_x(), tag.get_top()[1] + 0.06, 0],
+                                    [dot.get_x(), dot.get_bottom()[1] - 0.06, 0], color=MUTED, stroke_width=1.5))
+        sim_tag_l, sim_tag_d = lead(sim_tag_l, sim_l), lead(sim_tag_d, sim_d)
+        inside(l_axes, d_axes, y_tag, robot_tag, robot_tag_l, sim_tag_l, sim_tag_d)
         with self.say("Which difference is to blame? Change one thing at a time, keep the rest as in the simulator, "
                       "and measure how often the policy holds the pole.") as tr:
             self.play(FadeIn(l_axes), FadeIn(y_tag), FadeIn(d_axes), run_time=1.2)
-            self.until(tr, 0.3)                                                  # "change one thing at a time"
-            self.play(Indicate(l_axes[3], color=EMPH, scale_factor=1.15), run_time=1.0)
-            self.play(Indicate(d_axes[3], color=EMPH, scale_factor=1.15), run_time=1.0)
-            self.until(tr, 0.75)                                                 # "how often the policy holds"
-            self.play(Indicate(y_tag, color=EMPH, scale_factor=1.3), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            self.until(tr, self.where(tr, "Change one thing"))
+            self.play(Indicate(l_axes[3], color=EMPH, scale_factor=1.15), run_time=0.8)
+            self.play(Indicate(d_axes[3], color=EMPH, scale_factor=1.15), run_time=0.8)
+            self.until(tr, self.where(tr, "keep the rest"))                     # the simulator's own robot
+            self.play(FadeIn(sim_l, scale=0.5), FadeIn(sim_d, scale=0.5), FadeIn(sim_tag_l), FadeIn(sim_tag_d),
+                      run_time=1.0)
+            self.until(tr, self.where(tr, "and measure"))                       # the sweep begins
+            self.play(Indicate(y_tag, color=EMPH, scale_factor=1.3), FadeIn(short_l[0], scale=0.5), run_time=1.0)
+            self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in short_l[1:]], lag_ratio=0.5),
+                      run_time=max(1.0, tr.get_remaining_duration() - 0.1))
         with self.say("Longer poles: success stays near one up to point seven metres, then drops to zero at point "
                       "eight. It is not a slope. It is a cliff.") as tr:
-            self.play(Create(nom_l[0]), LaggedStart(*[FadeIn(d) for d in nom_l[1:]], lag_ratio=0.3),
-                      run_time=max(1.0, tr.get_remaining_duration() - 1.8))
+            span = max(1.0, tr.get_remaining_duration() - 1.8)
+            # the line through the poles measured so far, then the longer poles as the line reaches them
+            self.play(Create(nom_l[0]),
+                      Succession(Wait(run_time=0.65 * span),
+                                 LaggedStart(*[FadeIn(d, scale=0.5) for d in long_l], lag_ratio=0.3,
+                                             run_time=0.35 * span)),
+                      run_time=span)
             self.play(Indicate(VGroup(nom_l[5], nom_l[6]), color=EMPH, scale_factor=1.6), run_time=1.5)
         with self.say("Delay: one step is harmless; two steps are fatal. And the real robot sits past both cliffs "
                       "at once.") as tr:
-            self.play(Create(nom_d[0]), LaggedStart(*[FadeIn(d) for d in nom_d[1:]], lag_ratio=0.3), run_time=1.8)
+            self.play(Create(nom_d[0]), LaggedStart(*[FadeIn(d) for d in nom_d[1:] if d is not sim_d], lag_ratio=0.3),
+                      run_time=1.8)
             self.until(tr, 0.55)
             self.play(Create(real_l), FadeIn(robot_tag_l), Create(real_d), FadeIn(robot_tag), run_time=1.2)
         self.wait(1.0)

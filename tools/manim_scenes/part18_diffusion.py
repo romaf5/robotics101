@@ -272,7 +272,8 @@ class Part18(R101Scene):
         with self.say("How can a network give us either plan, but never one in between?") as tr:
             self.play(Write(question), run_time=max(1.5, tr.get_remaining_duration()))
         answer = T("sample a plan from noise", size=32, color=LEARN_C).next_to(question, DOWN, buff=0.6)
-        act_note = label("Part 17: a latent variable picks the side", size=28, color=INK).next_to(answer, DOWN, buff=0.9)
+        act_note = label("Part 17: a latent variable picks the side", size=26, color=INK).next_to(answer, DOWN, buff=0.9)
+        assert act_note.get_right()[0] <= 6.6 and act_note.get_left()[0] > panel.get_right()[0] + 0.3   # safe area
         with self.say("In the last part, ACT answered with a latent variable that picks the side.") as tr:
             self.play(FadeIn(act_note), run_time=1.0)
             pick = max(0.8, (tr.get_remaining_duration() - 0.1) / 2)   # the latent picks one side, then the other
@@ -628,7 +629,7 @@ class Part18(R101Scene):
 
         diff_bar = calls_bar("diffusion", DIFF_CONFIG["sample_steps"], DIFF_M["ms_per_chunk"], -2.55)
         flow_bar = calls_bar("flow", FLOW_CONFIG["sample_steps"], FLOW_M["ms_per_chunk"], -3.1)
-        with self.say("No chunk policy stalls next to the cube. Cloning does, on every one of eight training seeds, "
+        with self.say("No chunk policy stalls over the cube. Cloning does, on every one of eight training seeds, "
                       "in up to a quarter of its episodes.") as tr:
             self.play(Indicate(VGroup(*[r[2] for r in rows[1:]]), color=EMPH, scale_factor=1.1), run_time=1.5)
             self.play(Indicate(rows[0][2], color=EMPH, scale_factor=1.3), run_time=1.2)

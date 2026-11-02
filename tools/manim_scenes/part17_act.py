@@ -5,8 +5,9 @@ chunk predicted by regression plans between the two ways and collides, more ofte
 ACT's latent: the encoder and decoder, the posterior codes of left and right demonstrations on either side of zero,
 and a sweep of z that swings the decoded plan from left to right through a collision at zero; sampled z against
 z = 0, and the collapsed latent.  Act 3: executing chunks: overlapping plans and ensembling weights, and why
-ensembling plans with sampled z brings the average back.  Act 4: pick-and-place: the stall that executing a plan
-cures, and the controls that say the latent is not what helps there.
+ensembling plans with sampled z brings the average back.  Act 4: pick-and-place: Part 16's stall (the hand's height
+coming down and stopping over the cube, above where the teacher closes; Part 16's hybrid test, which puts the fault in
+the motion), the stall that executing a plan cures, and the controls that say the latent is not what helps there.
 
 Everything on screen is computed by r101 from the shipped checkpoints when the scene renders: the demonstrations,
 the policies' plans and rollouts, ACT's posterior and decoder, the stored evaluations.  The facts the narration
@@ -21,7 +22,7 @@ from torch.nn.attention import SDPBackend, sdpa_kernel  # and to count the arith
 from torch.utils.flop_counter import FlopCounterMode
 
 from r101.envs.reach2d import GOAL, GOAL_TOL, OBSTACLE, START, Reach2D, rollout
-from r101.envs.tabletop import TASKS, PickPlace
+from r101.envs.tabletop import CUBE_SIZE, TASKS, PickPlace
 from r101.learn import hub
 from r101.learn.act import ChunkExecutor, act_chunk_fn, act_loss, load_act, make_chunks
 from r101.learn.bc import eval_seeds, load_bc, pick_features
@@ -208,28 +209,47 @@ assert PICK_M["action_change"] > max(BC_CHANGE)                              # "
 
 def pick_play(policy, every):
     """Layout 13 of the evaluation, played by policy: frames (cropped round the table) every `every` steps and at
-    the end, the commanded grip at every step, and how it ended."""
+    the end, the state at every step (the first one included), and how it ended."""
     env = PickPlace()
     obs = env.reset(seed=int(eval_seeds(100, 12345)[13]), task=TASKS[13 % 6])
     if hasattr(policy, "reset"):
         policy.reset()
-    frames, grip, done = [env.render("front", 640, 480)[150:430, 180:460]], [], False
+    frames, states, done = [env.render("front", 640, 480)[150:430, 180:460]], [obs["state"]], False
     while not done:
         action = np.asarray(policy(pick_features(obs)), dtype=float)
-        grip.append(action[3])
         obs, _, done, info = env.step(action)
+        states.append(obs["state"])
         if env.steps % every == 0 or done:
             frames.append(env.render("front", 640, 480)[150:430, 180:460])
-    return frames, np.array(grip), info, obs["instruction"]
+    return frames, np.array(states), info, obs["instruction"]
 
 
 PICK_BC, PICK_BC_MODEL, *_ = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
 PICK_ACT, PICK_NORMS, _, _ = load_act(hub.require("pick_act.pt"), device="cpu")
-FRAMES_BC, GRIP_BC, INFO_BC, TASK_WORDS = pick_play(PICK_BC, 8)
-FRAMES_ACT, GRIP_ACT, INFO_ACT, _ = pick_play(ChunkExecutor(act_chunk_fn(PICK_ACT, PICK_NORMS, sample_z=True, seed=0),
-                                                            H, mode="receding", execute=8), 4)
+FRAMES_BC, STATES_BC, INFO_BC, TASK_WORDS = pick_play(PICK_BC, 8)
+FRAMES_ACT, _, INFO_ACT, _ = pick_play(ChunkExecutor(act_chunk_fn(PICK_ACT, PICK_NORMS, sample_z=True, seed=0),
+                                                     H, mode="receding", execute=8), 4)
 assert INFO_BC["reason"] == "time limit" and INFO_ACT["success"]
-assert GRIP_BC.max() < 0 < GRIP_ACT.max()                                    # cloning "never closes"; ACT closes
+# Part 16's stall, as Part 16 measured it, on this layout: the hand comes down and stops over the cube (the registry's
+# stall: still for its last 20 steps, fingers open, the cube on the table), low enough that its open fingers are
+# around the cube (below the cube's top), about a centimetre above the height at which the teacher closes them (the
+# median, over the 300 demonstrations, of the hand's height at the teacher's first "close")
+HAND_BC = 100 * STATES_BC[:, 2]                                              # the hand's height above the table (cm)
+_rest = STATES_BC[-1]
+assert np.linalg.norm(STATES_BC[-21:, :3] - _rest[:3], axis=1).max() < 0.005 and _rest[3] > 0.06 and _rest[6] < 0.03
+assert np.linalg.norm(_rest[0:2] - _rest[4:6]) < 0.01                        # "stops over the cube"
+assert 0 < _rest[2] - _rest[6] < CUBE_SIZE / 2                               # "its open fingers already around it"
+PICK_DEMOS, _, _ = hub.load_demos("pick_demos.npz")
+_first_close = [rows[np.argmax(PICK_DEMOS["action"][rows, 3] > 0)] for rows in
+                (np.flatnonzero(PICK_DEMOS["episode"] == e) for e in range(int(PICK_DEMOS["episode"].max()) + 1))]
+assert len(_first_close) == 300 and all(PICK_DEMOS["action"][_first_close, 3] > 0)
+TEACHER_CLOSES = float(np.median(100 * PICK_DEMOS["state"][_first_close, 2]))   # cm above the table
+assert 0.5 <= HAND_BC[-1] - TEACHER_CLOSES <= 1.5                            # "about a centimetre above"
+T_STILL = int(np.flatnonzero(np.linalg.norm(STATES_BC[:, :3] - _rest[:3], axis=1) >= 0.005)[-1] + 1)   # it stops
+assert len(FRAMES_BC) == len(STATES_BC[::8])                                 # a frame every 8 steps, the last at 200
+# Part 16's hybrid test (stored in pick_bc_300.pt): the teacher decides the grip, or the teacher moves the hand
+assert PBC_M["expert_grip"]["success"] <= PBC_M["success"]                   # "success does not improve"
+assert PBC_M["expert_motion"]["success"] == 1.0                              # "it succeeds every time"
 PARAMS_RATIO = PICK_M["n_parameters"] / PBC_M["n_parameters"]
 assert PICK_M["n_parameters"] == sum(p.numel() for p in PICK_ACT.parameters())
 assert PBC_M["n_parameters"] == sum(p.numel() for p in PICK_BC_MODEL.parameters())
@@ -798,43 +818,115 @@ class Part17(R101Scene):
         bc_name = T("cloning (Part 16)", size=28, color=MUTED).move_to(left + 2.55 * DOWN)
         task = T(f"in the observation: {TASK_WORDS}", size=26, color=MUTED).move_to([0, -3.15, 0])
         fit(task, 12.6)
-        x0, x1, y0, y1 = 0.9, 6.2, -2.2, 0.8                         # the grip chart: steps 0..200, grip -1..1
-        steps = len(GRIP_BC)
+        # the hand's height over the episode: steps 0..200 across, 0..10 cm above the table up; the cube (4 cm) a band
+        # on the table, the teacher's closing height a dashed line
+        x0, x1, y0, y1, top = 0.4, 6.2, -2.2, 1.0, 10.0
+        steps = len(HAND_BC) - 1
 
         def gx(t):
-            return x0 + (x1 - x0) * t / 200
+            return x0 + (x1 - x0) * t / steps
 
-        def gy(g):
-            return y0 + (y1 - y0) * (g + 1) / 2
+        def gy(h):
+            return y0 + (y1 - y0) * h / top
 
-        frame = VGroup(Line([x0, y0, 0], [x1, y0, 0]).set_stroke(MUTED, 2),
-                       Line([x0, y0, 0], [x0, y1, 0]).set_stroke(MUTED, 2),
-                       DashedLine([x0, gy(0), 0], [x1, gy(0), 0], color=EMPH, stroke_width=2),
-                       label("closes above this line", size=26, color=EMPH).move_to([(x0 + x1) / 2, gy(0) + 0.3, 0]),
-                       label("open", size=26).next_to([x0, gy(-1), 0], LEFT, buff=0.15),
-                       label("step", size=26).next_to([x1, y0, 0], DOWN, buff=0.15),
-                       T("cloning's grip command", size=28, color=MUTED).move_to([(x0 + x1) / 2, y1 + 0.55, 0]))
+        cube = Rectangle(width=x1 - x0, height=gy(100 * CUBE_SIZE) - y0).set_stroke(width=0).set_fill(LINK_C, 0.25)
+        cube.move_to([x0, y0, 0], aligned_edge=DL)
+        cube_tag = label("the cube", size=26, color=LINK_C).move_to([x1 - 0.15, y0 + 0.25, 0], aligned_edge=RIGHT)
+        y_ticks = VGroup(*[T(str(v), size=26, color=MUTED).next_to([x0, gy(v), 0], LEFT, buff=0.15) for v in (0, 4, 8)])
+        frame = VGroup(cube, Line([x0, y0, 0], [x1, y0, 0]).set_stroke(MUTED, 2),
+                       Line([x0, y0, 0], [x0, y1, 0]).set_stroke(MUTED, 2), cube_tag, y_ticks,
+                       label("cm", size=26).next_to([x0, y1, 0], LEFT, buff=0.15),       # the ticks' unit, on top
+                       label("0", size=26).next_to([x0, y0, 0], DOWN, buff=0.15),
+                       label(f"{steps} steps", size=26).next_to([x1, y0, 0], DOWN, buff=0.15).align_to([x1, 0, 0], RIGHT),
+                       T("cloning: the hand's height", size=28, color=MUTED).move_to([(x0 + x1) / 2, y1 + 0.55, 0]))
+        closes = DashedLine([x0, gy(TEACHER_CLOSES), 0], [x1, gy(TEACHER_CLOSES), 0], color=REF_C, stroke_width=2.5,
+                            dash_length=0.1)
+        closes_tag = label("the teacher closes here", size=26, color=REF_C)
+        closes_tag.next_to([x0 + 0.25, gy(TEACHER_CLOSES), 0], DOWN, buff=0.12, aligned_edge=LEFT)
+        stops_tag = label("it stops here, fingers open", size=26, color=LEARN_C)
+        stops_tag.move_to([x1 - 0.1, gy(100 * CUBE_SIZE) + 0.12, 0], aligned_edge=DR)
+        # the trace enters the chart through its top edge: from the crossing of `top` on
+        t_in = int(np.argmax(HAND_BC <= top))
+        assert 0 < t_in < T_STILL and HAND_BC[t_in:].max() <= top
+        h_a, h_b = HAND_BC[t_in - 1], HAND_BC[t_in]
+        entry = [gx(t_in - 1 + (h_a - top) / (h_a - h_b)), y1, 0]
+        assert closes_tag.get_top()[1] < closes.get_y() - 0.08 and closes_tag.get_bottom()[1] > y0 + 0.08
+        assert closes_tag.get_right()[0] < cube_tag.get_left()[0] - 0.3      # the two tags apart on the table
+        assert stops_tag.get_bottom()[1] > gy(HAND_BC[T_STILL:].max()) + 0.2  # clear above the stopped hand
+        assert stops_tag.get_left()[0] > gx(T_STILL) + 0.3 and stops_tag.get_right()[0] < x1   # over its flat stretch
+        assert gy(HAND_BC[-1]) - closes.get_y() > 0.25                       # the gap is visible
+        inside(frame, closes_tag, stops_tag)
 
-        def grip_trace(x):
-            n = int(np.clip(round(8 * x), 1, steps - 1))
-            return VMobject().set_points_as_corners([[gx(t), gy(GRIP_BC[t]), 0] for t in range(n + 1)]).set_stroke(
-                LEARN_C, 4)
+        def height_trace(n):
+            """The hand's height for steps 0..n, from where it comes into the chart (hidden before that)."""
+            n = int(np.clip(round(n), 1, steps))
+            pts = [entry] + [[gx(t), gy(HAND_BC[t]), 0] for t in range(t_in, n + 1)] if n >= t_in else [entry, entry]
+            return VMobject().set_points_as_corners(pts).set_stroke(LEARN_C, 4, opacity=1.0 if n >= t_in else 0.0)
 
-        trace = grip_trace(0)
+        trace = height_trace(0)
+        # the episode as a film (a frame every 8 steps) and its height trace, played together on one group
+        rgba = [np.dstack([f, np.full(f.shape[:2], 255, np.uint8)]) for f in FRAMES_BC]
+        film = ImageMobject(rgba[0]).set_height(4.4).move_to(left)
+        assert frame.get_left()[0] > film.get_right()[0] + 0.5       # the chart's ticks clear of the picture
+        shown = [0]                                                   # the step on screen
+
+        def show(step):
+            k = min(len(rgba) - 1, int(step / 8 + 0.5))
+            film.pixel_array = rgba[k]
+            film.orig_alpha_pixel_array = rgba[k][:, :, 3].copy()
+            trace.become(height_trace(step))
+
+        def play_to(n, run_time, *also):
+            """Play the episode on to step n over run_time (film and trace), with the animations `also`."""
+            a, b = shown[0], n
+            self.play(UpdateFromAlphaFunc(Group(film, trace), lambda g, u: show(a + u * (b - a))), *also,
+                      rate_func=linear, run_time=run_time)
+            shown[0] = n
+
         with self.say("Back to the arm. On pick and place, the observation names the cube and the zone, so there is "
-                      "no hidden fork. Part sixteen's cloned policy fails mostly by stalling: the hand hovers over "
-                      "the cube and never closes.") as tr:
-            first = ImageMobject(FRAMES_BC[0]).set_height(4.4).move_to(left)
-            self.play(FadeIn(first), FadeIn(bc_name), run_time=1.0)
+                      "no hidden fork. Part sixteen's cloned policy fails mostly by stalling: the hand stops over the "
+                      "cube, its open fingers already around it, about a centimetre above where the teacher closes "
+                      "them.") as tr:
+            self.play(FadeIn(film), FadeIn(bc_name), run_time=1.0)
             cue(self, tr, "the observation names", lead=0.2)
             self.play(FadeIn(task, shift=0.1 * UP), run_time=0.8)
             self.play(Indicate(task, color=EMPH, scale_factor=1.05), run_time=1.0)
             cue(self, tr, "cloned policy fails", lead=0.6)
             self.play(FadeIn(frame), run_time=0.6)
-            self.remove(first)
             self.add(trace)
-            bc_img = self.play_frames(FRAMES_BC, left, max(2.0, tr.get_remaining_duration() - 0.1),
-                                      (trace, grip_trace))
+            # the whole episode at one pace to the end of the line: the hand comes down and stops ("the hand
+            # stops"), its tag; then the teacher's closing height under it ("about a centimetre above")
+            pace = steps / max(4.0, tr.get_remaining_duration() - 0.1)
+            for phrase, also in (("the hand stops", (FadeIn(stops_tag),)),
+                                 ("about a centimetre", (Create(closes), FadeIn(closes_tag)))):
+                d = max(0.3, until(tr, phrase, 0.2))
+                play_to(min(steps, shown[0] + pace * d), d)
+                play_to(min(steps, shown[0] + pace * 1.0), 1.0, *also)
+            play_to(steps, max(0.5, tr.get_remaining_duration() - 0.1))
+            bc_img = film
+
+        # Part 16's evidence: its hybrid test (stored in pick_bc_300.pt)
+        rows = [("cloning alone", PBC_M["success"]), ("teacher decides the grip", PBC_M["expert_grip"]["success"]),
+                ("teacher moves the hand", PBC_M["expert_motion"]["success"])]
+        hybrid = VGroup(*[VGroup(T(n, size=28, color=MUTED), T(words(v), size=34, color=LEARN_C if i == 0 else INK))
+                          for i, (n, v) in enumerate(rows)])
+        for i, r in enumerate(hybrid):
+            r[0].move_to([4.3, 0.9 - 0.8 * i, 0], aligned_edge=RIGHT)
+            r[1].move_to([4.65, 0.9 - 0.8 * i, 0], aligned_edge=LEFT)
+        hybrid_head = label("Part 16, success on 100 new layouts", size=26).move_to([hybrid.get_x(), 1.8, 0])
+        hybrid_box = SurroundingRectangle(hybrid[2], color=EMPH, buff=0.15, stroke_width=3)
+        verdict = T("the fault is in the motion", size=30, color=EMPH).move_to([hybrid.get_x(), -1.6, 0])
+        inside(hybrid, hybrid_head, hybrid_box, verdict)
+        assert hybrid.get_left()[0] > bc_img.get_right()[0] + 0.5              # clear of the cloning's picture
+        with self.say("Part sixteen found the fault in the motion, not the grip: when the teacher decides the grip, "
+                      "success does not improve; when the teacher moves the hand, it succeeds every time.") as tr:
+            self.play(FadeOut(VGroup(frame, trace, closes, closes_tag, stops_tag, task)), run_time=0.6)
+            self.play(FadeIn(hybrid_head), FadeIn(hybrid[0]), FadeIn(verdict, shift=0.1 * UP), run_time=1.0)
+            cue(self, tr, "when the teacher decides", lead=0.2)
+            self.play(FadeIn(hybrid[1], shift=0.1 * DOWN), run_time=0.8)
+            cue(self, tr, "when the teacher moves", lead=0.2)
+            self.play(FadeIn(hybrid[2], shift=0.1 * DOWN), run_time=0.8)
+            self.play(Create(hybrid_box), run_time=max(0.8, tr.get_remaining_duration() - 0.1))
 
         chart = self.stall_chart().move_to([0, 0.2, 0])
         assert chart.get_left()[0] >= -6.6 and chart.get_right()[0] <= 6.6        # inside the safe area
@@ -842,7 +934,7 @@ class Part17(R101Scene):
         with self.say("ACT, on the same demonstrations, never stalls. Neither does a plain chunk regressor that "
                       "executes eight steps of each plan, while the same regressor planning a new chunk at every "
                       "step stalls in nearly every episode. Executing a plan is what cures the stall.") as tr:
-            self.play(FadeOut(frame), FadeOut(trace), FadeOut(task), FadeIn(act_name), run_time=0.6)
+            self.play(FadeOut(VGroup(hybrid_head, hybrid, hybrid_box, verdict)), FadeIn(act_name), run_time=0.6)
             act_img = self.play_frames(FRAMES_ACT, right, 3.0)
             self.wait(0.4)
             self.play(FadeOut(bc_img), FadeOut(act_img), FadeOut(bc_name), FadeOut(act_name), run_time=0.5)
