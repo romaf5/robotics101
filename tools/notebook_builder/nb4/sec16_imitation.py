@@ -363,7 +363,7 @@ CELLS.append(code(r"""
 STAGES = ("above", "reached", "lifted", "success")
 EVAL_SEED = 12345                                                   # the layouts every shipped file was scored on
 n_live = scaled(10, 2)
-print(f"{n_live} evaluation episodes: about 4 seconds")
+print(f"{n_live} evaluation episodes: about 2 to 3 s on the build machine's CPU, under load (a laptop may differ)")
 live = evaluate_pick(policy_300, n_live, seed=EVAL_SEED)
 shipped_300 = load_bc(hub.require("pick_bc_300.pt"), device=DEVICE)
 policy_300_shipped, metrics_300 = shipped_300[0], shipped_300[4]
@@ -531,7 +531,8 @@ if TRAIN:
 print(f"{source_20}: {config_20['episodes']} demonstrations; success {metrics_20['success']:.2f}, "
       f"parked {metrics_20['parked']:.2f} ({layouts_20} layouts)")
 n_side = scaled(12, 2)
-print(f"{n_side} episodes of the learner and {n_side} of the expert: about 10 seconds")
+print(f"{n_side} episodes of the learner and {n_side} of the expert: about 6 to 9 s on the build machine's "
+      "CPU, under load (a laptop may differ)")
 runs_20 = evaluate_pick(policy_20, n_side, seed=EVAL_SEED)["episodes"]
 runs_expert = evaluate_pick(lambda features: np.zeros(4), n_side, seed=EVAL_SEED, expert=relabel,
                             expert_dims=(0, 1, 2, 3))["episodes"]   # the clean expert, on the same layouts
@@ -673,7 +674,7 @@ its top face is 2 cm above its centre, and the fingertips reach 9 mm below the h
 
 CELLS.append(code(r"""
 n_stall = scaled(20, 2)
-print(f"{n_stall} evaluation episodes: about 8 seconds")
+print(f"{n_stall} evaluation episodes: about 4 to 6 s on the build machine's CPU, under load (a laptop may differ)")
 runs_300 = evaluate_pick(policy_300_shipped, n_stall, seed=EVAL_SEED)["episodes"]
 stalls = [r for r in runs_300 if stalled(r)]
 low_stalls = [r for r in stalls if r["states"][-1, 2] - r["states"][-1, 6] < 0.03]     # under 3 cm above the centre
@@ -705,10 +706,10 @@ for name, m in rows:
 """))
 
 CELLS.append(md(r"""
-**What to notice.** Handing the grip to the expert does not help; handing it the motion fixes almost everything,
-with the learner still deciding when to close. (This is one training seed: the file holds the hybrids of this
-network only.) **The failure is in the motion.** The learner knows when to close the fingers; its hand just does
-not get to where closing is right.
+**What to notice.** Handing the grip to the expert does not help; handing it the motion, with the learner still
+deciding when to close, succeeds on every one of the 100 layouts (1.00). (This is one training seed: the file holds
+the hybrids of this network only.) **The failure is in the motion.** The learner knows when to close the fingers;
+its hand just does not get to where closing is right.
 
 Why would the hand stop there? A stall is a fixed point of the loop: the hand stays still only where the policy's
 motion output is zero. Recall the demonstration traces of 16.1: as the expert arrives over the cube its
@@ -852,7 +853,7 @@ else:
     print("pick_bc_300.pt: the push test on 200 layouts is not in this file yet")
 
 print(f"\nlive, the {len(low_stalls)} low stalls among the {len(runs_300)} episodes above (two replays each, about "
-      f"{1.5 * len(low_stalls):.0f} seconds):")
+      "1 to 2 s on the build machine's CPU, under load; a laptop may differ):")
 for r in low_stalls:
     rest = 100 * (r["states"][-1, 2] - r["states"][-1, 6])
     down, _, _ = push_replay(policy_300_shipped, r, -1.0)
@@ -1092,10 +1093,17 @@ def _tests(fn):
     assert not abs(share - 0.7) < 0.08, (f"the expert acted in {share:.2f} of the steps with beta = 0.3: that is "
                                          "probability 1 - beta. The expert acts with probability beta")
     assert abs(share - 0.3) < 0.08, f"the expert acted in {share:.2f} of the steps with beta = 0.3; expected about 0.3"
-    coins = np.random.default_rng(2).random(300) < 0.3                  # one rng.random() per step, in order
-    assert np.array_equal(by_expert, coins), (
-        "the right share, but not the coins of rng.random() < beta drawn once per step, in order: draw exactly one "
-        "number per step (no second draw)")
+    draws = np.random.default_rng(2).random(600)                        # the numbers rng gives, in order
+    assert not np.array_equal(by_expert, draws[:300] > 1 - 0.3), (
+        "the right share, but the expert acts on the steps where rng.random() > 1 - beta (a reversed comparison, or a "
+        "draw such as rng.binomial(1, beta)): the same probability at the other end of the interval, so on other "
+        "steps. The coin is rng.random() < beta, one draw per step")
+    assert not (np.array_equal(by_expert, draws[0::2] < 0.3) or np.array_equal(by_expert, draws[1::2] < 0.3)), (
+        "the right share, but you draw two numbers from rng per step and the coin is one of them: draw exactly one "
+        "number per step, rng.random() < beta")
+    assert np.array_equal(by_expert, draws[:300] < 0.3), (
+        "the right share, but not the coins of rng.random() < beta drawn once per step, in order: use exactly "
+        "rng.random() < beta, one draw per step")
 
     # the real task, once
     print("one episode of pick-and-place, the 20-demonstration learner acting half the time: about a second")
@@ -1137,8 +1145,8 @@ or down).
 
 CELLS.append(code(r"""
 n_labelled = scaled(6, 2)
-print(f"{n_labelled} episodes of the 20-demonstration learner, the expert labelling every state: about "
-      f"{0.8 * n_labelled:.0f} seconds")
+print(f"{n_labelled} episodes of the 20-demonstration learner, the expert labelling every state: about 3 to 4 s "
+      "on the build machine's CPU, under load (a laptop may differ)")
 rng = np.random.default_rng(0)
 env = PickPlace()
 labelled = []
@@ -1285,7 +1293,8 @@ label at every state, which shows what the expert would say where DAgger's learn
 """))
 
 CELLS.append(code(r"""
-print(f"{len(runs_20)} episodes of DAgger's final policy, the expert labelling every state: about 7 seconds")
+print(f"{len(runs_20)} episodes of DAgger's final policy, the expert labelling every state: about 5 to 7 s on the "
+      "build machine's CPU, under load (a laptop may differ)")
 env_dagger, rng_dagger = PickPlace(), np.random.default_rng(0)
 runs_dagger = []
 for e, s in enumerate(eval_seeds(len(runs_20), EVAL_SEED)):           # the layouts and tasks of runs_20
@@ -1381,7 +1390,7 @@ demonstrations (three seeds) and scores each on 60 held-out episodes by the moti
 """))
 
 CELLS.append(code(r"""
-print("six trainings on 40 demonstrations: 8 to 10 seconds")
+print("six trainings on 40 demonstrations: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 train, held = demos["episode"] < 40, demos["episode"] >= 240           # 40 demonstrations; 60 held out, whole
 target = obs_all[:, :3] + 0.02 * act_all[:, :3]                         # where the delta sends the commanded hand
 for seed in range(3):

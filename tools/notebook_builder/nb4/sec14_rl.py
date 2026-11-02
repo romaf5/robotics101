@@ -986,7 +986,8 @@ def run14(make_decider, n, task="swingup", seed=12345):
 
 
 n14 = scaled(20, 2)
-print(f"{n14} episodes each for LQR, the iLQR plan and the PPO policies (all three balance seeds): a few seconds")
+print(f"{n14} episodes each for LQR, the iLQR plan and the PPO policies (all three balance seeds): about 5 to 7 s on "
+      "the build machine's CPU, under load (a laptop may differ)")
 balance14_runs = [run14(lambda: ppo14_decider(model, norm), n14, "balance") for model, norm, _ in balance14]
 ppo14_balance = {"success": np.mean([r["success"] for r in balance14_runs]), "episodes": n14 * len(balance14_runs),
                  "return": np.mean([r["return"] for r in balance14_runs]),
@@ -1005,7 +1006,8 @@ rows14 = [  # (controller, task, model steps before acting, model steps per deci
 CELLS.append(code(r"""
 mppi14_samples, mppi14_episodes = scaled(256, 32), scaled(2, 1)
 print(f"MPPI: {mppi14_episodes} episodes, {mppi14_samples} sampled futures of 50 steps per decision; "
-      + ("about 4 seconds" if not FAST else "a second (fast mode)"))
+      + ("about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a second (fast mode)"))
 cart14.count, start = 0, time.perf_counter()
 mppi14_result = run14(lambda: mppi14_decider(mppi14_samples), mppi14_episodes)
 mppi14_per_decision = cart14.count / (mppi14_episodes * scaled(250, 25))
@@ -1221,7 +1223,8 @@ def walker_clip14(policies, labels, seed=WALKER14_EVAL, start=150, seconds=2.4, 
 
 
 every14 = 5 if not FAST else 25                                    # control steps between two frames
-print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames, each rendered by MuJoCo: a few seconds")
+print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames, each rendered by MuJoCo: about 1 to 2 s on the "
+      "build machine's CPU, under load (a laptop may differ)")
 show_video(walker_clip14([walk14], ["walker_nominal, real time"], every=every14), fps=125 // every14, width=360)
 """))
 
@@ -1300,7 +1303,7 @@ print(f"the shipped velocity-only policy from {fresh['episodes']} other starts: 
 
 CELLS.append(code(r"""
 print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames of {len(gaits14)} walkers, each rendered by MuJoCo: "
-      "about ten seconds")
+      "about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 show_video(walker_clip14([policy for _, policy in gaits14],
                          [f"{name}: {policy[3]['speed']:.1f} m/s, real time" if np.isfinite(policy[3]["speed"])
                           else f"{name}, real time" for name, policy in gaits14],

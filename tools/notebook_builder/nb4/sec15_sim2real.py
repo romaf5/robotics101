@@ -190,7 +190,7 @@ def pole_clip(runs, every=3):
     return frames
 
 
-print("drawing 84 frames: about 5 seconds")
+print("drawing 84 frames: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 sim_states, sim_commands = nominal_runs["nominal simulator"]
 real_states, real_commands = nominal_runs["the real robot"]
 show_video(pole_clip([(sim_states[:, 0], sim_commands[:, 0], NOMINAL["l"],
@@ -328,8 +328,9 @@ def sweep(policy, name, values, base=None, episodes=100, seed=POLE_SEED):
 CELLS.append(md(r"""
 The cells below use the notebook's own version, `success_sweep`: the reference solution under another name (so
 that re-running the exercise cell never replaces it), building its cart-poles with `pole_envs`. Sweeping the four
-parameters at 24 values with 100 episodes each takes about ten seconds. The shaded band of each panel is the test
-range, the robots that 15.3 trains on; it contains the real robot (red line).
+parameters at 24 values with 100 episodes each takes about 6 to 8 s on the build machine's CPU, under load (a
+laptop may differ). The shaded band of each panel is the test range, the robots that 15.3 trains on; it contains
+the real robot (red line).
 """))
 
 CELLS.append(code(r"""
@@ -363,7 +364,7 @@ def plot_sweeps(curves):
     plt.tight_layout(); plt.show()
 
 
-print("24 evaluations of 100 episodes: about ten seconds")
+print("24 evaluations of 100 episodes: about 6 to 8 s on the build machine's CPU, under load (a laptop may differ)")
 nominal_sweeps = {name: success_sweep(nominal_policy, name, values) for name, values in SWEEP_VALUES.items()}
 plot_sweeps([(nominal_sweeps, "nominal policy", PALETTE[0])])
 for name, values in SWEEP_VALUES.items():
@@ -386,7 +387,7 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(code(r"""
-print("13 evaluations of 100 episodes: about 5 seconds")
+print("13 evaluations of 100 episodes: about 3 to 4 s on the build machine's CPU, under load (a laptop may differ)")
 for name, values in [("delay", [0, 1, 2]), ("l", [0.3, 0.4, 0.5, 0.8]), ("gain", [0.7, 1.0])]:
     shares = success_sweep(nominal_policy, name, values, base=REAL_ROBOT)
     print(f"the real robot with only {name:5s} changed: "
@@ -483,11 +484,12 @@ print("(test range: 200 robots with all four parameters drawn together from the 
 
 CELLS.append(md(r"""
 Now the sweeps of 15.2 again, for the randomised policy beside the nominal one. They run to values outside the
-range it was trained on, to see what happens there (about ten seconds).
+range it was trained on, to see what happens there (about 6 to 8 s on the build machine's CPU, under load; a
+laptop may differ).
 """))
 
 CELLS.append(code(r"""
-print("24 evaluations of 100 episodes: about ten seconds")
+print("24 evaluations of 100 episodes: about 6 to 8 s on the build machine's CPU, under load (a laptop may differ)")
 dr_sweeps = {name: success_sweep(dr_policy, name, values) for name, values in SWEEP_VALUES.items()}
 plot_sweeps([(nominal_sweeps, "nominal policy", PALETTE[0]), (dr_sweeps, "randomised policy", PALETTE[2])])
 for name, values in SWEEP_VALUES.items():
@@ -1194,7 +1196,8 @@ and robots (evaluation seeds 12345 and 777), since one draw can mislead.
 """))
 
 CELLS.append(code(r"""
-print("12 evaluations of 100 or 400 episodes: about 8 seconds")
+print("12 evaluations of 100 or 400 episodes: about 4 to 6 s on the build machine's CPU, under load "
+      "(a laptop may differ)")
 pole_seeds = (POLE_SEED, 777)
 print(f"{'evaluation seeds ' + ' / '.join(map(str, pole_seeds)):32s}{'wide family (400)':>22s}"
       f"{'1 m pole, gain 0.6, delay 2':>30s}")
@@ -1469,7 +1472,8 @@ def walk_15(who, params, n=8, steps=1000, film_steps=600, film_every=10, size=(2
     return fell_at, frames
 
 
-print("4 runs of 8 walkers for 8 s, 240 frames: about 15 seconds")
+print("4 runs of 8 walkers for 8 s, 240 frames: about 11 to 13 s on the build machine's CPU, under load "
+      "(a laptop may differ)")
 panels, panel_falls = {}, {}
 for robot, params in WALKER_ROBOTS_15.items():
     for who in ("nominal", "dr"):
@@ -1561,7 +1565,7 @@ def noisy_envs(robot, noise):
     return env
 
 
-print("14 evaluations of 100 episodes: about 5 seconds")
+print("14 evaluations of 100 episodes: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 print("randomised policy, 100 episodes each" + "".join(f"{h:>15s}" for h in ("nominal robot", "real robot")))
 for noise in (0.0, 0.04, 0.06, 0.08):
     print(f"   observation noise {noise:<17g}" + "".join(f"{upright_share(dr_policy, noisy_envs(robot, noise)):15.2f}"

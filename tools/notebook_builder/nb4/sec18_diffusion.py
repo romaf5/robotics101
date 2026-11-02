@@ -1203,8 +1203,9 @@ CELLS.append(md(r"""
 > their jerkier motion. Clean teleoperated data, or smoothing the executed actions (temporal ensembling, as in
 > Part 17, or a low-pass filter before the PD loop), are the usual remedies.
 >
-> **The PD loop is still underneath**, as in the stack of 16.1: each action is a small motion of the hand, which
-> the PD controller of Part 6 carries out at a higher rate than the policy runs.
+> **The PD loop is still underneath**, as in the stack of 16.1: each action is a small motion of the hand;
+> inverse kinematics (Part 4) turns it into joint targets, once per action, and the PD controller of Part 6 drives
+> the joints to them at a higher rate than the policy runs.
 >
 > **Images.** Real policies see camera images instead of the state of 16.1; the images enter as features from a
 > vision network in the condition of the denoiser. That is the step Part 19 takes.

@@ -16,8 +16,8 @@ the hand comes to rest over the cube with its open fingers already around it, ab
 teacher closes them, until the episode times out. Part 16 located the failure in the motion, not in the grip: with
 the expert deciding the grip the learner does no better (0.71 against 0.77), with the expert moving the hand it
 succeeds every time (1.00), and pushed down 1 cm once, 21 of 26 low stalls close and finish on their own. The
-motion stops; the learner's own grip would close a few millimetres lower. The policy acts one step at a time, and
-why its motion stops there is not measured.
+motion stops; that the learner's own grip would close a few millimetres lower is Part 16's reading of these counts,
+not a measurement. The policy acts one step at a time, and why its motion stops there is not measured.
 
 This Part changes one thing about the policy: instead of the next action, it predicts the next $H$ actions, a
 **chunk**, and executes several of them before it looks again. That is what ACT (Action Chunking with
@@ -362,7 +362,7 @@ for ax, title, colour in zip(axes, ["trained on both sides", "trained on the lef
     draw(ax); ax.set_title(title, fontsize=10)
     ghost, = ax.plot([], [], "o", ms=3, color=colour, alpha=0.35)       # the plan being executed, step by step
     trail, = ax.plot([], [], color=colour, lw=2)
-    dot, = ax.plot([], [], "o", ms=7, color=colour)
+    dot, = ax.plot([], [], "o", ms=7, color=colour, zorder=4)            # above the obstacle (a collision's X)
     artists.append((ghost, trail, dot))
 plt.tight_layout()
 frames = []
@@ -576,7 +576,7 @@ for s in p17_sweep:
     colour = INK if abs(s) < 1e-9 else p17_s_colours((s + 2) / 4)        # s = 0, the prior's mean, in black
     ax.plot(*np.array(path).T, color=colour, lw=2.5 if abs(s) < 1e-9 else 1.5)
     ax.plot(*path[-1], "X" if hit else "o", ms=9 if hit else 6, color=P17_BETWEEN if hit else colour, mec=INK,
-            mew=0.8)
+            mew=0.8, zorder=4)                                     # above the obstacle, which draw() puts at 3
 fig.colorbar(plt.cm.ScalarMappable(cmap=p17_s_colours, norm=plt.Normalize(-2, 2)), ax=ax, label="s, where z = s u",
              shrink=0.8)
 finish(ax, "Plans from the start, z = s u (black: s = 0; X: a collision)")
@@ -841,7 +841,7 @@ for made, plan in p17_at9:
     goes_right = ahead[-1, 0] > OBSTACLE[0]
     ax.plot(*np.vstack([p17_where[made], ahead]).T, color=P17_RIGHT if goes_right else P17_LEFT, lw=1, alpha=0.8)
 ax.plot(*p17_where.T, color=P17_BETWEEN, lw=2.5, label="executed: the weighted average")
-ax.plot(*p17_where[-1], "X", ms=10, color=P17_BETWEEN)
+ax.plot(*p17_where[-1], "X", ms=10, color=P17_BETWEEN, zorder=4)             # above the obstacle
 ax.plot([], [], color=P17_LEFT, label="plans going left"); ax.plot([], [], color=P17_RIGHT, label="plans going right")
 ax.legend(loc="lower left", fontsize=8)
 finish(ax, "Temporal ensembling with z sampled per plan: step 9")
@@ -1101,10 +1101,10 @@ CELLS.append(md(r"""
   (over three training seeds, printed below: the regressor 0.99 to 1.00, the collapsed ACT 0.11 to 0.24). ACT
   with sampled $z$ re-planning every step does not stall but mostly fails at the grasp or after it (it lifts the
   cube in most episodes and finishes few). Where the per-step action fails, Part 16 measured: in the motion, not in
-  the grip (16.5). Its hand stops over the cube a little above where its own grip would close, and a push of a
-  centimetre down lets most such stalls finish. Why a plan gets the hand past that point is not measured here; a
-  reading that fits: a plan executed for several steps keeps the hand moving down through the height where the
-  per-step motion comes to rest.
+  the grip (16.5). Its hand stops over the cube, and a push of a centimetre down lets most such stalls finish (that
+  the hand rests a little above where its own grip would close is Part 16's reading of this, not a measurement).
+  Why a plan gets the hand past that point is not measured here; a reading that fits: a plan executed for several
+  steps keeps the hand moving down through the height where the per-step motion comes to rest.
 * **The latent is not what helps here.** With $\beta = 10$ the latent collapses (KL near zero), and ACT executing 8
   of 16 does at least as well as the shipped one. A reading that fits 17.3, not a measurement: the observation names
   the task, so there is no hidden choice of the reaching task's kind for $z$ to carry. The shipped ACT's $z$ does
@@ -1226,7 +1226,7 @@ arithmetic in training: on any one machine, a longer training.
 
 CELLS.append(md(r"""
 One of the 100 layouts where cloning stalls, played with both policies (seen from in front of the table, every
-fourth step; the clip renders about 75 frames, about 5 s on the build machine's CPU, under load, with MuJoCo's
+fourth step; the clip renders about 75 frames, about 4 to 5 s on the build machine's CPU, under load, with MuJoCo's
 software renderer; a laptop may differ).
 """))
 
@@ -1310,8 +1310,8 @@ CELLS.append(md(r"""
 * Cloning brings the hand down over the cube and then stops, its open fingers around the cube and the hand about
   a centimetre and a half above the cube's centre, still to the millimetre: its vertical command is zero. Its grip
   command creeps up from fully open and stops half-way, short of zero, the sign that would close the gripper. That
-  is the stall Part 16 measured (16.5): the motion stops at a height where the grip still says "open", a few
-  millimetres above where it would close.
+  is the stall Part 16 measured (16.5): the motion stops at a height where the grip still says "open". That the
+  grip would close a few millimetres lower is Part 16's reading, not a measurement.
 * ACT's grip command flips from open to fully closed within a step or two, at each of its decisions. In this
   episode it is not a clean run: it lowers the cube and lets go of it short of the zone (the second sign change:
   the cube almost down on the table, more than the success radius of 4 cm from the zone's centre), grasps it
