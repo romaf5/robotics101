@@ -640,8 +640,8 @@ def save_vla(model, path, metrics=None):
 def load_vla(path, device=None):
     """(model in eval mode, metrics) from a checkpoint written by save_vla; device=None means the CPU."""
     if not pathlib.Path(path).exists():
-        raise FileNotFoundError(f"the checkpoint {path} is missing; rebuild it with "
-                                f"`python tools/train/nb5_vla.py --head flow` (or `--head tokens`)")
+        from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
+        raise FileNotFoundError(f"the checkpoint {path} is missing; rebuild it with `{rebuild_command(path)}`")
     saved = torch.load(path, map_location="cpu", weights_only=True)
     model = TinyVLA(**saved["config"])
     model.load_state_dict(saved["state_dict"])

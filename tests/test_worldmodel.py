@@ -293,8 +293,9 @@ def test_checkpoint_round_trip(tmp_path):
         ckpt = torch.load(tmp_path / name, map_location="cpu", weights_only=True)
         assert set(ckpt) == {"state_dict", "config", "metrics"}
         assert ckpt["metrics"] == {"error": 0.5, "curve": [1.0, 2.0], "nested": {"n": 3}}
-    with pytest.raises(FileNotFoundError, match="missing.pt.*tools/train/nb5_worldmodel.py"):
-        load_worldmodel(tmp_path / "missing.pt")
+    with pytest.raises(FileNotFoundError, match=r"latent_cartpole\.pt not found; regenerate it with "
+                                                r"`python tools/train/nb5\.py latent_cartpole`$"):
+        load_worldmodel(tmp_path / "latent_cartpole.pt")  # missing: the registry entry that writes it
     loaded = load_worldmodel(tmp_path / "ensemble.pt")
     assert isinstance(loaded, DynamicsEnsemble) and torch.equal(loaded.out_std, model.out_std)
     assert torch.allclose(loaded(x, u), model(x, u))

@@ -495,8 +495,8 @@ def load_worldmodel(path):
     try:
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
     except FileNotFoundError:
-        raise FileNotFoundError(f"checkpoint {path} not found; regenerate it with "
-                                f"`python tools/train/nb5_worldmodel.py` (see --help)") from None
+        from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
+        raise FileNotFoundError(f"checkpoint {path} not found; regenerate it with `{rebuild_command(path)}`") from None
     config = dict(ckpt["config"])
     model = {"ensemble": DynamicsEnsemble, "latent": LatentModel}[config.pop("kind")](**config)
     model.load_state_dict(ckpt["state_dict"])

@@ -635,6 +635,10 @@ def test_checkpoint_round_trip(head, tmp_path):
 def test_load_missing_checkpoint_names_the_file_and_the_command(tmp_path):
     with pytest.raises(FileNotFoundError, match=r"nowhere\.pt.*tools/train"):
         load_vla(tmp_path / "nowhere.pt")
+    for head in HEADS:  # a shipped file's name: the registry entry that writes it
+        with pytest.raises(FileNotFoundError, match=rf"tinyvla_{head}\.pt is missing; rebuild it with "
+                                                    rf"`python tools/train/nb5\.py tinyvla_{head}`$"):
+            load_vla(tmp_path / f"tinyvla_{head}.pt")
 
 
 @pytest.mark.parametrize("head", HEADS)
