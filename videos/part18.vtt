@@ -69,186 +69,186 @@ That is plain regression, so its answer is an average, over
 the clean points that could have produced this noisy one.
 
 18
-00:01:03.600 --> 00:01:07.580
+00:01:03.633 --> 00:01:07.613
 Near the data, those are few, and their average is a good answer.
 
 19
-00:01:07.680 --> 00:01:11.533
+00:01:07.733 --> 00:01:11.587
 Far from the data, as here, many could have, and the average
 
 20
-00:01:11.633 --> 00:01:15.356
+00:01:11.687 --> 00:01:15.409
 is vague. But a small step only needs the right direction.
 
 21
-00:01:16.746 --> 00:01:20.188
+00:01:16.800 --> 00:01:20.241
 DDIM samples the same network in a few large
 
 22
-00:01:20.288 --> 00:01:23.246
+00:01:20.341 --> 00:01:23.300
 jumps, with no fresh noise on the way.
 
 23
-00:01:23.946 --> 00:01:27.762
+00:01:24.033 --> 00:01:27.849
 Ask it for the whole journey in a single jump, and you get the
 
 24
-00:01:27.862 --> 00:01:32.246
+00:01:27.949 --> 00:01:32.333
 average again: the samples pile up in the middle, far from every clump.
 
 25
-00:01:32.380 --> 00:01:35.305
+00:01:32.466 --> 00:01:35.392
 With twenty jumps of the same network, each one a
 
 26
-00:01:35.405 --> 00:01:38.640
+00:01:35.492 --> 00:01:38.726
 little closer to the data, the samples reach the ring.
 
 27
-00:01:40.313 --> 00:01:43.955
+00:01:40.400 --> 00:01:44.042
 Flow matching makes the training paths as simple as they can
 
 28
-00:01:44.055 --> 00:01:46.950
+00:01:44.142 --> 00:01:47.036
 be. Join each noise sample to a data sample by a
 
 29
-00:01:47.050 --> 00:01:51.004
+00:01:47.136 --> 00:01:51.091
 straight line, and teach the network the velocity along it, which
 
 30
-00:01:51.104 --> 00:01:53.437
+00:01:51.191 --> 00:01:53.524
 is the same at every point of the line.
 
 31
-00:01:53.513 --> 00:01:58.174
+00:01:53.600 --> 00:01:58.261
 But where many lines cross, the network learns their average velocity. So
 
 32
-00:01:58.274 --> 00:02:02.610
+00:01:58.361 --> 00:02:02.697
 the paths it really follows bend: first towards the middle, then out
 
 33
-00:02:02.710 --> 00:02:06.589
+00:02:02.797 --> 00:02:06.676
 to a clump. The bend is where each sample chooses its answer.
 
 34
-00:02:08.013 --> 00:02:11.680
+00:02:08.100 --> 00:02:11.767
 Does flow need fewer steps? On this toy, with the same
 
 35
-00:02:11.780 --> 00:02:15.727
+00:02:11.867 --> 00:02:15.813
 number of steps, flow and DDIM are about equally good. One
 
 36
-00:02:15.827 --> 00:02:19.913
+00:02:15.913 --> 00:02:20.000
 step gives the average; five or ten steps give real samples.
 
 37
-00:02:21.613 --> 00:02:25.214
+00:02:21.700 --> 00:02:25.300
 A policy uses the same machinery. The sample is a chunk
 
 38
-00:02:25.314 --> 00:02:29.251
+00:02:25.400 --> 00:02:29.337
 of sixteen actions, and the network also reads the state the
 
 39
-00:02:29.351 --> 00:02:32.817
+00:02:29.437 --> 00:02:32.904
 simulator hands it: where the point is, and the goal.
 
 40
-00:02:32.946 --> 00:02:36.771
+00:02:33.033 --> 00:02:36.858
 Start from noise, follow the field, and each chunk becomes a
 
 41
-00:02:36.871 --> 00:02:40.238
+00:02:36.958 --> 00:02:40.325
 whole plan, on one side of the obstacle or the other.
 
 42
-00:02:40.338 --> 00:02:44.697
+00:02:40.400 --> 00:02:44.758
 With a single step, the policy returns the average plan, and most
 
 43
-00:02:44.797 --> 00:02:48.950
+00:02:44.858 --> 00:02:49.012
 of its plans hit the obstacle. With ten steps, almost none do.
 
 44
-00:02:50.638 --> 00:02:55.006
+00:02:50.700 --> 00:02:55.067
 In closed loop, the policy executes eight of the sixteen actions, then
 
 45
-00:02:55.106 --> 00:02:59.027
+00:02:55.167 --> 00:02:59.088
 samples a fresh plan from where it is. All twenty episodes here
 
 46
-00:02:59.127 --> 00:03:02.346
+00:02:59.188 --> 00:03:02.408
 reach the goal, some on the left, some on the right.
 
 47
-00:03:04.038 --> 00:03:08.677
+00:03:04.100 --> 00:03:08.738
 Back to the arm, with the same three hundred demonstrations. Cloning
 
 48
-00:03:08.777 --> 00:03:12.998
+00:03:08.838 --> 00:03:13.059
 succeeds in seventy seven episodes of a hundred, ACT in ninety
 
 49
-00:03:13.098 --> 00:03:16.970
+00:03:13.159 --> 00:03:17.032
 four, diffusion in ninety seven, and flow in all of them.
 
 50
-00:03:17.038 --> 00:03:21.236
+00:03:17.100 --> 00:03:21.298
 No chunk policy stalls over the cube. Cloning does, on every one
 
 51
-00:03:21.336 --> 00:03:25.266
+00:03:21.398 --> 00:03:25.328
 of eight training seeds, in up to a quarter of its episodes.
 
 52
-00:03:25.372 --> 00:03:29.172
+00:03:25.433 --> 00:03:29.234
 Diffusion calls its network a hundred times for every plan
 
 53
-00:03:29.272 --> 00:03:33.544
+00:03:29.334 --> 00:03:33.606
 it samples, which takes about sixty milliseconds here. Flow calls
 
 54
-00:03:33.644 --> 00:03:36.504
+00:03:33.706 --> 00:03:36.565
 it only ten times, and is many times faster.
 
 55
-00:03:36.672 --> 00:03:38.879
+00:03:36.733 --> 00:03:38.940
 The price is a network twelve times
 
 56
-00:03:38.979 --> 00:03:41.780
+00:03:39.040 --> 00:03:41.841
 larger than cloning's, and a jerkier motion.
 
 57
-00:03:44.205 --> 00:03:49.233
+00:03:44.266 --> 00:03:49.295
 Regression returns a single answer, between the right ones. A diffusion or
 
 58
-00:03:49.333 --> 00:03:53.461
+00:03:49.395 --> 00:03:53.522
 flow policy turns noise into one whole plan, step by step, so
 
 59
-00:03:53.561 --> 00:03:57.065
+00:03:53.622 --> 00:03:57.126
 it can give either answer, but never one in between.
 
 60
-00:03:57.965 --> 00:04:01.942
+00:03:58.000 --> 00:04:01.976
 In the loop, a generative chunk policy fills plan and control,
 
 61
-00:04:02.042 --> 00:04:05.689
+00:04:02.076 --> 00:04:05.724
 with the PD loop still underneath, and it is still handed
 
 62
-00:04:05.789 --> 00:04:09.437
+00:04:05.824 --> 00:04:09.472
 the simulator's state. The next part adds a camera, and a
 
 63
-00:04:09.537 --> 00:04:12.265
+00:04:09.572 --> 00:04:12.300
 flow policy that learns to see and to read.
 
