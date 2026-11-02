@@ -1,8 +1,9 @@
-# Training registry of notebook 4
+# Training registries of notebooks 4 and 5
 
 `tools/train/nb4.py` is the only writer of `checkpoints/` for notebook 4 ("Learning to act"). Every file the notebook
 loads is an *entry* of its registry: the entry names its output file, its metric, its thresholds and the function that
-trains it, and that function calls the same `r101.learn` code the notebook shows.
+trains it, and that function calls the same `r101.learn` code the notebook shows. Notebook 5's files are written by
+`tools/train/nb5.py`, a registry of the same shape: see [the last section](#notebook-5-the-registry-toolstrainnb5py).
 
 ```bash
 python tools/train/nb4.py                     # list the entries
@@ -1007,3 +1008,118 @@ wherever the nominal policy walks without trouble (0.54 to 0.55 against 0.47 to 
 training ranges (100 episodes, physics seed 777778) the nominal policy falls in 29 % of episodes and the randomised
 one in none (`walker_dr.pt`'s `metrics["randomised_world"]`; the nominal policy's figure is measured the same way,
 with `measure` and `randomised_params(100, 777778)`).
+
+## Notebook 5: the registry `tools/train/nb5.py`
+
+`tools/train/nb5.py` is the only writer of notebook 5's files ("The frontier", Parts 19 to 21). It has one entry per
+shipped file, or pair of files, and works as `nb4.py` does: each entry names its files, its metric, its thresholds and
+the training function of its script, and calls that function. The scripts hold the settings, the training, the
+measures and the bars: `nb5_vla.py` (`train_run`, then `evaluate`), `nb5_worldmodel.py` (`train`) and
+`nb5_walker.py` (`train`, then `validation`). Their own command lines run trials only, which they write only to
+`--out` and never under `checkpoints/`; a TinyVLA run on the final seeds without `--out` says so before it trains.
+
+```bash
+python tools/train/nb5.py                            # list the entries
+python tools/train/nb5.py walker_track               # checkpoints/walker_track.pt and walker_reference.npz
+python tools/train/nb5.py tinyvla_flow               # trains in scratch/runs/, then the final evaluation seeds
+python tools/train/nb5.py all                        # every entry, in the registry's order
+python tools/train/nb5.py latent_cartpole --fast --out /tmp/smoke   # a smoke test; no thresholds
+python tools/train/nb5.py all --record               # add the recorded values to files that lack them; no training
+python tools/train/nb5_vla.py --head flow --demos 2400 --shift 1 --out /tmp/flow.pt   # trials
+python tools/train/nb5_worldmodel.py --out /tmp/latent.pt
+python tools/train/nb5_walker.py walker_track --out /tmp/track
+```
+
+Options, as for `nb4.py`: `--seed` (default: the shipped file's), `--device` (default: the walker `cpu`, its only
+device; the other entries `r101.core.pick_device`'s choice, CUDA when there is one), `--threads` (default: the
+TinyVLA entries 4 and the walker 1, as their shipped files were trained; the world model torch's own count, which
+its shipped file did not record) and `--out` (default `checkpoints/`). `--fast` runs a smoke test (TinyVLA:
+`nb5_vla.py`'s `--fast`, 16 demonstrations, 30 steps and one episode per task; the world model: 20 gradient steps;
+the walker: 20,000 steps and 4 episodes), checks no threshold and never writes under `checkpoints/`. `--record` trains
+nothing: it adds an entry's recorded values to its existing file, as below.
+
+What a build writes:
+- An entry is written only when every threshold holds; otherwise it prints `NOT written` and by how much.
+- An entry's files are written together or not at all: each through a `.partial` file and its size limit, then
+  renamed. The limits: 25 MB per TinyVLA file (ruling P5-R13), 5 MB for every other file.
+- The config is the script's own, unchanged: `load_vla` and `load_worldmodel` rebuild their models from it.
+- The metrics are the script's own too; the registry adds one key, `metrics["build"]`, its record of the build:
+  `entry`, `command`, `seed`, `device`, `threads`, `wall_seconds`, `cpu_seconds`, `fast` and `torch`.
+- A missing file's error names the entry that writes it (`r101.learn.hub.rebuild_command`): `python tools/train/nb5.py
+  walker_track` for both of the walker's files, `python tools/train/nb4.py <name>` for notebook 4's.
+
+### The entries
+
+Every number below is read from the shipped files. The times are wall times of the training call alone, measured on
+the build machine while it was shared with other work (ruling R-2026-11-01-a): read them as where a run fell, not as
+what another machine takes; the cost of training is its gradient steps and parameters, given beside them. No
+evaluation time is stored in the files.
+
+| Entry | Files (size) | Metric | Threshold | Measured (shipped file) | Seed | Trained on | Training: steps, parameters; wall time under load |
+|---|---|---|---|---|---|---|---|
+| `tinyvla_flow` | `tinyvla_flow.pt` (9.97 MB) | mean success on the four training tasks, 20 episodes each on the final evaluation seeds; the two held-out tasks reported | success ≥ 0.6 (`nb5_vla.head_bar`) | 1.000; held out 0.150 | 0 | the build machine's GPU (an RTX 3090), deterministic CUDA, 4 CPU threads | 24,000 steps of batch 128, 2,478,624 parameters; 1,290 s |
+| `tinyvla_tokens` | `tinyvla_tokens.pt` (8.38 MB) | the same | none: reported, not required (ruling P5-R12) | 0.900; held out 0.125 | 0 | the same | 24,000 steps of batch 128, 2,082,368 parameters; 910 s |
+| `latent_cartpole` | `latent_cartpole.pt` (0.73 MB) | on 100 held-out sequences at 5 latent steps: pixel error over repeating the last frame (`vs_repeat`) and over the no-dynamics ablation (`vs_no_dynamics`); the imagined pole's angle error over the better static guess (`angle_ratio`), on the sequences whose pole turned | `vs_repeat` ≤ 0.8, `vs_no_dynamics` ≤ 0.8, `angle_ratio` ≤ 0.5, `angle_sequences` ≥ 20 (`nb5_worldmodel.THRESHOLDS`, `MIN_ANGLE_SEQUENCES`) | 0.595, 0.464, 0.095 (against the start angle, below), 87 sequences | 0 | CUDA (the file records the device type, not the GPU) | 3,000 steps of batch 64; 377 s wall, 156 s CPU |
+| `walker_track` | `walker_track.pt` (54 kB), `walker_reference.npz` (35 kB) | over 100 episodes (seed 777777): tracking reward per step, forward speed over the reference's, the share run to the time limit without a fall or losing the reference | `track_reward` ≥ 0.6, 0.8 ≤ `speed_ratio` ≤ 1.2, `no_fall` ≥ 0.8 (`nb5_walker.BARS`) | 0.977, 1.010, 1.00 (validation episodes, seed 555555: 0.977, 1.010, 1.00) | 1 | the CPU, 1 thread | 5,000,000 PPO steps, a (64, 64) policy; 1,580 s |
+
+All five files were written by their scripts before this registry existed, and are kept as written: they hold no
+`metrics["build"]`. `nb5.py all --record` leaves all five as they are, bit for bit (the TinyVLA files already hold
+their recorded values; the other entries record none).
+
+**TinyVLA** (`tinyvla_flow`, `tinyvla_tokens`). A build trains through `nb5_vla.py` in a run directory of its own,
+`scratch/runs/tinyvla_<head>-<date>-<time>/` (settings, `train.log`, snapshots, `model.pt`), with the shipped runs'
+settings (`nb5.TINYVLA`): 2,400 demonstrations, the expert's clean labels, image shifts of at most 1 pixel (chosen
+for both heads by the development-seed rule) and `--workers 1`, one process for rendering and evaluation, as on the
+build machine, where the GPU may hold at most two processes. The rest are `nb5_vla.py`'s defaults: 24,000 steps,
+learning rate 1e-3, batch 128, seed 0. It then evaluates the model once on the final evaluation seeds (20 episodes
+per task), as the shipped runs did, and writes the file when the head reaches its bar; the token head has none.
+- The rendered demonstrations are cached in `scratch/` (`nb5_vla.py`'s `--data-dir`); a first build renders them in
+  one process.
+- With deterministic algorithms the GPU session's runs repeated bit for bit on its GPU. On another device a run may
+  not: whether the flow head learns to use the image at all depended on the run there (the flow file's
+  `run_dependence`).
+- A build that stops before its last step (a signal) writes nothing. Its run directory can be resumed as a trial,
+  `python tools/train/nb5_vla.py --resume DIR`, which evaluates and reports but never writes into `checkpoints/`.
+
+**The recorded values of the two TinyVLA files.** After the final runs, the GPU session added to both files the
+numbers Part 19 prints that were only in its logs and development files (`scratch/add_metrics.py`, commit
+`1f961c5`). Each block names its own source: a log, or a development file with its SHA-256. These keys are the two
+entries' recorded values (`Entry.recorded`, the constants `TINYVLA_RECORDED` in `nb5.py`, with `RECORDED_SOURCES`
+saying where each comes from), so that a rebuild stores them again instead of losing them:
+
+| key | in | what it holds |
+|---|---|---|
+| `development_ablations` | both | the rule written before any ablation, what it decided (clean labels, shift 1) and why, and each development run's measures with its source: flow 0.000 (shift 4), 0.000 (executed labels), 0.000 (shift 0), 0.950 (shift 1); tokens 0.425 (shift 4), 0.100 (executed labels), 0.825 (shift 1) |
+| `baselines_final_seeds` | both | the state-based baselines on the final seeds: target-state 1.000 / 0.875 (2,400 demonstrations) and 1.000 / 0.750 (600); full-state 0.9875 / 0.000 and 0.550 / 0.000 (training tasks / held out) |
+| `inference_measured_on` | both | what the stored inference times were measured on: the build machine's CPU and GPU |
+| `metrics_added` | both | which keys were added, and the fingerprint of the weights they were added to |
+| `run_dependence` | flow | the blind shift-4 GPU run, the interrupted CPU run's loss, and how much the actions change when the image is zeroed |
+| `bar_ruling` | tokens | ruling P5-R12: reported, not required |
+| `earlier_final_runs` | tokens | the shift-4 final run on the same final seeds: 0.3375 / 0.025 |
+
+Every build stores them, and a key a build measures itself is never replaced by one of them. A build also prints
+whether its weights are the shipped file's (by the fingerprint `metrics_added` stores). They differ in every rebuild
+but an exact repeat, and then the values that speak of "this model" or "this file" (`metrics_added`,
+`run_dependence`'s `this_model` and `this_run`, `earlier_final_runs`' `why_not_shipped`) describe the shipped
+weights, and `inference_measured_on` the machine that timed them. `nb5.py <entry> --record` adds the recorded values
+to an existing file that lacks them, keeping every tensor and stored value. It refuses a file that holds another
+value under a recorded key, and does not rewrite a file that holds them all. `tests/test_checkpoints.py` checks the
+constants against the shipped files key for key.
+
+**The latent world model** (`latent_cartpole`). `nb5_worldmodel.train` trains on 400 random-force trajectories and
+measures on 100 held-out ones; it is deterministic for a seed and a device type. The shipped file was written on
+2026-10-11 by the script of the world models' first fix round, before the second added the "always hanging" guess to
+criterion (c). It holds no `angle_error_hanging`, and its `angle_ratio` is the imagined pole's error over the start
+angle's (0.134 rad over 1.412 rad). A rebuild stores both guesses and takes the better one, as the script does now.
+`tests/test_worldmodel.py` checks the shipped weights against the current criterion.
+
+**The tracking walker** (`walker_track`). `nb5_walker.train` records the reference from notebook 4's
+`walker_nominal.pt` (in `--out` if it is there, else the shipped one), trains on the CPU with one thread and measures
+100 acceptance episodes. The build then adds the 100 validation episodes the seed was chosen on, as the shipped run's
+`--validate` did, and writes the two files together. They belong together: the policy's
+`config["reference_fingerprint"]` is the reference's `metrics["fingerprint"]`. The learning rate is 1e-4. At 3e-4 the
+policy left by the last update met the bars on 1 seed of 4. At 1e-4, three seeds of four lost no training episode
+after about 1.5M steps; the fourth collapsed for a while at 4.8M steps (82 % of its training episodes lost the
+reference) and had recovered by 5M. The final policies of all four met the bars: the collapse is slowed, not cured
+(`metrics["candidates"]` holds the candidates' measures; the seed was chosen by a rule fixed before they were
+measured).
