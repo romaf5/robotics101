@@ -1,14 +1,14 @@
 """Part 18 - diffusion and flow-matching policies.
 
-Hook: the two-way fork of Part 17, two demonstrations and the regressor's averaged plan in the obstacle; ACT's latent
-picks a side, a sampler draws whole plans.  Act 1: a ring of eight clumps; noise particles walking into the clumps by
-DDPM's hundred steps; how one training example is made (noise a point, predict the noise; which clumps could have
-made it); DDIM's clock against DDPM's, then its one jump landing at the mean and its twenty jumps reaching the ring.
-Act 2: flow matching trains on straight lines (points sliding along them at constant speed), but the particles it
-moves follow bending paths (first inwards, then out to a clump); success against steps for DDIM and flow.  Act 3:
-the flow policy on the reaching task, conditioned on the state; sixteen noisy chunks denoising into plans on both
-sides; one Euler step gives the average plan; closed loop.  Act 4: cloning, ACT, diffusion and flow on
-pick-and-place, with cloning's spread over eight seeds and the network calls of one plan.
+Hook: the two-way fork of Part 17, two demonstrations and the regressor's plan between them, in the obstacle; ACT's
+latent picks a side, a sampler draws whole plans.  Act 1: a ring of eight clumps; noise particles walking into the
+clumps by DDPM's hundred steps; how one training example is made (noise a point, predict the noise; which clumps
+could have made it); DDIM's clock against DDPM's, then its one jump landing at the mean and its twenty jumps reaching
+the ring.  Act 2: flow matching trains on straight lines (points sliding along them at constant speed), but the
+particles it moves follow bending paths (first inwards, then out to a clump); success against steps for DDIM and
+flow.  Act 3: the flow policy on the reaching task, conditioned on the state; sixteen noisy chunks denoising into
+plans on both sides; one Euler step gives the average plan; closed loop.  Act 4: cloning, ACT, diffusion and flow on
+pick-and-place, with cloning's spread over eight seeds, the network calls of one plan and the action change.
 
 Everything on screen is computed by r101 when the scene renders: the ring models are trained here with the
 notebook's recipe (and cached in media/part18_cache, which git ignores), the policies and their measurements come
@@ -133,7 +133,7 @@ def positions(plan):
     return np.vstack([START, START + 0.05 * np.cumsum(plan, axis=0)])
 
 
-assert collides(REGRESSOR_PLAN)                              # "the average runs straight into the obstacle"
+assert collides(REGRESSOR_PLAN)                              # "that plan runs straight into the obstacle"
 PLANS = {n: make_chunk_policy("flow", REACH_FLOW, NORMS, REACH_CONFIG, n, "cpu", seed=0)(np.repeat(OBS0[None], 200, 0))
          for n in (1, 10)}
 HITS = {n: float(np.mean([collides(p) for p in plans])) for n, plans in PLANS.items()}
@@ -142,8 +142,8 @@ _ends = np.array([positions(p)[-1, 0] for p in PLANS[10]])
 _clear = np.array([not collides(p) for p in PLANS[10]])
 HOOK_PLANS = [PLANS[10][i] for i in [*np.flatnonzero(_clear & (_ends < 0.45))[:3], *np.flatnonzero(_clear & (_ends > 0.55))[:3]]]
 assert len(HOOK_PLANS) == 6                                  # "samples one": three sampled plans on each side
-AVG_TAG_AT = (0.25, 0.15)               # task coordinates of the "their average" tag: inside the panel, left of the
-assert positions(REGRESSOR_PLAN)[6, 0] < DEMO_PATHS[-1][:9, 0].min()   # stem, where the average is the leftmost line
+AVG_TAG_AT = (0.25, 0.15)               # task coordinates of the "between them" tag: inside the panel, left of the
+assert positions(REGRESSOR_PLAN)[6, 0] < DEMO_PATHS[-1][:9, 0].min()   # stem, where the regressor's plan is leftmost
 seed_everything(4)
 _, DENOISE = flow_sample(REACH_FLOW, NORMS["obs"](np.repeat(OBS0[None], 16, 0)), (16, 32), 10, return_path=True)
 DENOISE = np.clip(NORMS["act"].inverse(DENOISE.numpy().reshape(11, 16, 16, 2)), -1, 1)   # (Euler step, plan, 16, 2)
@@ -234,8 +234,9 @@ class Part18(R101Scene):
         self.policy()
         self.table()
         end_act(self)
-        with self.say("Regression returns the average answer. A diffusion or flow policy turns noise into one whole "
-                      "plan, step by step, so it can give either answer, but never their average.") as tr:
+        with self.say("Regression returns a single answer, between the right ones. A diffusion or flow policy turns "
+                      "noise into one whole plan, step by step, so it can give either answer, but never one in "
+                      "between.") as tr:
             takeaway(self, "Do not predict the plan. Sample it from noise.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
         with self.say("In the loop, a generative chunk policy fills plan and control, with the PD loop still "
@@ -253,22 +254,22 @@ class Part18(R101Scene):
         mean = polyline(positions(REGRESSOR_PLAN), at, LEARN_C, 6)
         hit = positions(REGRESSOR_PLAN)[-1]
         cross = VGroup(Line(UL, DR), Line(UR, DL)).set_stroke(EMPH, 6).scale(0.18).move_to(at(hit))
-        avg_tag = label("their average", size=28, color=LEARN_C).move_to(at(AVG_TAG_AT))   # inside the panel
+        avg_tag = label("between them", size=28, color=LEARN_C).move_to(at(AVG_TAG_AT))   # inside the panel
         leader = Line(avg_tag.get_right() + 0.08 * RIGHT, at(positions(REGRESSOR_PLAN)[6]) + 0.1 * LEFT,
-                      color=MUTED, stroke_width=2)                     # reaches the average before any demonstration
+                      color=MUTED, stroke_width=2)                     # reaches the plan before any demonstration
         sampled = VGroup(*[polyline(positions(p), at, LEARN_C, 3, 0.85) for p in HOOK_PLANS])
-        question = VGroup(T("Either plan,", size=40, color=LIT_C), T("never the average?", size=40, color=LIT_C))
+        question = VGroup(T("Either plan,", size=40, color=LIT_C), T("never one in between?", size=40, color=LIT_C))
         question.arrange(DOWN, buff=0.25).move_to([3.4, 0.6, 0])
         with self.say("Here is the fork from the last part. Demonstrations pass the obstacle on the left or on the "
                       "right.") as tr:
             self.play(FadeIn(panel), run_time=1.0)
             self.play(Create(demos[0]), FadeIn(tags[0]), run_time=1.5)
             self.play(Create(demos[1]), FadeIn(tags[1]), run_time=max(1.0, tr.get_remaining_duration()))
-        with self.say("A network trained by regression predicts their average, and the average runs straight into "
-                      "the obstacle.") as tr:
+        with self.say("A network trained by regression predicts a single plan between the two, and that plan runs "
+                      "straight into the obstacle.") as tr:
             self.play(Create(mean), run_time=2.0)
             self.play(FadeIn(avg_tag), Create(leader), GrowFromCenter(cross), run_time=max(1.0, tr.get_remaining_duration()))
-        with self.say("How can a network give us either plan, but never the average?") as tr:
+        with self.say("How can a network give us either plan, but never one in between?") as tr:
             self.play(Write(question), run_time=max(1.5, tr.get_remaining_duration()))
         answer = T("sample a plan from noise", size=32, color=LEARN_C).next_to(question, DOWN, buff=0.6)
         act_note = label("Part 17: a latent variable picks the side", size=28, color=INK).next_to(answer, DOWN, buff=0.9)
@@ -595,7 +596,13 @@ class Part18(R101Scene):
         title = T("pick and place: 300 demonstrations, 100 new layouts", size=32).move_to([0, 2.7, 0])
         rule = Line([-6.2, 1.15, 0], [6.4, 1.15, 0], color=FAINT, stroke_width=2)
         box = SurroundingRectangle(rows[3], color=EMPH, buff=0.15, stroke_width=3)
-        price = T("the price: networks twelve times larger, and jerkier motion", size=30, color=INK).move_to([0, -2.9, 0])
+        price = T("the price: networks twelve times larger, and jerkier motion", size=30, color=INK).move_to([0, -2.6, 0])
+        # the stored action change of each policy (the mean change of the commanded hand motion from step to step)
+        jerk = VGroup(label("action change per step:", size=28, color=MUTED),
+                      *[label(f"{name} {m['action_change']:.2f}", size=28,
+                              color=LEARN_C if name in ("diffusion", "flow") else INK)
+                        for name, m in [("cloning", BC_M), ("ACT", ACT_M), ("diffusion", DIFF_M), ("flow", FLOW_M)]])
+        jerk.arrange(RIGHT, buff=0.35).move_to([0, -3.2, 0])         # 12.6 wide, bottom at -3.38: inside the safe area
         with self.say("Back to the arm, with the same three hundred demonstrations. Cloning succeeds in seventy seven "
                       "episodes of a hundred, ACT in ninety four, diffusion in ninety seven, and flow in all of "
                       "them.") as tr:
@@ -643,5 +650,8 @@ class Part18(R101Scene):
         with self.say("The price is a network twelve times larger than cloning's, and a jerkier motion.") as tr:
             self.play(FadeOut(VGroup(*diff_bar, *flow_bar)), run_time=0.6)
             self.play(FadeIn(price), Indicate(VGroup(rows[0][5], rows[3][5]), color=EMPH, scale_factor=1.0),
-                      run_time=max(1.5, tr.get_remaining_duration()))
-        self.wait(1.0)
+                      run_time=max(1.5, tr.get_remaining_duration() - 2.2))
+            self.play(FadeIn(jerk, shift=0.15 * UP), run_time=0.8)                       # "and a jerkier motion"
+            self.play(Indicate(VGroup(jerk[3], jerk[4]), color=EMPH, scale_factor=1.1),
+                      run_time=max(1.2, tr.get_remaining_duration()))
+        self.wait(1.5)

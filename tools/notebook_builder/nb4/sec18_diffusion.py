@@ -18,8 +18,10 @@ CELLS.append(md(r"""
 # Part 18 · Diffusion and flow-matching policies
 
 Part 17 ended on a fork. Demonstrations go round an obstacle on the left or on the right, and a network that
-predicts a whole chunk of actions by regression predicts the **average** of a left plan and a right plan, which
-goes straight into the obstacle. ACT's answer was a latent variable that picks the side. This Part gives the other
+predicts a whole chunk of actions by regression predicts **a single plan between** a left plan and a right plan:
+with squared error their average; with the L1 loss that Part 17's chunk regressor uses, a median per number, which
+with as many left as right demonstrations can lie anywhere between the two. The plan that regressor learned goes
+straight into the obstacle. ACT's answer was a latent variable that picks the side. This Part gives the other
 answer, the one many recent robot foundation models use: **do not predict a plan, sample one.** Start from random
 noise and let a network turn it, step by step, into a plan that looks like a demonstration. Different noise gives
 a different plan, so the model can hold many answers at once, and every answer it gives is one of them, never the
@@ -141,8 +143,8 @@ CELLS.append(md(r"""
 within a few hundredths of zero and the spread below a hundredth), where there is no data at all, and no output is
 near a mode. That
 is what squared error asks for: the noise $z$ says nothing about which data point it was paired with, so the best
-prediction for every $z$ is the average of all the data. This is the chunk regressor of Part 17 again, with eight
-answers instead of two.
+prediction for every $z$ is the average of all the data. This is the failure of Part 17's chunk regressor again
+(a single answer between the right ones), with eight answers instead of two.
 
 The way out is to stop asking for the whole journey from noise to data in one jump. Corrupt the data a little at
 a time, and train a network to undo *one small step*. Near the data, a slightly noisy point has very few clean
@@ -590,8 +592,8 @@ CELLS += quiz_cells("18.2",
     "and a step of size 0.5 moves the point by (1, -1), to (2, 0). (3, -1) is where a step of size 1 would land: "
     "the data mean, whatever the noise, which is why one Euler step is regression. (0, 2) uses x - m, the reverse "
     "direction (data to noise). (2.5, 0.5) takes m alone as the velocity and forgets the - x0 part of the target. "
-    "The second step starts at t = 0.5, where the exact field is no longer m - x: it depends on which clump the "
-    "point is heading for.")
+    "The second step starts at t = 0.5, where the exact field is no longer m - x: it depends on the shape of the "
+    "data, not only on its mean.")
 
 CELLS += exercise_cells("18.2",
     r"""
@@ -676,8 +678,8 @@ you set `TRAIN = True`; then it is retrained here with the settings stored in th
 """))
 
 CELLS.append(code(r"""
-from r101.learn.bc import Normalizer                  # Parts 16 and 17: policy_train and make_chunk_policy above use
-from r101.learn.act import make_chunks, ChunkExecutor  # Normalizer and make_chunks; ChunkExecutor runs plans below
+from r101.learn.bc import Normalizer                  # Parts 16 and 17: policy_train above uses Normalizer and
+from r101.learn.act import make_chunks, ChunkExecutor  # make_chunks; ChunkExecutor runs plans below
 from r101.learn.hub import load_demos, require
 from r101.learn.diffusion import load_generative
 p18_reach_demos, _, _ = load_demos("reach_demos.npz")         # 200 demonstrations, half left, half right (Part 16)
@@ -712,7 +714,7 @@ CELLS.append(md(r"""
 First the decision itself, without closed-loop feedback. From the start of the task, sample 200 plans at once
 (`chunk_fn` accepts a batch of observations), run each from the start for its 16 steps, and see where it goes and
 whether it hits the obstacle. For comparison, the chunk regressor of Part 17 (`reach_chunk.pt`, a deterministic
-MLP trained by squared error on the same demonstrations) makes its one plan.
+MLP trained by L1 regression on the same demonstrations) makes its one plan.
 """))
 
 CELLS.append(code(r"""
@@ -1060,7 +1062,7 @@ CELLS.append(md(r"""
   share of episodes that depends on the seed (the control's first line), more often than the small network on some
   seeds and less often on others (the first paired count), and on one seed in only 0.03, close to the flow policy.
   Training it a third as long does not move the stall reliably in one direction either: it stalls less on some
-  seeds and more on others (the last line). The control matches the size and the data, not the denoiser's
+  seeds and more on others (the second paired count). The control matches the size and the data, not the denoiser's
   architecture (residual blocks with FiLM) or its optimiser (AdamW with a decaying learning rate and gradient
   clipping), and the flow policy rests on three seeds. So what removes the stall is not separated here; a
   **reading** of these numbers is that sampling, or the generative objective, does.
@@ -1156,9 +1158,10 @@ CELLS.append(md(r"""
 > standard deviation (`Normalizer`). An unnormalised gripper command next to centimetre-sized motions would be
 > drowned or ignored.
 >
-> **Faithful means faithful to the noise too.** A generative policy reproduces the distribution of the
-> demonstrations, hesitations and wobbles included. Clean teleoperated data, or smoothing the executed actions
-> (temporal ensembling, as in Part 17, or a low-pass filter before the PD loop), are the usual remedies.
+> **Faithful means faithful to the noise too.** A generative policy is trained to reproduce the distribution of the
+> demonstrations, hesitations and wobbles included; whether this Part's policies do is the hypothesis of 18.6 about
+> their jerkier motion. Clean teleoperated data, or smoothing the executed actions (temporal ensembling, as in
+> Part 17, or a low-pass filter before the PD loop), are the usual remedies.
 >
 > **The PD loop is still underneath.** Each action here is a small motion of the hand; inverse kinematics turns it
 > into joint targets and the PD controller of Part 6 into torques, at a higher rate than the policy runs.
@@ -1171,8 +1174,8 @@ CELLS.append(md(r"""
 CELLS.append(md(r"""
 ## Takeaways
 
-* **Regression returns the mean**, and when the right answers are several, the mean is often wrong: the centre of
-  the ring, the plan into the obstacle. A generative model returns *one* of the answers.
+* **Regression returns a single answer**, and when the right answers are several it lies between them and is often
+  wrong: the centre of the ring, the plan into the obstacle. A generative model returns *one* of the answers.
 * **Diffusion** learns to undo noise one small step at a time. The step is a regression with a unique answer (the
   average noise), and chained steps carry random noise to one mode or another. DDPM takes every step; DDIM jumps.
 * **Flow matching** regresses the velocity along straight lines from noise to data and samples with a few Euler
