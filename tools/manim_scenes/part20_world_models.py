@@ -726,7 +726,7 @@ class Part20(R101Scene):
             clip.become(follow(X2[0], U2[0, 0], o, s, half))
             self.play(FadeIn(rows[2]), ReplacementTransform(clip_title, clip_title2), run_time=0.8)   # "Its data fix that"
             self.wait_until(tr, 0.52)                                                          # "After six hundred ..."
-            self.play(rebuild(clip, replay(X2, U2), rate_func=linear, run_time=4.6), Write(total, run_time=1.6))
+            self.play(rebuild(clip, replay(X2, U2), rate_func=linear, run_time=4.6), FadeIn(total, run_time=1.6))
             self.wait(max(0.1, tr.get_remaining_duration()))
         end_act(self)
 
@@ -804,7 +804,7 @@ class Part20(R101Scene):
 
         inputs = Group(framed(INPUT_FRAMES[0], 1.2, [-5.7, y_dream + 0.68, 0]),
                        framed(INPUT_FRAMES[1], 1.2, [-5.7, y_dream - 0.68, 0]))
-        in_tag = label("two frames", size=26).next_to(inputs, UP, buff=0.15)
+        in_tag = label("two frames", size=26).next_to(inputs, DOWN, buff=0.15)   # below, so that "pole angle" has the margin to itself
         zv = (Z_STEPS - Z_STEPS.min(0)) / (np.ptp(Z_STEPS, axis=0) + 1e-9)   # each of the 32 numbers scaled to [0, 1]
 
         def zgrid(k):                                       # the latent state after k latent steps, as 32 shaded cells
@@ -827,7 +827,7 @@ class Part20(R101Scene):
                              for t, f in zip(TRUE_THETA, true_row)])
         dream_tags = VGroup(*[T(f"{num(t)} rad", size=26, color=LEARN_C).next_to(f, DOWN, buff=0.1)
                               for t, f in zip(DREAM_THETA, dream_row)])
-        angle_name = label("pole angle", size=26).next_to(true_tags[0], LEFT, buff=0.15)   # nearer its numbers than "two frames"
+        angle_name = label("pole angle", size=26).next_to(true_tags[0], LEFT, buff=0.3)
         row_names = VGroup(label("camera", size=26, color=REF_C).next_to(true_row, RIGHT, buff=0.2),
                            label("dream", size=26, color=LEARN_C).next_to(dream_row, RIGHT, buff=0.2))
         with self.say("The same idea works from a camera. Encode two frames into thirty two numbers, step those "

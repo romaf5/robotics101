@@ -1057,6 +1057,11 @@ for k in range(2, 21):
     if k in (2, 5, 10, 15, 20):
         print(f"{k:5d} ({0.08 * k:.2f} s)   {rows[k][0]:.3f}       {rows[k][1]:.3f}       {rows[k][2]:.3f}    {rows[k][3]}")
 ks = np.array(list(rows))
+first_second = [k for k in ks if 0.08 * k <= 1.0]
+ratio = {k: min(rows[k][1], rows[k][2]) / rows[k][0] for k in first_second}
+print(f"better guess's error over the imagined angle's, every step up to 1 s: "
+      f"{min(ratio.values()):.1f} to {max(ratio.values()):.1f} times (smallest at step {min(ratio, key=ratio.get)}, "
+      f"{0.08 * min(ratio, key=ratio.get):.2f} s); second smallest {sorted(ratio.values())[1]:.1f}")
 fig, ax = plt.subplots(figsize=(8, 3.2))
 for j, name in enumerate(["imagined frames", "guess: the angle stays where it started", "guess: the pole hangs"]):
     ax.plot(0.08 * ks, [rows[k][j] for k in ks], marker="o" if j == 0 else None, label=name,
@@ -1078,9 +1083,10 @@ CELLS.append(md(r"""
 * In the strip, the imagined pole swings with the true one, step after step, from nothing but two frames and the
   forces: through the bottom and up the other side. That is dynamics, not a frozen picture.
 * In numbers: at the table's rows up to 0.8 s the imagined angle is 3.6 to 4.9 times closer to the truth than the
-  better of the two guesses (0.143 against 0.705, 0.216 against 0.772, 0.336 against 1.373), and in the plot it
-  stays well below both guesses over the first second, by a factor of 3 to 6 at every step but one, where the mean
-  error of the imagined angle jumps up and the gap shrinks to about 2. Its error grows with the horizon, the compounding of
+  better of the two guesses (0.143 against 0.705, 0.216 against 0.772, 0.336 against 1.373). The line printed under
+  the table covers every step up to 1 s: the imagined angle's error is 3.4 to 5.8 times smaller than the better guess's
+  at every step but one, and about 2 times smaller at that one (step 7, 0.56 s), where the imagined angle's mean error
+  jumps up. Its error grows with the horizon, the compounding of
   20.2 again, now in a 32-number latent space.
   The errors are averaged only over the sequences whose pole turned by more than 0.5 rad from where it started,
   because for a pole that barely moves "the angle stays put" is right by default; the last column of the table
