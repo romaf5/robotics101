@@ -167,6 +167,23 @@ def test_delay_applies_each_action_two_control_steps_late():
     assert all(np.allclose(x.qpos, y.qpos) for x, y in zip(late.datas, now.datas))
 
 
+def test_walker_params_sample_draws_each_named_parameter_from_its_range():
+    assert DEFAULT_RANGES == {"mass_scale": (0.85, 1.15), "friction": (0.7, 1.3), "motor_scale": (0.9, 1.1),
+                              "delay": (0, 2), "obs_noise": (0.0, 0.02)}  # the ranges the README states
+    rng = np.random.default_rng(0)
+    draws = [WalkerParams.sample(rng) for _ in range(200)]
+    for name, (lo, hi) in DEFAULT_RANGES.items():
+        v = np.array([getattr(p, name) for p in draws])
+        assert lo <= v.min() < lo + 0.1 * (hi - lo) and hi - 0.1 * (hi - lo) < v.max() <= hi, name
+    assert {p.delay for p in draws} == {0, 1, 2} and all(isinstance(p.delay, int) for p in draws)
+    only = WalkerParams.sample(rng, {"friction": (0.5, 0.6)})
+    assert 0.5 <= only.friction <= 0.6 and only == WalkerParams(friction=only.friction)  # the others nominal
+    with pytest.raises(ValueError):
+        WalkerParams.sample(rng, {"gravity": (0, 1)})
+    with pytest.raises(ValueError):
+        WalkerParams.sample(rng, {"delay": (0, 9)})
+
+
 def test_randomize_draws_parameters_applied_at_the_next_reset_and_privileged():
     env = VecWalker(32, seed=3)
     env.randomize(DEFAULT_RANGES, np.random.default_rng(0))
@@ -177,6 +194,11 @@ def test_randomize_draws_parameters_applied_at_the_next_reset_and_privileged():
         assert v.min() >= lo and v.max() <= hi and v.std() > 0, name
     assert {p.delay for p in env.params} == {0, 1, 2}
     assert env.models[0].body_mass.sum() == pytest.approx(23.0 * env.params[0].mass_scale)
+    again = VecWalker(32, seed=3)  # randomize draws with WalkerParams.sample, environment after environment
+    again.randomize(DEFAULT_RANGES, np.random.default_rng(0))
+    again.reset()
+    rng = np.random.default_rng(0)
+    assert again.params == env.params == [WalkerParams.sample(rng) for _ in range(32)]
     priv = env.privileged()
     assert priv.shape == (32, 4) and priv.dtype == np.float32 and np.abs(priv).max() <= 1.0 + 1e-6
     assert np.abs(VecWalker(2).privileged()[:, :3]).max() < 1e-6  # nominal mass, friction, motors: the middle
@@ -264,6 +286,8 @@ def test_foot_contacts_and_the_reward_terms():
     assert terms["effort"].tolist() == pytest.approx([-0.1 * (0.5**2 + 0.5**2), 0.0])
     assert terms["flight"].tolist() == [0.0, -1.0] and terms["alive"].tolist() == [0.5, 0.5]
     assert reward == pytest.approx(sum(terms.values()))
+    assert set(terms) == set(VecWalker.REWARD_WEIGHTS) == {"forward", "speed", "alive", "effort", "flight",
+                                                            "upright", "clock"}  # the terms of the specification
     # velocity only: the reward is the forward speed itself
     fast = VecWalker(1, reward_weights=ONLY(forward=1.0))
     x0 = fast.x_position()[0]
@@ -271,6 +295,32 @@ def test_foot_contacts_and_the_reward_terms():
     assert r[0] == pytest.approx((fast.x_position()[0] - x0) / fast.dt, abs=1e-5)
     with pytest.raises(ValueError):
         VecWalker(1, reward_weights={"control": 1.0})
+
+
+def test_the_mirror_image_walker_is_the_same_walker_with_its_legs_swapped_and_its_clock_half_a_period_on():
+    obs = np.arange(19.0)[None] + 0.5
+    m = VecWalker.mirror_obs(obs)
+    assert m[0].tolist() == [0.5, 1.5, 5.5, 6.5, 7.5, 2.5, 3.5, 4.5, 8.5, 9.5, 10.5, 14.5, 15.5, 16.5, 11.5, 12.5,
+                             13.5, -17.5, -18.5]
+    assert np.array_equal(VecWalker.mirror_obs(m), obs) and obs[0, 2] == 2.5  # twice is nothing; a copy
+    assert VecWalker.mirror_obs(obs[:, :17]).shape == (1, 17)  # without the clock
+    t = torch.arange(6.0)[None]
+    assert VecWalker.mirror_action(t).tolist() == [[3.0, 4.0, 5.0, 0.0, 1.0, 2.0]]
+    # the physics agree: swap the legs of a walker's state and its commands, and it moves as the mirror image; the
+    # reward is the same for both (the task itself is symmetric, which is what the symmetry loss assumes)
+    a, b = VecWalker(1, seed=2), VecWalker(1, seed=2)
+    da, db = a.datas[0], b.datas[0]
+    db.qpos[3:], db.qvel[3:] = da.qpos[[6, 7, 8, 3, 4, 5]], da.qvel[[6, 7, 8, 3, 4, 5]]
+    b.phase[:] = (a.phase + 0.5) % 1.0
+    rng = np.random.default_rng(0)
+    rewards = []
+    for _ in range(40):
+        act = rng.uniform(-0.5, 0.5, (1, 6))
+        oa, ra, *_ = a.step(act)
+        ob, rb, *_ = b.step(VecWalker.mirror_action(act))
+        rewards.append((ra[0], rb[0]))
+    assert np.allclose(VecWalker.mirror_obs(oa), ob, atol=1e-4)
+    assert np.allclose(*zip(*rewards), atol=1e-3) and len({round(r, 3) for r, _ in rewards}) > 5
 
 
 def test_effort_charges_the_joint_torque_the_same_way_in_both_action_modes():
@@ -297,14 +347,34 @@ def test_a_gait_clock_adds_its_phase_to_the_observation():
     assert np.allclose(env.phase, (phase + 30 * env.dt / 0.8) % 1.0)
     assert np.allclose(obs[:, 17:], np.stack([np.sin(2 * np.pi * env.phase), np.cos(2 * np.pi * env.phase)], 1),
                        atol=1e-6)
-    # the clock's reward: right foot down in the first half of the cycle, left in the second
-    contact = np.array([[True, False], [True, False], [True, True]])
-    w = VecWalker(1, gait_period=0.8, reward_weights={"clock": 1.0})
-    _, terms = w.reward(np.zeros(3), np.ones(3, bool), np.zeros(3), np.zeros((3, 6)), contact,
-                        np.array([0.2, 0.7, 0.2]))
-    assert terms["clock"].tolist() == [1.0, 0.0, 0.5]
+    # the clock's reward, per foot (mean over the two): a foot down in its own half of the cycle (the right foot's
+    # is the first half, the left's the second) earns 1, a foot down in the middle of its swing (the other half's
+    # middle 60 %) costs 1, and a foot down at either end of its swing (a tenth of a cycle) neither earns nor costs:
+    # double support within 0.1 cycle of a change of foot is free, in mid-stance it costs the swinging foot's 1
+    R, L, both, none = [True, False], [False, True], [True, True], [False, False]
+    cases = [(0.25, R, 0.5), (0.25, both, 0.0), (0.25, L, -0.5), (0.25, none, 0.0),  # right's mid-stance
+             (0.75, L, 0.5), (0.75, both, 0.0), (0.75, R, -0.5),  # left's mid-stance
+             (0.05, both, 0.5), (0.45, both, 0.5), (0.55, both, 0.5), (0.95, both, 0.5),  # the ends: no charge
+             (0.12, both, 0.0), (0.38, both, 0.0), (0.62, both, 0.0), (0.88, both, 0.0)]  # past them: charged
+    w = VecWalker(1, gait_period=0.8, reward_weights=ONLY(clock=1.0))
+    n = len(cases)
+    phase, contact = np.array([c[0] for c in cases]), np.array([c[1] for c in cases])
+    _, terms = w.reward(np.zeros(n), np.ones(n, bool), np.zeros(n), np.zeros((n, 6)), contact, phase)
+    assert terms["clock"].tolist() == pytest.approx([c[2] for c in cases])
     with pytest.raises(ValueError):
         VecWalker(1, gait_period=None)  # the default reward rewards stepping with the clock: it needs one
+
+
+def test_make_walker_takes_what_a_config_names_and_vecwalkers_defaults_for_the_rest():
+    from r101.envs.walker import make_walker
+    env = make_walker({"action_mode": "torque"}, 1)  # one set of defaults, VecWalker's: the clock is on
+    default = VecWalker(1)
+    assert (env.obs_dim, env.gait_period, env.command_speed) == (default.obs_dim, default.gait_period, 1.2)
+    assert env.reward_weights == VecWalker.REWARD_WEIGHTS
+    env = make_walker({"action_mode": "pd", "gait_period": None, "reward_weights": ONLY(forward=1.0),
+                       "command_speed": 0.8, "episode_steps": 7}, 2, seed=3)
+    assert (env.obs_dim, env.action_mode, env.command_speed, env.episode_steps, env.n_envs) == (17, "pd", 0.8, 7, 2)
+    assert "obs_dim" not in vars(VecWalker)  # an attribute of each environment: 17 or 19 numbers
 
 
 def _hand_made_walk(cycles=4, period=100, dt=0.01, right_step=0.5, left_step=0.5, limp=0.0):

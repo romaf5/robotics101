@@ -37,13 +37,16 @@ __all__ = ["WALKER_XML", "MAX_DELAY", "DEFAULT_RANGES", "WalkerParams", "VecWalk
 WALKER_XML = ASSETS / "walker2d.xml"
 MAX_DELAY = 4  # control steps
 
-# Ranges for domain randomisation: each environment draws every parameter uniformly from (low, high).
+# Ranges for domain randomisation: each environment draws every parameter uniformly from (low, high). They are what
+# this walk can be asked to survive: the heavy, slippery, weak corner of wider ranges (mass ×1.3, friction 0.5, motors
+# ×0.8) fells every policy trained here, and near this range's own such corner (×1.15, 0.75, ×0.9) the randomised
+# policy still falls in about half of its episodes (Part 15's table, tools/train/README.md).
 DEFAULT_RANGES = {
-    "mass_scale": (0.7, 1.3),   # every body's mass and inertia times this (dimensionless): ±30 %
-    "friction": (0.5, 1.5),     # sliding friction coefficient of floor and feet (dimensionless; nominal 1.0)
-    "motor_scale": (0.8, 1.2),  # the torque each motor gives per unit of command, times this: ±20 %
-    "delay": (0, 2),            # control steps (8 ms each at frame_skip 4) between a command and the motor
-    "obs_noise": (0.0, 0.02),   # standard deviation of Gaussian noise on every observation entry (rad, m, rad/s)
+    "mass_scale": (0.85, 1.15),  # every body's mass and inertia times this (dimensionless): ±15 %
+    "friction": (0.7, 1.3),      # sliding friction coefficient of floor and feet (dimensionless; nominal 1.0)
+    "motor_scale": (0.9, 1.1),   # the torque each motor gives per unit of command, times this: ±10 %
+    "delay": (0, 2),             # control steps (8 ms each at frame_skip 4) between a command and the motor
+    "obs_noise": (0.0, 0.02),    # standard deviation of Gaussian noise on every observation entry (rad, m, rad/s)
 }
 
 
@@ -57,19 +60,38 @@ class WalkerParams:
     delay: int = 0            # control steps between sending a command and the motor applying it
     obs_noise: float = 0.0    # standard deviation of Gaussian noise added to each observation entry
 
+    @staticmethod
+    def sample(rng, ranges=None):
+        """WalkerParams with every parameter named in ranges ({name: (low, high)}; DEFAULT_RANGES by default: mass
+        ×0.85 to ×1.15, friction 0.7 to 1.3, motors ×0.9 to ×1.1, delay 0 to 2 steps, sensor noise 0 to 0.02)
+        drawn uniformly with the NumPy generator rng ("delay" an integer, both ends included); the others
+        nominal."""
+        ranges = DEFAULT_RANGES if ranges is None else ranges
+        if set(ranges) - set(DEFAULT_RANGES):
+            raise ValueError(f"unknown parameters {sorted(set(ranges) - set(DEFAULT_RANGES))}; expected names from "
+                             f"{sorted(DEFAULT_RANGES)}")
+        if "delay" in ranges and not 0 <= ranges["delay"][0] <= ranges["delay"][1] <= MAX_DELAY:
+            raise ValueError(f"delay range must lie within [0, {MAX_DELAY}], not {ranges['delay']}")
+        return WalkerParams(**{k: int(rng.integers(lo, hi + 1)) if k == "delay" else float(rng.uniform(lo, hi))
+                               for k, (lo, hi) in ranges.items()})
+
 
 class VecWalker:
     """n_envs planar walkers stepped together, each with its own WalkerParams.
 
-    Observation (N, 19), float32: qpos without the forward position x, that is [torso height z (m), torso pitch
-    (rad, positive = leaning forward: the top of the torso ahead of the hips), right hip, knee, ankle, left hip,
-    knee, ankle (rad)], then all nine velocities [ẋ, ż, pitch rate, six joint rates] clipped to ±10 (m/s, rad/s);
-    plus N(0, obs_noise²) noise per entry; then the gait clock, sin and cos of 2π · phase, where the phase runs
-    from 0 to 1 once per gait_period (0.8 s): a metronome the policy can step in time with, and the reward's
-    "clock" term asks it to (right foot down in the first half of each cycle, left in the second). Without it the
-    policies trained here hopped on one leg: nothing in a speed-and-effort reward tells the two legs to take turns.
-    Each episode starts at a random phase; the clock gets no noise. gait_period=None removes the clock (17 numbers;
-    the clock weight must then be 0).
+    Observation (N, obs_dim), float32, where obs_dim is an attribute of each environment (not of the class): 19
+    with the gait clock (the default), 17 without it. The numbers: qpos without the forward position x, that is
+    [torso height z (m), torso pitch (rad, positive = leaning forward: the top of the torso ahead of the hips),
+    right hip, knee, ankle, left hip, knee, ankle (rad)], then all nine velocities [ẋ, ż, pitch rate, six joint
+    rates] clipped to ±10 (m/s, rad/s); plus N(0, obs_noise²) noise per entry; then the gait clock, sin and cos of
+    2π · phase, where the phase runs from 0 to 1 once per gait_period (0.8 s): a metronome the policy can step in
+    time with, and the reward's "clock" term asks it to (the right foot stands in the first half of each cycle, the
+    left in the second; see reward()). Without it the policies trained here hopped on one leg: nothing in a
+    speed-and-effort reward tells the two legs to take turns. Each episode starts at a random phase; the clock gets
+    no noise. gait_period=None removes the clock (17 numbers; the clock weight must then be 0).
+    mirror_obs and mirror_action map observations and actions to those of the mirror-image walker (legs swapped,
+    clock half a period on), for the symmetry loss of ppo_train(mirror=...): trained with this reward alone, the
+    walks limped on every seed tried, one leg stepping far and the other barely.
     Action (N, 6) in [-1, 1] (larger values are clipped, NaN means 0), for [right hip, knee, ankle, left ...]:
       action_mode="torque": the motor torque as a fraction of its limit, TORQUE_LIMIT · motor_scale, held for the
         control step;
@@ -262,6 +284,8 @@ class VecWalker:
         the gait clock's phase in [0, 1).
         """
         w, v = self.reward_weights, self.command_speed
+        own = np.stack([phase, (phase + 0.5) % 1.0], axis=1)  # (N, 2): each foot's own phase, right then left
+        stand, mid_swing = own < 0.5, np.abs(own - 0.75) < 0.15  # its own half [0, 0.5); its swing's middle (0.6, 0.9)
         terms = {
             # go forward: every metre per second pays, without limit (the velocity-only specification)
             "forward": w["forward"] * speed,
@@ -275,8 +299,13 @@ class VecWalker:
             "flight": -w["flight"] * ~contact.any(axis=1),
             # hold the torso upright
             "upright": -w["upright"] * pitch**2,
-            # step in time with the clock: right foot down in the first half of its cycle, left in the second
-            "clock": w["clock"] * (contact == np.stack([phase < 0.5, phase >= 0.5], axis=1)).mean(axis=1),
+            # step in time with the clock, each foot on its own (the mean of the two feet): a foot on the floor in
+            # its own half of the cycle (the right foot's is the first half, the left's the second) earns 1, and one
+            # on the floor in the middle 60 % of the other half, its swing, costs 1. In the tenth of a cycle at
+            # either end of its swing a foot on the floor neither earns nor costs: both feet may stand for up to
+            # 0.1 cycle (80 ms) either side of each change of foot at no charge, while a double support in the middle
+            # of a stance costs the swinging foot's 1
+            "clock": w["clock"] * (1.0 * (contact & stand) - (contact & mid_swing)).mean(axis=1),
         }
         return sum(terms.values()), terms
 
@@ -319,18 +348,25 @@ class VecWalker:
         return obs, reward.astype(np.float32), terminated, truncated, info
 
     def randomize(self, ranges, rng):
-        """Draw new WalkerParams for every environment, each named parameter uniform in ranges {name: (low, high)}
-        ("delay" an integer) from the NumPy generator rng; unnamed ones nominal. Each environment takes its draw
-        at its next reset."""
-        unknown = set(ranges) - set(DEFAULT_RANGES)
-        if unknown:
-            raise ValueError(f"unknown parameters {sorted(unknown)}; expected names from {sorted(DEFAULT_RANGES)}")
-        if "delay" in ranges and not 0 <= ranges["delay"][0] <= ranges["delay"][1] <= MAX_DELAY:
-            raise ValueError(f"delay range must lie within [0, {MAX_DELAY}], not {ranges['delay']}")
+        """Draw new WalkerParams for every environment with WalkerParams.sample(rng, ranges): each parameter named
+        in ranges {name: (low, high)} uniform, the others nominal. Each environment takes its draw at its next
+        reset."""
         for i in range(self.n_envs):
-            draw = {k: int(rng.integers(lo, hi + 1)) if k == "delay" else float(rng.uniform(lo, hi))
-                    for k, (lo, hi) in ranges.items()}
-            self._pending[i] = WalkerParams(**draw)
+            self._pending[i] = WalkerParams.sample(rng, ranges)
+
+    @staticmethod
+    def mirror_obs(obs):
+        """The observations (N, 17 or 19; an array or a tensor) of the mirror-image walkers: the two legs' angles and
+        rates swapped, and the gait clock half a period on (its sine and cosine negated). The robot is planar, so its
+        mirror image is the same robot with its legs relabelled."""
+        out = obs[:, [0, 1, 5, 6, 7, 2, 3, 4, 8, 9, 10, 14, 15, 16, 11, 12, 13, 17, 18][:obs.shape[1]]]
+        out[:, 17:] = -out[:, 17:]
+        return out
+
+    @staticmethod
+    def mirror_action(action):
+        """The actions (N, 6) of the mirror-image walkers: the legs' commands swapped."""
+        return action[:, [3, 4, 5, 0, 1, 2]]
 
     def privileged(self):
         """(N, 4) float32 [mass_scale, friction, motor_scale, delay] of each environment, mapped linearly so that
@@ -380,12 +416,10 @@ class TorchEnv:
 
 
 def make_walker(config, n_envs, seed=0, params=None):
-    """A VecWalker built from a checkpoint's config (action_mode, reward_weights, frame_skip, episode_steps,
-    command_speed, gait_period)."""
-    return VecWalker(n_envs, params=params, frame_skip=config.get("frame_skip", 4),
-                     episode_steps=config.get("episode_steps", 1000), reward_weights=config.get("reward_weights"),
-                     action_mode=config.get("action_mode", "torque"), command_speed=config.get("command_speed", 1.2),
-                     gait_period=config.get("gait_period"), seed=seed)
+    """A VecWalker built from a checkpoint's config: the settings it names among action_mode, reward_weights,
+    frame_skip, episode_steps, command_speed and gait_period; VecWalker's own defaults for the others."""
+    names = ("action_mode", "reward_weights", "frame_skip", "episode_steps", "command_speed", "gait_period")
+    return VecWalker(n_envs, params=params, seed=seed, **{k: config[k] for k in names if k in config})
 
 
 def record_gait(env, policy, steps=1000):
@@ -451,6 +485,19 @@ def gait_measures(rec, skip=125, min_air=8):
     def mean(v):  # NaN when nothing was measured
         return float(np.mean(v)) if len(v) else float("nan")
 
+    def stance(down):
+        """down (T,) bool with its gaps shorter than min_air filled (a foot that bounces as it lands), then its
+        touches shorter than min_air removed (a foot that brushes the floor as it swings)."""
+        down = down.copy()
+        for brief in (False, True):  # first the short gaps, then the short touches
+            start = 0
+            for t in range(1, len(down) + 1):
+                if t == len(down) or down[t] != down[start]:  # a run of equal values ends at t
+                    if down[start] == brief and t - start < min_air:
+                        down[start:t] = not brief
+                    start = t
+        return down
+
     ok = rec["alive"].copy()
     ok[:skip] = False  # (T, N): the steps measured
     pair = ok[1:] & ok[:-1]  # consecutive measured steps, for speeds and changes
@@ -469,17 +516,6 @@ def gait_measures(rec, skip=125, min_air=8):
     out["torque_change"] = mean((np.diff(rec["torque"], axis=0)[pair] ** 2).sum(-1))
     distance = (dx * pair * rec["mass"]).sum()  # Σ m · Δx over the measured steps
     out["cot"] = (rec["power"][1:] * pair).sum() * dt / (9.81 * distance) if distance > 0 else float("inf")
-    def stance(down):  # (T,) bool: down with its gaps shorter than min_air filled (a foot that bounces), then its
-        down = down.copy()  # touches shorter than min_air removed (a foot that brushes the floor as it swings)
-        for brief in (False, True):
-            start = 0
-            for t in range(1, len(down) + 1):
-                if t == len(down) or down[t] != down[start]:
-                    if down[start] == brief and t - start < min_air:
-                        down[start:t] = not brief
-                    start = t
-        return down
-
     # landings (the first step of each stance), steps, swings and reach, one episode and one foot at a time
     steps, reach, periods, clearances = ([], []), ([], []), [], []
     for i in range(ok.shape[1]):

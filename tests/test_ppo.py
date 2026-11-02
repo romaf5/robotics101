@@ -190,6 +190,51 @@ def test_ppo_train_bootstraps_truncated_episodes_from_final_obs():
     assert abs(_value_at(model, obs_norm, 1.0) - (1 - 0.9**5) / 0.1) < 0.2
 
 
+class HalfEnv:
+    """Fake vectorised environment that teaches only half of its states: observation x uniform in [-1, 1], redrawn
+    every step; reward -(a - x)² where x > 0 and 0 where x < 0 (nothing to learn there); episodes of 10 steps. Its
+    mirror image is x -> -x, a -> -a."""
+
+    obs_dim, act_dim, device = 1, 1, torch.device("cpu")
+
+    def __init__(self, n=64):
+        self.n, self.gen = n, torch.Generator().manual_seed(1)
+
+    def _draw(self):
+        self.x = torch.rand(self.n, 1, generator=self.gen) * 2 - 1
+        return self.x
+
+    def reset(self):
+        self.t = torch.zeros(self.n)
+        return self._draw()
+
+    def step(self, action):
+        reward = torch.where(self.x[:, 0] > 0, -(action[:, 0].clamp(-1, 1) - self.x[:, 0]) ** 2, 0.0)
+        self.t = self.t + 1
+        ended = self.t >= 10
+        info = {"final_obs": self.x, "episode_return": torch.zeros(self.n), "episode_length": self.t.long()}
+        self.t = torch.where(ended, 0.0, self.t)
+        return self._draw(), reward, torch.zeros_like(ended), ended, info
+
+
+def test_a_symmetry_loss_teaches_the_mirror_image_of_what_the_reward_teaches():
+    fit = dict(n_steps=10, lr=3e-3, minibatches=4, epochs=8, seed=0)
+    mirror = (lambda obs: -obs, lambda action: -action)
+    plain, norm_p, _ = ppo_train(HalfEnv(), 40_000, **fit)
+    sym, norm_s, log = ppo_train(HalfEnv(), 40_000, mirror=mirror, mirror_coef=1.0, **fit)
+    x = torch.tensor([[0.6], [-0.6]])
+    a_plain = plain.act(norm_p(x), deterministic=True)[0][:, 0]
+    a_sym = sym.act(norm_s(x), deterministic=True)[0][:, 0]
+    assert abs(a_plain[0] - 0.6) < 0.15 and abs(a_sym[0] - 0.6) < 0.15  # both learn the half that pays
+    assert abs(a_sym[1] + 0.6) < 0.15 and abs(a_plain[1] + 0.6) > 0.3  # only the symmetric one knows the other half
+    assert all(math.isfinite(v) for v in log["mirror_loss"])
+    # off by default: no mirror, the same result as without the argument, bit for bit
+    a, _, log_a = ppo_train(LevelsEnv(), 1_280, n_steps=10, seed=3)
+    b, _, log_b = ppo_train(LevelsEnv(), 1_280, n_steps=10, seed=3, mirror=None)
+    assert all(torch.equal(p, q) for p, q in zip(a.state_dict().values(), b.state_dict().values()))
+    assert log_a == log_b and "mirror_loss" not in log_a
+
+
 def test_pasted_sources_run_in_a_namespace_with_only_the_notebook_names(tmp_path):
     # The notebook pastes these sources into cells: they may use only np, torch, nn, F, dataclass, field and
     # seed_everything (from the setup cell), plus the helpers pasted before them.

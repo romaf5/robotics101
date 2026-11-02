@@ -123,8 +123,12 @@ def gae(rewards, values, next_values, terminated, truncated, gamma, lam):
 
 
 def ppo_update(model, optimizer, batch, clip=0.2, epochs=4, minibatches=4, vf_coef=0.5, ent_coef=0.0,
-               max_grad_norm=0.5):
-    """Clipped-surrogate PPO epochs on a flat batch {obs, actions, log_probs, advantages, returns}; mean statistics."""
+               max_grad_norm=0.5, mirror_action=None, mirror_coef=1.0):
+    """Clipped-surrogate PPO epochs on a flat batch {obs, actions, log_probs, advantages, returns}; mean statistics.
+
+    With mirror_action (a function of actions), the batch also holds mirror_obs, the inputs of the mirrored states,
+    and the loss adds mirror_coef times a symmetry loss: the squared distance between the policy's mean action in
+    the mirrored state and the mirror image of its mean action (Yu, Turk and Liu, 2018)."""
     obs, actions, old_log_probs, returns = batch["obs"], batch["actions"], batch["log_probs"], batch["returns"]
     # normalise the advantages over the batch: the step size no longer depends on the scale of the rewards
     adv = batch["advantages"]
@@ -146,6 +150,10 @@ def ppo_update(model, optimizer, batch, clip=0.2, epochs=4, minibatches=4, vf_co
             # entropy of the Gaussian: a bonus keeps the standard deviation from collapsing early
             entropy = d.entropy().sum(-1).mean()
             loss = policy_loss + vf_coef * value_loss - ent_coef * entropy
+            if mirror_action is not None:  # the mirrored state's action should be the mirror image of this one
+                mirror_loss = (model.actor(batch["mirror_obs"][idx]) - mirror_action(d.mean)).pow(2).sum(-1).mean()
+                loss = loss + mirror_coef * mirror_loss
+                stats.setdefault("mirror_loss", []).append(mirror_loss.detach())
             optimizer.zero_grad()
             loss.backward()
             nn.utils.clip_grad_norm_(model.parameters(), max_grad_norm)
@@ -171,7 +179,7 @@ def _n_envs(env):
 
 
 def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidden=(64, 64), seed=0, log_every=10,
-              model=None, obs_norm=None, extra_obs=None, **update_kwargs):
+              model=None, obs_norm=None, extra_obs=None, mirror=None, **update_kwargs):
     """Train a Gaussian actor-critic with PPO on a vectorised environment; returns (model, obs_norm, log).
 
     The defaults are the standard PPO values; the cart-pole runs of this course pass a larger lr (balance: lr=2e-3;
@@ -179,6 +187,8 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
     log holds, per entry (every log_every updates and after the last): "steps" taken so far, the mean "return" and
     "length" of the episodes finished since the previous entry (NaN when none finished), and the mean of each
     ppo_update statistic over those updates. A model or obs_norm passed in continues training on env's device.
+    mirror (off by default): a pair (mirror_obs, mirror_action) of functions mapping raw observations and actions to
+    those of the mirror-image robot; ppo_update then adds its symmetry loss (weight mirror_coef, an update keyword).
     """
     seed_everything(seed)
     n, device = _n_envs(env), torch.device(env.device)
@@ -199,9 +209,13 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
         # 1. Collect n_steps transitions from every environment with the current policy.
         rollout = {k: [] for k in ("obs", "actions", "log_probs", "values", "rewards", "next_values",
                                    "terminated", "truncated")}
+        if mirror is not None:
+            rollout["mirror_obs"] = []  # the network inputs of the mirrored states (the same normaliser)
         for _ in range(n_steps):
             obs_norm.update(obs)  # the statistics move during training only, never in evaluate()
             x = _inputs(obs, obs_norm, extra)
+            if mirror is not None:
+                rollout["mirror_obs"].append(_inputs(mirror[0](obs), obs_norm, extra))
             action, log_prob, value = model.act(x)
             next_obs, reward, terminated, truncated, info = env.step(action)  # the environment clips the action
             next_extra = get_extra()
@@ -230,6 +244,9 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
         batch = {"obs": rollout["obs"].flatten(0, 1), "actions": rollout["actions"].flatten(0, 1),
                  "log_probs": rollout["log_probs"].flatten(), "advantages": advantages.flatten(),
                  "returns": returns.flatten()}
+        if mirror is not None:
+            batch["mirror_obs"] = rollout["mirror_obs"].flatten(0, 1)
+            update_kwargs["mirror_action"] = mirror[1]
         update_stats.append(ppo_update(model, optimizer, batch, **update_kwargs))
 
         # 4. Log the episodes finished and the mean update statistics since the last entry.
@@ -238,8 +255,8 @@ def ppo_train(env, total_steps, n_steps=32, gamma=0.99, lam=0.95, lr=3e-4, hidde
             log["steps"].append(it * n * n_steps)
             log["return"].append(return_sum / count if count else float("nan"))
             log["length"].append(length_sum / count if count else float("nan"))
-            for k in update_stats[0]:
-                log[k].append(sum(s[k] for s in update_stats) / len(update_stats))
+            for k in update_stats[0]:  # (with mirror, also "mirror_loss")
+                log.setdefault(k, []).append(sum(s[k] for s in update_stats) / len(update_stats))
             finished, update_stats = torch.zeros(3, device=device), []
     return model, obs_norm, log
 
