@@ -1,0 +1,214 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:06.728
+In Part 16, a policy learned to put a cube in a zone from
+
+2
+00:00:06.828 --> 00:00:11.568
+twenty one numbers, and three of them were the position of the right cube.
+
+3
+00:00:11.666 --> 00:00:14.854
+The simulator had read the instruction for it.
+
+4
+00:00:16.333 --> 00:00:18.732
+A real robot gets a camera image, a
+
+5
+00:00:18.832 --> 00:00:22.017
+sentence, and four numbers about its own hand.
+
+6
+00:00:22.133 --> 00:00:24.913
+Can one network look, read, and act?
+
+7
+00:00:26.433 --> 00:00:31.517
+This part builds a small one, a vision language action model, or VLA.
+
+8
+00:00:32.100 --> 00:00:36.284
+First, everything becomes a token. The image is cut into a grid
+
+9
+00:00:36.384 --> 00:00:40.568
+of twelve by twelve patches, and each patch becomes one vector.
+
+10
+00:00:40.700 --> 00:00:44.603
+The sentence becomes eight word tokens, the hand one more, and a
+
+11
+00:00:44.703 --> 00:00:48.232
+last token, the read out, is where the answer will appear.
+
+12
+00:00:48.332 --> 00:00:51.472
+One row of a hundred and fifty four tokens.
+
+13
+00:00:52.672 --> 00:00:56.667
+A transformer reads the whole row at once. Every token can look
+
+14
+00:00:56.767 --> 00:01:00.372
+at every other, so the word red can meet the red patches.
+
+15
+00:01:00.472 --> 00:01:03.132
+What comes out at the read out has to become
+
+16
+00:01:03.232 --> 00:01:05.892
+actions: a chunk of eight moves of the hand.
+
+17
+00:01:07.592 --> 00:01:12.050
+There are two ways. The first writes actions as words: each number
+
+18
+00:01:12.150 --> 00:01:15.988
+is cut into sixty four bins, and its bin becomes a token.
+
+19
+00:01:16.109 --> 00:01:19.260
+The tokens come out one at a time, each from a new
+
+20
+00:01:19.360 --> 00:01:23.617
+pass of the transformer. Thirty two numbers take thirty two passes.
+
+21
+00:01:23.709 --> 00:01:26.204
+Turned back into numbers, they give the
+
+22
+00:01:26.304 --> 00:01:28.601
+gripper's path: down, close, and up.
+
+23
+00:01:28.709 --> 00:01:31.980
+The second way treats the chunk as a flow. Start from
+
+24
+00:01:32.080 --> 00:01:36.179
+noise, read the transformer's output once, and let a small network
+
+25
+00:01:36.279 --> 00:01:39.169
+straighten the noise into a chunk in ten steps.
+
+26
+00:01:39.275 --> 00:01:43.113
+On the computer that trained them, a chunk took about seventy
+
+27
+00:01:43.213 --> 00:01:46.663
+seven milliseconds as tokens, and twenty two as a flow.
+
+28
+00:01:48.575 --> 00:01:51.796
+Trained on two thousand four hundred demonstrations of
+
+29
+00:01:51.896 --> 00:01:54.379
+four sentences, does it read the sentence?
+
+30
+00:01:54.479 --> 00:01:57.153
+Same scene, same hand. Ask for the red
+
+31
+00:01:57.253 --> 00:01:59.635
+cube, and it goes to the red cube.
+
+32
+00:01:59.735 --> 00:02:03.451
+Change one word to green, and it goes to the green one.
+
+33
+00:02:05.551 --> 00:02:09.363
+Over eighty test episodes, the flow version succeeds in all
+
+34
+00:02:09.463 --> 00:02:12.147
+of them, the token version in nine of ten.
+
+35
+00:02:14.051 --> 00:02:17.918
+Two sentences were held out: red into purple, and blue into
+
+36
+00:02:18.018 --> 00:02:22.087
+yellow. Every word was in training, just never in these pairs.
+
+37
+00:02:22.193 --> 00:02:24.061
+Here it mostly fails.
+
+38
+00:02:24.693 --> 00:02:27.579
+Asked to put the blue cube in the yellow zone,
+
+39
+00:02:27.679 --> 00:02:31.085
+in fourteen of twenty episodes it moves the green cube
+
+40
+00:02:31.185 --> 00:02:34.721
+there instead. Green into yellow is a sentence it knows.
+
+41
+00:02:36.426 --> 00:02:40.140
+A small network given every cube's exact position, but
+
+42
+00:02:40.240 --> 00:02:43.389
+left to match the words itself, fails the same
+
+43
+00:02:43.489 --> 00:02:46.214
+way. One handed the right cube does not.
+
+44
+00:02:46.337 --> 00:02:49.139
+So the gap is in the words, not the pixels.
+
+45
+00:02:49.239 --> 00:02:52.717
+Four sentences can be learned as four whole commands.
+
+46
+00:02:54.637 --> 00:02:58.539
+Large models start from a network pretrained on images and text
+
+47
+00:02:58.639 --> 00:03:02.097
+from the web, where red has met thousands of red things.
+
+48
+00:03:02.197 --> 00:03:06.777
+The robot data then only has to link words it already knows to motion.
+
+49
+00:03:08.677 --> 00:03:12.069
+One network can look, read, and act, but its words mean
+
+50
+00:03:12.169 --> 00:03:15.753
+something only if it learned them before it met the robot.
+
+51
+00:03:16.653 --> 00:03:20.608
+A vision language action model fills four boxes of the loop at
+
+52
+00:03:20.708 --> 00:03:24.532
+once, from what the camera senses to the motion of the hand.
+
+53
+00:03:24.632 --> 00:03:28.457
+Next, world models: a robot that learns how its world moves.
+
