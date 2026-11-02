@@ -60,8 +60,15 @@ def one_thread():
 
 def test_the_imitation_entries_are_registered():
     names = {"reach_bc", "reach_chunk", "reach_act", "reach_diffusion", "reach_flow", "pick_bc_20", "pick_bc_300",
-             "pick_bc_curve", "pick_dagger", "pick_act", "pick_diffusion", "pick_flow"}
+             "pick_bc_curve", "pick_dagger", "pick_act", "pick_diffusion", "pick_size_control", "pick_flow"}
     assert names <= set(nb4.REGISTRY)
+
+
+def test_the_registry_builds_the_curve_then_the_size_control_then_the_flow_policy():
+    # pick_size_control takes its small column from pick_bc_curve.pt; pick_flow copies pick_size_control.pt
+    order = list(nb4.REGISTRY)
+    assert order.index("pick_bc_curve") < order.index("pick_size_control") < order.index("pick_flow")
+    assert nb4.REGISTRY["pick_size_control"].output == "pick_size_control.pt"
 
 
 @pytest.mark.parametrize("name", ["reach_bc", "pick_bc_20", "pick_bc_300", "pick_dagger"])
@@ -272,11 +279,86 @@ def test_pick_flow_holds_the_size_control_on_eight_seeds_at_two_lengths_beside_s
 
 
 def test_the_small_cloning_beside_the_size_control_is_the_curve_at_300_demonstrations():
-    # the same function, seeds and thread count: the same numbers in pick_flow and pick_bc_curve
+    # the same networks: pick_size_control copies them from pick_bc_curve, and pick_flow copies pick_size_control
     flow, curve = _metrics("pick_flow"), _metrics("pick_bc_curve")
     small, more = flow["wide_cloning"]["small"], curve["more_seeds_300"]
-    if flow["threads"] == curve["threads"] and flow["wide_cloning"]["seeds"] == more["seeds"]:
-        assert small["success"] == more["success"] and small["stalled"] == more["stalled"]
+    assert flow["wide_cloning"]["seeds"] == more["seeds"]
+    assert small["success"] == more["success"] and small["stalled"] == more["stalled"]
+    assert small["runs"] == more["runs"] and small["seeds_from_curve"] == more["seeds"]
+    assert "pick_bc_curve.pt" in small["source"]
+
+
+def test_the_curve_stores_every_network_at_300_demonstrations_with_its_losses():
+    more = _metrics("pick_bc_curve")["more_seeds_300"]
+    assert [run["seed"] for run in more["runs"]] == more["seeds"]
+    for key in ("success", "stalled", "parked", "lifted", "final_loss", "held_mse"):
+        assert more[key] == [run[key] for run in more["runs"]], key
+    for run in more["runs"]:
+        assert PICK_RATES <= set(run) and BUDGET <= set(run) and run["demos"] == 300
+        assert run["n_parameters"] == more["n_parameters"] == 72_452 and run["gradient_steps"] == more["gradient_steps"]
+    assert more["held_out"]["demos"] == "collect_pick_demos(40, seed=777)" and more["held_out"]["rows"] > 1000
+
+
+def test_the_size_control_is_a_metrics_file_of_its_own_and_pick_flow_copies_it():
+    control, flow = _metrics("pick_size_control"), _metrics("pick_flow")
+    config = nb4.read_file(hub.require("pick_size_control.pt"))[0]
+    assert torch.load(hub.require("pick_size_control.pt"), weights_only=True)["state_dict"] == {}
+    assert config["hidden"] == [926, 926] and config["seeds"] == 8
+    copied = flow["wide_cloning"]
+    assert "pick_size_control.pt" in copied["source"]
+    assert {k: v for k, v in copied.items() if k != "source"} == {
+        k: v for k, v in control.items() if k not in nb4.RUN_FIELDS + nb4.SIZE_CONTROL_OWN}
+    assert control["wide_stalled_mean"] == pytest.approx(control["summary"]["wide"]["stalled"]["mean"])
+
+
+def test_pick_flow_copies_the_size_control_without_training_it(tmp_path, monkeypatch):
+    stored = {"seeds": [0], "stalled": [0.3], "paired": {"seeds": 1}, "wide_stalled_mean": 0.3, "seed": 0,
+              "device": "cpu", "threads": 2, "wall_seconds": 1.0, "cpu_seconds": 1.0, "fast": False, "torch": "x"}
+    torch.save({"state_dict": {}, "config": {"entry": "pick_size_control"}, "metrics": stored},
+               tmp_path / "pick_size_control.pt")
+    monkeypatch.setattr(nb4, "_pick_bc_fit", lambda *a, **k: pytest.fail("trained"))
+    copied = nb4._size_control_copy(nb4.Context(0, "cpu", False, tmp_path))
+    assert {k: v for k, v in copied.items() if k != "source"} == {"seeds": [0], "stalled": [0.3],
+                                                                  "paired": {"seeds": 1}}
+    assert "pick_size_control.pt" in copied["source"] and "2 threads" in copied["source"]
+    stored["fast"] = True  # a --fast file is never copied into a full build
+    torch.save({"state_dict": {}, "config": {}, "metrics": stored}, tmp_path / "pick_size_control.pt")
+    with pytest.raises(ValueError, match="--fast"):
+        nb4._size_control_copy(nb4.Context(0, "cpu", False, tmp_path))
+
+
+def test_the_size_control_takes_from_the_curve_only_networks_trained_like_its_own():
+    held = "collect_pick_demos(40, seed=777)"
+    config = {k: nb4.PICK_BC[k] for k in ("hidden", "adam_steps", "batch_size", "lr", "loss")}
+    runs = [{"seed": s, "demos": 300, "stalled": 0.1 * s} for s in (0, 1)]
+    metrics = {"more_seeds_300": {"runs": runs, "held_out": {"demos": held}}}
+    assert nb4._curve_small_runs(config, metrics, [0, 1, 2], held) == {0: runs[0], 1: runs[1]}
+    assert nb4._curve_small_runs(config, metrics, [0], "collect_pick_demos(2, seed=777)") == {}  # other held-out set
+    assert nb4._curve_small_runs({**config, "hidden": [64, 64]}, metrics, [0], held) == {}  # another network
+    assert nb4._curve_small_runs(config, {"more_seeds_300": {"seeds": [0]}}, [0], held) == {}  # an older curve file
+
+
+def test_the_size_control_stores_short_minus_wide_and_how_held_out_error_goes_with_stalling():
+    w = _metrics("pick_size_control")
+    paired, wide, short, small = w["paired"], w["stalled"], w["short"]["stalled"], w["small"]["stalled"]
+    diff = paired["stalled_short_minus_wide"]
+    assert diff == pytest.approx([s - x for s, x in zip(short, wide)])
+    assert paired["short_stalls_more_than_wide"] == sum(d > 0 for d in diff)
+    assert paired["short_stalls_less_than_wide"] == sum(d < 0 for d in diff)
+    assert w["summary"]["stalled_short_minus_wide"]["mean"] == pytest.approx(np.mean(diff))
+    for key in ("stalled_wide_minus_small", "stalled_short_minus_small", "stalled_short_minus_wide"):
+        d = paired[key]
+        assert w["summary"][key]["standard_error"] == pytest.approx(np.std(d, ddof=1) / np.sqrt(len(d)))
+    pairs = {"wide_final_loss_lower_than_small": (w["final_loss"], w["small"]["final_loss"], "<"),
+             "wide_held_mse_higher_than_small": (w["held_mse"], w["small"]["held_mse"], ">"),
+             "short_held_mse_lower_than_wide": (w["short"]["held_mse"], w["held_mse"], "<"),
+             "short_held_mse_higher_than_small": (w["short"]["held_mse"], w["small"]["held_mse"], ">")}
+    for key, (a, b, op) in pairs.items():
+        assert paired[key] == sum((x < y) if op == "<" else (x > y) for x, y in zip(a, b)), key
+    fit = w["held_mse_vs_stalled"]
+    held = w["held_mse"] + w["short"]["held_mse"] + w["small"]["held_mse"]
+    assert fit["networks"] == len(held) == 24
+    assert fit["correlation"] == pytest.approx(np.corrcoef(held, wide + short + small)[0, 1])
 
 
 def test_the_curve_stores_eight_seeds_at_300_demonstrations():
@@ -324,6 +406,13 @@ def test_pick_dagger_counts_layout_by_layout_where_cloning_parks_and_dagger_stal
         assert ends.count("success") == round(rates["success"] * len(ends))
     noise = metrics["parked_drop_noise"]
     assert 0 < noise["standard_error"] < 0.2 and 0 < noise["refusal_chance"] < 0.5
+    # the base rates beside the count: DAgger's stall share where cloning parked, where it did not, and overall
+    share, elsewhere = p["dagger_stall_share"], [d for m, d in zip(matched, dagger) if m != "parked"]
+    assert share["where_cloning_parked"] == pytest.approx(p["count"] / p["cloning_parked"])
+    assert p["cloning_did_not_park"] == len(elsewhere) == p["layouts"] - p["cloning_parked"]
+    assert p["dagger_stalled_where_cloning_did_not_park"] == elsewhere.count("stalled")
+    assert share["where_cloning_did_not_park"] == pytest.approx(elsewhere.count("stalled") / len(elsewhere))
+    assert share["all_layouts"] == pytest.approx(metrics["stalled"])
 
 
 def test_pick_dagger_says_where_its_seed_runs_come_from():
@@ -361,8 +450,9 @@ def test_pick_bc_300_stores_the_stall_push_test_and_its_counts_add_up():
     assert p["layouts"] == "eval_seeds(200, 12345)" and p["episodes"] == 200 and p["seed"] == 12345
     assert p["success"] + p["stalled_low"] + p["stalled_high"] + p["other"] == p["episodes"]
     assert p["offsets_mm"] == [-10, -5, 10] and set(p["succeeded"]) == {"-10", "-5", "10"}
+    assert p["replay_mismatched"] == 0  # every low stall replayed exactly on the build machine
     for mm, n in p["succeeded"].items():
-        assert 0 <= n <= p["stalled_low"] and n == sum(p["succeeded_each"][mm])
+        assert 0 <= n <= p["stalled_low"] and n == sum(x is True for x in p["succeeded_each"][mm])
         assert len(p["succeeded_each"][mm]) == p["stalled_low"]
     assert len(p["low_rest_height_m"]) == p["stalled_low"]
     assert max(p["low_rest_height_m"]) < p["low_below_m"] <= p["high_rest_height_range_m"][0]
@@ -370,6 +460,37 @@ def test_pick_bc_300_stores_the_stall_push_test_and_its_counts_add_up():
     assert isinstance(p["note"], str) and p["note"]
     assert not any(key == "stall_push" or key.startswith("stall_push/") for key, _, _ in
                    nb4.REGISTRY["pick_bc_300"].thresholds)  # a reported measurement, not an acceptance bar
+
+
+def test_a_stall_whose_replay_leaves_the_record_is_counted_and_skipped_never_aborting(monkeypatch, capsys):
+    # on another machine or library build a replay may not match the recorded episode: the push test records how
+    # many low stalls it skipped for that and goes on, since it is a reported measurement without a threshold
+    import r101.learn.bc as bc
+    from r101.envs.tabletop import STATE_DIM, TASKS
+    state = np.zeros(STATE_DIM, dtype=np.float32)
+    state[:4] = [0.5, 0.0, 0.035, 0.08]  # hand 1 cm above the cube's centre, fingers open: a low stall
+    state[4:7] = [0.5, 0.0, 0.025]
+    stall = {"success": False, "reason": "time limit", "parked": False, "seed": 2**31 + 7, "task": tuple(TASKS[0]),
+             "states": np.tile(state, (40, 1))}  # a record no replay of this layout reproduces
+    monkeypatch.setattr(bc, "evaluate_pick", lambda policy, layouts, seed=0: {"episodes": [stall]})
+    p = nb4.stall_push(lambda features: np.zeros(4), layouts=1)
+    assert p["stalled_low"] == 1 and p["replay_mismatched"] == 1
+    assert p["succeeded"] == {"-10": 0, "-5": 0, "10": 0}
+    assert p["succeeded_each"] == {"-10": [None], "-5": [None], "10": [None]}
+    assert p["height_change_mm_median"] == {"-10": None, "-5": None, "10": None}
+    assert "1 of the 1 low stalls did not replay" in capsys.readouterr().out
+    note = nb4._push_note({"stall_push": p})[0]  # the entry's printed counts are over the stalls actually pushed
+    assert "each of the 0 that replayed exactly (1 skipped)" in note and "-10 mm: 0 of 0 succeed" in note
+    s = _metrics("pick_bc_300")["stall_push"]  # nothing skipped on the build machine: the note counts every stall
+    assert f"pushed once at each low stall, -10 mm: {s['succeeded']['-10']} of {s['stalled_low']} succeed" in \
+        nb4._push_note({"stall_push": s})[0]
+
+
+def test_both_act_files_state_the_reconstruction_loss_act_was_trained_with():
+    # "both trained with L1", printable from the files: ACT's own loss (act_train's default, now passed explicitly)
+    for name, constant in (("pick_act", nb4.PICK_CHUNK["act"]), ("reach_act", nb4.REACH_ACT)):
+        assert nb4.read_file(hub.require(name + ".pt"))[0]["recon"] == "l1" == constant["recon"], name
+    assert _metrics("pick_act")["collapsed"]["settings"]["recon"] == "l1" == nb4.PICK_CONTROLS["collapsed_act"]["recon"]
 
 
 def test_the_layout_comparison_counts_and_estimates_the_noise():
@@ -381,6 +502,9 @@ def test_the_layout_comparison_counts_and_estimates_the_noise():
     p = out["parked_to_stalled"]
     assert p["count"] == 1 and p["cloning_parked"] == 2 and p["dagger_stalled"] == 1 and p["within_2_cm"] == 1
     assert p["ends"]["counts"]["stalled"]["other"] == 1
+    assert p["cloning_did_not_park"] == 2 and p["dagger_stalled_where_cloning_did_not_park"] == 0
+    assert p["dagger_stall_share"] == {"where_cloning_parked": 0.5, "where_cloning_did_not_park": 0.0,
+                                       "all_layouts": 0.25}
     assert out["parked_drop_noise"]["standard_error"] == pytest.approx(np.std([1, 0, 0, 0], ddof=1) / 2)
     assert 0 < out["parked_drop_noise"]["refusal_chance"] < 0.5
 
@@ -422,7 +546,7 @@ def test_a_fast_run_of_a_reach_entry_writes_only_into_out(name, tmp_path):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("name", ["pick_bc_20", "pick_bc_300", "pick_bc_curve", "pick_dagger", "pick_act",
-                                  "pick_diffusion", "pick_flow"])
+                                  "pick_diffusion", "pick_size_control", "pick_flow"])
 def test_a_fast_run_of_a_pick_entry_writes_only_into_out(name, tmp_path):
     before = {p.name: p.stat().st_mtime_ns for p in hub.CHECKPOINTS.iterdir()}
     result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), name, "--fast", "--out",

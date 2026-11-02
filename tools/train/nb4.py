@@ -485,7 +485,8 @@ REACH_EPISODES = PICK_EPISODES = 100
 REACH_BC = {"epochs": 60, "batch_size": 256, "lr": 1e-3, "hidden": [256, 256], "loss": "mse"}
 REACH_CHUNK = {"horizon": 16, "epochs": 100, "hidden": [256, 256], "horizons": [1, 2, 4, 8],
                "recon": "l1"}  # ChunkMLP is trained with act_train's (and ACT's) L1 loss, not MSE
-REACH_ACT = {"horizon": 16, "epochs": 40, "beta": 0.01, "d_model": 32, "collapsed_beta": 10.0}
+REACH_ACT = {"horizon": 16, "epochs": 40, "beta": 0.01, "d_model": 32, "collapsed_beta": 10.0,
+             "recon": "l1"}  # act_train's default, passed and stored so that a lesson prints it from the file
 REACH_GENERATIVE = {"ddpm": {"horizon": 16, "steps": 3000, "hidden": 256},   # DDIM needs the wider network
                     "flow": {"horizon": 16, "steps": 2000, "hidden": 128}}   # the recipe the notebook trains live
 SAMPLERS = {"ddpm": [("ddpm", 100), ("ddim", 20), ("ddim", 10)], "flow": [("flow", 10), ("flow", 5), ("flow", 20)]}
@@ -738,8 +739,8 @@ def _train_reach_act(ctx):
     H, epochs = s["horizon"], core.scaled(s["epochs"], 2)
 
     def fit(beta):
-        return act_train(d["obs"], d["action"], d["episode"], H, epochs, beta=beta, d_model=s["d_model"],
-                         device=ctx.device, seed=ctx.seed)
+        return act_train(d["obs"], d["action"], d["episode"], H, epochs, beta=beta, recon=s["recon"],
+                         d_model=s["d_model"], device=ctx.device, seed=ctx.seed)
 
     def evaluate(model, norms):
         plan = lambda z: act_chunk_fn(model, norms, ctx.device, sample_z=z, seed=EVAL_SEED)
@@ -832,6 +833,31 @@ def _held_out_mse(model, norms, obs, act):
         return float(torch.nn.functional.mse_loss(model(x), y))
 
 
+HELD_OUT = [40, 777]  # the held-out demonstrations of the cloning networks: collect_pick_demos(40, seed=777)
+
+
+def _held_out_set(spec=HELD_OUT):
+    """(obs, act, description) of the held-out demonstrations collect_pick_demos(n, seed=s), n shrunk in --fast."""
+    from r101.expert import collect_pick_demos
+    from r101.learn.bc import pick_dataset
+    n, seed = core.scaled(spec[0], 2), spec[1]
+    obs, act = pick_dataset(collect_pick_demos(n, seed=seed))
+    return obs, act, {"demos": f"collect_pick_demos({n}, seed={seed})", "rows": len(obs),
+                      "units": "mean squared error in normalised action units, the training loss's, with each "
+                               "network's training normalisers"}
+
+
+def _cloning_run(ctx, demos, episodes, seed, held=None, hidden=None, adam_steps=None):
+    """One cloning network (_pick_bc_fit) as the curve and the size control store it: its seed, training time, size
+    and final loss, its error on the held-out demonstrations `held` = (obs, act) if given, and its rates."""
+    clock = _Clock()
+    policy, model, norms, size = _pick_bc_fit(ctx, demos, episodes, seed, hidden=hidden, adam_steps=adam_steps)
+    run = {"seed": seed, **clock.read(), **size}
+    if held is not None:
+        run["held_mse"] = _held_out_mse(model, norms, *held)
+    return {**run, **_pick_rates(policy)}
+
+
 STALL_PUSH = {"layouts": 200, "seed": EVAL_SEED, "low_below": 0.03, "offsets_mm": [-10, -5, 10], "after_still": 5}
 
 
@@ -841,7 +867,9 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
     metres). Replay every low stall to `after_still` steps into its final still stretch, push the hand: for one
     control step command it `offset` mm up or down (the scene's own controller moves the commanded hand position by
     that much and the arm follows; the policy keeps its grip output), then hand control back to the policy. Count the
-    low stalls that then succeed, per offset."""
+    low stalls that then succeed, per offset. A low stall whose replay does not reach the recorded state at the push
+    step (possible on another machine or library build) is skipped and counted in "replay_mismatched" (None in
+    "succeeded_each"): this is a reported measurement without a threshold, so it never aborts a rebuild."""
     from r101.envs.tabletop import ACTION_STEP, PickPlace
     from r101.learn.bc import evaluate_pick, pick_features
     runs = evaluate_pick(policy, layouts, seed=seed)["episodes"]
@@ -851,7 +879,7 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
     high = [height(run["states"][-1]) for run in stalls if height(run["states"][-1]) >= low_below]
     env = PickPlace()
 
-    def pushed(run, offset_mm):  # (succeeded, hand height change over the push step, in mm)
+    def pushed(run, offset_mm):  # (succeeded, hand height change over the push step in mm); None: replay mismatch
         s = run["states"]
         moving = np.flatnonzero(np.linalg.norm(s[:, :3] - s[-1, :3], axis=1) >= 0.005)
         t_push = (moving[-1] + 1 if len(moving) else 0) + after_still  # steps into the final still stretch
@@ -860,7 +888,7 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
             action = np.array(policy(pick_features(obs)), dtype=float)
             if t == t_push:
                 if not np.allclose(obs["state"], s[t]):
-                    raise RuntimeError("stall_push: the replay left the recorded episode")
+                    return None  # the replay left the recorded episode
                 action[:3] = [0.0, 0.0, offset_mm / 1000 / ACTION_STEP]
             before = height(obs["state"])
             obs, _, done, info = env.step(action)
@@ -870,6 +898,11 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
         return bool(info["success"]), change
 
     results = {str(mm): [pushed(run, mm) for run in low] for mm in offsets_mm}
+    mismatched = sum(any(r[i] is None for r in results.values()) for i in range(len(low)))
+    if mismatched:
+        print(f"   stall_push: {mismatched} of the {len(low)} low stalls did not replay exactly (another machine or "
+              "library build?) and were skipped; the counts are over the others", flush=True)
+    kept = {mm: [x for x in r if x is not None] for mm, r in results.items()}
     rest = [height(run["states"][-1]) for run in low]
     return {"layouts": f"eval_seeds({len(runs)}, {seed})", "episodes": len(runs), "seed": seed,
             "success": sum(run["success"] for run in runs), "stalled_low": len(low), "stalled_high": len(high),
@@ -879,10 +912,11 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
             "low_rest_height_range_m": [min(rest), max(rest)] if rest else None,
             "high_rest_height_range_m": [min(high), max(high)] if high else None,
             "offsets_mm": list(offsets_mm),
-            "succeeded": {mm: sum(ok for ok, _ in r) for mm, r in results.items()},
-            "succeeded_each": {mm: [ok for ok, _ in r] for mm, r in results.items()},
+            "succeeded": {mm: sum(ok for ok, _ in r) for mm, r in kept.items()},
+            "succeeded_each": {mm: [None if x is None else x[0] for x in r] for mm, r in results.items()},
             "height_change_mm_median": {mm: float(np.median([c for _, c in r])) if r else None
-                                        for mm, r in results.items()},
+                                        for mm, r in kept.items()},
+            "replay_mismatched": mismatched,
             "push_step": f"{after_still} steps into the final still stretch",
             "note": "For each low stall the episode is replayed exactly up to the stall, the hand is pushed once (its "
                     "commanded position moved by the offset for one control step), and the same policy then acts "
@@ -891,11 +925,16 @@ def stall_push(policy, layouts=200, seed=EVAL_SEED, low_below=0.03, offsets_mm=(
 
 
 def _push_note(metrics):
-    """pick_bc_300: the stall push test, a reported measurement (no threshold)."""
+    """pick_bc_300: the stall push test, a reported measurement (no threshold); the counts are over the low stalls
+    that replayed exactly (all of them on the build machine)."""
     p = metrics["stall_push"]
-    pushed = ", ".join(f"{int(mm):+d} mm: {n} of {p['stalled_low']} succeed" for mm, n in p["succeeded"].items())
+    skipped = p.get("replay_mismatched", 0)
+    pushed = ", ".join(f"{int(mm):+d} mm: {n} of {p['stalled_low'] - skipped} succeed"
+                       for mm, n in p["succeeded"].items())
+    where = "each low stall" if not skipped else f"each of the {p['stalled_low'] - skipped} that replayed exactly " \
+                                                 f"({skipped} skipped)"
     return [f"stall push ({p['layouts']}, no threshold): success {p['success']}, stalled low {p['stalled_low']}, "
-            f"high {p['stalled_high']}, other {p['other']}; pushed once at each low stall, {pushed}"]
+            f"high {p['stalled_high']}, other {p['other']}; pushed once at {where}, {pushed}"]
 
 
 def _pick_bc_entry(episodes, push=False):
@@ -925,61 +964,60 @@ def _pick_bc_entry(episodes, push=False):
 
 def _train_pick_bc_curve(ctx):
     """Part 16's curve: success (and the stages, parked and stalled shares) of cloning against the number of
-    demonstrations, on three training seeds from --seed on. No network is kept: the file holds measurements only."""
+    demonstrations, on three training seeds from --seed on; at 300 demonstrations on eight seeds, each network's
+    whole record kept (with its final loss and held-out error: pick_size_control's small column). No network is
+    kept: the file holds measurements only."""
     demos = _demos(ctx, "pick_demos.npz")
     sizes = PICK_CURVE["sizes"] if not ctx.fast else [10, 300]
     seeds = [ctx.seed + i for i in range(PICK_CURVE["seeds"] if not ctx.fast else 1)]
+    first, last = sizes.index(min(sizes, key=lambda n: abs(n - 20))), len(sizes) - 1
+    held_obs, held_act, held_out = _held_out_set()  # for the networks at 300 demonstrations (the size control's)
     keys = ("success", "above", "reached", "lifted", "ended_above", "parked", "stalled", "median_final_distance",
             "action_change")
     metrics = {"sizes": sizes, "seeds": seeds, "rows": [], "adam_steps": [], "gradient_steps": [],
                "train_cpu_seconds": [], "train_wall_seconds": [], **{k: [] for k in keys}}
+    at_300 = {}  # seed -> the whole record of each network at sizes[last]
     for n in sizes:
         rows = {k: [] for k in (*keys, "train_cpu_seconds", "train_wall_seconds")}
         for seed in seeds:
-            clock = _Clock()
-            policy, _, _, size = _pick_bc_fit(ctx, demos, n, seed)
-            for k, v in clock.read().items():
-                rows[k].append(v)
-            r = _pick_rates(policy)
-            for k in keys:
+            r = _cloning_run(ctx, demos, n, seed, (held_obs, held_act) if n == sizes[last] else None)
+            for k in rows:
                 rows[k].append(r[k])
+            if n == sizes[last]:
+                at_300[seed] = r
             print(f"   {n:3d} demonstrations, seed {seed}: success {r['success']:.2f}, parked {r['parked']:.2f}, "
                   f"stalled {r['stalled']:.2f}", flush=True)
         for k, v in rows.items():
             metrics[k].append(v)
-        metrics["rows"].append(size["rows"])
-        metrics["adam_steps"].append(size["adam_steps"])
-        metrics["gradient_steps"].append(size["gradient_steps"])
-        metrics["n_parameters"] = size["n_parameters"]  # one network shape at every size
+        metrics["rows"].append(r["rows"])
+        metrics["adam_steps"].append(r["adam_steps"])
+        metrics["gradient_steps"].append(r["gradient_steps"])
+        metrics["n_parameters"] = r["n_parameters"]  # one network shape at every size
     metrics["mean_success"] = [float(np.mean(v)) for v in metrics["success"]]
-    first, last = sizes.index(min(sizes, key=lambda n: abs(n - 20))), len(sizes) - 1
     metrics["gain_300_over_20"] = metrics["mean_success"][last] - metrics["mean_success"][first]
-    # 300 demonstrations on more seeds (the curve's own seeds, then more): cloning's own spread, which Part 16 quotes
+    # 300 demonstrations on more seeds (the curve's own seeds, then more): cloning's own spread, which Part 16 quotes;
+    # every network's whole record is kept ("runs", with its final loss and held-out error), and pick_size_control
+    # takes these networks as its small column instead of training them again
     more = [ctx.seed + i for i in range(PICK_CURVE["more_seeds_300"] if not ctx.fast else len(seeds) + 1)]
-    columns = ("success", "stalled", "parked", "lifted")
-    extra = {k: [] for k in (*columns, "train_wall_seconds")}
     for seed in more:
-        if seed in seeds:  # already measured above
-            for k in columns:
-                extra[k].append(metrics[k][last][seeds.index(seed)])
-            extra["train_wall_seconds"].append(metrics["train_wall_seconds"][last][seeds.index(seed)])
-            continue
-        clock = _Clock()
-        policy, _, _, _ = _pick_bc_fit(ctx, demos, sizes[last], seed)
-        extra["train_wall_seconds"].append(clock.read()["train_wall_seconds"])
-        r = _pick_rates(policy)
-        for k in columns:
-            extra[k].append(r[k])
-        print(f"   {sizes[last]:3d} demonstrations, seed {seed}: success {r['success']:.2f}, parked {r['parked']:.2f}, "
-              f"stalled {r['stalled']:.2f}", flush=True)
+        if seed not in at_300:  # the curve's own seeds are measured above
+            at_300[seed] = _cloning_run(ctx, demos, sizes[last], seed, (held_obs, held_act))
+            r = at_300[seed]
+            print(f"   {sizes[last]:3d} demonstrations, seed {seed}: success {r['success']:.2f}, parked "
+                  f"{r['parked']:.2f}, stalled {r['stalled']:.2f}", flush=True)
+    runs = [at_300[seed] for seed in more]
+    columns = ("success", "stalled", "parked", "lifted")
     metrics["more_seeds_300"] = {
-        "demos": sizes[last], "seeds": more, **extra,
-        "mean": {k: float(np.mean(extra[k])) for k in columns},
-        "range": {k: [min(extra[k]), max(extra[k])] for k in columns},
+        "demos": sizes[last], "seeds": more, **{k: [r[k] for r in runs] for k in (*columns, "train_wall_seconds")},
+        "mean": {k: float(np.mean([r[k] for r in runs])) for k in columns},
+        "range": {k: [min(r[k] for r in runs), max(r[k] for r in runs)] for k in columns},
         "note": f"seeds {seeds} are the curve's own {sizes[last]}-demonstration points; the others are trained and "
-                "evaluated here in the same way (the other sizes rest on the curve's seeds only)"}
+                "evaluated here in the same way (the other sizes rest on the curve's seeds only)",
+        "n_parameters": runs[0]["n_parameters"], "gradient_steps": runs[0]["gradient_steps"],
+        "final_loss": [r["final_loss"] for r in runs], "held_mse": [r["held_mse"] for r in runs],
+        "held_out": held_out, "runs": runs}
     config = {"demos": "pick_demos.npz", **PICK_BC, "sizes": sizes, "seeds": seeds, "evaluation": PICK_EVALUATION,
-              "more_seeds_300": more,
+              "more_seeds_300": more, "held_out": HELD_OUT,
               "note": "measurements only; each point is pick_bc_<n>'s training function at that seed"}
     return Built(config, metrics, lambda path, c, m: torch.save({"state_dict": {}, "config": c, "metrics": m}, path))
 
@@ -1032,23 +1070,32 @@ def _train_pick_dagger(ctx):
 def _dagger_layouts(dagger_each, matched_each, parked_drop):
     """DAgger and matched cloning compared layout by layout (the same evaluation layouts, in the same order): how
     each layout ended under the one and the other, how many layouts on which cloning parks DAgger stalls on (and on
-    how many of those it stalls with the hand within 2 cm of the cube horizontally), and the episode noise of the
-    parking drop (its standard error, paired over the layouts; the chance that a rebuild whose true drop is this
-    run's measures a drop below 0, the threshold, by the normal approximation)."""
+    how many of those it stalls with the hand within 2 cm of the cube horizontally), with the base rates beside that
+    count (DAgger's stall share on the layouts where cloning parked, on those where it did not, and on all), and the
+    episode noise of the parking drop (its standard error, paired over the layouts; the chance that a rebuild whose
+    true drop is this run's measures a drop below 0, the threshold, by the normal approximation)."""
     from math import erf, sqrt
     ends = ("success", "parked", "stalled", "other")
     pairs = list(zip(matched_each["end"], dagger_each["end"]))
     crosstab = {m: {d: sum(p == (m, d) for p in pairs) for d in ends} for m in ends}
     to_stall = [i for i, (m, d) in enumerate(pairs) if m == "parked" and d == "stalled"]
+    parked = sum(m == "parked" for m, _ in pairs)
+    elsewhere = [d for m, d in pairs if m != "parked"]  # DAgger's ends where cloning did not park
+    share = lambda n, of: n / of if of else None
     diff = np.array(matched_each["parked"], dtype=float) - np.array(dagger_each["parked"], dtype=float)
     se = float(diff.std(ddof=1) / np.sqrt(len(diff))) if len(diff) > 1 else float("nan")
     chance = 0.5 * (1 + erf(-parked_drop / (se * sqrt(2)))) if se > 0 else float(parked_drop < 0)
     return {"parked_to_stalled": {
-                "count": len(to_stall), "cloning_parked": sum(m == "parked" for m, _ in pairs),
+                "count": len(to_stall), "cloning_parked": parked,
                 "dagger_stalled": sum(d == "stalled" for _, d in pairs),
                 "within_2_cm": sum(dagger_each["ended_above"][i] for i in to_stall), "layouts": len(pairs),
                 "ends": {"rows": "matched cloning", "columns": "DAgger", "counts": crosstab},
-                "matched_ends": matched_each["end"], "dagger_ends": dagger_each["end"]},
+                "matched_ends": matched_each["end"], "dagger_ends": dagger_each["end"],
+                "cloning_did_not_park": len(elsewhere),
+                "dagger_stalled_where_cloning_did_not_park": elsewhere.count("stalled"),
+                "dagger_stall_share": {"where_cloning_parked": share(len(to_stall), parked),
+                                       "where_cloning_did_not_park": share(elsewhere.count("stalled"), len(elsewhere)),
+                                       "all_layouts": share(sum(d == "stalled" for _, d in pairs), len(pairs))}},
             "parked_drop_noise": {
                 "standard_error": se, "refusal_chance": chance,
                 "how": "standard error of the per-layout difference (matched parked minus DAgger parked) over the "
@@ -1063,8 +1110,11 @@ def _dagger_note(metrics):
     lines = [f"seed runs {r['seeds']}: above_gain {r['above_gain']}, parked_drop {r['parked_drop']}; shipped seed "
              f"{r['shipped']} ({r['rule']})", r["source"]]
     p = metrics["parked_to_stalled"]
+    s = {k: "-" if v is None else f"{v:.2f}" for k, v in p["dagger_stall_share"].items()}
     lines.append(f"layout by layout: of the {p['cloning_parked']} layouts on which matched cloning parks, DAgger "
-                 f"stalls on {p['count']} ({p['within_2_cm']} of them within 2 cm of the cube horizontally)")
+                 f"stalls on {p['count']} ({p['within_2_cm']} of them within 2 cm of the cube horizontally); "
+                 f"DAgger's stall share there {s['where_cloning_parked']}, where cloning did not park "
+                 f"{s['where_cloning_did_not_park']}, on all layouts {s['all_layouts']}")
     if metrics["seed"] in r["seeds"]:
         i = r["seeds"].index(metrics["seed"])
         same = all(round(metrics[k], 2) == r[k][i] for k in ("above_gain", "parked_drop"))
@@ -1074,7 +1124,8 @@ def _dagger_note(metrics):
 
 
 PICK_CHUNK = {  # chosen by measurement on training seeds: see tools/train/README.md
-    "act": {"horizon": 16, "epochs": 30, "beta": 0.01, "d_model": 64, "sample_z": True, "execute": 8},
+    "act": {"horizon": 16, "epochs": 30, "beta": 0.01, "d_model": 64, "sample_z": True, "execute": 8,
+            "recon": "l1"},  # act_train's default, passed and stored so that a lesson prints it from the file
     "ddpm": {"horizon": 16, "steps": 5000, "hidden": 256, "sampler": "ddpm", "sample_steps": 100, "execute": 8},
     "flow": {"horizon": 16, "steps": 5000, "hidden": 256, "sampler": "flow", "sample_steps": 10, "execute": 8},
 }
@@ -1093,8 +1144,9 @@ def _pick_controls(ctx, kind, obs, act, demos):
     without a latent (ChunkMLP) and ACT with a collapsed latent (deterministic), each executing 8 steps of each plan
     and re-planning at every step; with the flow policy, the same flow policy with a horizon of one step (sampling
     one action at a time, no chunk), and cloning (deterministic, one action at a time) with a network about as large
-    as that flow policy's, at two training lengths, beside cloning's own network, on eight training seeds from --seed
-    on (_wide_cloning). Seeds 1 and 2 of the collapsed ACT and of the single-step flow are recorded constants."""
+    as that flow policy's, at two training lengths, beside cloning's own network, on eight training seeds: measured
+    by the entry pick_size_control and copied from its file (_size_control_copy). Seeds 1 and 2 of the collapsed ACT
+    and of the single-step flow are recorded constants."""
     episode = demos["episode"]
     if kind == "act":
         from r101.learn.act import act_chunk_fn, act_train
@@ -1112,7 +1164,8 @@ def _pick_controls(ctx, kind, obs, act, demos):
         epochs = core.scaled(s["epochs"], 1)
         clock = _Clock()
         collapsed, collapsed_norms, log = act_train(obs, act, episode, s["horizon"], epochs, beta=s["beta"],
-                                                    d_model=s["d_model"], device=ctx.device, seed=ctx.seed)
+                                                    recon=s["recon"], d_model=s["d_model"], device=ctx.device,
+                                                    seed=ctx.seed)
         paper = {**clock.read(), "settings": s, "kl": log["kl"][-1],
                  **_budget(collapsed, _epoch_steps(len(obs), epochs))}
         plan = lambda z: act_chunk_fn(collapsed, collapsed_norms, ctx.device, sample_z=z, seed=EVAL_SEED)
@@ -1132,38 +1185,52 @@ def _pick_controls(ctx, kind, obs, act, demos):
         plan = make_chunk_policy("flow", model, norms, extras, s["sample_steps"], ctx.device, seed=EVAL_SEED)
         out = {"single_step": {**clock.read(), "settings": s, **_budget(model, steps),
                                **_pick_rates(_executor(plan, 1, 1)), "seed_runs": SINGLE_STEP_FLOW_SEED_RUNS}}
-        out["wide_cloning"] = _wide_cloning(ctx, demos)
+        out["wide_cloning"] = _size_control_copy(ctx)
         return out
     return {}
 
 
 WIDE_COLUMNS = ("success", "stalled", "parked", "lifted", "final_loss", "held_mse")  # stored per seed, per network
+RUN_FIELDS = ("seed", "device", "threads", "wall_seconds", "cpu_seconds", "fast", "torch")  # run_entry adds these
+SIZE_CONTROL_OWN = ("wide_stalled_mean",)  # pick_size_control's threshold key: not part of pick_flow's copy
 
 
-def _wide_cloning(ctx, demos):
+def _curve_small_runs(curve_config, curve_metrics, seeds, held_out):
+    """{seed: record} of the curve's networks at 300 demonstrations (pick_bc_curve.pt, more_seeds_300["runs"]) that
+    the size control takes as its small column instead of training them again: only from a curve trained by
+    cloning's recipe (PICK_BC) whose records hold the error on the same held-out demonstrations (`held_out`, their
+    description); none from an older curve file that keeps no records."""
+    more = curve_metrics.get("more_seeds_300", {})
+    if any(curve_config.get(k) != v for k, v in PICK_BC.items()) or more.get("held_out", {}).get("demos") != held_out:
+        return {}
+    return {r["seed"]: r for r in more.get("runs", []) if r["seed"] in seeds and r.get("demos") == 300}
+
+
+def _size_control(ctx, demos):
     """Sampling or size? Cloning's recipe (MSE, Adam, the 300 demonstrations, one action per step) with a network as
     large as the single-step flow policy's denoiser ("wide", about 8,000 steps), the same network trained a third as
     long ("short"), and cloning's own network ("small", the 300-demonstration cloning of Part 16), each on the same
     training seeds (--seed on), evaluated on the same layouts; per seed the rates, the final training loss and the
-    error on held-out demonstrations; the wide minus small stall rate per seed; mean and range of every column."""
-    from r101.expert import collect_pick_demos
-    from r101.learn.bc import pick_dataset
+    error on held-out demonstrations; the paired differences per seed; mean and range of every column. The small
+    networks are the curve's (pick_bc_curve.pt, more_seeds_300: the same function, data and seeds), taken from its
+    file; a seed the curve does not hold is trained here."""
     s = PICK_CONTROLS["wide_cloning"]
     seeds = [ctx.seed + i for i in range(s["seeds"] if not ctx.fast else 1)]
-    held_obs, held_act = pick_dataset(collect_pick_demos(core.scaled(s["held_out"][0], 2), seed=s["held_out"][1]))
+    held_obs, held_act, held_out = _held_out_set(s["held_out"])
+    curve_config, curve_metrics = read_file(ctx.find("pick_bc_curve.pt"))
+    from_curve = _curve_small_runs(curve_config, curve_metrics, seeds, held_out["demos"])
     networks = {"wide": (s["hidden"], None), "short": (s["hidden"], s["short_adam_steps"]),
                 "small": (PICK_BC["hidden"], None)}
     runs = {name: [] for name in networks}
     for seed in seeds:
         for name, (hidden, adam_steps) in networks.items():
-            clock = _Clock()
-            policy, model, norms, size = _pick_bc_fit(ctx, demos, 300, seed, hidden=hidden, adam_steps=adam_steps)
-            runs[name].append({"seed": seed, **clock.read(), **size,
-                               "held_mse": _held_out_mse(model, norms, held_obs, held_act), **_pick_rates(policy)})
-            r = runs[name][-1]
+            taken = name == "small" and seed in from_curve
+            r = from_curve[seed] if taken else _cloning_run(ctx, demos, 300, seed, (held_obs, held_act), hidden,
+                                                            adam_steps)
+            runs[name].append(r)
             print(f"   {name} cloning ({r['n_parameters']:,} parameters, {r['gradient_steps']:,} steps), seed {seed}: "
                   f"success {r['success']:.2f}, stalled {r['stalled']:.2f}, final loss {r['final_loss']:.4f}, "
-                  f"held-out error {r['held_mse']:.4f}", flush=True)
+                  f"held-out error {r['held_mse']:.4f}{' (from pick_bc_curve.pt)' if taken else ''}", flush=True)
 
     def block(rs):
         return {"n_parameters": rs[0]["n_parameters"], "gradient_steps": rs[0]["gradient_steps"], "runs": rs,
@@ -1174,20 +1241,72 @@ def _wide_cloning(ctx, demos):
 
     out = {"settings": s, "seeds": seeds, **block(runs["wide"]), "short": block(runs["short"]),
            "small": block(runs["small"])}
-    out["held_out"] = {"demos": f"collect_pick_demos({core.scaled(s['held_out'][0], 2)}, seed={s['held_out'][1]})",
-                       "rows": len(held_obs), "units": "mean squared error in normalised action units, the training "
-                                                       "loss's, with each network's training normalisers"}
+    taken, trained = [x for x in seeds if x in from_curve], [x for x in seeds if x not in from_curve]
+    out["small"]["seeds_from_curve"] = taken
+    out["small"]["source"] = (
+        (f"Seeds {taken}: the networks of pick_bc_curve.pt (metrics['more_seeds_300']['runs'], the curve's seed "
+         f"{curve_metrics['seed']}, {curve_metrics['threads']} threads), taken from that file and not trained again: "
+         "the same function, demonstrations, seeds and held-out demonstrations" if taken else "")
+        + ("; " if taken and trained else "") + (f"seeds {trained} trained here" if trained else ""))
+    out["held_out"] = held_out
     wide, short, small = out["stalled"], out["short"]["stalled"], out["small"]["stalled"]
+    count = lambda a, b, op: sum((x > y) if op == ">" else (x < y) for x, y in zip(a, b))
     out["paired"] = {"stalled_wide_minus_small": [round(w - m, 4) for w, m in zip(wide, small)],
                      "stalled_short_minus_small": [round(w - m, 4) for w, m in zip(short, small)],
-                     "wide_stalls_more": sum(w > m for w, m in zip(wide, small)),
-                     "wide_stalls_less": sum(w < m for w, m in zip(wide, small)),
-                     "short_stalls_more": sum(w > m for w, m in zip(short, small)),
-                     "short_stalls_less": sum(w < m for w, m in zip(short, small)), "seeds": len(seeds)}
+                     "wide_stalls_more": count(wide, small, ">"), "wide_stalls_less": count(wide, small, "<"),
+                     "short_stalls_more": count(short, small, ">"), "short_stalls_less": count(short, small, "<"),
+                     "seeds": len(seeds),
+                     "stalled_short_minus_wide": [round(x - w, 4) for x, w in zip(short, wide)],
+                     "short_stalls_more_than_wide": count(short, wide, ">"),
+                     "short_stalls_less_than_wide": count(short, wide, "<"),
+                     "wide_final_loss_lower_than_small": count(out["final_loss"], out["small"]["final_loss"], "<"),
+                     "wide_held_mse_higher_than_small": count(out["held_mse"], out["small"]["held_mse"], ">"),
+                     "short_held_mse_lower_than_wide": count(out["short"]["held_mse"], out["held_mse"], "<"),
+                     "short_held_mse_higher_than_small": count(out["short"]["held_mse"], out["small"]["held_mse"],
+                                                               ">")}
     out["summary"] = {name: {k: spread(out[k] if name == "wide" else out[name][k]) for k in WIDE_COLUMNS}
                       for name in networks}
-    for key in ("stalled_wide_minus_small", "stalled_short_minus_small"):
-        out["summary"][key] = spread(out["paired"][key])
+    for key in ("stalled_wide_minus_small", "stalled_short_minus_small", "stalled_short_minus_wide"):
+        d = out["paired"][key]
+        out["summary"][key] = {**spread(d), "standard_error": float(np.std(d, ddof=1) / np.sqrt(len(d)))
+                               if len(d) > 1 else None}
+    every = [(name, r) for name in networks for r in runs[name]]  # the 24 networks
+    top = sorted(every, key=lambda x: -x[1]["held_mse"])[:3]
+    with np.errstate(invalid="ignore", divide="ignore"):  # nan if every network stalls alike (a --fast run)
+        correlation = np.corrcoef([r["held_mse"] for _, r in every], [r["stalled"] for _, r in every])[0, 1]
+    out["held_mse_vs_stalled"] = {
+        "correlation": float(correlation) if len(every) > 2 else None,
+        "networks": len(every),
+        "highest_held_mse": [{"network": name, "seed": r["seed"], "held_mse": r["held_mse"], "stalled": r["stalled"]}
+                             for name, r in top],
+        "how": "Pearson correlation of the held-out error (held_mse) with the stall rate over every network of the "
+               "three columns and every seed; highest_held_mse: the three networks with the highest held-out error"}
+    return out
+
+
+def _train_pick_size_control(ctx):
+    """Part 18's size control as an entry of its own (_size_control): measurements only, no network kept. pick_flow
+    copies this file's metrics into its own metrics["wide_cloning"]."""
+    metrics = _size_control(ctx, _demos(ctx, "pick_demos.npz"))
+    metrics["wide_stalled_mean"] = metrics["summary"]["wide"]["stalled"]["mean"]
+    config = {"demos": "pick_demos.npz", **PICK_CONTROLS["wide_cloning"], "evaluation": PICK_EVALUATION,
+              "small_from": "pick_bc_curve.pt, metrics['more_seeds_300']['runs']",
+              "note": "measurements only; pick_flow copies these metrics into its metrics['wide_cloning']"}
+    return Built(config, metrics, lambda path, c, m: torch.save({"state_dict": {}, "config": c, "metrics": m}, path))
+
+
+def _size_control_copy(ctx):
+    """pick_flow's metrics["wide_cloning"]: the metrics of pick_size_control.pt (this run's in --out, else the
+    shipped file), without that file's own run fields, with a "source" that says so."""
+    _, m = read_file(ctx.find("pick_size_control.pt"))
+    if m.get("fast") and not ctx.fast:
+        raise ValueError("pick_size_control.pt here is a --fast file; rebuild it first: "
+                         "python tools/train/nb4.py pick_size_control")
+    out = {k: v for k, v in m.items() if k not in RUN_FIELDS + SIZE_CONTROL_OWN}
+    out["source"] = (f"Copied from pick_size_control.pt, which measures it (python tools/train/nb4.py "
+                     f"pick_size_control, seed {m['seed']}, {m['threads']} threads, PyTorch {m['torch']}); its small "
+                     "column is pick_bc_curve.pt's more_seeds_300. Build order: pick_bc_curve, pick_size_control, "
+                     "pick_flow.")
     return out
 
 
@@ -1225,13 +1344,13 @@ def _action_change_reference(demos):
 
 PICK_CONTROLS = {"chunk_mlp": {"horizon": 16, "epochs": 100, "hidden": [256, 256],  # ChunkMLP's default network,
                                "recon": "l1"},  # trained with act_train's (and ACT's) L1 loss, not MSE
-                 "collapsed_act": {"horizon": 16, "epochs": 30, "beta": 10.0, "d_model": 64},
+                 "collapsed_act": {"horizon": 16, "epochs": 30, "beta": 10.0, "d_model": 64, "recon": "l1"},
                  "single_step_flow": {"horizon": 1, "steps": 5000, "hidden": 256, "sample_steps": 10},
                  # 882,482 parameters against the single-step flow denoiser's 881,668 (cloning's: 72,452); seeds 0-7
                  # (from --seed on); also a third as long (2,667 Adam steps asked, 2,673 taken) and cloning's own
                  # 256 x 256 network; the error on 40 held-out demonstrations, collect_pick_demos(40, seed=777)
                  "wide_cloning": {**PICK_BC, "hidden": [926, 926], "seeds": 8, "short_adam_steps": 2667,
-                                  "held_out": [40, 777]}}
+                                  "held_out": HELD_OUT}}
 # Seeds 1 and 2 of two controls, measured outside the entry that stores them (tools/train/README.md says how), so
 # that a lesson prints all three seeds from the file and not from the README. Recorded constants, like
 # PICK_DAGGER_SEED_RUNS: a rebuild stores them unchanged; its note says whether it reproduces seed 0's values.
@@ -1269,18 +1388,34 @@ def _act_note(metrics):
     return lines
 
 
+def _size_table(w):
+    """The size control's stall rates over its seeds, in one table, with the paired counts."""
+    p = w["paired"]
+    return [f"stalled, seeds {w['seeds']} ({w['gradient_steps']:,} / {w['short']['gradient_steps']:,} / "
+            f"{w['small']['gradient_steps']:,} steps):",
+            "  wide  " + " ".join(f"{v:.2f}" for v in w["stalled"]),
+            "  short " + " ".join(f"{v:.2f}" for v in w["short"]["stalled"]),
+            "  small " + " ".join(f"{v:.2f}" for v in w["small"]["stalled"]),
+            f"  wide stalls more than small on {p['wide_stalls_more']} of {p['seeds']} seeds, less on "
+            f"{p['wide_stalls_less']}; short stalls less than wide on {p['short_stalls_less_than_wide']}, more on "
+            f"{p['short_stalls_more_than_wide']}"]
+
+
+def _size_control_note(metrics):
+    """pick_size_control: the table, where the small column comes from, how held-out error goes with stalling."""
+    c = metrics["held_mse_vs_stalled"]
+    return _size_table(metrics) + [f"small column: {metrics['small']['source']}",
+                                   f"held-out error against stall rate over the {c['networks']} networks: "
+                                   f"correlation {c['correlation']:.2f}"]
+
+
 def _flow_note(metrics):
-    """pick_flow: the size control over its seeds, in one table, and where the single-step flow's seeds come from."""
+    """pick_flow: the size control (copied from pick_size_control.pt) and where the single-step flow's seeds come
+    from."""
     w = metrics["wide_cloning"]
     r = metrics["single_step"]["seed_runs"]
-    lines = [f"stalled, seeds {w['seeds']} ({w['gradient_steps']:,} / {w['short']['gradient_steps']:,} / "
-             f"{w['small']['gradient_steps']:,} steps):",
-             "  wide  " + " ".join(f"{v:.2f}" for v in w["stalled"]),
-             "  short " + " ".join(f"{v:.2f}" for v in w["short"]["stalled"]),
-             "  small " + " ".join(f"{v:.2f}" for v in w["small"]["stalled"]),
-             f"  wide stalls more than small on {w['paired']['wide_stalls_more']} of {w['paired']['seeds']} seeds, "
-             f"less on {w['paired']['wide_stalls_less']}",
-             f"single-step flow, seeds {r['seeds']}: success {r['success']}, stalled {r['stalled']}", r["source"]]
+    lines = _size_table(w) + [w["source"], f"single-step flow, seeds {r['seeds']}: success {r['success']}, stalled "
+                                           f"{r['stalled']}", r["source"]]
     if metrics["seed"] == 0:
         lines.append(_seed_zero_note("single-step flow", r, metrics["single_step"]))
     return lines
@@ -1298,8 +1433,8 @@ def _pick_chunk_entry(kind):
         if kind == "act":
             from r101.learn.act import act_chunk_fn, act_train, save_act
             epochs = core.scaled(s["epochs"], 1)
-            model, norms, log = act_train(obs, act, demos["episode"], H, epochs, beta=s["beta"], d_model=s["d_model"],
-                                          device=ctx.device, seed=ctx.seed)
+            model, norms, log = act_train(obs, act, demos["episode"], H, epochs, beta=s["beta"], recon=s["recon"],
+                                          d_model=s["d_model"], device=ctx.device, seed=ctx.seed)
             planner = lambda z, _steps: act_chunk_fn(model, norms, ctx.device, sample_z=z, seed=EVAL_SEED)
             plan, fit = planner(s["sample_z"], None), {"kl": log["kl"][-1], "recon": log["recon"][-1],
                                                        **_budget(model, _epoch_steps(len(obs), epochs))}
@@ -1372,6 +1507,10 @@ REGISTRY.update({e.name: e for e in [
     Entry("pick_diffusion", "pick_diffusion.pt", "diffusion policy (DDPM-100), 8 of each 16-step plan executed: "
           + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
                          ("success", ">=", 0.8)], _pick_chunk_entry("ddpm"), seed=1),
+    Entry("pick_size_control", "pick_size_control.pt", "Part 18's size control: cloning with a network the size of "
+          "the single-step flow denoiser (926 x 926, 8,019 and 2,673 steps) beside cloning's own (from "
+          "pick_bc_curve.pt) on eight seeds, 100 episodes each: measurements only; the wide network's mean stall "
+          "rate", [("wide_stalled_mean", ">=", 0.1)], _train_pick_size_control, seed=0, note=_size_control_note),
     Entry("pick_flow", "pick_flow.pt", "flow-matching policy (10 Euler steps), 8 of each 16-step plan executed: "
           + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
                          ("success", ">=", 0.85)], _pick_chunk_entry("flow"), seed=0, note=_flow_note),
