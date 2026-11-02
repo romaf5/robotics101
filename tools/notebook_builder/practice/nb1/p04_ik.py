@@ -339,8 +339,8 @@ and `quat_mul` composes quaternions.
 The tests compare your matrix with finite differences of the quaternion on the Panda. They disable
 `numeric_jacobian` and watch your code, by whatever name it calls the tools, for the marks of a difference: `fk` at
 joint angles a small step away from `q`, `quat_from_R` of an orientation a small turn away from the hand's, `exp_so3`
-more than three times. Derive it. One of their poses holds the hand at a pitch of 90°, where roll, pitch and yaw
-lock (2.4): see whether anything goes wrong there.
+more than three times by angles other than the joint angles. Derive it. One of their poses holds the hand at a pitch
+of 90°, where roll, pitch and yaw lock (2.4): see whether anything goes wrong there.
 """,
     r"""
 def quaternion_jacobian(chain, q):
@@ -377,6 +377,18 @@ def _tests(fn):
         except Exception:                  # no joint angles or no 3 x 3 matrix: fk and quat_from_R will say so
             return None
 
+    def joint_turn(frame):                 # exp_so3 turning by a joint angle itself (mod 2 pi, either sign), as fk
+        try:                               # rebuilt by hand does; a complex angle never is one
+            w = np.asarray(frame.f_locals["w"])
+            if np.iscomplexobj(w) and np.any(w.imag != 0):
+                return False
+            x, g = np.linalg.norm(np.asarray(w.real, dtype=float)), here["q"]
+            off = np.minimum(np.abs((x - g + np.pi) % (2 * np.pi) - np.pi),
+                             np.abs((x + g + np.pi) % (2 * np.pi) - np.pi))
+            return bool(np.any(off <= 1e-12))
+        except Exception:                  # no rotation vector: counted, as every other exp_so3 call
+            return False
+
     def tally(frame, event, arg):          # a call of a watched tool made by your code (not inside r101), any name
         if event == "call" and frame.f_code in watched and frame.f_back is not None and \
                 not frame.f_back.f_globals.get("__name__", "").startswith("r101"):
@@ -386,6 +398,8 @@ def _tests(fn):
                 if away is None:
                     return                 # fk at q, quat_from_R of the hand's orientation: no difference there
                 first.setdefault(name, away)
+            elif name == "exp_so3" and joint_turn(frame):
+                return                     # a turn by one of the joint angles: fk's own step, not a difference
             count[name] += 1
 
     def forbidden(*args, **kwargs):
@@ -429,7 +443,7 @@ def _tests(fn):
         over.append(f"took quat_from_R of {many(count['quat_from_R'], 'orientation')} a small turn away from the "
                     f"hand's (the first {first['quat_from_R']:.0e} rad away)")
     if count["exp_so3"] > 3:
-        over.append(f"called exp_so3 {count['exp_so3']} times")
+        over.append(f"called exp_so3 {count['exp_so3']} times by angles other than the joint angles")
     if over:
         raise AssertionError(f"your function {', '.join(over[:-1]) + ' and ' if len(over) > 1 else ''}{over[-1]}: "
                              "that suggests finite differences, a small step and a difference quotient, not a "
