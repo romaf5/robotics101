@@ -1,256 +1,260 @@
 1
-00:00:03,100 --> 00:00:07,436
+00:00:03,100 --> 00:00:07,944
 A robot that copies a person usually decides one step at a time.
 
 2
-00:00:07,536 --> 00:00:12,011
-The policy called ACT decides a whole stretch of motion at once, a
+00:00:08,033 --> 00:00:12,268
+The policy called ACT decides a whole stretch of motion at once,
 
 3
-00:00:12,111 --> 00:00:16,032
-chunk of sixteen steps, and runs it before it looks again.
+00:00:12,368 --> 00:00:16,333
+a chunk of sixteen steps, and runs it before it looks again.
 
 4
-00:00:16,100 --> 00:00:18,981
+00:00:16,400 --> 00:00:19,281
 Why commit to a plan? And what happens when the
 
 5
-00:00:19,081 --> 00:00:22,408
+00:00:19,381 --> 00:00:22,708
 demonstrations show two different ways to do the task?
 
 6
-00:00:23,300 --> 00:00:26,453
+00:00:23,600 --> 00:00:26,753
 Here is a small task. A point climbs from the bottom
 
 7
-00:00:26,553 --> 00:00:29,330
+00:00:26,853 --> 00:00:29,630
 to the goal at the top, round a disc. Half the
 
 8
-00:00:29,430 --> 00:00:32,959
+00:00:29,730 --> 00:00:33,259
 demonstrations pass on the left, half on the right, and on
 
 9
-00:00:33,059 --> 00:00:36,400
+00:00:33,359 --> 00:00:36,700
 the shared stem nothing tells which way they will turn.
 
 10
-00:00:36,466 --> 00:00:39,741
+00:00:36,800 --> 00:00:40,074
 A policy that predicts one action at a time still gets
 
 11
-00:00:39,841 --> 00:00:43,615
+00:00:40,174 --> 00:00:43,948
 through. At the fork it predicts the average, straight up, but
 
 12
-00:00:43,715 --> 00:00:46,740
+00:00:44,048 --> 00:00:47,073
 it acts again at the next step, a tiny offset tips
 
 13
-00:00:46,840 --> 00:00:49,614
+00:00:47,173 --> 00:00:49,948
 it to one side, and feedback carries it round.
 
 14
-00:00:49,714 --> 00:00:53,964
+00:00:50,033 --> 00:00:54,283
 Now let the same kind of network predict sixteen actions at once, trained
 
 15
-00:00:54,064 --> 00:00:58,195
+00:00:54,383 --> 00:00:58,513
 by regression, and run them without looking. The plan made at the start
 
 16
-00:00:58,295 --> 00:01:01,651
+00:00:58,613 --> 00:01:01,969
 has to cover the fork. It is neither the left plan nor the
 
 17
-00:01:01,751 --> 00:01:05,166
+00:01:02,069 --> 00:01:05,485
 right one, but a plan between them, straight into the disc.
 
 18
-00:01:05,248 --> 00:01:09,469
+00:01:05,566 --> 00:01:09,788
 Trained on one side only, the same network succeeds every time. So
 
 19
-00:01:09,569 --> 00:01:13,201
+00:01:09,888 --> 00:01:13,520
 the trouble is the two ways, and it grows with the chunk:
 
 20
-00:01:13,301 --> 00:01:17,196
+00:01:13,620 --> 00:01:17,514
 no collisions with one step, almost all of them with sixteen.
 
 21
-00:01:19,081 --> 00:01:23,544
+00:01:19,400 --> 00:01:23,863
 ACT fixes this with a latent variable. During training, an encoder
 
 22
-00:01:23,644 --> 00:01:28,246
+00:01:23,963 --> 00:01:28,564
 reads the demonstrated chunk, so it knows which way the demonstrator
 
 23
-00:01:28,346 --> 00:01:32,048
+00:01:28,664 --> 00:01:32,367
 went, and writes that into a small code, z. The decoder
 
 24
-00:01:32,148 --> 00:01:35,229
+00:01:32,467 --> 00:01:35,548
 predicts the chunk from the observation and z.
 
 25
-00:01:35,314 --> 00:01:38,503
+00:01:35,633 --> 00:01:38,822
 A penalty pulls the code towards a standard normal
 
 26
-00:01:38,603 --> 00:01:42,253
+00:01:38,922 --> 00:01:42,572
 distribution, so that at test time, with no demonstration
 
 27
-00:01:42,353 --> 00:01:44,358
+00:01:42,672 --> 00:01:44,677
 to read, z can be drawn from it.
 
 28
-00:01:45,248 --> 00:01:49,310
+00:01:45,900 --> 00:01:49,962
 After training, the codes of left demonstrations sit on one side
 
 29
-00:01:49,410 --> 00:01:53,212
+00:01:50,062 --> 00:01:53,864
 of zero, and the codes of right demonstrations on the other.
 
 30
-00:01:53,281 --> 00:01:56,733
+00:01:53,933 --> 00:01:57,385
 Slide z along that line, and the decoded plan swings
 
 31
-00:01:56,833 --> 00:01:59,945
+00:01:57,485 --> 00:02:00,597
 from the left way round to the right way round.
 
 32
-00:02:00,045 --> 00:02:03,429
+00:02:00,697 --> 00:02:04,081
 Exactly at zero, between the two, it hits the disc.
 
 33
-00:02:03,514 --> 00:02:07,995
+00:02:04,166 --> 00:02:08,647
 The paper sets z to zero at test time, which suits demonstrations that
 
 34
-00:02:08,095 --> 00:02:11,595
+00:02:08,747 --> 00:02:12,247
 vary around one way of doing a task. At a fork, zero is
 
 35
-00:02:11,695 --> 00:02:15,915
+00:02:12,347 --> 00:02:16,567
 the boundary, and here it succeeds in only about three runs out of
 
 36
-00:02:16,015 --> 00:02:20,038
+00:02:16,667 --> 00:02:20,690
 five. Drawing a fresh z for every chunk picks a side each time,
 
 37
-00:02:20,138 --> 00:02:23,310
+00:02:20,790 --> 00:02:23,962
 and succeeds in ninety-five runs out of a hundred.
 
 38
-00:02:23,381 --> 00:02:27,577
+00:02:24,033 --> 00:02:28,229
 The weight of that penalty matters too. With the paper's weight of
 
 39
-00:02:27,677 --> 00:02:32,329
+00:02:28,329 --> 00:02:32,981
 ten, the code carries nothing, and ACT collides like the plain regressor.
 
 40
-00:02:33,214 --> 00:02:36,422
+00:02:34,866 --> 00:02:38,074
 How should a chunk be executed? Run it to the end,
 
 41
-00:02:36,522 --> 00:02:40,458
+00:02:38,174 --> 00:02:42,110
 or run half and plan again, as model predictive control does.
 
 42
-00:02:40,548 --> 00:02:43,972
+00:02:42,200 --> 00:02:45,624
 The paper's third way, temporal ensembling, plans at
 
 43
-00:02:44,072 --> 00:02:46,818
+00:02:45,724 --> 00:02:48,470
 every step and averages all the plans that
 
 44
-00:02:46,918 --> 00:02:50,072
+00:02:48,570 --> 00:02:51,724
 cover the current step, the oldest weighed most.
 
 45
-00:02:51,948 --> 00:02:55,699
-With a fresh z at every step, those plans disagree. Some go
+00:02:53,600 --> 00:02:57,143
+With a fresh z at every step, those plans disagree. Some
 
 46
-00:02:55,799 --> 00:03:00,268
-left, some go right, and their average goes straight up again. Success
+00:02:57,243 --> 00:03:00,917
+go left, some go right, and their average goes straight up
 
 47
-00:03:00,368 --> 00:03:03,728
-falls from ninety-five in a hundred to under a third.
+00:03:01,017 --> 00:03:05,212
+again. Success falls from ninety-five in a hundred to twenty-nine.
 
 48
-00:03:05,614 --> 00:03:08,963
-Back to the arm. On pick and place, the observation
+00:03:05,278 --> 00:03:08,560
+Hold one z for the whole episode instead, and the
 
 49
-00:03:09,063 --> 00:03:11,870
-names the cube and the zone, so there is no
+00:03:08,660 --> 00:03:13,530
+plans agree: ensembling succeeds again, ninety-three times in a hundred.
 
 50
-00:03:11,970 --> 00:03:16,400
-hidden fork. Part sixteen's cloned policy fails mostly by stalling:
+00:03:15,397 --> 00:03:19,847
+Back to the arm. On pick and place, the observation names the cube
 
 51
-00:03:16,500 --> 00:03:19,578
-the hand hovers over the cube and never closes.
+00:03:19,947 --> 00:03:24,328
+and the zone, so there is no hidden fork. Part 16's cloned policy
 
 52
-00:03:19,648 --> 00:03:24,111
-ACT, on the same demonstrations, never stalls. Neither does a plain
+00:03:24,428 --> 00:03:29,361
+fails mostly by stalling: the hand hovers over the cube and never closes.
 
 53
-00:03:24,211 --> 00:03:28,538
-chunk regressor that executes eight steps of each plan, while the
+00:03:29,463 --> 00:03:33,953
+ACT, on the same demonstrations, never stalls. Neither does a plain
 
 54
-00:03:28,638 --> 00:03:32,557
-same regressor planning a new chunk at every step stalls in
+00:03:34,053 --> 00:03:38,406
+chunk regressor that executes eight steps of each plan, while the
 
 55
-00:03:32,657 --> 00:03:36,372
-every episode. Executing a plan is what cures the stall.
+00:03:38,506 --> 00:03:42,447
+same regressor planning a new chunk at every step stalls in
 
 56
-00:03:37,248 --> 00:03:40,734
-And the latent is not what helps here: with the paper's
+00:03:42,547 --> 00:03:46,763
+nearly every episode. Executing a plan is what cures the stall.
 
 57
-00:03:40,834 --> 00:03:44,451
-weight, the collapsed ACT does at least as well. ACT also
+00:03:47,663 --> 00:03:51,148
+And the latent is not what helps here: with the paper's
 
 58
-00:03:44,551 --> 00:03:48,428
-succeeds more often than cloning, but it is a bigger network,
+00:03:51,248 --> 00:03:54,862
+weight, the collapsed ACT does at least as well. ACT also
 
 59
-00:03:48,528 --> 00:03:51,428
-trained for longer, and its motion is jerkier.
+00:03:54,962 --> 00:03:58,642
+succeeds more often than cloning usually does, but it is a
 
 60
-00:03:53,314 --> 00:03:57,058
-A chunk commits to a plan. That cures hesitation, and at
+00:03:58,742 --> 00:04:02,683
+bigger network, trained for longer, and its motion is jerkier.
 
 61
-00:03:57,158 --> 00:04:00,558
-a fork it needs a sampled latent to choose the way.
+00:04:04,563 --> 00:04:09,180
+A chunk commits to a plan. Executing plans removed the stall here, and
 
 62
-00:04:01,458 --> 00:04:04,720
-Like cloning, a chunk policy is one network from
+00:04:09,280 --> 00:04:13,223
+at a fork, a chunk needs a sampled latent to choose the way.
 
 63
-00:04:04,820 --> 00:04:08,082
-what the robot senses to what it commands. Next,
+00:04:14,123 --> 00:04:17,435
+Like cloning, a chunk policy here is handed the
 
 64
-00:04:08,182 --> 00:04:12,494
+00:04:17,535 --> 00:04:21,137
+simulator's state; a camera comes in Part 19. Next,
+
+65
+00:04:21,237 --> 00:04:25,711
 diffusion and flow policies represent many answers another way.
 
