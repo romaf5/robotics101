@@ -1057,8 +1057,8 @@ evaluation time is stored in the files.
 
 | Entry | Files (size) | Metric | Threshold | Measured (shipped file) | Seed | Trained on | Training: steps, parameters; wall time under load |
 |---|---|---|---|---|---|---|---|
-| `tinyvla_flow` | `tinyvla_flow.pt` (9.97 MB) | mean success on the four training tasks, 20 episodes each on the final evaluation seeds; the two held-out tasks reported | success ≥ 0.6 (`nb5_vla.head_bar`) | 1.000; held out 0.150 | 0 | the build machine's GPU (an RTX 3090), deterministic CUDA, 4 CPU threads | 24,000 steps of batch 128, 2,478,624 parameters; 1,290 s |
-| `tinyvla_tokens` | `tinyvla_tokens.pt` (8.38 MB) | the same | none: reported, not required (ruling P5-R12) | 0.900; held out 0.125 | 0 | the same | 24,000 steps of batch 128, 2,082,368 parameters; 910 s |
+| `tinyvla_flow` | `tinyvla_flow.pt` (9.98 MB) | mean success on the four training tasks, 20 episodes each on the final evaluation seeds; the two held-out tasks reported | success ≥ 0.6 (`nb5_vla.head_bar`) | 1.000; held out 0.150 | 0 | the build machine's GPU (an RTX 3090), deterministic CUDA, 4 CPU threads | 24,000 steps of batch 128, 2,478,624 parameters; 1,290 s |
+| `tinyvla_tokens` | `tinyvla_tokens.pt` (8.39 MB) | the same | none: reported, not required (ruling P5-R12) | 0.900; held out 0.125 | 0 | the same | 24,000 steps of batch 128, 2,082,368 parameters; 910 s |
 | `latent_cartpole` | `latent_cartpole.pt` (0.73 MB) | on 100 held-out sequences at 5 latent steps: pixel error over repeating the last frame (`vs_repeat`) and over the no-dynamics ablation (`vs_no_dynamics`); the imagined pole's angle error over the better static guess (`angle_ratio`), on the sequences whose pole turned | `vs_repeat` ≤ 0.8, `vs_no_dynamics` ≤ 0.8, `angle_ratio` ≤ 0.5, `angle_sequences` ≥ 20 (`nb5_worldmodel.THRESHOLDS`, `MIN_ANGLE_SEQUENCES`) | 0.595, 0.464, 0.095 (against the starting angle only, below), 87 sequences | 0 | the build machine's CUDA GPU | 3,000 steps of batch 64; 377 s wall, 156 s CPU |
 | `walker_track` | `walker_track.pt` (54 kB), `walker_reference.npz` (35 kB) | over 100 episodes (seed 777777): tracking reward per step, forward speed over the reference's, the share run to the time limit without a fall or losing the reference | `track_reward` ≥ 0.6, 0.8 ≤ `speed_ratio` ≤ 1.2, `no_fall` ≥ 0.8 (`nb5_walker.BARS`) | 0.977, 1.010, 1.00 (validation episodes, seed 555555: 0.977, 1.010, 1.00) | 1 | the CPU, 1 thread | 5,000,000 PPO steps, a (64, 64) policy; 1,580 s |
 
@@ -1097,14 +1097,35 @@ saying where each comes from), so that a rebuild stores them again instead of lo
 | `bar_ruling` | tokens | ruling P5-R12: reported, not required |
 | `earlier_final_runs` | tokens | the shift-4 final run on the same final seeds: 0.3375 / 0.025 |
 
-Every build stores them, and a key a build measures itself is never replaced by one of them. A build also prints
-whether its weights are the shipped file's (by the fingerprint `metrics_added` stores). They differ in every rebuild
-but an exact repeat, and then the values that speak of "this model" or "this file" (`metrics_added`,
-`run_dependence`'s `this_model` and `this_run`, `earlier_final_runs`' `why_not_shipped`) describe the shipped
-weights, and `inference_measured_on` the machine that timed them. `nb5.py <entry> --record` adds the recorded values
-to an existing file that lacks them, keeping every tensor and stored value. It refuses a file that holds another
-value under a recorded key, and does not rewrite a file that holds them all. `tests/test_checkpoints.py` checks the
-constants against the shipped files key for key.
+Every build stores them, and the CPU session's below, and a key a build measures itself is never replaced by one of
+them. A build also prints whether its weights are the shipped file's (by the fingerprint `metrics_added` stores;
+`cpu_check_added` stores the same one). They differ in every rebuild but an exact repeat, and then the values that
+speak of "this model" or "this file" (`metrics_added`, `run_dependence`'s `this_model` and `this_run`,
+`earlier_final_runs`' `why_not_shipped`, and all four keys of the CPU session) describe the shipped weights and their
+evaluation, and `inference_measured_on` the machine that timed them. `nb5.py <entry> --record` adds the recorded
+values to an existing file that lacks them, keeping every tensor and stored value. It refuses a file that holds
+another value under a recorded key, and does not rewrite a file that holds them all. `tests/test_checkpoints.py`
+checks the constants against the shipped files key for key.
+
+**The CPU re-evaluation (2026-11-01).** The stored success rates were evaluated on the build machine's GPU, and a
+learner evaluates on a CPU or MPS. After Part 19's live check, a CPU session evaluated both shipped models again on the
+CPU with the stored numbers' protocol: `nb5_vla.evaluate_parallel(model, 20, [task], eval_seed, cpu, workers=1)` for
+each task, 4 threads, deterministic algorithms, the calls of `nb5_vla.py --evaluate <file> --device cpu --threads 4
+--workers 1`. Its report is `scratch/vla-cpu-eval-report.md` in its worktree. `nb5.py tinyvla_<head> --record` added
+its results to both files, after the GPU session's keys, as four more recorded values. Each block names its source:
+a result file with its SHA-256 and the command that wrote it, or a log:
+
+| key | in | what it holds |
+|---|---|---|
+| `evaluation_device` | both | where the stored rates and attention were evaluated: `cuda`, the build machine's RTX 3090. Its float32 settings were PyTorch's defaults, which the code does not change: `float32.cudnn_allow_tf32` True, `cuda_matmul_allow_tf32` False, no autocast. `tf32_convolutions` [2, 3, 4] names the stem convolutions that ran in TF32. That is inferred, not logged: rounding exactly those three to TF32 on the CPU lands 10-14 times closer to the stored attention shares than plain float32 |
+| `cpu_reevaluation` | both | the CPU's results, against the stored ones. `final_seeds` and `development_seeds` each hold `per_task`, `success`, `held_out_success`, `attention_on_image`, `compared_with` and `tasks_that_differ`. Also stored: the protocol, `device`, `threads`, `workers`, the machine, the torch, MuJoCo and renderer versions, the test, and a `verdict`. Flow: every per-task rate equals the stored one on both seed sets (1.000 / 0.150 and 0.950 / 0.100). Tokens: the development seeds are equal (0.825 / 0.250). On the final seeds it is 0.9125 / 0.125 against 0.900 / 0.125: red -> yellow is 19 of 20 against 18 of 20, and `why` says why. `gpu_like` is the CPU with TF32 rounding in convolutions 2-4: it gives the stored rates exactly, and its one different outcome is red -> yellow episode 10, a near-tie of two action-token logits (0.00057). `logit_margins_final_seeds` counts such near-ties |
+| `layout_dependence` | tokens | the token head's training-task rate on the CPU on three ranges of 20 layouts. `ranges.final` (seeds 2**31 + k) gives 0.9125. `ranges.development` (2**31 + 1000 + k) gives 0.825. `ranges.part19_live` (2**31 + 19100 + k, the range of Part 19's live check) gives 67 of 80, 0.8375. Each range has `seeds`, `seed_first`, `seed_last`, `per_task`, `successes` and `episodes`. Also: `pooled` (206 of 240, 0.858); `ranges_differ` (χ² p 0.23); `part19_live_layouts`, the four live episodes (1 of 4, the same with the GPU's arithmetic emulated); `hardest_layouts` (6 of the 12 episodes on layouts 19,101-19,103 fail, against 7 of 68 on the rest); and `one_or_fewer_of_four` (0.0037 at the stored 0.900, 0.010 at the pooled rate) |
+| `cpu_check_added` | both | which keys the CPU session added, the file's SHA-256 before, and the fingerprint of the weights it added them to |
+
+The weights, the config and every earlier metric are unchanged: 74/74 and 72/72 tensors equal, and the fingerprints
+equal those `metrics_added` stores. `tests/test_checkpoints.py` checks the new keys against the stored rates: within
+one episode per task, the GPU-like run equal to the stored rates, and the ranges' sums. No code changed for TF32
+(`nb5_vla.set_determinism` leaves cuDNN's default as it is): the stored rates stay the GPU's, and the files say so.
 
 **The latent world model** (`latent_cartpole`). `nb5_worldmodel.train` trains on 400 random-force trajectories and
 measures on 100 held-out ones; it is deterministic for a seed and a device type. The shipped file was trained on the
