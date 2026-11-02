@@ -720,8 +720,12 @@ class Part16(R101Scene):
             self.play(Create(success_line), FadeIn(success_tag), FadeOut(VGroup(matched_tag, over, parked, seeds)),
                       run_time=1.5)
             self.play(FadeIn(compare[0], shift=0.2 * DOWN), run_time=1.0)
-            self.until(tr, 0.55)
+            self.until(tr, 0.35)                                      # "while a hundred fresh demonstrations"
             self.play(FadeIn(compare[1], shift=0.2 * DOWN), run_time=1.0)
+            self.until(tr, 0.54)                                      # "with fewer labels than DAgger collected"
+            # the two label counts with their commas: at 1.05 they grow 0.06 each side; the gap to "success" is 0.18
+            self.play(*[Indicate(c[1][:len(f"{n:,}labels,")], color=EMPH, scale_factor=1.05)
+                        for c, n in zip(compare, (LOG["dataset_size"][-1], CURVE["rows"][i100]))], run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 1.2))
             self.play(Indicate(compare[1], color=EMPH, scale_factor=1.05), run_time=1.2)
         self.wait(1.0)

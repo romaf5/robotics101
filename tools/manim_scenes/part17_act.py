@@ -486,6 +486,10 @@ class Part17(R101Scene):
             self.play(FadeOut(bc[1:]), FadeOut(bc_walk), FadeOut(bc_rate), FadeOut(bc_key), run_time=1.0)
             self.play(FadeIn(chunk_key), FadeIn(agent), run_time=0.8)
             self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in plan], lag_ratio=0.1), run_time=2.0)
+            cue(self, tr, "and run them", lead=0.2)                   # the sixteen actions, one after another:
+            #                      a white pulse up the plan, about two dots lit at a time: lit neighbours never merge
+            self.play(LaggedStart(*[Indicate(d, color=INK, scale_factor=1.5) for d in plan], lag_ratio=0.4),
+                      run_time=2.0)
             cue(self, tr, "The plan made at the start", lead=0.2)
             self.play(Indicate(fork, color=EMPH, scale_factor=1.8), Indicate(VGroup(*plan[DECIDE - 1:DECIDE + 3]),
                                                                              color=EMPH), run_time=1.5)
@@ -647,7 +651,8 @@ class Part17(R101Scene):
                       "out of five. Drawing a fresh z for every chunk picks a side each time, and succeeds in "
                       "ninety-five runs out of a hundred.") as tr:
             self.add(zero_walk)                                       # the point runs the z = 0 plan into the disc
-            self.play(rebuild(zero_walk, walker(zero_path, X_C, 4), rate_func=linear), run_time=2.5)
+            self.play(rebuild(zero_walk, walker(zero_path, X_C, 4), rate_func=linear),   # spans the clause on z = 0
+                      run_time=max(2.5, until(tr, "At a fork", lead=1.4)))
             self.play(Create(stuck), run_time=0.6)
             cue(self, tr, "At a fork", lead=0.2)
             self.play(Indicate(view[2], color=EMPH, scale_factor=1.6), Indicate(stuck, color=EMPH), run_time=1.2)

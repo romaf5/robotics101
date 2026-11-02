@@ -224,6 +224,16 @@ def polyline(points, at, color, width=3, opacity=1.0):
     return line
 
 
+def cue(scene, tr, phrase, lead=0.0):
+    """Wait until about when `phrase` starts in the line being spoken (estimated by its share of the spoken text's
+    characters, as Part 17 does), less `lead` seconds; at once if that moment has passed."""
+    text = tr.data["input_text"]
+    assert phrase in text, phrase
+    gap = tr.duration * text.index(phrase) / len(text) - lead - (tr.duration - tr.get_remaining_duration())
+    if gap > 1 / 30:
+        scene.wait(gap)
+
+
 class Part18(R101Scene):
     def construct(self):
         title_card(self, 18)
@@ -345,8 +355,10 @@ class Part18(R101Scene):
                       "produced this noisy one.") as tr:
             self.play(Indicate(box, color=LEARN_C), run_time=1.2)
             self.play(FadeIn(answer, shift=0.2 * UP), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.0))
+            cue(self, tr, "over the clean points", lead=0.2)
             self.play(FadeIn(answer2, shift=0.2 * UP), run_time=1.0)
+            cue(self, tr, "this noisy one", lead=0.4)
+            self.play(Indicate(noisy, color=EMPH, scale_factor=1.6), run_time=max(0.8, tr.get_remaining_duration()))
         # the trained network's own guess at this point: the clean point its predicted noise implies; the arrow
         # shows only its direction (a fixed short length on screen), the way a small step would go
         with torch.no_grad():
@@ -371,8 +383,12 @@ class Part18(R101Scene):
         with self.say("Far from the data, as here, many could have, and the average is vague. But a small step only "
                       "needs the right direction.") as tr:
             self.play(FadeOut(into), LaggedStart(*[Create(l) for l in could], lag_ratio=0.3), run_time=3.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.5))
+            cue(self, tr, "the average is vague", lead=0.1)
+            # "the average" alone: the second line already reaches x = 6.40, and lit with it would pass 6.6
+            self.play(Indicate(answer, color=EMPH, scale_factor=1.08), run_time=1.2)
+            cue(self, tr, "But a small step", lead=0.2)
             self.play(GrowArrow(small), FadeIn(small_tag), run_time=1.5)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(0.5)
         end_act(self)
 

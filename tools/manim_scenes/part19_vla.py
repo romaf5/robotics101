@@ -571,9 +571,10 @@ class Part19(R101Scene):
         with self.say("On the computer that trained them, a chunk took about seventy seven milliseconds as tokens, "
                       "and twenty two as a flow.") as tr:
             self.play(FadeOut(frame_l[3]), FadeOut(frame_r[3]), run_time=0.5)          # the x labels make room
-            self.play(FadeIn(where), FadeIn(t_l, shift=0.2 * UP), run_time=1.2)
+            # the tags rise 0.1 as they fade in: from 0.2 the descenders of "per" dipped below y = -3.5 mid-fade
+            self.play(FadeIn(where), FadeIn(t_l, shift=0.1 * UP), run_time=1.2)
             self.wait_until(tr, 0.75)
-            self.play(FadeIn(t_r, shift=0.2 * UP), run_time=max(0.8, tr.get_remaining_duration()))
+            self.play(FadeIn(t_r, shift=0.1 * UP), run_time=max(0.8, tr.get_remaining_duration()))
         self.wait(1.0)
         end_act(self)
 
