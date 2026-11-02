@@ -1116,6 +1116,30 @@ def walker14(name):
     return model, obs_norm, config, metrics
 
 
+def walker14_unmeasured(metrics):
+    '''Why gait_measures left numbers of metrics NaN (or the cost of transport inf), as a sentence; "" when it left
+    none. Every measure counts only the steps after the first second of each episode; a step length or a swing
+    needs a foot to land after it, and the period and the mirror errors need a foot to land twice in one episode.'''
+    if np.isnan(metrics["speed"]):
+        why = ["the walker fell within the first second of every episode measured, and the gait measures count only "
+               "the steps after it, so there is no speed and no distance to divide the energy by"]
+    else:
+        why = []
+        if not metrics["speed"] > 0:
+            why.append("after its first second the walker did not move forward, so there is no distance to divide "
+                       "the energy by")
+        landings = ("step_length_right", "step_length_left", "period", "clearance", "mirror_hip", "mirror_knee",
+                    "mirror_ankle")
+        if np.isnan([metrics[key] for key in landings]).any():
+            why.append("the steps and swings are measured where a foot lands, the period and the mirror errors "
+                       "between two landings of one foot; after its first second the walker's feet did not land "
+                       "often enough")
+    if not why:
+        return ""
+    return "; ".join(why) + (" (fast mode trained it here for a twentieth of the shipped run's steps: too few to learn "
+                             "to walk)" if TRAIN and FAST else "")
+
+
 torch.set_num_threads(2)
 walk14 = walker14("walker_nominal")
 walk14_config, walk14_metrics = walk14[2], walk14[3]
@@ -1126,6 +1150,8 @@ print(f"   speed {walk14_metrics['speed']:.2f} m/s (commanded {walk14_config['co
       f"{walk14_metrics['no_fall']:.0%} of the episodes, one step of each foot every {walk14_metrics['period']:.2f} s")
 print(f"   steps: right foot {walk14_metrics['step_length_right']:.2f} m, left foot {walk14_metrics['step_length_left']:.2f} m; "
       f"some foot on the floor {1 - walk14_metrics['flight']:.2%} of the time")
+if walker14_unmeasured(walk14_metrics):
+    print(f"   nan: {walker14_unmeasured(walk14_metrics)}")
 if not TRAIN:                                    # (with TRAIN, walker14 printed it before training)
     print(f"the shipped file's training run took {hub.load_checkpoint('walker_nominal.pt')['metrics']['train_seconds'] / 60:.0f} "
           f"minutes on one CPU thread (wall time on the machine that built it, under load)")
@@ -1254,6 +1280,11 @@ columns = [("speed m/s", lambda m: f"{m['speed']:.2f}"), ("flight", lambda m: f"
 print(f"{'':27s}" + "".join(f"{name:>15s}" for name, _ in columns))
 for name, policy in gaits14:
     print(f"{name:27s}" + "".join(f"{show(policy[3]):>15s}" for _, show in columns))
+if any(walker14_unmeasured(policy[3]) for _, policy in gaits14):
+    print("where the table shows nan or inf:")
+    for name, policy in gaits14:
+        if walker14_unmeasured(policy[3]):
+            print(f"   {name}: {walker14_unmeasured(policy[3])}")
 print()
 for name, policy in gaits14:
     print(f"{name:27s} {policy[2]['total_steps']:,} steps of PPO, symmetry loss {policy[2]['ppo']['mirror_coef']}, "
@@ -1269,7 +1300,8 @@ CELLS.append(code(r"""
 print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames of {len(gaits14)} walkers, each rendered by MuJoCo: "
       "about ten seconds")
 show_video(walker_clip14([policy for _, policy in gaits14],
-                         [f"{name}: {policy[3]['speed']:.1f} m/s, real time" for name, policy in gaits14],
+                         [f"{name}: {policy[3]['speed']:.1f} m/s, real time" if np.isfinite(policy[3]["speed"])
+                          else f"{name}, real time" for name, policy in gaits14],
                          every=every14), fps=125 // every14, width=360)
 """))
 
@@ -1357,30 +1389,33 @@ CELLS.append(md(r"""
 
 CELLS.append(md(r"""
 The exercise below works on the walk's own motors. The next cell runs the same 20 episodes again and records, after
-every control step, the torque of each of the six motors and the angular velocity of its joint.
+every control step, the torque of each of the six motors and the angular velocity of its joint, and the reward the
+step earned.
 """))
 
 CELLS.append(code(r"""
 def motors14_record(policy_tuple, n=scaled(20, 2), seed=WALKER14_EVAL):
     '''The six motors' torques (N m) and their joints' angular velocities (rad/s) after every control step of one
     episode in each of n walkers under the deterministic policy of (model, obs_norm, config, ...): the steps after
-    which the episode still runs, as record_gait counts them, as two arrays (steps, 6); with the control step dt (s)
-    and the walker's mass (kg).'''
+    which the episode still runs, as record_gait counts them, as two arrays (steps, 6), and the reward each of those
+    steps earned, (steps,); with the control step dt (s) and the walker's mass (kg).'''
     model, obs_norm, config = policy_tuple[:3]
     env, act = make_walker(config, n, seed=seed), walker14_policy(model, obs_norm)
-    obs, running, torque, rate = env.reset(), np.ones(n, dtype=bool), [], []
+    obs, running, torque, rate, earned = env.reset(), np.ones(n, dtype=bool), [], [], []
     for _ in range(config["episode_steps"]):
-        obs, _, terminated, truncated, _ = env.step(act(obs))
+        obs, reward, terminated, truncated, _ = env.step(act(obs))
         running &= ~(terminated | truncated)              # an ended episode has been reset: record nothing more of it
         torque += [d.qfrc_actuator[3:].copy() for d, on in zip(env.datas, running) if on]
         rate += [d.qvel[3:].copy() for d, on in zip(env.datas, running) if on]
-    return {"torque": np.array(torque), "rate": np.array(rate), "dt": env.dt, "mass": env.models[0].body_subtreemass[1]}
+        earned += [r for r, on in zip(reward, running) if on]
+    return {"torque": np.array(torque), "rate": np.array(rate), "reward": np.array(earned), "dt": env.dt,
+            "mass": env.models[0].body_subtreemass[1]}
 
 
 print(f"{scaled(20, 2)} episodes of the walk, recorded: a few seconds")
 motors14 = motors14_record(walk14)
 print(f"motors14: torque (N m) and rate (rad/s), arrays of shape {motors14['torque'].shape}, one row per control "
-      f"step of {1000 * motors14['dt']:.0f} ms")
+      f"step of {1000 * motors14['dt']:.0f} ms, and the reward of each of those steps")
 """))
 
 CELLS += exercise_cells("14.2",
@@ -1461,8 +1496,9 @@ def _tests(fns):
     assert np.isclose(quarter[0], out[0] / 4), "the energy of a step grows in proportion to its length dt"
 
     # energy_weight on a made-up record: four episodes of 150 control steps of 10 ms, recorded as motors14 is (the 149
-    # steps after which each episode still runs), with the motors at steps of four kinds. On average its motors spend
-    # 180 J in an episode, and an episode returns 360 without the energy term.
+    # steps after which each episode still runs: the step that ends an episode is not recorded), with the motors at
+    # steps of four kinds. Its motors spend 1.2 J in a control step on average, 180 J over an episode's 150 steps (the
+    # unrecorded step counts as an average one), and an episode returns 360 without the energy term.
     kinds_t = np.array([[40.0, -24.0, 15.0, 30.0, -20.0, 12.0], [-6.0, 7.0, 4.0, 8.0, 16.0, -5.5],
                         [30.0, 25.0, -14.0, -20.0, 11.0, 8.0], [-14.0, 20.0, 6.5, -18.0, 3.5, -4.0]])    # N m
     kinds_q = np.array([[1.6, 1.5, 2.0, -0.8, -1.4, -1.5], [1.5, 2.0, -1.5, 1.5, -0.5, -2.0],
@@ -1493,9 +1529,9 @@ def _tests(fns):
     near = lambda a, b: np.isclose(a, b, rtol=1e-4)
     assert not (near(stronger, 0.5) and near(twice, 0.5) and near(quick, 2)), (
         "energy_weight: given the same record twice (the same motors at every step, twice as many rows), your weight "
-        "halves. You used the energy of the whole record, which holds every recorded step of several episodes. The "
-        "term is paid at every control step and the terms are counted per episode: compare energy and return on the "
-        "same footing")
+        "halves. You used the energy of the whole record, which holds every recorded step of several episodes, or "
+        "divided the return of one episode by the rows of the whole record. The term is paid at every control step "
+        "and the terms are counted per episode: compare energy and return on the same footing")
     assert not (near(stronger, 0.5) and near(twice, 1) and near(longer, 0.5) and near(quick, 1)), (
         "energy_weight: with control steps half as long (the same torques and joint rates, so every step spends half "
         "the energy, for the same return per step), your weight stays the same, where the same share takes twice the "
@@ -1503,9 +1539,10 @@ def _tests(fns):
         "weight into one per joule per second: the term is paid at every control step, like the other terms")
     assert not (near(stronger, 0.5) and near(twice, 1) and near(longer, 0.5) and near(quick, 4)), (
         "energy_weight: with control steps half as long (every step spends half the energy, for the same return per "
-        "step), your weight grows four times, where the same share takes twice the weight. You turned the return into "
-        "a return per second and compared it with the energy of a control step: count both over the same stretch of "
-        "time")
+        "step), your weight grows four times, where the same share takes twice the weight: it holds an extra factor "
+        "of 1 / dt. You turned the return into a return per second and compared it with the energy of a control step "
+        "(count both over the same stretch of time), or multiplied the energy by dt twice (the joules of a control "
+        "step are its power times dt, once)")
     assert not (near(stronger, 0.5) and near(twice, 1) and near(quick, 2) and near(longer, 1)), (
         "energy_weight: with the same return per episode spread over twice as many control steps (each step then "
         "earns half as much, and spends the same energy), your weight stays the same, where the same share takes half "
@@ -1524,9 +1561,10 @@ def _tests(fns):
         "energy_weight: you added the term's cost to the return. A penalty lowers the return: with the term in it, "
         "the return is the return without it minus what the term costs")
     assert near(cost / (360.0 - cost), 0.25), (
-        f"energy_weight on the made-up record (an episode returns 360 without the term, and its motors spend 180 J), "
-        f"asked for a quarter: expected 0.4 per joule (the term then costs 72 per episode, a quarter of the 288 left "
-        f"of the return), got {w:.4f}")
+        f"energy_weight on the made-up record (an episode returns 360 without the term, and its motors spend 1.2 J "
+        f"in a control step on average, 180 J over an episode's 150 steps: the step that ends an episode is not "
+        f"recorded, as in motors14, and counts as an average one), asked for a quarter: expected 0.4 per joule (the "
+        f"term then costs 72 per episode, a quarter of the 288 left of the return), got {w:.4f}")
     assert near(twice, 1), (f"energy_weight: the same record given twice (the same motors at every step, twice as "
                             f"many rows) should give the same weight; yours went from {w:.4f} to {w * twice:.4f}")
     assert near(stronger, 0.5), (
@@ -1548,8 +1586,8 @@ def _tests(fns):
     for share in (0.02, 0.25):
         w_walk = weight(walk_t, walk_q, walk_dt, terms14, steps14, share)
         w_other = weight(other_t, other_q, walk_dt, terms14, steps14, share)
-        paid = -np.sum(energy_penalty(walk_t, walk_q, walk_dt, w_walk))
-        paid_other = -np.sum(energy_penalty(other_t, other_q, walk_dt, w_other))
+        paid = -np.asarray(energy_penalty(walk_t, walk_q, walk_dt, w_walk), dtype=float).sum()
+        paid_other = -np.asarray(energy_penalty(other_t, other_q, walk_dt, w_other), dtype=float).sum()
         assert np.isclose(paid, paid_other, rtol=1e-4), (
             f"on the walk of 14.6, asked for {share:.0%}: the walk's motors and the made-up ones, under the walk's "
             f"control step and rewards, should pay the same for the same share of the same return. At your weights "
@@ -1572,7 +1610,8 @@ def energy_weight(torque, joint_rate, dt, terms, steps, share):
 
 CELLS.append(md(r"""
 Now both functions on the walk of 14.6: the term your `energy_penalty` gives at a weight of 1 per joule, and the
-weights your `energy_weight` gives for three shares of the return, with the share each one then takes.
+weights your `energy_weight` gives for three shares of the return, with the share each one then takes over the
+recorded steps (against the reward those steps earned, which `motors14` keeps).
 """))
 
 CELLS.append(code(r"""
@@ -1582,17 +1621,25 @@ try:                                                         # your two function
     watts14 = joules14 / motors14["dt"]
     print(f"your energy_penalty on the {len(energy14):,} recorded steps, at a weight of 1 per joule: from "
           f"{energy14.min():+.3f} to {energy14.max():+.3f} per step, {energy14.mean():+.3f} on average")
-    print(f"   the motors spend {joules14:.2f} J per control step, {watts14:.0f} W; for the walker's "
-          f"{motors14['mass']:.1f} kg at {walk14_metrics['speed']:.2f} m/s that is a cost of transport of "
-          f"{watts14 / (motors14['mass'] * 9.81 * walk14_metrics['speed']):.2f} (over the steps after the first "
-          f"second, {walk14_metrics['source']}: {walk14_metrics['cot']:.2f})")
-    return14 = total14 / steps14                             # the walk's return per step, without an energy term
-    print(f"\nthe walk's return per step without an energy term: {return14:.3f}")
+    print(f"   the motors spend {joules14:.2f} J per control step, {watts14:.0f} W; " + (
+          f"for the walker's {motors14['mass']:.1f} kg at {walk14_metrics['speed']:.2f} m/s that is a cost of "
+          f"transport of {watts14 / (motors14['mass'] * 9.81 * walk14_metrics['speed']):.2f} (over the steps after "
+          f"the first second, {walk14_metrics['source']}: {walk14_metrics['cot']:.2f})" if walk14_metrics["speed"] > 0
+          else f"no cost of transport: {walker14_unmeasured(walk14_metrics)}"))
+    earned14 = motors14["reward"].sum()                      # the walk's reward over the recorded steps
+    print(f"\nover these {len(energy14):,} steps the walk earns {earned14:,.1f} without an energy term")
+    off14 = False                                            # does a printed share miss the one asked for?
     for share14 in (0.01, 0.1, 0.4):
         weight14 = energy_weight(motors14["torque"], motors14["rate"], motors14["dt"], terms14, steps14, share14)
-        term14 = np.mean(energy_penalty(motors14["torque"], motors14["rate"], motors14["dt"], weight14))
-        print(f"your energy_weight for {share14:.0%}: {weight14:.4f} per joule; the term then costs {-term14:.3f} per "
-              f"step, {term14 / (return14 + term14):+.1%} of the return")
+        term14 = np.asarray(energy_penalty(motors14["torque"], motors14["rate"], motors14["dt"], weight14),
+                            dtype=float).sum()               # your term over the same steps
+        print(f"your energy_weight for {share14:.0%}: {weight14:.4f} per joule; the term then costs {-term14:,.1f} "
+              f"over these steps, {term14 / (earned14 + term14):+.1%} of the return")
+        off14 |= f"{term14 / (earned14 + term14):+.1%}" != f"{-share14:+.1%}"
+    if off14:
+        print("(the shares over the recorded steps miss the ones asked for: these episodes end in falls, the record "
+              "leaves out the step that ends each episode, and a fall earns less than an average step, while the "
+              "return the weight is asked about counts it)")
 except NotImplementedError:
     print("(solve Exercise 14.2 and re-run this cell: it runs your energy_penalty and energy_weight on the walk)")
 """))
@@ -1686,6 +1733,11 @@ for label, key, form in rows:
     value = lambda m: (max(m["mirror_hip"], m["mirror_knee"], m["mirror_ankle"]) if key is None
                        else 100 * m[key] if key == "clearance" else m[key])
     print(f"{label:28s}{form.format(value(walk14[3])):>26s}{form.format(value(pd14[3])):>24s}")
+if walker14_unmeasured(walk14[3]) or walker14_unmeasured(pd14[3]):
+    print("where the table shows nan or inf:")
+    for title, policy in [("torques (walker_nominal)", walk14), ("PD targets (walker_pd)", pd14)]:
+        if walker14_unmeasured(policy[3]):
+            print(f"   {title}: {walker14_unmeasured(policy[3])}")
 """))
 
 CELLS.append(md(r"""
@@ -1713,6 +1765,8 @@ for col, (title, policy) in enumerate([("torques (walker_nominal)", walk14), ("P
     m = gait_measures(rec)
     print(f"{title:26s} this episode: action change {m['action_change']:.4f}, torque change {m['torque_change']:.4f}, "
           f"swing clearance {100 * m['clearance']:.1f} cm")
+    if walker14_unmeasured(m):
+        print(f"{'':26s} nan: {walker14_unmeasured(m)}")
 plt.tight_layout(); plt.show()
 """))
 
