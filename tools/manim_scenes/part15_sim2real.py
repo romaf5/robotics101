@@ -521,9 +521,12 @@ class Part15(R101Scene):
             self.play(FadeIn(VGroup(plane, xt, yt, x_tag, y_tag, title)), FadeIn(nominal), FadeIn(nominal_tag),
                       FadeIn(real), FadeIn(real_tag), run_time=1.2)
             self.add(area)
-            self.until(tr, 0.5)
+            self.until(tr, self.where(tr, "train on every robot"))      # the range grows as it is named
             self.play(rebuild(area, region), run_time=2.5)
-            self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in draws], lag_ratio=0.03), run_time=1.5)
+            # "draws new physics for every training episode": the draws come one by one to the end of the line
+            # (ending a little before it, so that the next line starts on the same frame as before)
+            self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in draws], lag_ratio=0.03),
+                      run_time=max(1.5, tr.get_remaining_duration() - 0.2))
         l_axes = success_axes([0.25, 1.05, 0.1], 4.6, "success against pole length", [3.6, 1.25, 0],
                               [0.3, 0.5, 0.8, 1.0], "metres")
         nom_l, dr_l = curve(l_axes, L_VALUES, L_NOM, MUTED), curve(l_axes, L_VALUES, L_DR, LEARN_C)
@@ -601,6 +604,8 @@ class Part15(R101Scene):
                       "state, let the simulator, with guessed physics, predict the next one, and search for the "
                       "physics with the smallest error.") as tr:
             self.play(FadeIn(log), run_time=0.8)
+            self.until(tr, self.where(tr, "five seconds of the failed run"))
+            self.play(Indicate(log, color=EMPH, scale_factor=1.04), run_time=1.0)    # 1.04: its left end stays at x >= -6.53
             self.until(tr, 0.4)
             self.play(GrowArrow(arrows[0]), FadeIn(sim), run_time=1.0)
             self.until(tr, 0.7)
@@ -678,6 +683,8 @@ class Part15(R101Scene):
                       "across many robots, told each one's physics.") as tr:
             self.play(FadeIn(teacher), FadeIn(state), GrowArrow(arrows[4]), FadeIn(push), GrowArrow(arrows[3]),
                       run_time=1.2)
+            self.until(tr, self.where(tr, "First a teacher"))
+            self.play(Indicate(teacher, color=REF_C, scale_factor=1.1), run_time=1.0)
             self.until(tr, 0.6)
             self.play(FadeIn(truth), FadeIn(estimate), GrowArrow(arrows[2]), run_time=1.2)
         with self.say("A real robot does not say what its physics are, but its recent past does. A student network "

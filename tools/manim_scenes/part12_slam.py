@@ -345,7 +345,8 @@ class Part12(R101Scene):
         self.play(FadeOut(seen_tag), FadeOut(stretch_tag), run_time=0.5)
 
         both = VGroup(net, clos)
-        method = T("Gauss-Newton: find the least energy", size=30, color=MUTED).move_to([3.5, -1.3, 0])
+        method = VGroup(T("Gauss-Newton:", size=30, color=MUTED),               # two lines: in one, it would reach x = 6.79
+                        T("find the least energy", size=30, color=MUTED)).arrange(DOWN, buff=0.15).move_to([3.5, -1.3, 0])
         with self.say("So let it go. Gauss-Newton searches for the poses with the least energy. It gets there in "
                       "essentially one step; the picture slides between its steps, so that you can follow.") as tr:
             self.play(FadeIn(method), run_time=0.8)

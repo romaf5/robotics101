@@ -492,7 +492,7 @@ class Part11(R101Scene):
             self.play(ShowPassingFlash(example[0].copy().set_stroke(EMPH, width=6), time_width=0.4),
                       Indicate(notes[0], color=EMPH, scale_factor=1.08), run_time=1.0)
             self.play(*[Indicate(m, color=EMPH, scale_factor=1.15) for m in (range_tag, bearing_tag, arc)],
-                      Indicate(notes[1], color=EMPH, scale_factor=1.08), run_time=1.0)
+                      Indicate(notes[1], color=EMPH, scale_factor=1.04), run_time=1.0)   # 1.04: its right end stays at x <= 6.53
             self.wait(max(0.1, tr.get_remaining_duration() - 6.9))
             self.play(FadeIn(notes[2]), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 5.6))

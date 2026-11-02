@@ -234,7 +234,7 @@ class Part13(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 4.5))
             self.play(FadeIn(needs, shift=0.2 * UP), run_time=1.2)
             self.play(Indicate(needs[1], color=X_C, scale_factor=1.15), run_time=1.5)
-        question = fit(T("How does a picture become a place?", size=40, color=LIT_C), 6.0).move_to([3.6, -2.9, 0])
+        question = fit(T("How does a picture become a place?", size=40, color=LIT_C), 5.8).move_to([3.6, -2.9, 0])  # to x = 6.5
         with self.say("What its camera gives it is this: a flat grid of coloured pixels. Nothing in a pixel says how "
                       "far away anything is. So how does a picture become a place?") as tr:
             self.play(FadeIn(gives, shift=0.2 * UP), run_time=1.0)
@@ -462,9 +462,9 @@ class Part13(R101Scene):
         link = Arrow(at([0, 0, 0]) + 1.5 * along, at(TD[:3, 3]) - 1.5 * along, buff=0, color=INK, stroke_width=3, tip_length=0.22)
         link_name = MathTex(r"T_{\text{world}\,\text{cam}}", font_size=40).move_to(link.get_center() + np.array([-0.95, 0.5, 0]))
         equation = MathTex(r"p_{\text{world}}", "=", r"T_{\text{world}\,\text{cam}}", r"\;p_{\text{cam}}", font_size=46)
-        equation.move_to([4.2, 2.7, 0])
+        equation.move_to([4.1, 2.7, 0])                                 # it ends at x = 6.52
         from_base = VGroup(T("measured from the base", size=28, color=MUTED), T(vec(P_WORLD), size=38, color=X_C)).arrange(DOWN, buff=0.15)
-        from_base.move_to([4.2, 1.3, 0])
+        from_base.move_to([4.1, 1.3, 0])
         ray_base = dashed(at([0, 0, 0]), at(P_WORLD))
         with self.say("The arm needs them measured from its base. Between the two frames is one rigid transform "
                       "from part two: the pose of the camera in the world. Multiply every point by it, and each "

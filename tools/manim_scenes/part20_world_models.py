@@ -317,6 +317,13 @@ class Part20(R101Scene):
         """Wait until `fraction` of the narration line `tr` has been spoken (at least a tenth of a second)."""
         self.wait(max(0.1, fraction * tr.duration - (tr.duration - tr.get_remaining_duration())))
 
+    @staticmethod
+    def where(tr, phrase):
+        """The fraction of the narration line `tr` spoken when `phrase` begins (by characters)."""
+        text = tr.data["input_text"]
+        assert phrase in text, (phrase, text)
+        return text.index(phrase) / len(text)
+
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
         o, s = np.array([-3.4, -1.2, 0]), 2.4
@@ -509,7 +516,7 @@ class Part20(R101Scene):
         track = rail(o, s, half=1.2)
         cp = cartpole(FAN["x"], 0.0, o, s)
         # the bubble leaves room for the tick labels inside its dashed outline (|x| <= 6.6)
-        bubble = Ellipse(width=8.4, height=5.8, color=LEARN_C, stroke_width=3).move_to([2.4, 0.0, 0])
+        bubble = Ellipse(width=8.3, height=5.8, color=LEARN_C, stroke_width=3).move_to([2.4, 0.0, 0])   # to x = 6.55
         bubble = DashedVMobject(bubble, num_dashes=64)
         puffs = VGroup(*[Circle(radius=r, color=LEARN_C, stroke_width=3).move_to(p)
                          for r, p in [(0.1, [-3.6, -0.3, 0]), (0.16, [-3.05, 0.0, 0]), (0.22, [-2.45, 0.25, 0])]])
@@ -677,8 +684,11 @@ class Part20(R101Scene):
                       "the five networks agree exactly as before, while all of them are wrong.") as tr:
             self.play(FadeIn(mobs[0][:3]), FadeIn(mobs[0][4]), FadeIn(key[0]), FadeIn(mobs[1][:3]), FadeIn(mobs[1][4]),
                       run_time=1.6)
+            self.play(Indicate(mobs[0][0], color=EMPH, scale_factor=1.1), run_time=1.0)   # "Disagreement looks only ..."
+            self.wait_until(tr, self.where(tr, "Make the real pole"))
+            self.play(FadeIn(key[1]), run_time=1.0)                                       # the longer pole is named
             self.wait(max(0.1, tr.get_remaining_duration() - 5.0))
-            self.play(FadeIn(key[1]), GrowFromEdge(mobs[0][3], DOWN), FadeIn(mobs[0][5]), run_time=1.6)
+            self.play(GrowFromEdge(mobs[0][3], DOWN), FadeIn(mobs[0][5]), run_time=1.6)
             self.play(GrowFromEdge(mobs[1][3], DOWN), FadeIn(mobs[1][5]), run_time=1.6)
             self.play(Indicate(mobs[1][3], color=EMPH, scale_factor=1.05), run_time=1.4)
         self.wait(0.8)

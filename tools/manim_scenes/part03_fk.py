@@ -19,7 +19,8 @@ LENGTHS = np.array([1.0, 0.7])
 Q_A = np.deg2rad([25.0, 40.0])
 HAND_A = fk_planar(Q_A, LENGTHS)[-1]
 assert np.allclose(np.rad2deg(Q_A), [25, 40])                      # "twenty-five degrees ... forty"
-BASE, S = np.array([-5.2, -2.3, 0.0]), 2.6                         # where the hook and act 1 draw it; scene units per metre
+BASE, S = np.array([-5.0, -2.3, 0.0]), 2.6                         # where the hook and act 1 draw it; scene units per metre
+                                                                   # (the ground line then ends at x = -6.56, inside the safe area)
 BASE2 = np.array([-4.6, -2.3, 0.0])                                # act 2: room on the left for the frame names
 
 
@@ -490,7 +491,7 @@ class Part03(R101Scene):
         sk = skeleton(Q_HOME)
         count = VGroup(Integer(len(CHAIN.axes), font_size=56, color=Q_C), T("joints,", size=36),
                        Integer(len(sk.triads), font_size=56), T("frames", size=36)).arrange(RIGHT, buff=0.25)
-        count.move_to([3.4, 2.3, 0])
+        count.move_to([3.3, 2.3, 0])
         # a number beside every frame, so that all seven can be counted where two share an origin
         pair12, pair56 = T("1, 2", size=28), T("5, 6", size=28)
         numbers = [pair12[0], pair12[1:], T("3", size=28), T("4", size=28), pair56[0], pair56[1:], T("7", size=28)]
@@ -498,10 +499,10 @@ class Part03(R101Scene):
         for tag, k, offset in [(pair12, 0, (-0.55, -0.25)), (numbers[2], 2, (-0.44, -0.16)), (numbers[3], 3, (0.0, 0.43)),
                                (pair56, 4, (-0.62, 0.41)), (numbers[6], 6, (0.27, 0.33))]:
             tag.move_to(at[k] + np.array([*offset, 0.0]))
-        shared = label("1 and 2 share an origin, as do 5 and 6", size=26).move_to([3.4, 1.55, 0])
+        shared = label("1 and 2 share an origin, as do 5 and 6", size=26).move_to([3.3, 1.55, 0])
         recipe = VGroup(T("each frame:", size=32, color=MUTED), T("a fixed offset, from the model file", size=32),
                         T("then a turn about its blue axis", size=32, color=Q_C)).arrange(DOWN, buff=0.3)
-        recipe.move_to([3.4, 0.2, 0])
+        recipe.move_to([3.3, 0.2, 0])                                  # its widest line ends at x = 6.51
         with self.say("A real arm is the same idea in three dimensions. This is the skeleton of the Franka Panda, "
                       "the arm we use for the rest of the course. Seven joints, so seven frames. Each is a fixed "
                       "offset from the one before, read from the robot's model file, followed by a turn about "
