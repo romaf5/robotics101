@@ -85,7 +85,8 @@ def _tests(fn):
                              "own, half that of the dt / 2 run: compare consecutive runs, (dt, dt / 2) and "
                              "(dt / 2, dt / 4)")
     assert abs(got - 1.0) < 0.1, f"explicit Euler is first order: expected about 1.0, got {got:.3f}"
-    for name, step, dt, want in [("Heun's method", heun_step, 0.005, 2), ("Kutta's third-order method", kutta3_step, 0.02, 3),
+    for name, step, dt, want in [("Heun's method", heun_step, 0.005, 2),
+                                 ("Kutta's third-order method", kutta3_step, 0.02, 3),
                                  ("RK4", rk4_step, 0.02, 4)]:
         got = float(fn(step, f, x0, dt, 2.0))
         assert abs(got - want) < 0.1, f"{name} with dt = {dt}: expected an order of about {want}, got {got:.3f}"
@@ -165,8 +166,9 @@ def _tests(fn):
     try:
         batch = fn(np.stack([x, np.zeros(4), [0.0, 0.0, 0.0, 1.0]]), cp)
     except IndexError as error:
-        raise AssertionError(f"a batch of states, shape (3, 4), raised IndexError: {error}. Take the components from the "
-                             "last axis, x[..., 1] and so on, so that one state and a batch both work") from None
+        raise AssertionError(f"a batch of states, shape (3, 4), raised IndexError: {error}. Take the components "
+                             "from the last axis, x[..., 1] and so on, so that one state and a batch both work"
+                             ) from None
     assert np.shape(batch) == (3,), f"a batch of 3 states: return 3 momenta, got shape {np.shape(batch)}"
     assert np.isclose(np.asarray(batch, dtype=float)[0], got), (
         "the batch's first momentum differs from the single state's")
@@ -179,7 +181,7 @@ def _tests(fn):
         start = now if start is None else start
         worst = max(worst, abs(now - start))
     assert worst < 1e-8, f"with no force the momentum drifted by {worst:.2e} over 2 s of swinging: it is not conserved"
-    rng = np.random.default_rng(0)                                          # 2. a force: momentum changes by the impulse
+    rng = np.random.default_rng(0)                                 # 2. a force: momentum changes by the impulse
     x, impulse = np.array([0.1, -0.4, 0.0, 1.5]), 0.0
     before = float(fn(x, cp))
     for k in range(1500):
@@ -189,8 +191,8 @@ def _tests(fn):
     assert abs(change - impulse) < 1e-8, (
         f"a random force delivered an impulse of {impulse:.5f} N s in 1.5 s; the momentum changed by {change:.5f}")
 """,
-    [r"""Only the kinetic energy depends on $\dot p$. The point mass sits at $(p - l\sin\theta,\ l\cos\theta)$: differentiate
-that to get its velocity, then write $T$ = the cart's $\tfrac12 m_c \dot p^2$ plus the point mass's
+    [r"""Only the kinetic energy depends on $\dot p$. The point mass sits at $(p - l\sin\theta,\ l\cos\theta)$:
+differentiate that to get its velocity, then write $T$ = the cart's $\tfrac12 m_c \dot p^2$ plus the point mass's
 $\tfrac12 m_p |v|^2$.""",
      r"""$T = \tfrac12 (m_c + m_p)\dot p^2 - m_p l \cos\theta\,\dot p\,\dot\theta + \tfrac12 m_p l^2 \dot\theta^2$.
 Differentiate with respect to $\dot p$, treating $\theta$ and $\dot\theta$ as constants. Index the batch with
@@ -209,8 +211,7 @@ CELLS += practice_cells("P5.3", "The simulator MuJoCo disagrees with", 2, "debug
 A colleague wrote a simulator of the two-link arm with semi-implicit Euler, the integrator MuJoCo uses by default
 (`mjINT_EULER`), so that the two should agree step for step. They do not: released from rest, its elbow falls the
 wrong way, and left to swing the arm gains energy. The function below has **two bugs**. Delete its first line, run
-the tests to see the
-symptoms, then find and fix both.
+the tests to see the symptoms, then find and fix both.
 
 * **Receives** `q0`, `qd0` (joint angles and velocities, arrays of two), `torque` (a function: `torque(t, q, qd)`
   returns the two joint torques at time `t`, in N·m), `p` (an `Arm2Params`), the step `dt` (s) and the number of
@@ -357,13 +358,15 @@ def _tests(fn):
     assert np.ndim(got) == 0, f"return one number, got shape {np.shape(got)}"
     got = float(got)
     assert not np.isclose(got, 0.2), (
-        "2 / omega is the edge of semi-implicit Euler on an undamped oscillator; explicit Euler's edge depends on the damping")
+        "2 / omega is the edge of semi-implicit Euler on an undamped oscillator; explicit Euler's edge depends on the "
+        "damping")
     assert not np.isclose(got, 0.02), "half the right step: the edge is where |1 + dt lambda| = 1; solve that carefully"
     assert np.isclose(got, 0.04, rtol=1e-6), f"omega = 10 rad/s, zeta = 0.2: expected 0.04 s, got {got}"
     got = float(fn(5.0, 3.0))
     if np.isclose(got, 1.2, rtol=1e-3):
-        raise AssertionError("omega = 5, zeta = 3: the underdamped formula used for an overdamped oscillator. With zeta > 1 "
-                             "both eigenvalues of the continuous system are real; the faster one sets the limit")
+        raise AssertionError("omega = 5, zeta = 3: the underdamped formula used for an overdamped oscillator. With "
+                             "zeta > 1 both eigenvalues of the continuous system are real; the faster one sets the "
+                             "limit")
     if np.isclose(got, 2.3313708, rtol=1e-3):
         raise AssertionError("omega = 5, zeta = 3: that is the edge of the slower of the two real modes; the faster "
                              "one goes unstable first")
@@ -375,19 +378,21 @@ def _tests(fn):
         assert below < 1.0, f"omega = {omega}, zeta = {zeta}: at 0.97 of your step the simulation does not decay"
         assert above > 1.0, f"omega = {omega}, zeta = {zeta}: at 1.03 of your step the simulation does not grow"
 """,
-    [r"""One Euler step is $x \leftarrow (I + dt\,A)\,x$ with $A = \begin{pmatrix}0 & 1\\ -\omega^2 & -2\zeta\omega\end{pmatrix}$.
+    [r"""One Euler step is $x \leftarrow (I + dt\,A)\,x$ with
+$A = \begin{pmatrix}0 & 1\\ -\omega^2 & -2\zeta\omega\end{pmatrix}$.
 If $\lambda$ is an eigenvalue of $A$, then $1 + dt\,\lambda$ is an eigenvalue of $I + dt\,A$. Find $\lambda$, and
 ask when $|1 + dt\,\lambda| < 1$.""",
      r"""$\lambda = \omega\,(-\zeta \pm \sqrt{\zeta^2 - 1})$. For $\zeta < 1$ the two are complex conjugates and
 $|1 + dt\lambda|^2 = 1 - 2\,dt\,\zeta\omega + dt^2\omega^2$, which is below 1 when $dt < 2\zeta/\omega$. For
 $\zeta \ge 1$ they are real and negative, and $|1 + dt\lambda| < 1$ means $dt < 2/|\lambda|$ for each of them.""",
-     r"""`if zeta < 1: return 2 * zeta / omega`; otherwise the larger $|\lambda|$ is $\omega(\zeta + \sqrt{\zeta^2 - 1})$,
+     r"""`if zeta < 1: return 2 * zeta / omega`; otherwise the larger $|\lambda|$ is
+$\omega(\zeta + \sqrt{\zeta^2 - 1})$,
 so return `2 / (omega * (zeta + np.sqrt(zeta**2 - 1)))`. At $\zeta = 1$ both give $2/\omega$."""],
     r"""
 def euler_critical_step(omega, zeta):
     # An Euler step multiplies each mode by 1 + dt lambda, with lambda = omega (-zeta +- sqrt(zeta^2 - 1)).
     if zeta < 1:
-        return 2 * zeta / omega                                   # complex pair: |1 + dt lambda| = 1 at dt = 2 zeta / omega
+        return 2 * zeta / omega                       # complex pair: |1 + dt lambda| = 1 at dt = 2 zeta / omega
     return 2 / (omega * (zeta + np.sqrt(zeta**2 - 1)))            # real pair: the faster mode crosses -1 first
 """, "euler_critical_step")
 
@@ -412,7 +417,8 @@ on the cart (N).
 
 Two coupled equations come out, linear in $\ddot p$ and $\ddot\theta$: solve them as a 2 × 2 system
 (`np.linalg.solve`) rather than by hand. The tests build the same cart-pole in MuJoCo, from masses, a centre of mass,
-an inertia and a joint damping, and compare accelerations at random states.
+an inertia and a joint damping, and compare accelerations at random states; they also time 100 calls of your
+function on 100 different cart-poles (your equations take microseconds a call, a MuJoCo model far longer).
 """,
     r"""
 def rod_cartpole_dynamics(x, u, mc, mp, L, b, g=9.81):
@@ -478,7 +484,8 @@ def _tests(fn):
     got = np.asarray(fn(x, 0.0, mc, mp, L, b), dtype=float)
     assert got[2] < 0, "the cart moves right with no force: friction must slow it down (p_ddot < 0)"
     assert np.allclose(got, mujoco_xdot(model, data, x, 0.0), atol=1e-8), (
-        f"friction b = {b}, upright, cart at 1 m/s: MuJoCo {mujoco_xdot(model, data, x, 0.0).round(5)}, yours {got.round(5)}")
+        f"friction b = {b}, upright, cart at 1 m/s: MuJoCo {mujoco_xdot(model, data, x, 0.0).round(5)}, "
+        f"yours {got.round(5)}")
     for _ in range(20):
         x, u = rng.uniform([-1, -np.pi, -2, -5], [1, np.pi, 2, 5]), rng.uniform(-10, 10)
         want, got = mujoco_xdot(model, data, x, u), np.asarray(fn(x, u, mc, mp, L, b), dtype=float)
@@ -488,6 +495,14 @@ def _tests(fn):
     model, data = mujoco_cartpole(2.0, 0.2, 1.2, 0.3, g=3.7)
     assert np.allclose(got, mujoco_xdot(model, data, x, u), atol=1e-8), (
         "with mc = 2, mp = 0.2, L = 1.2, b = 0.3, g = 3.7")
+    import time
+    start = time.perf_counter()
+    for k in range(100):                                                    # 100 calls, 100 different cart-poles
+        fn(x, u, 1.0 + 0.01 * k, 0.3, 0.7, 0.2)
+    spent = time.perf_counter() - start
+    assert spent < 0.02, (
+        f"100 calls took {1000 * spent:.0f} ms: the model is two equations, solved in microseconds. A MuJoCo model of "
+        "the cart-pole is how the tests judge yours, not the task")
 """,
     [r"""Follow 5.3's four steps with $q = (p, \theta)$. The rod's centre of mass is at
 $(p - \tfrac{L}{2}\sin\theta,\ \tfrac{L}{2}\cos\theta)$; its kinetic energy is $\tfrac12 m_p |v_c|^2$ plus

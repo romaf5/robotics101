@@ -88,13 +88,14 @@ def _tests(fn):
         wd = w * np.sqrt(1 - zeta**2)
         q = 1.0 - np.exp(-zeta * w * t) * (np.cos(wd * t) + zeta / np.sqrt(1 - zeta**2) * np.sin(wd * t))
         overshoot, _ = call(t, 0.3 + 0.5 * q, 0.3, 0.8)
-        want = np.exp(-np.pi * zeta / np.sqrt(1 - zeta**2))               # the textbook overshoot of a second-order system
+        want = np.exp(-np.pi * zeta / np.sqrt(1 - zeta**2))       # the textbook overshoot of a second-order system
         assert np.isclose(overshoot, want, atol=1e-4), (
             f"zeta = {zeta}: expected an overshoot of {want:.4f}, got {overshoot:.4f}")
     q = 1.0 - (1 + w * t) * np.exp(-w * t)                                 # critically damped, omega_n = 10 rad/s
     overshoot, settle = call(t, -q, 0.0, -1.0)
     assert overshoot == 0.0 and abs(settle - 0.5834) < 2e-3, (
-        f"critically damped at 10 rad/s (6.2: 'within 2 % after 0.59 s'): expected (0, 0.583), got ({overshoot}, {settle:.4f})")
+        f"critically damped at 10 rad/s (6.2: 'within 2 % after 0.59 s'): expected (0, 0.583), "
+        f"got ({overshoot}, {settle:.4f})")
 """,
     [r"""Turn every sample into the error along the step: $(q - q_\text{target}) / (q_\text{target} - q_\text{start})$.
 It is $-1$ at the start, 0 on the target, positive beyond it, whichever way the step goes. Both numbers are easy
@@ -169,7 +170,7 @@ def _tests(fn):
 
     pid = fn(1.0, 1.0, 10.0, 2.0)                                           # 3. saturated against the error's sign
     pid(1.0, 0.1)
-    pid(0.5, 0.1)                                                           # kd: the error fell, u = -49 (saturated low)
+    pid(0.5, 0.1)                                                    # kd: the error fell, u = -49 (saturated low)
     got = float(pid(0.5, 0.1))
     assert not np.isclose(got, 0.6), (
         "the derivative drove the output to -u_max while the error was positive: that error pulls the output back "
@@ -270,8 +271,9 @@ def _tests(fn):
             raise AssertionError(f"n = {n}: sqrt(n) assumes independent differences; neighbouring differences share "
                                  "a reading, and in the sum most readings cancel: write the sum out")
         assert abs(noise / measured_noise - 1) < 0.03, (
-            f"sigma = {sigma}, dt = {dt}, n = {n}: the simulated noise is {measured_noise:.4g} rad/s, you predict {noise:.4g}")
-        a = 2.0                                                            # a steady acceleration of 2 rad/s^2, no noise
+            f"sigma = {sigma}, dt = {dt}, n = {n}: the simulated noise is {measured_noise:.4g} rad/s, "
+            f"you predict {noise:.4g}")
+        a = 2.0                                                     # a steady acceleration of 2 rad/s^2, no noise
         t = dt * np.arange(200)
         v_hat = estimate(0.5 * a * t**2, dt, n)[-1]
         measured_delay = (a * t[-1] - v_hat) / a                           # v_hat = a (t_k - delay)
@@ -279,11 +281,12 @@ def _tests(fn):
             raise AssertionError(f"n = {n}: (n - 1) dt / 2 is the age of an average of n readings; a difference "
                                  "already describes the middle of its step, half a step ago")
         assert np.isclose(delay, measured_delay, rtol=1e-6), (
-            f"dt = {dt}, n = {n}: the estimate equals the true velocity {measured_delay:.4g} s ago; you predict {delay:.4g}")
+            f"dt = {dt}, n = {n}: the estimate equals the true velocity {measured_delay:.4g} s ago; "
+            f"you predict {delay:.4g}")
 """,
     [r"""Each difference shares a reading with its neighbours. Write the sum $\sum_{j=0}^{N-1}(q_{k-j} - q_{k-j-1})$ out
-for $N = 3$ and cancel what cancels: what is left? Then the noise is that of two readings. For the delay, put
-$q(t) = \tfrac12 a t^2$ into one difference first: which time's velocity does $(q_k - q_{k-1})/\Delta t$ give?""",
+for $N = 3$ and cancel what cancels: what is left? For the delay, put $q(t) = \tfrac12 a t^2$ into one difference
+first: which time's velocity does $(q_k - q_{k-1})/\Delta t$ give?""",
      r"""The sum telescopes: $\hat v_k = (q_k - q_{k-N}) / (N\Delta t)$, so its noise is $\sqrt2\,\sigma/(N\Delta t)$,
 $N$ times smaller, not $\sqrt N$. One difference of $\tfrac12 a t^2$ gives exactly $a$ times the midpoint of its
 step, $t_k - \Delta t/2$; the telescoped form is one long difference over $N$ steps: its midpoint is
@@ -315,7 +318,10 @@ Write `max_stable_delay(omega_n, zeta, dt=1e-3)`.
 * **Returns** the largest delay, in seconds (a whole number of steps times `dt`), for which the error dies out.
 
 Simulate long enough to tell slow growth from slow decay: near the edge the loop rings at a frequency close to
-$\omega_n$, and a few dozen periods tell. The tests compare with the edge found by a careful search.
+$\omega_n$, and a few dozen periods tell. The tests compare with the exact edge, from the eigenvalues of the delayed
+loop (a linear map on the last $d + 1$ states). With steps of a millisecond the growth just beyond the edge is so
+slow that a simulation may miss it, so a result up to two steps above the edge (and one below) is accepted; with
+coarse steps of 4 to 10 ms the edge must be found exactly.
 """,
     r"""
 def max_stable_delay(omega_n, zeta, dt=1e-3):
@@ -324,37 +330,54 @@ def max_stable_delay(omega_n, zeta, dt=1e-3):
 """,
     r"""
 def _tests(fn):
-    cases = {(10.0, 1.0): 0.064, (10.0, 0.5): 0.070, (20.0, 0.7): 0.036, (5.0, 2.0): 0.075, (30.0, 1.0): 0.021}
+    # the exact edges: the largest delay at which the delayed loop's spectral radius is below 1 (worked out offline)
+    fine = {(10.0, 1.0, 1e-3): 0.064, (10.0, 0.5, 1e-3): 0.070, (20.0, 0.7, 1e-3): 0.036, (5.0, 2.0, 1e-3): 0.074,
+            (30.0, 1.0, 1e-3): 0.020, (10.0, 1.0, 5e-4): 0.064}
+    coarse = {(10.0, 1.0, 0.01): 0.05, (10.0, 0.5, 0.01): 0.06, (20.0, 1.0, 0.004): 0.028}
     got = fn(10.0, 1.0, dt=1e-3)
     assert got is not None, "return the largest stable delay, in seconds"
     assert np.ndim(got) == 0, f"return one number, got shape {np.shape(got)}"
     got = float(got)
     assert not np.isclose(got, 64, atol=2), "that is the delay in steps; return seconds (steps times dt)"
     assert abs(got * 10.0 - 0.64) < 0.1, (
-        f"omega_n = 10 rad/s, zeta = 1: the edge is near omega_n x delay = 0.6, a delay of about 0.06 s; got {got:.4f} s")
-    for (omega_n, zeta), want in cases.items():
-        got = float(fn(omega_n, zeta, dt=1e-3))
-        assert abs(got - want) <= 1.5e-3, (
-            f"omega_n = {omega_n}, zeta = {zeta}: the edge is at {want:.3f} s (to a step), you found {got:.4f} s. Is the "
-            "run long enough, and is decay judged on the size of the oscillation (both e and its rate)?")
-    got = float(fn(10.0, 1.0, dt=5e-4))
-    assert abs(got - 0.0645) <= 1e-3, f"with dt = 0.5 ms the edge for (10, 1) is about 0.0645 s, got {got:.4f}"
+        f"omega_n = 10 rad/s, zeta = 1: the edge is near omega_n x delay = 0.6, a delay of about 0.06 s; "
+        f"got {got:.4f} s")
+    for (omega_n, zeta, dt), want in coarse.items():
+        got = float(fn(omega_n, zeta, dt=dt))
+        if np.isclose(got, want + dt):
+            raise AssertionError(
+                f"omega_n = {omega_n}, zeta = {zeta}, dt = {dt}: the edge is {want:.3f} s; you found one step more, "
+                f"{got:.3f} s, where the error grows, slowly. Two usual causes: the controller sees the state one step "
+                "too recent (with the newest state last in the history, d steps back is history[-1 - d]), or the test "
+                "for decay compares the end of the run with its very start, where the start-up transient is larger "
+                "than the slow growth")
+        assert abs(got - want) <= 0.5 * dt, (
+            f"omega_n = {omega_n}, zeta = {zeta}, dt = {dt}: the edge is exactly {want:.3f} s "
+            f"({round(want / dt)} steps), "
+            f"you found {got:.4f} s")
+    for (omega_n, zeta, dt), want in fine.items():
+        got = float(fn(omega_n, zeta, dt=dt))
+        assert -1.5 * dt <= got - want <= 2.5 * dt, (
+            f"omega_n = {omega_n}, zeta = {zeta}, dt = {dt}: the edge is at {want:.4f} s, you found {got:.4f} s. "
+            "Is the run long enough (some 150 / omega_n seconds), and is decay judged on the size of the oscillation, "
+            "both e and its rate?")
 """,
-    [r"""Two pieces. A function `decays(d)` that simulates the delayed loop with a delay of `d` steps and says
-whether the oscillation shrinks; and a search for the largest `d` with `decays(d)`. Keep the past states in a list
-and read the one `d` entries back. Compare the size of the oscillation early and late, for example
-$\max \sqrt{\omega_n^2 e^2 + \dot e^2}$ over the first and the last quarter of the run.""",
-     r"""Run for about $40/\omega_n$ seconds. The loop is stable for small delays and unstable beyond the edge, so a
-bisection on the whole number `d` works: double `hi` until `decays(hi)` is false, then halve the interval
-`[lo, hi]` until `hi - lo == 1`, and return `lo * dt`.""",
+    [r"""Two questions, one inside the other: for a given delay of `d` steps, does the error die out? And which `d` is
+the largest for which it does? Write the first as a function of `d` that you can call for any delay.""",
+     r"""`decays(d)` simulates the delayed loop and says whether the oscillation shrinks: keep the past states in a list
+and read the one `d` entries back; compare the size of the oscillation, $\max \sqrt{\omega_n^2 e^2 + \dot e^2}$,
+late in the run with its size earlier, after the start-up has died away (the last quarter against the second, say),
+and run for about $150/\omega_n$ seconds (two dozen periods: near the edge the growth per period is tiny). The loop
+is stable for small delays and unstable beyond the edge, so a bisection on the whole number `d` works: double `hi`
+until `decays(hi)` is false, then halve the interval `[lo, hi]` until `hi - lo == 1`, and return `lo * dt`.""",
      r"""`history = [(1.0, 0.0)] * (d + 1)`; each step: `e_old, rate_old = history[-1 - d]`,
 `a = -kp * e_old - kd * rate_old`, `rate += dt * a`, `e += dt * rate`, `history.append((e, rate))` and record
 `np.hypot(omega_n * e, rate)`; decays if the largest recorded size in the last quarter is below the largest in
-the first quarter."""],
+the second quarter."""],
     r"""
 def max_stable_delay(omega_n, zeta, dt=1e-3):
     kp, kd = omega_n**2, 2 * zeta * omega_n
-    steps = round(40 / omega_n / dt)                   # about six periods of ringing: enough to see growth
+    steps = round(150 / omega_n / dt)                  # about two dozen periods of ringing: enough to see slow growth
 
     def decays(d):
         e, rate = 1.0, 0.0
@@ -365,8 +388,8 @@ def max_stable_delay(omega_n, zeta, dt=1e-3):
             e += dt * rate
             history.append((e, rate))
             size.append(np.hypot(omega_n * e, rate))   # the oscillation's size, whatever its phase
-        quarter = len(size) // 4
-        return max(size[-quarter:]) < max(size[:quarter])
+        quarter = len(size) // 4                       # late against middle: the start-up transient is over by then
+        return max(size[-quarter:]) < max(size[quarter:2 * quarter])
 
     lo, hi = 0, 1
     while decays(hi):
@@ -378,34 +401,42 @@ def max_stable_delay(omega_n, zeta, dt=1e-3):
 """, "max_stable_delay")
 
 # ------------------------------------------------------------------------------------------------------ P6.5
-CELLS += practice_cells("P6.5", "Where PD alone comes to rest", 3, "implement",
+CELLS += practice_cells("P6.5", "Where PD alone comes to rest, if it does", 3, "implement",
     r"""
 Section 6.4 held the Panda at home with PD and no gravity term, and it drooped by "$g/k_p$ joint by joint". That
 was an estimate: the arm sags, and at the pose where it ends gravity is not the gravity at home. Find the exact
-pose where it comes to rest.
+pose where the torques balance, and whether the arm can rest there at all.
 
 At rest $\dot q = 0$ and $\ddot q = 0$, so the motors' $k_p\,(q_\text{des} - q)$ (the damper is silent) must equal
 the gravity torques $g(q)$ **at the resting pose**: seven nonlinear equations in seven unknowns. Solve them with
-Newton's method.
+Newton's method, starting from $q_\text{des}$. But a balance is not yet a rest. Near the balance, gravity's torque
+changes with the pose too; where leaning further makes it pull harder (an arm held up is an inverted pendulum), it
+acts like a spring with a negative stiffness, working against the motors' springs. Decide whether the PD (with any
+positive damping) holds the arm at the balance pose, a small push dying out, or the arm falls away from it.
 
 Write `pd_rest_pose(model, data, q_des, kp)`.
 
 * **Receives** the torque-controlled Panda's `model` and `data` (from `load_panda(torque_control=True)`; you may
   change `data`), the target `q_des` (seven joint angles) and the stiffness `kp` (N·m/rad, the same on every joint).
-* **Returns** the seven joint angles at which the arm comes to rest under $\tau = k_p(q_\text{des} - q) - k_d\dot q$.
+* **Returns** `(q, stable)`: the seven joint angles at which $k_p(q_\text{des} - q) = g(q)$, found by Newton from
+  `q_des`; and `stable`, `True` if the arm rests there under $\tau = k_p(q_\text{des} - q) - k_d\dot q$, `False` if
+  a small push makes it fall away.
 
 To get $g(q)$: set `data.qpos[:7] = q` and `data.qvel[:] = 0`, call `mujoco.mj_forward(model, data)`, and read
 `mj_bias(model, data)[:7]` (at rest, the bias is gravity alone; leave the two fingers where they are). The tests
-run `simulate` with that PD controller until the arm is still, and compare.
+run `simulate` with that PD controller until the arm is still and compare; with the arm held up by a soft PD, they
+nudge it from your balance pose and watch where it goes. They also time your function: each call well under
+0.2 s (solve the equations; do not simulate until the arm is still).
 """,
     r"""
 def pd_rest_pose(model, data, q_des, kp):
     q_des = np.asarray(q_des, dtype=float)
-    # YOUR CODE HERE: solve kp (q_des - q) = g(q) for q
+    # YOUR CODE HERE: solve kp (q_des - q) = g(q) for q, then decide; return (q, stable)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
+    import time
     def settle(q_des, kp, kd=20.0, seconds=4.0):       # the judge: PD without gravity compensation, run until still
         model, data = load_panda(torque_control=True)
         data.qpos[:7] = q_des
@@ -415,12 +446,21 @@ def _tests(fn):
         assert np.abs(log["qd"][-1]).max() < 1e-4, "(the test's own simulation did not come to rest)"
         return log["q"][-1]
 
+    def call(model, data, q_des, kp):
+        start = time.perf_counter()
+        out = fn(model, data, np.array(q_des, dtype=float), kp)
+        spent = time.perf_counter() - start
+        assert out is not None and len(out) == 2, "return (q, stable)"
+        q, stable = np.asarray(out[0], dtype=float), out[1]
+        assert q.shape == (7,), f"return seven joint angles, got shape {q.shape}"
+        assert isinstance(stable, (bool, np.bool_)), f"stable is True or False, got {stable!r}"
+        assert spent < 0.2, (f"that call took {spent:.2f} s: solve the equations (Newton converges in a few steps); "
+                             "a simulation run until the arm is still is how the tests judge it, not the task")
+        return q, bool(stable)
+
     fmt = lambda a: np.array2string(np.asarray(a), precision=3, suppress_small=True)
     model, data = load_panda(torque_control=True)
-    got = fn(model, data, PANDA_HOME, 100.0)
-    assert got is not None, "return the seven joint angles of the resting pose"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (7,), f"return seven joint angles, got shape {got.shape}"
+    got, stable = call(model, data, PANDA_HOME, 100.0)
     want = settle(PANDA_HOME, 100.0)
     sag = np.rad2deg(want - PANDA_HOME)
     if np.allclose(got, PANDA_HOME):
@@ -433,26 +473,56 @@ def _tests(fn):
                              "pose where the arm ends is different (joint 2 is off by about 1°): iterate")
     error = np.rad2deg(np.abs(got - want)).max()
     assert error < 0.01, (
-        f"at home with kp = 100 the arm comes to rest {fmt(sag)}° from the target; yours {fmt(np.rad2deg(got - PANDA_HOME))}° "
+        f"at home with kp = 100 the arm comes to rest {fmt(sag)}° from the target; "
+        f"yours {fmt(np.rad2deg(got - PANDA_HOME))}° "
         f"(largest difference {error:.3f}°)")
+    assert stable, "at home with kp = 100 the arm does come to rest there (the simulation settles): stable is True"
     q_reach = np.array([0.9, 0.3, -0.3, -1.3, 0.2, 1.8, 0.3])            # 6.4's pose reaching forward and to the left
-    model, data = load_panda(torque_control=True)
     for q_des, kp in [(q_reach, 100.0), (q_reach, 400.0), (PANDA_HOME, 60.0)]:
-        got = np.asarray(fn(model, data, q_des, kp), dtype=float)
+        got, stable = call(model, data, q_des, kp)
         want = settle(q_des, kp)
         error = np.rad2deg(np.abs(got - want)).max()
-        assert error < 0.01, (f"q_des = {fmt(q_des)}, kp = {kp}: the arm rests {fmt(np.rad2deg(want - q_des))}° from the "
-                              f"target, you say {fmt(np.rad2deg(got - q_des))}°")
+        assert error < 0.01, (f"q_des = {fmt(q_des)}, kp = {kp}: the arm rests {fmt(np.rad2deg(want - q_des))}° "
+                              f"from the target, you say {fmt(np.rad2deg(got - q_des))}°")
+        assert stable, f"q_des = {fmt(q_des)}, kp = {kp}: the arm comes to rest there (the simulation settles): True"
+
+    q_lean = np.array([0.5, -0.2, 0.3, -0.4, 0.0, 0.5, 0.0])             # the arm held up, leaning: a soft PD of 25
+    got, stable = call(model, data, q_lean, 25.0)
+    balance = np.array([0.5, -0.25513298, 0.35471164, -0.44889195, 0.00381231, 0.39728069, 0.00006088])
+    if np.abs(got - balance).max() > 1e-5:
+        data.qpos[:7], data.qvel[:] = got, 0.0
+        mujoco.mj_forward(model, data)
+        off = np.abs(25.0 * (q_lean - got) - mj_bias(model, data)[:7]).max()
+        raise AssertionError(
+            f"q_des = {fmt(q_lean)} (the arm held up), kp = 25: the torques balance at {fmt(balance)}, a few degrees "
+            f"from q_des; at your pose they miss by {off:.3g} N m. Newton from q_des gets there in a few steps (a "
+            "fixed-point iteration q = q_des - g(q) / kp diverges here: gravity's slope is steeper than kp)")
+    nudge = np.random.default_rng(5).normal(size=7)
+    m2, d2 = load_panda(torque_control=True)
+    d2.qpos[:7] = got + 0.01 * nudge / np.abs(nudge).max()               # 0.01 rad off the balance, at rest
+    mujoco.mj_forward(m2, d2)
+    log = simulate(m2, d2, lambda m, d, t: pd_torque(d.qpos[:7], d.qvel[:7], q_lean, np.zeros(7), 25.0, 20.0), 3.0)
+    fell = np.rad2deg(np.abs(log["q"][-1] - got)).max()
+    assert fell > 5, f"(the test's own simulation should fall away from this balance; it moved {fell:.1f}°)"
+    assert not stable, (
+        f"q_des = {fmt(q_lean)}, kp = 25: the torques balance at your pose, but nudged by 0.01 rad the arm falls "
+        f"{fell:.0f}° in 3 s: stable is False. Near the balance a displacement dq meets the torque -(kp I + dg/dq) dq; "
+        "look at the eigenvalues of kp I + dg/dq there")
 """,
-    [r"""Write the equations as $F(q) = k_p(q_\text{des} - q) - g(q) = 0$. Newton's method: from a guess $q$, solve
-$J_F\,\Delta q = -F(q)$ and update $q \leftarrow q + \Delta q$, where $J_F$ is the 7 × 7 Jacobian of $F$; stop when
-$\Delta q$ is tiny. The target itself is a good first guess.""",
-     r"""A helper `gravity(q)` that sets the state and returns `mj_bias(model, data)[:7].copy()`. The Jacobian of
-$F$ is $-k_p I - \partial g/\partial q$; get $\partial g/\partial q$ by central differences, one joint at a time
-(`numeric_jacobian(gravity, q)` from notebook 1 does it). Five or so iterations reach rounding error.""",
+    [r"""Two parts. Newton on $F(q) = k_p(q_\text{des} - q) - g(q) = 0$ needs the Jacobian of $F$. Stability is a
+question about that same matrix at the solution: if the arm is displaced from the balance by a small $\delta q$, which
+torque does it feel, to first order, and does that torque push it back?""",
+     r"""$J_F = -k_p I - \partial g/\partial q$; get $\partial g/\partial q$ by central differences, one joint at a time
+(`numeric_jacobian(gravity, q)` from notebook 1, with a helper `gravity(q)` that sets the state and returns
+`mj_bias(model, data)[:7].copy()`). A displacement $\delta q$ meets the torque
+$-(k_p I + \partial g/\partial q)\,\delta q$.
+$\partial g/\partial q$ is symmetric (it is the Hessian of the potential energy), so the restoring stiffness
+$k_p I + \partial g/\partial q$ has real eigenvalues: all positive, every push is resisted and the damping takes the
+motion out; one negative, the arm falls along its eigenvector.""",
      r"""`q = q_des.copy()`; repeat 20 times: `F = kp * (q_des - q) - gravity(q)`,
 `J = -kp * np.eye(7) - numeric_jacobian(gravity, q)`, `dq = np.linalg.solve(J, -F)`, `q = q + dq`, and `break`
-when `np.abs(dq).max() < 1e-12`."""],
+when `np.abs(dq).max() < 1e-12`. Then `G = numeric_jacobian(gravity, q)`,
+`stable = bool(np.linalg.eigvalsh(kp * np.eye(7) + (G + G.T) / 2).min() > 0)`."""],
     r"""
 def pd_rest_pose(model, data, q_des, kp):
     q_des = np.asarray(q_des, dtype=float)
@@ -471,7 +541,10 @@ def pd_rest_pose(model, data, q_des, kp):
         q = q + dq
         if np.abs(dq).max() < 1e-12:
             break
-    return q
+    G = numeric_jacobian(gravity, q)
+    # a push dq meets -(kp I + dg/dq) dq: gravity's slope is a negative spring where leaning pulls harder
+    stable = np.linalg.eigvalsh(kp * np.eye(7) + (G + G.T) / 2).min() > 0
+    return q, bool(stable)
 """, "pd_rest_pose")
 
 # ------------------------------------------------------------------------------------------------------ P6.6
@@ -508,7 +581,8 @@ def _tests(fn):
 
     def reference(T, t):                               # the minimum-jerk move: angles, velocities, accelerations
         s = np.clip(t / T, 0.0, 1.0)
-        return (q0 + (q1 - q0) * (10 * s**3 - 15 * s**4 + 6 * s**5), (q1 - q0) * (30 * s**2 - 60 * s**3 + 30 * s**4) / T,
+        return (q0 + (q1 - q0) * (10 * s**3 - 15 * s**4 + 6 * s**5),
+                (q1 - q0) * (30 * s**2 - 60 * s**3 + 30 * s**4) / T,
                 (q1 - q0) * (60 * s - 180 * s**2 + 120 * s**3) / T**2)
 
     def peak(T):                                       # the largest |torque| of each motor along the move
@@ -551,6 +625,12 @@ def _tests(fn):
     assert got == np.inf, (
         f"tau_max = (10, 10): holding the arm at q1 already takes {arm2_gravity(q1, p).round(2)} N m, more than the "
         f"shoulder has, so no duration works: return np.inf; got {got}")
+    got = float(fn(q0, q1, np.array([16.0, 10.0]), p))
+    assert got == np.inf, (
+        f"tau_max = (16, 10): both end poses can be held (gravity needs {np.abs(arm2_gravity(q0, p)).round(2)} and "
+        f"{np.abs(arm2_gravity(q1, p)).round(2)} N m there), but 60 % of the way along the path, the upper arm near "
+        f"horizontal, gravity alone needs 18.3 N m at the shoulder, more than 16: even an infinitely slow move cannot "
+        f"hold it there. Check gravity along the whole path, not at its ends; return np.inf; got {got}")
 """,
     [r"""Run the same path twice as slowly. At the same point $s$ of the path, what happens to each of the three terms
 of $M\ddot q + C\dot q + g$?""",

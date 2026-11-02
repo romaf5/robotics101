@@ -11,12 +11,13 @@ CELLS.append(md(r"""
 
 **What Part 8 taught** (`02_physics_and_control.ipynb`, Part 8): choose a cost, not gains. The cost-to-go
 $V_t(x)$ obeys Bellman's equation; for linear dynamics $x_{t+1} = A x_t + B u_t$ and the cost
-$\sum \tfrac12(x^\top Q x + u^\top R u) + \tfrac12 x_N^\top Q_f x_N$ it is exactly quadratic, $V_t = \tfrac12 x^\top P_t x$,
-and the optimal action is $u = -K_t x$ with $K = (R + B^\top P B)^{-1} B^\top P A$ and the Riccati recursion
-$P_\text{prev} = Q + A^\top P (A - BK)$, run backwards from $P_N = Q_f$ (`lqr_finite`); run to its fixed point it is
-value iteration (`lqr_infinite`). A nonlinear system is linearised about an equilibrium (`discretize` makes a
-step function with one RK4 step, `linearize` takes central differences) and LQR balances the cart-pole inside a
-region of attraction. iLQR re-linearises along a trajectory and returns a plan with time-varying gains.
+$\sum \tfrac12(x^\top Q x + u^\top R u) + \tfrac12 x_N^\top Q_f x_N$ it is exactly quadratic,
+$V_t = \tfrac12 x^\top P_t x$, and the optimal action is $u = -K_t x$ with $K = (R + B^\top P B)^{-1} B^\top P A$ and
+the Riccati recursion $P_\text{prev} = Q + A^\top P (A - BK)$, run backwards from $P_N = Q_f$ (`lqr_finite`); run
+to its fixed point it is value iteration (`lqr_infinite`). A nonlinear system is linearised about an equilibrium
+(`discretize` makes a step function with one RK4 step, `linearize` takes central differences) and LQR balances the
+cart-pole inside a region of attraction. iLQR re-linearises along a trajectory and returns a plan with time-varying
+gains.
 
 Conventions, as in the main notebook: the cart-pole's state is $[p, \theta, \dot p, \dot\theta]$, $\theta = 0$
 upright, positive counter-clockwise, $u$ the force on the cart (N, positive to the right); a control always has a
@@ -44,8 +45,9 @@ Write `cartpole_upright_jacobians(params)`.
 
 Start from the two accelerations of 5.7 (`cartpole_dynamics`, or the top of `r101/dynamics.py`) and keep only what
 is first order in $\theta$, $\dot\theta$ and $u$: $\sin\theta \approx \theta$, $\cos\theta \approx 1$, and a product of
-two small quantities is dropped. While your function runs, the tests block `cartpole_dynamics`, `linearize` and
-`numeric_jacobian`: this one is for paper. They then compare with central differences.
+two small quantities is dropped. While your function runs, the tests switch off `cartpole_dynamics`, `linearize`,
+`numeric_jacobian`, `discretize` and `rk4_step`, here and inside `r101`: this one is for paper. They then compare
+with central differences.
 """,
     r"""
 def cartpole_upright_jacobians(params=CartPoleParams()):
@@ -55,21 +57,28 @@ def cartpole_upright_jacobians(params=CartPoleParams()):
 """,
     r"""
 def _tests(fn):
-    def blocked(name):
+    import sys
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
         def refuse(*args, **kwargs):
-            raise AssertionError(f"{name} is blocked in this task: derive the Jacobians on paper")
-        return refuse
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
 
-    names = ["cartpole_dynamics", "linearize", "numeric_jacobian", "discretize"]
-    kept = {name: globals()[name] for name in names}
     cp = CartPoleParams(mc=1.3, mp=0.4, l=0.7, g=9.81)
-    globals().update({name: blocked(name) for name in names})
-    try:
-        out = fn(cp)
-        others = [fn(CartPoleParams(mc=mc, mp=mp, l=l, g=g)) for mc, mp, l, g in
-                  [(1.0, 0.1, 0.5, 9.81), (0.5, 2.0, 1.2, 3.7), (2.0, 0.05, 0.3, 9.81)]]
-    finally:
-        globals().update(kept)
+    out, others = switched_off(
+        lambda: (fn(cp), [fn(CartPoleParams(mc=mc, mp=mp, l=l, g=g)) for mc, mp, l, g in
+                          [(1.0, 0.1, 0.5, 9.81), (0.5, 2.0, 1.2, 3.7), (2.0, 0.05, 0.3, 9.81)]]),
+        ["cartpole_dynamics", "linearize", "numeric_jacobian", "discretize", "rk4_step"],
+        "the model and the differentiating tools are switched off in this task: derive the Jacobians on paper")
     assert out is not None and len(out) == 2, "return (A_c, B_c)"
     A, B = (np.asarray(a, dtype=float) for a in out)
     assert A.shape == (4, 4) and B.shape == (4, 1), f"A_c is (4, 4) and B_c is (4, 1); got {A.shape} and {B.shape}"
@@ -93,7 +102,8 @@ def _tests(fn):
         params = CartPoleParams(mc=mc, mp=mp, l=l, g=g)
         A_fd = np.stack([(cartpole_dynamics(d, 0.0, params) - cartpole_dynamics(-d, 0.0, params)) / 2e-6
                          for d in 1e-6 * np.eye(4)], axis=1)
-        B_fd = ((cartpole_dynamics(np.zeros(4), 1e-6, params) - cartpole_dynamics(np.zeros(4), -1e-6, params)) / 2e-6)[:, None]
+        B_fd = (cartpole_dynamics(np.zeros(4), 1e-6, params) - cartpole_dynamics(np.zeros(4), -1e-6, params)) / 2e-6
+        B_fd = B_fd[:, None]
         assert np.allclose(A, A_fd, atol=1e-6) and np.allclose(B, B_fd, atol=1e-6), (
             f"mc = {mc}, mp = {mp}, l = {l}, g = {g}: your Jacobians differ from the finite differences "
             f"(A[2:, 1] = {np.asarray(A)[2:, 1].round(4)} against {A_fd[2:, 1].round(4)}, "
@@ -117,95 +127,106 @@ def cartpole_upright_jacobians(params=CartPoleParams()):
 """, "cartpole_upright_jacobians")
 
 # ------------------------------------------------------------------------------------------------------ P8.2
-CELLS += practice_cells("P8.2", "A Riccati recursion off by one", 2, "debug",
+CELLS += practice_cells("P8.2", "A Riccati recursion with a cross term", 2, "debug",
     r"""
-iLQR's backward pass is a Riccati recursion over **time-varying** dynamics $A_t, B_t$ (8.6). A colleague wrote the
-time-varying LQR on its own, to test it on linear systems first. Its first control is always zero, and its
-cost-to-go does not predict the cost. Two bugs. Delete the first line, run the tests, find and fix both.
+iLQR's backward pass is a Riccati recursion over **time-varying** dynamics $A_t, B_t$ (8.6), and when the cost is
+the expansion of a general cost along a trajectory, its weights change with time too and couple state and
+control: the stage cost is $\tfrac12\,(x^\top Q_t x + 2\,x^\top N_t u + u^\top R_t u)$. A colleague wrote such a
+time-varying LQR, building the gains in a list as the recursion runs backwards, to test it on linear systems
+first. Its first gains look like the last ones, and its cost-to-go does not predict the cost. Two bugs. Delete the
+first line, run the tests, find and fix both.
 
 * **Receives** `As` (N, n, n) and `Bs` (N, n, m), the dynamics $x_{t+1} = A_t x_t + B_t u_t$ for $t = 0 \dots N-1$;
-  the weights `Q` (n, n), `R` (m, m) and the final weight `Qf` (n, n).
-* **Returns** `(K, P)`: the gains `K` (N, m, n) of $u_t = -K_t x_t$, and the cost-to-go matrices `P` (N + 1, n, n),
-  $V_t(x) = \tfrac12 x^\top P_t x$, with $P_N = Q_f$.
+  the stage weights `Qs` (N, n, n), `Rs` (N, m, m) and `Ns` (N, n, m); the final weight `Qf` (n, n), with the final
+  cost $\tfrac12 x_N^\top Q_f x_N$.
+* **Returns** `(K, P)`: the gains `K` (N, m, n) of $u_t = -K_t x_t$, in time order, and the cost-to-go matrices
+  `P` (N + 1, n, n), $V_t(x) = \tfrac12 x^\top P_t x$, with $P_N = Q_f$.
 """,
     r"""
-def tv_lqr(As, Bs, Q, R, Qf):
+def tv_lqr(As, Bs, Qs, Rs, Ns, Qf):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
-    N, n, m = len(As), As.shape[1], Bs.shape[2]
-    K, P = np.zeros((N, m, n)), np.zeros((N + 1, n, n))
-    P[N] = Qf                                                  # at the end only the final cost is left
-    for t in range(N - 1, 0, -1):                              # backwards in time
-        A, B = As[t], Bs[t]
-        K[t] = np.linalg.solve(R + B.T @ P[t + 1] @ B, B.T @ P[t + 1] @ A)
-        P[t] = Q + A.T @ P[t + 1] @ (A + B @ K[t])             # Riccati recursion
-    return K, P
+    gains, P = [], [np.array(Qf, dtype=float)]
+    for A, B, Q, R, N in zip(As[::-1], Bs[::-1], Qs[::-1], Rs[::-1], Ns[::-1]):   # backwards in time
+        S = R + B.T @ P[-1] @ B
+        K = np.linalg.solve(S, B.T @ P[-1] @ A + N.T)              # the minimising u = -K x of the bracket
+        gains.append(K)
+        P.append(Q + A.T @ P[-1] @ A - A.T @ P[-1] @ B @ K)        # the cost-to-go one step earlier
+    return np.array(gains), np.array(P[::-1])
 """,
     r"""
 def _tests(fn):
     rng = np.random.default_rng(0)
 
-    def problem(N, n=3, m=2):
+    def problem(N, n=3, m=2):                          # random dynamics and positive definite stage weights
         As = np.eye(n) + 0.1 * rng.normal(size=(N, n, n))
         Bs = 0.3 * rng.normal(size=(N, n, m))
-        Q, R, Qf = np.diag([1.0, 0.5, 2.0][:n]), np.diag([0.2, 0.4][:m]), np.diag([5.0, 3.0, 4.0][:n])
-        return As, Bs, Q, R, Qf
+        G = rng.normal(size=(N, n + m, n + m))
+        W = G @ G.transpose(0, 2, 1) / (n + m) + 0.3 * np.eye(n + m)        # [[Q, N], [N^T, R]] > 0 at every step
+        return As, Bs, W[:, :n, :n], W[:, n:, n:], W[:, :n, n:], np.diag([5.0, 3.0, 4.0][:n])
 
-    def cost(As, Bs, Q, R, Qf, x0, U):                 # the true cost of the controls U from x0
+    def cost(As, Bs, Qs, Rs, Ns, Qf, x0, U):           # the true cost of the controls U from x0
         x, J = x0, 0.0
-        for A, B, u in zip(As, Bs, U):
-            J += 0.5 * (x @ Q @ x + u @ R @ u)
+        for A, B, Q, R, N, u in zip(As, Bs, Qs, Rs, Ns, U):
+            J += 0.5 * (x @ Q @ x + 2 * x @ N @ u + u @ R @ u)
             x = A @ x + B @ u
         return J + 0.5 * x @ Qf @ x
 
-    def run(As, Bs, Q, R, Qf):
-        out = fn(As, Bs, Q, R, Qf)
+    def run_policy(As, Bs, K, x0):                     # u_t = -K_t x_t, from x0
+        U, x = [], x0
+        for A, B, Kt in zip(As, Bs, K):
+            U.append(-Kt @ x)
+            x = A @ x + B @ U[-1]
+        return U
+
+    def run(*problem):
+        out = fn(*problem)
         assert out is not None and len(out) == 2, "return (K, P)"
         K, P = (np.asarray(a, dtype=float) for a in out)
-        N, n, m = len(As), As.shape[1], Bs.shape[2]
+        N, n, m = len(problem[0]), problem[0].shape[1], problem[1].shape[2]
         assert K.shape == (N, m, n) and P.shape == (N + 1, n, n), (
             f"K must be ({N}, {m}, {n}) and P ({N + 1}, {n}, {n}); got {K.shape} and {P.shape}")
         return K, P
 
-    As, Bs, Q, R, Qf = problem(30)
-    K, P = run(As, Bs, Q, R, Qf)
-    assert np.allclose(P[-1], Qf), "P[N] is the final weight Qf"
-    assert not np.allclose(K[0], 0), "K[0] is all zeros: the backward loop stops before it reaches t = 0"
+    prob = problem(30)
+    K, P = run(*prob)
+    assert np.allclose(P[-1], prob[-1]), "P[N] is the final weight Qf"
+    x0 = rng.normal(size=3)
+    J = cost(*prob, x0, run_policy(prob[0], prob[1], K, x0))
+    J_reversed = cost(*prob, x0, run_policy(prob[0], prob[1], K[::-1], x0))
+    if J_reversed < J - 1e-9 and np.isclose(0.5 * x0 @ P[0] @ x0, J_reversed, rtol=1e-8):
+        raise AssertionError("K is in reverse time order: K[0] is the gain of the last step (the list was filled as "
+                             "the recursion ran backwards, and only P was turned round)")
     for trial in range(5):
         x0 = rng.normal(size=3)
-        U, x = [], x0
-        for A, B, Kt in zip(As, Bs, K):                                    # run u_t = -K_t x_t
-            U.append(-Kt @ x)
-            x = A @ x + B @ U[-1]
-        J = cost(As, Bs, Q, R, Qf, x0, U)
+        U = run_policy(prob[0], prob[1], K, x0)
+        J = cost(*prob, x0, U)
         assert np.isclose(0.5 * x0 @ P[0] @ x0, J, rtol=1e-8), (
             f"1/2 x0^T P[0] x0 = {0.5 * x0 @ P[0] @ x0:.5f}, but running u = -K x from x0 costs {J:.5f}: P is not the "
-            "cost-to-go. Put u = -K x back into the bracket of Bellman's equation and compare with the P line")
-        for _ in range(10):                                                # 3. no nearby plan is cheaper
+            "cost-to-go. Put u = -K x back into the bracket of Bellman's equation, the cross term 2 x^T N u "
+            "included, and compare with the P line")
+        for _ in range(10):                                                # no nearby plan is cheaper
             V = np.array(U) + 0.05 * rng.normal(size=np.shape(U))
-            assert cost(As, Bs, Q, R, Qf, x0, V) >= J - 1e-12, (
-                "a slightly different control sequence costs less: not optimal")
-    As, Bs, Q, R, Qf = problem(1)                                          # 4. one step only: one gain, from Qf
-    K, P = run(As, Bs, Q, R, Qf)
-    assert not np.allclose(K[0], 0), "with N = 1 the only gain K[0] is zero: the loop over t never ran"
+            assert cost(*prob, x0, V) >= J - 1e-12, "a slightly different control sequence costs less: not optimal"
+    prob = problem(1)                                                      # one step only: one gain, from Qf
+    K, P = run(*prob)
     x0 = rng.normal(size=3)
-    assert np.isclose(0.5 * x0 @ P[0] @ x0, cost(As, Bs, Q, R, Qf, x0, [-K[0] @ x0])), (
-        "N = 1: P[0] is not the cost-to-go")
+    assert np.isclose(0.5 * x0 @ P[0] @ x0, cost(*prob, x0, [-K[0] @ x0])), "N = 1: P[0] is not the cost-to-go"
 """,
-    [r"""Delete the first line: the first failure says which time steps get a gain. Write down the values of `t` the
-backward loop visits for $N = 3$. For the second failure, redo 8.2's step "put $u = -Kx$ back into the bracket" with
-matrices and compare with the line marked "Riccati recursion".""",
-     r"""Bug 1: `range(N - 1, 0, -1)` stops at $t = 1$; the loop must include 0: `range(N - 1, -1, -1)`. Bug 2: with
-$u = -Kx$ the next state is $(A - BK)\,x$, so $P_t = Q + A^\top P_{t+1}(A - BK_t)$: the colleague wrote $A + BK$."""],
+    [r"""Delete the first line. For the first failure, write down which step's gain `gains[0]` holds after the loop,
+and compare what is done to `gains` and to `P` at the `return`. For the second, redo 8.2's step "put $u = -Kx$ back
+into the bracket" with the cross term, and compare with the line that appends to `P`.""",
+     r"""Bug 1: the loop runs from $t = N - 1$ down to 0, so `gains` is filled last step first; `P` is turned round
+at the end, the gains are not: return `np.array(gains[::-1])`. Bug 2: with the cross term the minimised bracket is
+$Q + A^\top P A - (A^\top P B + N)\,K$; the $N$ is missing from the `P` line (the gain line has its $N^\top$)."""],
     r"""
-def tv_lqr(As, Bs, Q, R, Qf):
-    N, n, m = len(As), As.shape[1], Bs.shape[2]
-    K, P = np.zeros((N, m, n)), np.zeros((N + 1, n, n))
-    P[N] = Qf
-    for t in range(N - 1, -1, -1):                             # bug 1: down to t = 0 inclusive
-        A, B = As[t], Bs[t]
-        K[t] = np.linalg.solve(R + B.T @ P[t + 1] @ B, B.T @ P[t + 1] @ A)
-        P[t] = Q + A.T @ P[t + 1] @ (A - B @ K[t])             # bug 2: u = -K x makes the next state (A - B K) x
-    return K, P
+def tv_lqr(As, Bs, Qs, Rs, Ns, Qf):
+    gains, P = [], [np.array(Qf, dtype=float)]
+    for A, B, Q, R, N in zip(As[::-1], Bs[::-1], Qs[::-1], Rs[::-1], Ns[::-1]):   # backwards in time
+        S = R + B.T @ P[-1] @ B
+        K = np.linalg.solve(S, B.T @ P[-1] @ A + N.T)              # the minimising u = -K x of the bracket
+        gains.append(K)
+        P.append(Q + A.T @ P[-1] @ A - (A.T @ P[-1] @ B + N) @ K)  # bug 2: the cross term belongs here too
+    return np.array(gains[::-1]), np.array(P[::-1])                # bug 1: the gains were built backwards as well
 """, "tv_lqr")
 
 # ------------------------------------------------------------------------------------------------------ P8.3
@@ -219,53 +240,72 @@ Write `batch_lqr(A, B, Q, R, Qf, x0, N)`.
 
 * **Receives** the dynamics `A` (n, n), `B` (n, m), the weights `Q`, `R`, `Qf`, the initial state `x0` (n) and the
   horizon `N` (steps).
-* **Returns** the optimal controls `U`, shape `(N, m)`, for the cost
+* **Returns** `(U, H)`: the optimal controls `U`, shape `(N, m)`, for the cost
   $\sum_{t=0}^{N-1} \tfrac12 (x_t^\top Q x_t + u_t^\top R u_t) + \tfrac12 x_N^\top Q_f x_N$ (the cost of $x_0$ is a
-  constant, so it does not matter).
+  constant, so it does not matter), and the **Hessian** `H` of that cost with respect to the stacked controls
+  $(u_0, u_1, \dots, u_{N-1})$, shape `(N m, N m)`: the matrix of the one linear system.
 
 Write $x_{t} = A^t x_0 + \sum_{j<t} A^{t-1-j} B u_j$ for $t = 1 \dots N$, stack those into $X = S_x x_0 + S_u U$,
-and set the gradient of the cost with respect to $U$ to zero. `lqr_finite` and `lqr_infinite` are blocked while
-the tests call your function; they compare with the controls of the Riccati solution.
+and set the gradient of the cost with respect to $U$ to zero. `lqr_finite` and `lqr_infinite` are switched off
+(here and inside `r101`) while the tests call your function; they compare with the controls of the Riccati
+solution, and check `H` against the cost itself: at the optimum the gradient vanishes, so a change $\delta U$ of the
+controls raises the cost by exactly $\tfrac12\,\delta U^\top H\,\delta U$.
 """,
     r"""
 def batch_lqr(A, B, Q, R, Qf, x0, N):
-    # YOUR CODE HERE: build S_x and S_u, the stacked weights, and solve one linear system
+    # YOUR CODE HERE: build S_x and S_u, the stacked weights, and solve one linear system; return (U, H)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
+    import sys
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        def refuse(*args, **kwargs):
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
+
     def riccati_controls(A, B, Q, R, Qf, x0, N):        # the judge: the gains of lqr_finite, rolled out
-        K, _ = kept["lqr_finite"](A, B, Q, R, Qf, N)
+        K, _ = lqr_finite(A, B, Q, R, Qf, N)
         x, U = np.asarray(x0, dtype=float), []
         for t in range(N):
             U.append(-K[t] @ x)
             x = A @ x + B @ U[-1]
         return np.array(U)
 
-    def blocked(name):
-        def refuse(*args, **kwargs):
-            raise AssertionError(f"{name} is blocked in this task: build the stacked problem")
-        return refuse
+    def cost(A, B, Q, R, Qf, x0, U):                   # the true cost of the controls U from x0
+        x, J = np.asarray(x0, dtype=float), 0.0
+        for u in U:
+            J += 0.5 * (x @ Q @ x + u @ R @ u)
+            x = A @ x + B @ u
+        return J + 0.5 * x @ Qf @ x
 
-    kept = {name: globals()[name] for name in ("lqr_finite", "lqr_infinite")}
     dt = 0.02
     A, B = np.array([[1.0, dt], [0.0, 1.0]]), np.array([[0.5 * dt**2], [dt]])          # 8.2's cart without a pole
     Q, R, Qf = np.diag([1.0, 0.0]), np.array([[0.1]]), np.diag([50.0, 5.0])
     rng = np.random.default_rng(0)
     cases = [(A, B, Q, R, Qf, np.array([1.0, 0.0]), 60)]
-    n, m = 3, 2                                                                         # a random 3-state, 2-input system
+    n, m = 3, 2                                                          # a random 3-state, 2-input system
     A3, B3 = np.eye(n) + 0.1 * rng.normal(size=(n, n)), 0.3 * rng.normal(size=(n, m))
     Q3, R3, Qf3 = np.diag([1.0, 2.0, 0.5]), np.diag([0.3, 0.1]), np.diag([4.0, 1.0, 2.0])
     cases += [(A3, B3, Q3, R3, Qf3, rng.normal(size=n), 25), (A3, B3, Q3, R3, Qf3, rng.normal(size=n), 1)]
     for i, (A, B, Q, R, Qf, x0, N) in enumerate(cases):
-        globals().update({name: blocked(name) for name in kept})
-        try:
-            U = fn(A, B, Q, R, Qf, x0, N)
-        finally:
-            globals().update(kept)
-        assert U is not None, "return the controls U, shape (N, m)"
-        U = np.asarray(U, dtype=float)
-        assert U.shape == (N, B.shape[1]), f"case {i}: return U of shape ({N}, {B.shape[1]}), got {U.shape}"
+        out = switched_off(lambda: fn(A, B, Q, R, Qf, x0, N), ["lqr_finite", "lqr_infinite"],
+                           "lqr_finite and lqr_infinite are switched off in this task: build the stacked problem")
+        assert out is not None and len(out) == 2, "return (U, H)"
+        U, H = (np.asarray(a, dtype=float) for a in out)
+        m = B.shape[1]
+        assert U.shape == (N, m), f"case {i}: return U of shape ({N}, {m}), got {U.shape}"
+        assert H.shape == (N * m, N * m), f"case {i}: return H of shape ({N * m}, {N * m}), got {H.shape}"
         want = riccati_controls(A, B, Q, R, Qf, x0, N)
         if not np.allclose(U, want, atol=1e-8):
             if np.allclose(U, riccati_controls(A, B, Q, R, Q, x0, N), atol=1e-8):
@@ -273,17 +313,26 @@ def _tests(fn):
             raise AssertionError(f"case {i} (N = {N}): your first controls {U[:3].ravel().round(5)} differ from the "
                                  f"Riccati solution's {want[:3].ravel().round(5)}. Check which controls each x_t "
                                  "depends on (x_t depends on u_0 ... u_{t-1}) and the stacked weights")
+        assert np.allclose(H, H.T), f"case {i}: a Hessian is symmetric"
+        J = cost(A, B, Q, R, Qf, x0, want)
+        for _ in range(3):                                         # the cost rises by 1/2 dU^T H dU, exactly
+            dU = rng.normal(size=(N, m))
+            rise, said = cost(A, B, Q, R, Qf, x0, want + dU) - J, 0.5 * dU.ravel() @ H @ dU.ravel()
+            assert np.isclose(rise, said, rtol=1e-6, atol=1e-9), (
+                f"case {i}: a change dU of the optimal controls raises the cost by {rise:.6f}; 1/2 dU^T H dU says "
+                f"{said:.6f}. H is the Hessian in the stacked controls (u_0 first, m entries each): S_u^T Qbar S_u "
+                "plus the controls' own weight")
 """,
     [r"""Stack the states $x_1, \dots, x_N$ into one vector $X$ of length $Nn$ and the controls into $U$ of length
 $Nm$. Then $X = S_x x_0 + S_u U$, where block row $t$ of $S_u$ (for $x_{t+1}$) holds $A^{t-j}B$ in block column
 $j \le t$ and zeros after it. The cost is then $\tfrac12 X^\top \bar Q X + \tfrac12 U^\top \bar R U$ plus a
 constant, with block-diagonal weights.""",
-     r"""$\bar Q$ is block-diagonal with $Q$ for $x_1 \dots x_{N-1}$ and $Q_f$ for $x_N$; $\bar R$ is block-diagonal with
-$R$ (`np.kron(np.eye(N), R)`). The gradient is $S_u^\top \bar Q (S_x x_0 + S_u U) + \bar R U$, zero at
+     r"""$\bar Q$ is block-diagonal with $Q$ for $x_1 \dots x_{N-1}$ and $Q_f$ for $x_N$; $\bar R$ is block-diagonal
+with $R$ (`np.kron(np.eye(N), R)`). The gradient is $S_u^\top \bar Q (S_x x_0 + S_u U) + \bar R U$, zero at
 $U = -(S_u^\top \bar Q S_u + \bar R)^{-1} S_u^\top \bar Q S_x x_0$.""",
      r"""Build `Su = np.zeros((N * n, N * m))` with `Su[t*n:(t+1)*n, j*m:(j+1)*m] = matrix_power(A, t - j) @ B` for
 `j <= t`, and `Sx` with block row `t` equal to `matrix_power(A, t + 1)`. Solve with `np.linalg.solve` and
-`reshape(N, m)`."""],
+`reshape(N, m)`; the Hessian is the matrix you solved with, `Su.T @ Qbar @ Su + Rbar`."""],
     r"""
 def batch_lqr(A, B, Q, R, Qf, x0, N):
     n, m = B.shape
@@ -299,7 +348,7 @@ def batch_lqr(A, B, Q, R, Qf, x0, N):
     # the cost is a quadratic in U: set its gradient Su^T Qbar (Sx x0 + Su U) + Rbar U to zero
     H = Su.T @ Qbar @ Su + Rbar
     U = np.linalg.solve(H, -Su.T @ Qbar @ Sx @ np.asarray(x0, dtype=float))
-    return U.reshape(N, m)
+    return U.reshape(N, m), H
 """, "batch_lqr")
 
 # ------------------------------------------------------------------------------------------------------ P8.4
@@ -313,10 +362,11 @@ Write `scalar_lqr(a, b, q, r)`.
 * **Receives** the scalar system $x_{t+1} = a x_t + b u_t$ ($b \ne 0$) and the weights $q > 0$, $r > 0$.
 * **Returns** `(k, p)`: the steady gain of $u = -kx$ and the steady cost-to-go curvature, $V(x) = \tfrac12 p x^2$.
 
-No loop: the tests time your function on a system whose recursion needs millions of steps to settle. Then let the
-formula tell you two things the recursion hides, and check them: when force is almost free ($r \to 0$), where does
-$a - b k$ go? And when force is very dear ($r \to \infty$), what is the cheapest way to keep an *unstable* system
-($|a| > 1$) from running away, and where does $a - bk$ go? The tests check both limits.
+No iteration of the recursion and no Riccati solver: the tests time your function, once on a system whose recursion
+needs millions of steps to settle and then over a thousand calls, and switch off scipy's Riccati solvers. Then let
+the formula tell you two things the recursion hides, and check them: when force is almost free ($r \to 0$), where
+does $a - b k$ go? And when force is very dear ($r \to \infty$), what is the cheapest way to keep an *unstable*
+system ($|a| > 1$) from running away, and where does $a - bk$ go? The tests check both limits.
 """,
     r"""
 def scalar_lqr(a, b, q, r):
@@ -325,9 +375,29 @@ def scalar_lqr(a, b, q, r):
 """,
     r"""
 def _tests(fn):
-    import time
+    import sys, time
+    try:
+        import scipy.linalg                            # loaded now, so that its Riccati solvers can be switched off
+    except ImportError:
+        pass
+
+    def without_solvers(thunk):                        # thunk() with scipy's Riccati solvers refused
+        def refuse(*args, **kwargs):
+            raise AssertionError("scipy's Riccati solvers are switched off in this task: solve the quadratic you "
+                                 "derive")
+        names = ["solve_discrete_are", "solve_continuous_are"]
+        saved = [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                 if m is not None and k.split(".")[0] == "scipy" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return thunk()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
+
     def call(*args):
-        out = fn(*args)
+        out = without_solvers(lambda: fn(*args))
         assert out is not None and len(out) == 2, "return (k, p)"
         return float(out[0]), float(out[1])
 
@@ -348,6 +418,12 @@ def _tests(fn):
     spent = time.perf_counter() - start
     assert spent < 0.05, (
         f"that took {1000 * spent:.0f} ms: no loop, a formula (the recursion needs millions of steps here)")
+    start = time.perf_counter()
+    without_solvers(lambda: [fn(1.05, 0.1, 1.0, 0.1) for _ in range(1000)])
+    spent = time.perf_counter() - start
+    assert spent < 0.2, (
+        f"1000 calls took {1000 * spent:.0f} ms: the root of the quadratic you derive takes microseconds; a general "
+        "Riccati solver is not the derivation this task asks for")
     assert np.isclose(k, 1e-3, rtol=1e-3) and np.isclose(p, q + p * (1.0 - 1e-3 * k), rtol=1e-6), (
         f"a = 1, b = 1e-3, q = 1, r = 1e6: got k = {k}, p = {p}")
     for a, b in [(1.05, 0.1), (0.9, 0.5), (1.6, -0.4)]:                   # force almost free
@@ -399,9 +475,9 @@ Write `lqr_policy_iteration(A, B, Q, R, K0, iters)`.
   gains. Raise `ValueError` if `K0` does not stabilise the system (some eigenvalue of $A - BK_0$ of magnitude 1 or
   more): its cost is infinite.
 
-`lqr_infinite` and `lqr_finite` are blocked during your call. The tests use the cart-pole of 8.3 and check that every
-$P$ is the true cost of its gain, that each policy is at least as good as the one before, and that the gains reach
-LQR's in a few iterations.
+`lqr_infinite` and `lqr_finite` are switched off during your call (here and inside `r101`). The tests use the
+cart-pole of 8.3 and check that every $P$ is the true cost of its gain, that each policy is at least as good as the
+one before, and that the gains reach LQR's in a few iterations.
 """,
     r"""
 def lqr_policy_iteration(A, B, Q, R, K0, iters):
@@ -417,19 +493,26 @@ def _tests(fn):
     K_lqr, P_lqr = lqr_infinite(A, B, Q, R)
     K0 = lqr_infinite(A, B, np.diag([10.0, 1.0, 1.0, 1.0]), np.array([[5.0]]))[0]   # stabilising, far from optimal
 
-    def blocked(name):
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        import sys
         def refuse(*args, **kwargs):
-            raise AssertionError(f"{name} is blocked in this task: evaluate and improve the policy yourself")
-        return refuse
-
-    kept = {name: globals()[name] for name in ("lqr_infinite", "lqr_finite")}
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
 
     def call(K_start, iters):
-        globals().update({name: blocked(name) for name in kept})
-        try:
-            return fn(A, B, Q, R, K_start, iters)
-        finally:
-            globals().update(kept)
+        return switched_off(lambda: fn(A, B, Q, R, K_start, iters), ["lqr_infinite", "lqr_finite"],
+                            "lqr_infinite and lqr_finite are switched off in this task: evaluate and improve the "
+                            "policy yourself")
 
     out = call(K0, 6)
     assert out is not None and len(out) == 2, "return (Ks, Ps)"
@@ -448,13 +531,13 @@ def _tests(fn):
             cost += 0.5 * (x @ Q @ x + u @ R @ u)
             x = A @ x + B @ u
         assert np.isclose(0.5 * x0 @ P @ x0, cost, rtol=1e-6), (
-            f"policy {i}: 1/2 x0^T P x0 = {0.5 * x0 @ P @ x0:.6f}, but running u = -K x for ever costs {cost:.6f}. P must "
-            "be the whole future cost of this very policy (its effort u^T R u included), not one Bellman backup")
+            f"policy {i}: 1/2 x0^T P x0 = {0.5 * x0 @ P @ x0:.6f}, but running u = -K x for ever costs {cost:.6f}. "
+            "P must be the whole future cost of this very policy (its effort u^T R u included), not one Bellman backup")
         if i > 0:
             assert np.linalg.eigvalsh(Ps[i - 1] - P).min() > -1e-8, f"policy {i} is worse than policy {i - 1} somewhere"
     assert np.abs(Ks[-1] - K_lqr).max() < 1e-6, (
-        f"after 6 improvements the gain is {Ks[-1].round(4)}, LQR's {K_lqr.round(4)}: is the improvement the greedy gain "
-        "for the evaluated P?")
+        f"after 6 improvements the gain is {Ks[-1].round(4)}, LQR's {K_lqr.round(4)}: is the improvement the greedy "
+        "gain for the evaluated P?")
     assert np.abs(Ks[4] - K_lqr).max() < 1e-4, (
         "policy iteration should be within 1e-4 of LQR's gain after 4 improvements")
     K_bad = -K0                                                            # pushes the pole over instead of catching it
@@ -502,23 +585,24 @@ CELLS += practice_cells("P8.6", "Integral action: park the cart against a steady
     r"""
 Push the balanced cart-pole with a constant force $d$ (a slope, a wind, a cable) and LQR still balances it, but the
 cart parks in the wrong place: at rest the controller must cancel $d$, and $u = -Kx$ can only do that with a
-position error, the sag of Part 6. Part 6's cure was an integral term. Give LQR one: add the **integral of the cart's
-position** to the state, $z_{t+1} = z_t + \Delta t\, p_t$ (starting at $z_0 = 0$), and design LQR for the augmented
-system.
+position error, the sag of Part 6. Part 6's cure was an integral term. Give LQR one, the LQR way: the controller
+keeps $z(t) = \int_0^t p(s)\,ds$, the **integral of the cart's position** since it started, and the gain is designed by
+LQR for a system whose state includes $z$, charged in the cost by $\tfrac12 q_\text{int} z^2$. How $z$ evolves from
+step to step, and what the augmented problem is, is yours to work out.
 
 Write `integral_lqr(A, B, Q, R, q_int, dt)`.
 
-* **Receives** the linearised cart-pole `A` (4, 4), `B` (4, 1) of 8.3 (state $[p, \theta, \dot p, \dot\theta]$), the
-  weights `Q` (4, 4) and `R` (1, 1), the weight `q_int` of $\tfrac12 q_\text{int} z^2$ in the cost, and the step `dt`.
-* **Returns** the gain $K_a$, shape `(1, 5)`, of $u = -K_a\,[p, \theta, \dot p, \dot\theta, z]$ (use
-  `lqr_infinite` on the augmented system).
+* **Receives** the linearised cart-pole `A` (4, 4), `B` (4, 1) of 8.3, one step of `dt` seconds (state
+  $[p, \theta, \dot p, \dot\theta]$), the weights `Q` (4, 4) and `R` (1, 1), the weight `q_int` and the step `dt`.
+* **Returns** the steady LQR gain $K_a$, shape `(1, 5)`, of $u = -K_a\,[p, \theta, \dot p, \dot\theta, z]$.
 
-The tests run the **nonlinear** cart-pole with a constant push for 15 s, keeping $z$ as above and clipping the force
-to ±20 N: the pole must stay up and the cart must come back to $p = 0$ (plain LQR parks it 0.7 m away for a 2 N push).
+The tests run the **nonlinear** cart-pole with a constant push for 15 s under your gain, the controller integrating
+the cart's position as it goes and clipping the force to ±20 N: the pole must stay up and the cart must come back to
+$p = 0$ (plain LQR parks it 0.7 m away for a 2 N push).
 """,
     r"""
 def integral_lqr(A, B, Q, R, q_int, dt):
-    # YOUR CODE HERE: A_a (5, 5), B_a (5, 1), Q_a (5, 5), then lqr_infinite
+    # YOUR CODE HERE: the gain (1, 5) for the state [p, theta, p_dot, theta_dot, z]
     raise NotImplementedError
 """,
     r"""
@@ -534,7 +618,7 @@ def _tests(fn):
         with np.errstate(all="ignore"):
             for _ in range(steps):
                 u = float(np.clip(-(K @ np.append(x, z))[0], -20, 20))
-                z += dt * x[0]                                           # z_{t+1} = z_t + dt p_t
+                z += dt * x[0]                                           # the controller integrates p
                 x = rk4_step(f, x, u + push, dt)
                 xs.append(x)
         return np.array(xs)
@@ -543,7 +627,8 @@ def _tests(fn):
         K = fn(A, B, Q, R, 2.0, dt)
     except ValueError as error:
         raise AssertionError(f"lqr_infinite found no gain ({str(error)[:60]}...): the augmented system cannot be "
-                             "stabilised. Is z the integral of p (the first state), with z_{t+1} = z_t + dt p_t?") from None
+                             "stabilised. Is z the integral of p (the first state), growing by dt p_t in a step?"
+                             ) from None
     assert K is not None, "return the gain K_a, shape (1, 5)"
     K = np.asarray(K, dtype=float)
     assert K.shape == (1, 5), (
@@ -551,20 +636,30 @@ def _tests(fn):
     if abs(K[0, 4]) < 1e-9:
         raise AssertionError("the gain on z is zero: LQR sees no reason to use z. Is z charged in the cost (q_int at "
                              "z's place in Q_a), and does z keep its value from step to step (z_{t+1} = z_t + dt p_t)?")
+    if np.allclose(K, [[-145.836772, 171.361916, -57.493976, 38.439474, -3.606618]], rtol=1e-4):
+        raise AssertionError("that gain models z as advancing by p per step, z_(t+1) = z_t + p_t: z is an integral "
+                             "over time (m s), so one step of dt adds dt p_t. The controller's z grows 50 times slower "
+                             "than your model's, and the gains, sized for the wrong z, saturate the force")
     for push in (2.0, -3.0):
         xs = parked(K, push)
-        assert np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.5, f"push {push} N: the pole falls"
+        assert np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.5, (
+            f"push {push} N: the pole falls under your gain {K.round(3)}. Is the fifth row of the augmented model "
+            "the step of z over dt, and does z leave the cart-pole's own four rows alone?")
         assert np.abs(xs[-1]).max() < 1e-3, (
             f"push {push} N: after 15 s the state is {xs[-1].round(4)}; the integral must bring the cart back to p = 0 "
             "(plain LQR parks it at d / K[0], 0.7 m away for 2 N)")
     K_soft = np.asarray(fn(A, B, Q, R, 0.2, dt), dtype=float)
     assert abs(K_soft[0, 4]) < abs(K[0, 4]), "a smaller q_int must give a weaker integral gain"
 """,
-    [r"""The augmented state is $[x, z]$ with five entries. Write the new $A_a$ and $B_a$ row by row: the first four
-rows are the old dynamics (and $z$ does not move the cart-pole); the last row is $z_{t+1} = z_t + \Delta t\,p_t$, and
-$u$ does not appear in it. The cost needs a weight on $z$ too.""",
-     r"""$A_a = \begin{pmatrix} A & 0 \\ \Delta t\, e_1^\top & 1 \end{pmatrix}$ with $e_1 = (1, 0, 0, 0)$,
-$B_a = \begin{pmatrix} B \\ 0 \end{pmatrix}$, $Q_a = \text{diag}(Q, q_\text{int})$. Then `lqr_infinite(A_a, B_a, Q_a, R)[0]`."""],
+    [r"""$z$ is a fifth state, so the model needs a fifth row: in one step of $dt$, how does $z$ change, and does
+the force enter it? Then ask what LQR must see, besides the new $A$ and $B$, so that it bothers to drive $z$ to 0.""",
+     r"""In one step $z$ grows by $dt\,p$ (its rate is $p$; the force does not enter it, and $z$ does not move the
+cart-pole). The augmented system is $A_a = \begin{pmatrix} A & 0 \\ dt\, e_1^\top & 1 \end{pmatrix}$ with
+$e_1 = (1, 0, 0, 0)$, $B_a = \begin{pmatrix} B \\ 0 \end{pmatrix}$, $Q_a = \text{diag}(Q, q_\text{int})$; its steady
+gain is what 8.3 computed for the plain cart-pole.""",
+     r"""`A_a = np.zeros((5, 5)); A_a[:4, :4] = A; A_a[4, 0], A_a[4, 4] = dt, 1.0`;
+`B_a = np.vstack([B, np.zeros((1, 1))])`; `Q_a = np.zeros((5, 5)); Q_a[:4, :4] = Q; Q_a[4, 4] = q_int`; then
+`lqr_infinite(A_a, B_a, Q_a, R)[0]`."""],
     r"""
 def integral_lqr(A, B, Q, R, q_int, dt):
     n = len(A)

@@ -15,11 +15,13 @@ step's tests first check that the earlier steps pass).
 
 * **M1 · A swing-up on a short rail** (Parts 5, 6, 8): Part 8's swing-up drives the cart 0.8 m from where it starts.
   Give the rail only ±0.3 m, as a smooth barrier in the cost, which the iLQR of `r101.optimal` (quadratic costs
-  only) cannot express: derive the cost's derivatives, write an iLQR for any smooth cost, and fly its plan on
-  MuJoCo's cart-pole with a pole 50 % heavier than planned, its gains and an LQR catch.
-* **M2 · Reaching round a ball** (Parts 6, 7, 9; Part 3's kinematics): the Panda's hand must move 45 cm sideways
-  past a ball that sits in the way. Batched forward kinematics for MPPI, a cost with a collision term for every link,
-  and a plan that the simulated robot then follows with a PD controller and gravity compensation.
+  only) cannot express: derive the cost's derivatives, write an iLQR for any smooth cost (with the cost's gradient,
+  to show where it stops), and fly its plan on MuJoCo's cart-pole with a pole 50 % heavier than planned, its gains
+  and an LQR catch.
+* **M2 · Reaching round a ball** (Parts 6 and 9; Part 3's kinematics): the Panda's hand must move 50 cm sideways
+  past a ball that sits in the way. Batched forward kinematics that places the arm's collision spheres, a cost that
+  charges every sphere near the ball, an MPPI planner whose settings you choose within a compute budget, and the
+  controller (PD with gravity compensation) under which the simulated robot follows the plan.
 """))
 
 CELLS.append(code(r"""
@@ -39,19 +41,26 @@ _m1_F = discretize(cartpole_dynamics, M1_DT)
 m1_step = lambda x, u: _m1_F(x, u[..., 0])             # one RK4 step of 20 ms; u has shape (1,)
 M1_DOWN = np.array([0.0, np.pi, 0.0, 0.0])             # hanging at rest, the cart at the middle of the rail
 
-# M2: the Panda, its kinematic chain, and the ball in the way
+# M2: the Panda, its kinematic chain, the ball in the way, and the spheres that stand for the arm
 m2_chain = panda_chain(load_panda()[0])
-M2_DT, M2_LINK = 0.05, 0.07                            # planning step (s); the radius of the capsules round the links (m)
+M2_DT, M2_MARGIN = 0.05, 0.01                          # planning step (s); the clearance a plan keeps (m)
 M2_TCP_HOME = fk(m2_chain, PANDA_HOME)[1][:3, 3]
-M2_TARGET = M2_TCP_HOME + np.array([0.0, 0.45, -0.05])  # 45 cm to the left, 5 cm lower
+M2_TARGET = M2_TCP_HOME + np.array([0.0, 0.50, -0.05])  # 50 cm to the left, 5 cm lower
 M2_BALL, M2_BALL_RADIUS = M2_TCP_HOME + np.array([0.0, 0.22, -0.02]), 0.09   # squarely in the way
-
-
-def m2_segment_distance(a, b, c):
-    '''Distance from the points c to the segments from a to b, all (..., 3) and broadcast against each other.'''
-    ab = b - a
-    s = np.clip(np.sum((c - a) * ab, axis=-1) / np.maximum(np.sum(ab * ab, axis=-1), 1e-12), 0.0, 1.0)
-    return np.linalg.norm(a + s[..., None] * ab - c, axis=-1)
+# The arm as 25 spheres fixed in its frames, fitted offline round its collision meshes (which they contain). One row
+# per sphere: [frame, x, y, z, radius], with frame 0-6 the joint frames as fk returns them and 7 the tool frame, and
+# the centre (m) in that frame's axes. The tool frame's five are the hand, 20 cm wide along its y axis, and fingers.
+M2_SPHERES = np.array([
+    [0, 0.000, -0.049, -0.014, 0.093], [0, 0.000, -0.021, -0.121, 0.106],
+    [1, 0.000, -0.134, 0.019, 0.098], [1, 0.000, -0.030, 0.047, 0.100],
+    [2, 0.086, 0.045, 0.004, 0.081], [2, -0.011, 0.007, -0.093, 0.082], [2, 0.039, 0.026, -0.044, 0.083],
+    [3, -0.068, -0.006, 0.028, 0.082], [3, 0.003, 0.014, 0.041, 0.083], [3, -0.064, 0.075, 0.016, 0.096],
+    [4, 0.000, 0.075, -0.107, 0.065], [4, 0.000, 0.045, -0.003, 0.064], [4, 0.001, 0.056, -0.205, 0.080],
+    [4, -0.001, -0.014, -0.209, 0.082], [4, -0.001, 0.097, -0.006, 0.065],
+    [5, -0.001, 0.006, 0.012, 0.072], [5, 0.078, -0.017, 0.006, 0.072], [5, 0.075, 0.048, 0.005, 0.067],
+    [6, 0.037, 0.037, 0.079, 0.062], [6, -0.013, -0.013, 0.079, 0.063],
+    [7, 0.000, 0.065, -0.077, 0.057], [7, 0.000, 0.000, -0.082, 0.060], [7, 0.000, -0.069, -0.083, 0.061],
+    [7, 0.000, 0.000, -0.031, 0.034], [7, 0.000, 0.000, -0.005, 0.030]])
 """))
 
 # ------------------------------------------------------------------------------------------------------ M1
@@ -104,7 +113,8 @@ def _tests(fn):
 
     l = parts([0.0, 0.0, 0.0, 0.0], [0.0])[0]
     assert abs(l - 2 * 50.0 * np.log1p(np.exp(-9.0))) < 1e-12, (
-        f"at the goal, with u = 0, only the walls' tails are left: 2 w sp(-9) = {2 * 50 * np.log1p(np.exp(-9)):.6f}; got {l}")
+        f"at the goal, with u = 0, only the walls' tails are left: 2 w sp(-9) = {2 * 50 * np.log1p(np.exp(-9)):.6f}; "
+        f"got {l}")
     l = parts([0.1, 3.0, 0.0, 0.0], [2.0])[0]
     assert abs(l - 0.594591) < 1e-5, (
         f"at x = (0.1, 3.0, 0, 0), u = 2: expected l = 0.594591 (the angle error is wrap(3.0) = 3.0); got {l:.6f}")
@@ -132,18 +142,30 @@ def _tests(fn):
         assert np.allclose(H, hess, rtol=1e-4, atol=1e-3), (
             f"x = {np.round(x, 3)}: your Hessian's barrier entry l_xx[0, 0] = {lxx[0, 0]:.4f}, finite differences "
             f"{hess[0, 0]:.4f} (the whole Hessian is compared)")
-    def refuse(*args, **kwargs):
-        raise AssertionError("numeric_jacobian and linearize are blocked here: derive the derivatives")
+    import sys
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        def refuse(*args, **kwargs):
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
 
-    kept = {name: globals()[name] for name in ("numeric_jacobian", "linearize")}
-    globals().update({name: refuse for name in kept})
-    try:
+    def timed():
         start = time.perf_counter()
         for x in states * 30:
             fn(np.array(x), np.array([1.0]))
-        spent = time.perf_counter() - start
-    finally:
-        globals().update(kept)
+        return time.perf_counter() - start
+
+    spent = switched_off(timed, ["numeric_jacobian", "linearize"],
+                         "numeric_jacobian and linearize are switched off here: derive the derivatives")
     assert spent < 0.15, f"300 calls took {1000 * spent:.0f} ms: derive the derivatives, do not take differences"
 """,
     [r"""Split $\ell$ into the quadratic part, which you know from Part 8 (with the wrapped error; the wrap does not
@@ -159,7 +181,7 @@ $\ell_x[0]$ and $\ell_{xx}[0, 0]$, and $u$ and $x$ never mix: $\ell_{ux} = 0$.""
 def rail_cost(x, u):
     x, u = np.asarray(x, dtype=float), np.asarray(u, dtype=float)
     e = x.copy()
-    e[1] = wrap_angle(e[1])                                      # the goal is upright: theta and theta + 2 pi are one pose
+    e[1] = wrap_angle(e[1])                                # the goal is upright: theta and theta + 2 pi are one pose
     z_hi, z_lo = M1_STEEP * (x[0] - M1_RAIL), -M1_STEEP * (x[0] + M1_RAIL)
     s_hi, s_lo = 1 / (1 + np.exp(-z_hi)), 1 / (1 + np.exp(-z_lo))
     barrier = M1_W * (np.logaddexp(0, z_hi) + np.logaddexp(0, z_lo))
@@ -171,41 +193,57 @@ def rail_cost(x, u):
     return l, l_x, M1_R @ u, l_xx, M1_R.copy(), np.zeros((1, 4))
 """, "rail_cost")
 
-CELLS += practice_cells("M1.2", "An iLQR for any smooth cost", 4, "implement",
+CELLS += practice_cells("M1.2", "An iLQR for any smooth cost, and where it stops", 4, "implement",
     r"""
-Generalise 8.6's iLQR from the quadratic cost to `rail_cost`. The backward pass is the same with the cost's own
-derivatives in place of $Qe$, $Q$, $Ru$, $R$, and $\ell_{ux}$ added to $Q_{ux}$:
+Generalise 8.6's iLQR from the quadratic cost to `rail_cost`, and check where it stops. 8.6's backward pass
+(`ilqr_backward`) and its gradient (`cost_gradient`) are written for $\tfrac12 e^\top Q e + \tfrac12 u^\top R u$:
+derive their general form, for a cost that gives you $\ell_x, \ell_u, \ell_{xx}, \ell_{uu}$ and an $\ell_{ux}$, from
+the second-order expansion of the cost-to-go.
 
-$$Q_x = \ell_x + A^\top V_x,\quad Q_u = \ell_u + B^\top V_x,\quad Q_{xx} = \ell_{xx} + A^\top V_{xx} A,\quad
-Q_{uu} = \ell_{uu} + B^\top V_{xx} B,\quad Q_{ux} = \ell_{ux} + B^\top V_{xx} A,$$
+Write two functions.
 
-starting from $V_x = Q_f e_N$, $V_{xx} = Q_f$; then $k$, $K$ and the updates of $V_x$, $V_{xx}$ exactly as in 8.6.
+`rail_gradient(x0, U)`, the gradient of the true total cost
+$J(U) = \sum_t \ell(x_t, u_t) + \tfrac12 e_N^\top Q_f e_N$ (with $x_{t+1}$ = `m1_step(x_t, u_t)`) with respect to the
+controls:
 
-Write `ilqr_rail(x0, U0, iters)`.
+* **Receives** the initial state and a plan `U` (N, 1); **returns** $\partial J/\partial U$, shape (N, 1).
+* By the **adjoint** method: one backward sweep of the chain rule along the trajectory (backpropagation through
+  time), with `linearize` for $A_t, B_t$ and `rail_cost` for the cost's derivatives. The tests compare it with
+  finite differences of $J$ and time it: a sweep takes a few hundredths of a second, finite differences of the
+  whole plan a few seconds.
+
+`ilqr_rail(x0, U0, iters)`, the planner:
 
 * **Receives** the initial state, a first plan `U0` (N, 1) and the largest number of iterations.
-* Each iteration: linearise `m1_step` along the current trajectory (`linearize`), run the backward pass with
-  `reg` added to $Q_{uu}$ (start at `reg = 1e-3`; if $Q_{uu}$ + reg is not positive definite, multiply reg by 10 and
-  retry), then the forward pass $u_t = \bar u_t + \alpha k_t + K_t (x_t - \bar x_t)$ on `m1_step`, clipped to
-  ±20 N, halving $\alpha$ from 1 up to ten times until the **true** total cost (the sum of `rail_cost` over the plan
-  plus the final cost) goes down. Accept the first such step and divide reg by 10 (not below `1e-6`); if none
-  works, multiply reg by 10. Stop when an accepted step lowers the cost by less than `1e-6` of it, or reg exceeds
-  `1e8`.
+* Each iteration: linearise `m1_step` along the current trajectory (`linearize`); run your backward pass with `reg`
+  added to $Q_{uu}$ (start at `reg = 1e-3`; if $Q_{uu}$ + reg is not positive definite, multiply reg by 10 and
+  retry); then the forward pass $u_t = \bar u_t + \alpha k_t + K_t (x_t - \bar x_t)$ on `m1_step`, clipped to
+  ±20 N, halving $\alpha$ from 1 up to ten times until the **true** total cost goes down. Accept the first such step
+  and divide reg by 10 (not below `1e-6`); if none works, multiply reg by 10. Stop when an accepted step lowers the
+  cost by less than `1e-6` of it, or reg exceeds `1e8`.
 * **Returns** `(X, U, K)`: the final trajectory (N + 1, 4), its controls (N, 1) and the gains (N, 1, 4) of the last
   backward pass, for $u_t = U_t + K_t(x_t - X_t)$.
 
-The tests swing the pole up from hanging in 2.5 s from a slightly random first plan (`ilqr` of `r101` is blocked:
-it knows only quadratic costs), and check that the plan ends near upright with the cart on the rail. This takes a
-few seconds.
+The tests swing the pole up from hanging in 2.5 s from a slightly random first plan (`ilqr` and its helpers in
+`r101.optimal` are switched off, here and inside `r101`: they know only quadratic costs). The plan must end near
+upright with the cart on the rail, at a cost below 6 % of the first plan's, and it must be a **stationary point**:
+your `rail_gradient` at the returned plan close to zero, and no small random change of the plan cheaper. This takes
+a few seconds.
 """,
     r"""
+def rail_gradient(x0, U):
+    # YOUR CODE HERE: dJ/dU, shape (N, 1), by one backward sweep
+    raise NotImplementedError
+
+
 def ilqr_rail(x0, U0, iters):
     # YOUR CODE HERE: return (X, U, K)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    def unwritten(f):                                  # does f still raise NotImplementedError itself?
+    import sys, time
+    def unwritten(f):                                  # does f, or a function inside it, still raise it?
         codes = [f.__code__]
         while codes:
             c = codes.pop()
@@ -214,65 +252,129 @@ def _tests(fn):
             codes += [k for k in c.co_consts if hasattr(k, "co_names")]
         return False
 
-    try:
-        _m1_check_cost()
-    except NotImplementedError:
-        if unwritten(fn):
-            raise
-        raise AssertionError("M1.1 (rail_cost) is not implemented yet: solve it first") from None
-    except Exception as error:
-        raise AssertionError(f"M1.1 does not pass yet ({type(error).__name__}): solve it first") from None
-    def refuse(*args, **kwargs):
-        raise AssertionError("r101's ilqr is blocked here (it knows only quadratic costs): write your own")
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        def refuse(*args, **kwargs):
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
 
-    kept = globals()["ilqr"]
-    globals()["ilqr"] = refuse
-    try:
-        U0 = 0.1 * np.random.default_rng(0).normal(size=(M1_STEPS, 1))
-        out = fn(M1_DOWN.copy(), U0.copy(), 150)
-    finally:
-        globals()["ilqr"] = kept
+    def total(U):                                      # the true total cost of a plan, from hanging
+        X = rollout(m1_step, M1_DOWN, U)
+        e = X[-1].copy()
+        e[1] = wrap_angle(e[1])
+        return sum(float(rail_cost(x, u)[0]) for x, u in zip(X[:-1], U)) + 0.5 * e @ M1_QF @ e
+
+    builds_on("M1.1", globals().get("rail_cost"), fn)               # your rail_cost first: everything here uses it
+    gradient = globals().get("rail_gradient")
+    if gradient is None or unwritten(gradient):
+        if unwritten(fn):
+            raise NotImplementedError
+        raise AssertionError("rail_gradient still raises NotImplementedError: write it too, the tests start with it")
+    blocked = ["ilqr", "ilqr_backward", "ilqr_forward", "cost_gradient", "ilqr_gain_bound"]
+    why = "r101's iLQR and its helpers are switched off here (they know only quadratic costs): write your own"
+
+    U0 = 0.1 * np.random.default_rng(0).normal(size=(M1_STEPS, 1))  # 1. the gradient, at the first plan
+    start = time.perf_counter()
+    grad = switched_off(lambda: gradient(M1_DOWN.copy(), U0.copy()), blocked, why)
+    spent = time.perf_counter() - start
+    assert grad is not None, "rail_gradient must return dJ/dU, shape (N, 1)"
+    grad = np.asarray(grad, dtype=float)
+    assert grad.shape == (M1_STEPS, 1), f"dJ/dU has the shape of U, ({M1_STEPS}, 1); got {grad.shape}"
+    rng = np.random.default_rng(1)
+    for i in (0, 62, M1_STEPS - 1):                                  # single controls: first, middle and last
+        h = np.zeros_like(U0)
+        h[i] = 1e-5
+        fd = (total(U0 + h) - total(U0 - h)) / 2e-5
+        assert np.isclose(grad[i, 0], fd, rtol=1e-4, atol=1e-6), (
+            f"dJ/du_{i} at the first plan: finite differences give {fd:.6f}, yours {grad[i, 0]:.6f}"
+            + (". The last control moves only x_N: Q_f e_N enters through B" if i == M1_STEPS - 1 else
+               ". The sweep carries dJ/dx_{t+1} back through A_t, adding l_x at every step"))
+    for _ in range(3):                                               # and random directions through all of them
+        v = rng.normal(size=U0.shape)
+        fd = (total(U0 + 1e-5 * v) - total(U0 - 1e-5 * v)) / 2e-5
+        assert np.isclose(np.sum(grad * v), fd, rtol=1e-4), (
+            f"along a random direction v the cost changes at {fd:.5f} per unit; your gradient says "
+            f"{np.sum(grad * v):.5f}")
+    assert spent < 0.5, (
+        f"rail_gradient took {spent:.2f} s: one backward sweep takes hundredths of a second; finite differences of the "
+        "whole plan are how the tests check it, not the task")
+
+    out = switched_off(lambda: fn(M1_DOWN.copy(), U0.copy(), 150), blocked, why)   # 2. the planner
     assert out is not None and len(out) == 3, "return (X, U, K)"
     X, U, K = (np.asarray(a, dtype=float) for a in out)
     assert X.shape == (M1_STEPS + 1, 4) and U.shape == (M1_STEPS, 1) and K.shape == (M1_STEPS, 1, 4), (
         f"X is ({M1_STEPS + 1}, 4), U ({M1_STEPS}, 1), K ({M1_STEPS}, 1, 4); got {X.shape}, {U.shape}, {K.shape}")
     assert np.allclose(X, rollout(m1_step, M1_DOWN, U), atol=1e-8), "X must be the trajectory that U produces from x0"
     assert np.all(np.abs(U) <= 20 + 1e-9), "the forces must stay within +-20 N (clip them in the forward pass)"
-    def total(X, U):
-        e = X[-1].copy(); e[1] = wrap_angle(e[1])
-        return sum(float(rail_cost(x, u)[0]) for x, u in zip(X[:-1], U)) + 0.5 * e @ M1_QF @ e
-    start, end = total(rollout(m1_step, M1_DOWN, U0), U0), total(X, U)
-    assert end <= start, (f"the true cost went up, from {start:.0f} to {end:.0f}: accept a step only when it lowers the "
-                          "true total cost (the line search), and otherwise raise reg")
-    assert end < 0.2 * start, (f"the cost fell only from {start:.0f} to {end:.0f}: check the backward pass (the cost's own "
-                               "l_x, l_u, l_xx, l_uu, l_ux at every step) and the feedback term of the forward pass")
+    start, end = total(U0), total(U)
+    assert end <= start, (f"the true cost went up, from {start:.0f} to {end:.0f}: accept a step only when it lowers "
+                          "the true total cost (the line search), and otherwise raise reg")
     worst = np.abs(X[:, 0]).max()
     assert worst < M1_RAIL + 0.03, f"the cart reaches {worst:.2f} m: it must stay on the rail (+-{M1_RAIL} m)"
     theta, rate = wrap_angle(X[-1, 1]), X[-1, 3]
     assert abs(theta) < 0.2 and abs(rate) < 1.5, (
-        f"the plan ends at theta = {theta:.2f} rad (wrapped), theta_dot = {rate:.2f} rad/s: not near upright. Check the "
-        "backward pass against 8.6 with l_x, l_u, l_xx, l_uu, l_ux in place of the quadratic terms")
+        f"the plan ends at theta = {theta:.2f} rad (wrapped), theta_dot = {rate:.2f} rad/s: not near upright. Check "
+        "the backward pass: l_x, l_u, l_xx, l_uu and l_ux of the cost at every step, and the feedback in the forward "
+        "pass")
     assert np.abs(K[-1]).max() > 0, "K is all zeros: return the gains of the last backward pass"
-
-
-def _m1_check_cost():
-    '''M1.1's essentials, quickly: raises if rail_cost is missing or wrong.'''
-    l, lx, lu, lxx, luu, lux = rail_cost(np.array([0.33, 0.5, 0.1, -0.2]), np.array([1.5]))
-    f = lambda z: float(rail_cost(z[:4], z[4:])[0])
-    z = np.array([0.33, 0.5, 0.1, -0.2, 1.5])
-    assert np.allclose(np.concatenate([lx, lu]), numeric_jacobian(f, z).ravel(), atol=1e-5)
-    assert abs(lxx[0, 0] - numeric_jacobian(lambda z: rail_cost(z[:4], z[4:])[1], z)[0, 0]) < 1e-3
+    g_end = np.asarray(gradient(M1_DOWN.copy(), U.copy()), dtype=float).ravel()   # 3. a stationary point
+    free = np.abs(U.ravel()) < 20 - 1e-6                             # a control at the clip may keep a gradient
+    pushing = np.where(U.ravel() >= 20 - 1e-6, np.maximum(g_end, 0), np.minimum(g_end, 0))   # outwards: fine there
+    stuck = np.abs(np.where(free, g_end, pushing)).max()
+    assert end < 0.06 * start, (
+        f"the cost fell only from {start:.0f} to {end:.1f}; a correct iLQR from this plan stops at about 110. The "
+        "usual cause is the update of V_x and V_xx: it must put the policy du = k + K dx back into the model (8.6's "
+        "step), not keep Q_x and Q_xx alone")
+    assert stuck < 0.5, (
+        f"the plan stopped where your dJ/du is still up to {stuck:.2f} (at the first plan it was "
+        f"{np.abs(grad).max():.0f}): not a stationary point. The backward pass's model of the cost-to-go must be the "
+        "true second-order one, or iLQR stops before the minimum")
+    for _ in range(10):                                              # no nearby plan is cheaper
+        V = np.clip(U + 0.01 * rng.normal(size=U.shape), -20, 20)
+        assert total(V) > end - 0.01, (
+            f"a random change of 0.01 N in the forces lowers the cost from {end:.3f} to {total(V):.3f}: the plan is "
+            "not a minimum")
 """,
-    [r"""Copy the structure of 8.6's `ilqr` loop in your head: linearise, backward, forward with a line search,
-accept or raise reg, stop test. Only the backward pass changes, and only in where the cost's derivatives come from:
-call `rail_cost(X[t], U[t])` at every step of the backward pass.""",
-     r"""Keep the true total cost in a helper: `sum(rail_cost(x, u)[0])` over the plan plus `0.5 * e_N @ M1_QF @ e_N`
-with the final angle wrapped. The backward pass starts with `V_x = M1_QF @ e_N`, `V_xx = M1_QF`, and in each step
-uses `V_x = Q_x + K.T @ Q_uu @ k + K.T @ Q_u + Q_ux.T @ k` and the matching `V_xx` (8.6), symmetrised.""",
-     r"""Forward pass: `Xn, Un = X.copy(), U.copy()`; for `t`: `Un[t] = np.clip(U[t] + alpha * k[t] + K[t] @
-(Xn[t] - X[t]), -20, 20)`, `Xn[t + 1] = m1_step(Xn[t], Un[t])`. Note that `Xn[t] - X[t]` should have its angle
-difference small: both trajectories start at the same x0, so it is."""],
+    [r"""Write the cost-to-go one step back as a function of $(\delta x, \delta u)$, to second order: the cost's own
+expansion plus $V$ at the next state, with $\delta x_{t+1} = A\delta x + B\delta u$. Minimise over $\delta u$, then
+put the minimiser back in to get the new $V_x$, $V_{xx}$. The gradient is the same sweep at first order, with
+nothing minimised.""",
+     r"""$Q_x = \ell_x + A^\top V_x$, $Q_u = \ell_u + B^\top V_x$, $Q_{xx} = \ell_{xx} + A^\top V_{xx} A$,
+$Q_{uu} = \ell_{uu} + B^\top V_{xx} B$, $Q_{ux} = \ell_{ux} + B^\top V_{xx} A$; $k = -Q_{uu}^{-1} Q_u$,
+$K = -Q_{uu}^{-1} Q_{ux}$ (with reg added to $Q_{uu}$). Putting $\delta u = k + K\delta x$ back in gives
+$V_x = Q_x + K^\top Q_{uu} k + K^\top Q_u + Q_{ux}^\top k$ and $V_{xx} = Q_{xx} + K^\top Q_{uu} K + K^\top Q_{ux} +
+Q_{ux}^\top K$ (symmetrise it). Start from $V_x = Q_f e_N$, $V_{xx} = Q_f$. The adjoint: $\lambda_N = Q_f e_N$, then
+backwards $\partial J/\partial u_t = \ell_u + B_t^\top \lambda_{t+1}$ and
+$\lambda_t = \ell_x + A_t^\top \lambda_{t+1}$.""",
+     r"""Keep the true total cost in a helper (`sum(rail_cost(x, u)[0])` plus `0.5 * e_N @ M1_QF @ e_N`, the final
+angle wrapped). Forward pass: `Xn, Un = X.copy(), U.copy()`; for `t`: `Un[t] = np.clip(U[t] + alpha * k[t] + K[t] @
+(Xn[t] - X[t]), -20, 20)`, `Xn[t + 1] = m1_step(Xn[t], Un[t])`. In `rail_gradient`: `X = rollout(m1_step, x0, U)`,
+`lam = M1_QF @ e_N`, and for `t` from `N - 1` down to 0: `A, B = linearize(m1_step, X[t], U[t])`,
+`_, l_x, l_u, *_ = rail_cost(X[t], U[t])`, `grad[t] = l_u + B.T @ lam`, `lam = l_x + A.T @ lam`."""],
     r"""
+def rail_gradient(x0, U):
+    U = np.asarray(U, dtype=float)
+    X = rollout(m1_step, x0, U)
+    e = X[-1].copy()
+    e[1] = wrap_angle(e[1])
+    lam, grad = M1_QF @ e, np.zeros_like(U)            # lam = dJ/dx_N, the final cost's gradient
+    for t in range(len(U) - 1, -1, -1):
+        A, B = linearize(m1_step, X[t], U[t])
+        _, l_x, l_u, _, _, _ = rail_cost(X[t], U[t])
+        grad[t] = l_u + B.T @ lam                      # u_t acts now (l_u) and through x_{t+1} (B^T dJ/dx_{t+1})
+        lam = l_x + A.T @ lam                          # the chain rule, one step back: dJ/dx_t
+    return grad
+
+
 def ilqr_rail(x0, U0, iters):
     def total(X, U):
         e = X[-1].copy()
@@ -301,6 +403,7 @@ def ilqr_rail(x0, U0, iters):
                 ok = False
                 break
             k_new[t], K_new[t] = -np.linalg.solve(Q_uu_reg, Q_u), -np.linalg.solve(Q_uu_reg, Q_ux)
+            # the minimiser du = k + K dx put back into the model: the cost-to-go one step earlier
             V_x = Q_x + K_new[t].T @ Q_uu @ k_new[t] + K_new[t].T @ Q_u + Q_ux.T @ k_new[t]
             V_xx = Q_xx + K_new[t].T @ Q_uu @ K_new[t] + K_new[t].T @ Q_ux + Q_ux.T @ K_new[t]
             V_xx = (V_xx + V_xx.T) / 2
@@ -340,11 +443,11 @@ Write `fly_on_mujoco(X, U, K, K_lqr, seconds)`.
 
 * **Receives** the plan of M1.2 (`X`, `U`, `K`), an LQR gain `K_lqr` (1, 4) for $u = -K x$ about upright, and the
   duration `seconds`.
-* Build the world with `load_cartpole(CartPoleParams(mp=0.15))` and start it hanging at rest at the middle of the
-  rail (`data.qpos` is $[p, \theta]$, `data.qvel` the rates, `data.ctrl[0]` the force). Its angle sensor names the
-  hanging pose $\theta = -\pi$ (the plan calls it $+\pi$: the same pose, a full turn apart), so set
-  `data.qpos[:] = [0, -np.pi]`. Every 20 ms (20 physics steps of 1 ms), read the
-  state $x = [p, \theta, \dot p, \dot\theta]$ and choose the force: for the first `len(U)` control periods,
+* Build the world with `load_cartpole(CartPoleParams(mp=0.15))` (`data.qpos` is $[p, \theta]$, `data.qvel` the
+  rates, `data.ctrl[0]` the force) and start it hanging at rest at the middle of the rail with
+  `data.qpos[:] = [0, -np.pi]`: the same pose as the plan's $\theta = +\pi$, a full turn away from it, so every
+  angle difference must be wrapped. Every 20 ms (20 physics steps of 1 ms), read the state
+  $x = [p, \theta, \dot p, \dot\theta]$ and choose the force: for the first `len(U)` control periods,
   $u_t = U_t + K_t (x - X_t)$, with the angle of $x - X_t$ wrapped into $[-\pi, \pi)$; after that,
   $u = -K_\text{lqr}\,\tilde x$ with $\theta$ wrapped. Clip it to ±20 N and hold it for the 20 physics steps.
 * **Returns** the states read at each control period and after the last one, shape
@@ -379,23 +482,26 @@ def _tests(fn):
         raise AssertionError("M1.2 (or M1.1) is not implemented yet: solve them first") from None
     except Exception as error:
         raise AssertionError(f"M1.2 does not pass yet ({type(error).__name__}): solve it first") from None
-    K_lqr = lqr_infinite(*linearize(m1_step, np.zeros(4), np.zeros(1)), np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.1]]))[0]
+    A, B = linearize(m1_step, np.zeros(4), np.zeros(1))
+    K_lqr = lqr_infinite(A, B, np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.1]]))[0]
     states = fn(X, U, K, K_lqr, 5.0)
     assert states is not None, "return the states, one per control period"
     states = np.asarray(states, dtype=float)
     assert states.shape == (251, 4), f"5 s at 20 ms: return 251 states, got shape {states.shape}"
     assert np.allclose(states[0], [0.0, -np.pi, 0.0, 0.0]), (
-        "the first state is the world at rest, hanging (its sensor reads theta = -pi), at the middle of the rail")
+        "the first state is the world at rest, hanging at the middle of the rail: qpos = [0, -pi], qvel = 0")
     if np.abs(states[:10, 0]).max() > np.abs(X[:10, 0]).max() + 0.1:
         raise AssertionError("the cart races away from the plan within 0.2 s: the plan starts at theta = +pi and the "
-                             "sensor reads -pi; the angle of x - X[t] must be wrapped, or the gains see a 2 pi error")
+                             "world starts at -pi; the angle of x - X[t] must be wrapped, or the gains see a 2 pi "
+                             "error")
     assert np.abs(states[:, 0]).max() < M1_RAIL + 0.05, (
         f"the cart left the rail: it reached {np.abs(states[:, 0]).max():.2f} m")
     final = states[-1].copy()
     final[1] = wrap_angle(final[1])
     assert np.abs(final).max() < 0.05, (
-        f"after 5 s the state is {final.round(3)} (angle wrapped): the pole must be caught, upright and still, the cart "
-        "back near 0. Are the plan's gains used with the wrapped angle difference, and is LQR given the wrapped angle?")
+        f"after 5 s the state is {final.round(3)} (angle wrapped): the pole must be caught, upright and still, the "
+        "cart back near 0. Are the plan's gains used with the wrapped angle difference, and is LQR given the wrapped "
+        "angle?")
     blind = np.asarray(fn(X, U, np.zeros_like(K), K_lqr, 5.0), dtype=float)
     lost = abs(wrap_angle(blind[-1, 1])) > 0.5 or np.abs(blind[:, 0]).max() > M1_RAIL + 0.05
     assert lost, ("called with K = 0 your function still keeps the cart on the rail and catches the pole: during the "
@@ -433,79 +539,98 @@ def fly_on_mujoco(X, U, K, K_lqr, seconds):
 CELLS.append(md(r"""
 ## M2 · Reaching round a ball
 
-The Panda's tool point starts at home and must reach `M2_TARGET`, 45 cm to the left and 5 cm lower. A ball of
+The Panda's tool point starts at home and must reach `M2_TARGET`, 50 cm to the left and 5 cm lower. A ball of
 radius `M2_BALL_RADIUS` (9 cm) sits at `M2_BALL`, squarely on the straight line between the two. The plan is made
 as in 9.6, on a **kinematic** model: the state is the seven joint angles, the control their velocities, one step is
-$q \leftarrow q + 0.05\,\dot q$. The arm is modelled as a chain of capsules of radius `M2_LINK` (7 cm) round the
-segments between consecutive joint-frame origins, the last one ending at the tool point. The plan is then followed
-by the simulated Panda, whose real collision meshes are what the tests measure against the ball.
+$q \leftarrow q + 0.05\,\dot q$. For collisions the arm is a set of spheres, as GPU planners such as cuRobo model
+it: `M2_SPHERES`, 25 spheres fixed in the arm's frames and fitted offline round its collision meshes, the hand's
+width included. The meshes lie inside the spheres, so a plan that keeps every sphere off the ball keeps the robot
+off it; `M2_MARGIN` (1 cm) more is kept for the controller, which never follows a plan exactly. The real
+(simulated) Panda then follows the plan under your controller, and the tests measure its own collision meshes
+against the ball.
 """))
 
 CELLS += practice_cells("M2.1", "Forward kinematics for a thousand arms at once", 4, "implement",
     r"""
-MPPI simulates every sample over the horizon, and each state needs the arm's geometry: thousands of forward
-kinematics per update. A Python loop over configurations calling `fk` is far too slow. Write the batched version.
+MPPI simulates every sample over the horizon, and the cost needs the arm's geometry at every state: thousands of
+forward kinematics per update. A Python loop over configurations calling `fk` is far too slow. Write the batched
+version, and let it place the arm's spheres.
 
 Write `panda_points(chain, Q)`.
 
 * **Receives** the Panda's `chain` and joint angles `Q` of shape `(..., 7)` (any batch shape).
-* **Returns** shape `(..., 8, 3)`: the origins of the seven joint frames (as `fk` returns them, in order) and then
-  the tool point, in world coordinates.
+* **Returns** shape `(..., 26, 3)`: the centres of the 25 spheres of `M2_SPHERES` in world coordinates, in the
+  table's order, then the tool point.
 
-Follow `fk` (Part 3): $T \leftarrow T\,T_{\text{fixed},i}\,\text{Rot}(\text{axis}_i, q_i)$, but with an array of
-transforms, one per configuration, and the rotation built for all of them at once (Rodrigues' formula,
-$R = I + \sin q\,[k]_\times + (1 - \cos q)\,[k]_\times^2$ for a unit axis $k$). The tests compare with `fk` and time
-4096 configurations: under 0.2 s.
+Follow `fk` (Part 3): $T \leftarrow T\,T_{\text{fixed},i}\,\text{Rot}(\text{axis}_i, q_i)$ is joint frame $i$, and
+$T\,T_\text{tip}$ after the last joint is the tool frame; but keep an array of transforms, one per configuration,
+and build the rotation for all of them at once (Rodrigues' formula, $R = I + \sin q\,[k]_\times + (1 - \cos q)\,
+[k]_\times^2$ for a unit axis $k$). A sphere fixed in a frame with rotation $R_f$ and origin $p_f$, centre $c$ in
+that frame's axes, is at $R_f\,c + p_f$ in the world. The tests compare with `fk` and time 4096 configurations:
+under 0.2 s.
 """,
     r"""
 def panda_points(chain, Q):
     Q = np.asarray(Q, dtype=float)
-    # YOUR CODE HERE: (..., 8, 3)
+    # YOUR CODE HERE: (..., 26, 3)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
     import time
+    def one_by_one(q, shift=0, rotate=True):           # the judge: fk for one configuration, then every sphere
+        frames, T_tip = fk(m2_chain, q)
+        F = frames + [T_tip]
+        place = lambda f, c: (F[f][:3, :3] @ c if rotate else c) + F[f][:3, 3]
+        return np.array([place(min(int(s[0]) + shift, 7), s[1:4]) for s in M2_SPHERES] + [T_tip[:3, 3]])
+
     rng = np.random.default_rng(0)
     lo, hi = m2_chain.lower, m2_chain.upper
     Q = rng.uniform(lo, hi, (6, 7))
     P = fn(m2_chain, Q)
-    assert P is not None, "return the points, shape (..., 8, 3)"
+    assert P is not None, "return the points, shape (..., 26, 3)"
     P = np.asarray(P, dtype=float)
-    assert P.shape == (6, 8, 3), f"6 configurations: expected shape (6, 8, 3), got {P.shape}"
+    assert P.shape == (6, 26, 3), (
+        f"6 configurations: expected shape (6, 26, 3), the 25 sphere centres and the tool point, got {P.shape}")
     for q, points in zip(Q, P):
-        frames, T_tip = fk(m2_chain, q)
-        want = np.array([F[:3, 3] for F in frames] + [T_tip[:3, 3]])
-        if np.allclose(points[:7], want[1:], atol=1e-9):
-            raise AssertionError("the points are shifted by one: the first is joint 1's frame origin (fk's frames[0])")
+        want = one_by_one(q)
+        if np.allclose(points, one_by_one(q, shift=1), atol=1e-9):
+            raise AssertionError("the spheres sit one frame too far down the arm: frame 0 is fk's frames[0], the frame "
+                                 "of joint 1 (turned by q_1); frame 7 is the tool frame, T T_tip")
+        if np.allclose(points, one_by_one(q, rotate=False), atol=1e-9):
+            raise AssertionError("the centres were added to the frames' origins as they are: they are given in the "
+                                 "frame's own axes, so turn them with the frame's rotation first, R_f c + p_f")
         assert np.allclose(points, want, atol=1e-9), (
             f"the points differ from fk's by up to {np.abs(points - want).max():.2e} m (worst point "
-            f"{np.unravel_index(np.abs(points - want).argmax(), want.shape)[0]})")
+            f"{np.unravel_index(np.abs(points - want).argmax(), want.shape)[0]}; 25 is the tool point)")
     P2 = np.asarray(fn(m2_chain, Q.reshape(2, 3, 7)), dtype=float)
-    assert P2.shape == (2, 3, 8, 3) and np.allclose(P2.reshape(6, 8, 3), P), (
-        "a batch of shape (2, 3, 7) gives (2, 3, 8, 3)")
+    assert P2.shape == (2, 3, 26, 3) and np.allclose(P2.reshape(6, 26, 3), P), (
+        "a batch of shape (2, 3, 7) gives (2, 3, 26, 3)")
     one = np.asarray(fn(m2_chain, PANDA_HOME), dtype=float)
-    assert one.shape == (8, 3), f"one configuration (7,) gives (8, 3), got {one.shape}"
+    assert one.shape == (26, 3), f"one configuration (7,) gives (26, 3), got {one.shape}"
     big = rng.uniform(lo, hi, (4096, 7))
     start = time.perf_counter()
     fn(m2_chain, big)
     spent = time.perf_counter() - start
     assert spent < 0.2, f"4096 configurations took {spent:.2f} s: work on whole arrays, not one configuration at a time"
 """,
-    [r"""Keep an array `T` of shape `(K, 4, 4)`, one transform per configuration, and walk the seven joints once.
-Matrix products of stacks work with `@` (`T @ chain.T_fixed[i]` broadcasts the one fixed transform). Only the
-rotation by $q_i$ differs between configurations.""",
+    [r"""Keep an array `T` of shape `(K, 4, 4)`, one transform per configuration, and walk the seven joints once,
+keeping a copy of `T` after each joint and one more for the tool. Matrix products of stacks work with `@`
+(`T @ chain.T_fixed[i]` broadcasts the one fixed transform). Only the rotation by $q_i$ differs between
+configurations.""",
      r"""Flatten the batch first: `flat = Q.reshape(-1, 7)`. For joint `i` with unit axis `k = chain.axes[i]` and its
 skew matrix `S`, `R = np.eye(3) + np.sin(a)[:, None, None] * S + (1 - np.cos(a))[:, None, None] * (S @ S)` with
-`a = flat[:, i]`. Put `R` into a stack of 4 × 4 identities and multiply.""",
-     r"""After each joint, keep `T[:, :3, 3]`; at the end add `(T @ chain.T_tip)[:, :3, 3]`; `np.stack(points,
-axis=1).reshape(Q.shape[:-1] + (8, 3))`."""],
+`a = flat[:, i]`. Put `R` into a stack of 4 × 4 identities and multiply. Stack the eight frames into `F` of shape
+`(K, 8, 4, 4)`.""",
+     r"""With `f = M2_SPHERES[:, 0].astype(int)` and `c = M2_SPHERES[:, 1:4]`: `Ff = F[:, f]` is `(K, 25, 4, 4)`;
+the centres are `np.einsum("ksij,sj->ksi", Ff[..., :3, :3], c) + Ff[..., :3, 3]`. Append the tool point
+`F[:, 7, :3, 3]` and `reshape(Q.shape[:-1] + (26, 3))`."""],
     r"""
 def panda_points(chain, Q):
     Q = np.asarray(Q, dtype=float)
     flat = Q.reshape(-1, 7)
     T = np.tile(np.eye(4), (len(flat), 1, 1))
-    points = []
+    frames = []
     for i in range(7):
         k = chain.axes[i] / np.linalg.norm(chain.axes[i])
         S = np.array([[0.0, -k[2], k[1]], [k[2], 0.0, -k[0]], [-k[1], k[0], 0.0]])
@@ -513,12 +638,15 @@ def panda_points(chain, Q):
         turn = np.tile(np.eye(4), (len(flat), 1, 1))
         turn[:, :3, :3] = np.eye(3) + np.sin(a) * S + (1 - np.cos(a)) * (S @ S)   # Rodrigues, for every configuration
         T = T @ chain.T_fixed[i] @ turn                                          # fk's step, on a stack of transforms
-        points.append(T[:, :3, 3])
-    points.append((T @ chain.T_tip)[:, :3, 3])
-    return np.stack(points, axis=1).reshape(Q.shape[:-1] + (8, 3))
+        frames.append(T)
+    frames.append(T @ chain.T_tip)
+    F = np.stack(frames, axis=1)[:, M2_SPHERES[:, 0].astype(int)]                # (K, 25, 4, 4): each sphere's frame
+    centres = np.einsum("ksij,sj->ksi", F[..., :3, :3], M2_SPHERES[:, 1:4]) + F[..., :3, 3]   # R_f c + p_f
+    points = np.concatenate([centres, frames[-1][:, None, :3, 3]], axis=1)
+    return points.reshape(Q.shape[:-1] + (26, 3))
 """, "panda_points")
 
-CELLS += practice_cells("M2.2", "A cost with every link in it", 4, "implement",
+CELLS += practice_cells("M2.2", "A cost with every sphere in it", 4, "implement",
     r"""
 Write the batched cost for MPPI. Write `make_reach_cost(chain, target, centre, radius)`, which returns
 `cost(X, U)`.
@@ -527,12 +655,14 @@ Write the batched cost for MPPI. Write `make_reach_cost(chain, target, centre, r
   returns `(K,)`, the sum of four terms:
   * reach: $10 \sum_j |p_\text{tcp}(x_j) - \text{target}|^2$ over all $H + 1$ states;
   * effort: $0.01 \sum |u|^2$;
-  * collision: 100 for every state at which **any** of the seven segments between consecutive points of
-    `panda_points` passes within `radius + M2_LINK` of `centre`;
+  * collision: 100 for every state at which **any** sphere of `M2_SPHERES` comes within `M2_MARGIN` of the ball:
+    sphere $s$, centre $c_s$ and radius $r_s$, clears it by $|c_s - \text{centre}| - r_s - \text{radius}$, and a state
+    is in collision if that is below `M2_MARGIN` for one sphere or more;
   * joint limits: 100 for every state with any joint outside `chain.lower` / `chain.upper`.
-* `m2_segment_distance(a, b, c)` from this section's first cell gives point-to-segment distances, batched.
 
-The tests check every term on hand-made rollouts, against `fk` one configuration at a time.
+`panda_points` of M2.1 gives the centres and the tool point. The tests start by running M2.1's tests (solve it
+first), then check every term on hand-made rollouts against `fk`, one configuration at a time, and time a batch of
+256 rollouts of 16 states: MPPI will call the cost 80 times.
 """,
     r"""
 def make_reach_cost(chain, target, centre, radius):
@@ -546,7 +676,8 @@ def make_reach_cost(chain, target, centre, radius):
 """,
     r"""
 def _tests(fn):
-    def unwritten(f):                                  # does f (or a function inside it) still raise NotImplementedError?
+    import time
+    def unwritten(f):                                  # does f, or a function inside it, still raise it?
         codes = [f.__code__]
         while codes:
             c = codes.pop()
@@ -555,66 +686,77 @@ def _tests(fn):
             codes += [k for k in c.co_consts if hasattr(k, "co_names")]
         return False
 
-    if unwritten(fn):
+    if unwritten(fn):                                  # cost, inside make_reach_cost, is still the starter's
         raise NotImplementedError
-    try:
-        P = np.asarray(panda_points(m2_chain, PANDA_HOME), dtype=float)
-        assert P.shape == (8, 3) and np.allclose(P[-1], fk(m2_chain, PANDA_HOME)[1][:3, 3])
-    except NotImplementedError:
-        raise AssertionError("M2.1 is not implemented yet: solve it first") from None
-    except Exception as error:
-        raise AssertionError(f"M2.1 does not pass yet ({type(error).__name__}): solve it first") from None
+    builds_on("M2.1", globals().get("panda_points"), fn)            # your panda_points first: the cost stands on it
     cost = fn(m2_chain, M2_TARGET, M2_BALL, M2_BALL_RADIUS)
     assert callable(cost), "make_reach_cost must return cost(X, U)"
 
-    def one_by_one(x):                                     # the judge: fk for one configuration at a time
+    def one_by_one(x, centre=M2_BALL, radius=M2_BALL_RADIUS, margin=M2_MARGIN, radii=True):   # the judge, via fk
         frames, T_tip = fk(m2_chain, x)
-        pts = np.array([F[:3, 3] for F in frames] + [T_tip[:3, 3]])
-        gap = min(float(m2_segment_distance(a, b, M2_BALL)) for a, b in zip(pts[:-1], pts[1:]))
-        return np.sum((pts[-1] - M2_TARGET) ** 2), gap < M2_BALL_RADIUS + M2_LINK
+        F = frames + [T_tip]
+        clear = min(np.linalg.norm(F[int(s[0])][:3, :3] @ s[1:4] + F[int(s[0])][:3, 3] - centre)
+                    - (s[4] if radii else 0.0) - radius for s in M2_SPHERES)
+        return np.sum((T_tip[:3, 3] - M2_TARGET) ** 2), clear < margin, clear
+
+    def expected(X, U, **kw):
+        reach = sum(one_by_one(x, **kw)[0] for x in X)
+        hits = sum(one_by_one(x, **kw)[1] for x in X)
+        outside = sum(np.any((x < m2_chain.lower) | (x > m2_chain.upper)) for x in X)
+        return 10 * reach + 0.01 * np.sum(U ** 2) + 100 * hits + 100 * outside, reach, hits, outside
 
     rng = np.random.default_rng(1)
-    q_mid = PANDA_HOME + np.array([0.45, 0.1, 0.0, 0.15, 0.0, 0.0, 0.0])          # the hand near the ball
-    X = np.stack([np.linspace(PANDA_HOME, PANDA_HOME + rng.uniform(-0.6, 0.6, 7), 6) for _ in range(3)])
-    X[1] = np.linspace(PANDA_HOME, q_mid, 6)
-    X[2, 3] = m2_chain.upper + 0.1                                                  # one state beyond the joint limits
-    U = rng.normal(size=(3, 5, 7))
+    q_near = PANDA_HOME + 0.3 * np.array([0.45, 0.1, 0.0, 0.15, 0.0, 0.0, 0.0])     # 7.5 mm clear: inside the margin
+    X = np.stack([np.linspace(PANDA_HOME, PANDA_HOME + rng.uniform(-0.6, 0.6, 7), 6) for _ in range(4)])
+    X[1] = np.linspace(PANDA_HOME, PANDA_HOME + np.array([0.45, 0.1, 0.0, 0.15, 0.0, 0.0, 0.0]), 6)   # into the ball
+    X[2, 3] = m2_chain.upper + 0.1                                                   # one state beyond the limits
+    X[3] = q_near
+    U = rng.normal(size=(4, 5, 7))
     got = cost(X, U)
     assert got is not None, "cost must return one number per rollout"
     got = np.asarray(got, dtype=float)
-    assert got.shape == (3,), f"3 rollouts: return shape (3,), got {got.shape}"
-    for k in range(3):
-        reach = sum(one_by_one(x)[0] for x in X[k])
-        hits = sum(one_by_one(x)[1] for x in X[k])
-        outside = sum(np.any((x < m2_chain.lower) | (x > m2_chain.upper)) for x in X[k])
-        want = 10 * reach + 0.01 * np.sum(U[k] ** 2) + 100 * hits + 100 * outside
+    assert got.shape == (4,), f"4 rollouts: return shape (4,), got {got.shape}"
+    assert 0 < one_by_one(q_near)[2] < M2_MARGIN, "(the test's fourth rollout should sit inside the margin)"
+    if np.isclose(got[3], expected(X[3], U[3], margin=0.0)[0], rtol=1e-9):
+        raise AssertionError("rollout 3 holds the arm 7.5 mm clear of the ball at every state: closer than M2_MARGIN, "
+                             "so every state is in collision. Compare the clearance with M2_MARGIN, not with 0")
+    if np.isclose(got[1], expected(X[1], U[1], radii=False)[0], rtol=1e-9):
+        raise AssertionError("rollout 1: the clearance is measured from each sphere's surface: subtract its radius "
+                             "r_s (M2_SPHERES[:, 4]) as well as the ball's")
+    for k in range(4):
+        want, reach, hits, outside = expected(X[k], U[k])
         assert np.isclose(got[k], want, rtol=1e-9), (
             f"rollout {k}: expected {want:.4f} (reach {10 * reach:.3f}, effort {0.01 * np.sum(U[k] ** 2):.3f}, "
             f"{hits} states in collision, {outside} beyond the limits), got {got[k]:.4f}")
-    assert sum(one_by_one(x)[1] for x in X[1]) > 0, "(the test's second rollout should touch the ball)"
-    elbow = fk(m2_chain, PANDA_HOME)[0][3][:3, 3]                       # a big ball round the elbow: several links in it
+    assert expected(X[1], U[1])[2] > 0, "(the test's second rollout should touch the ball)"
+    elbow = fk(m2_chain, PANDA_HOME)[0][3][:3, 3]                       # a big ball round the elbow: many spheres in it
     big = fn(m2_chain, M2_TCP_HOME, elbow, 0.25)
-    still = np.tile(PANDA_HOME, (1, 4, 1))
-    got = float(np.asarray(big(still, np.zeros((1, 3, 7))))[0])
+    got = float(np.asarray(big(np.tile(PANDA_HOME, (1, 4, 1)), np.zeros((1, 3, 7))))[0])
     assert np.isclose(got, 400.0), (
         f"the arm at home with a ball of 25 cm round its elbow, 4 states: every state is in collision once, a cost "
-        f"of 400 (the tool point is on its target); got {got:.1f}. Count states in collision, not segments")
+        f"of 400 (the tool point is on its target); got {got:.1f}. Count states in collision, not spheres")
+    Xb, Ub = PANDA_HOME + 0.3 * rng.normal(size=(256, 16, 7)), rng.normal(size=(256, 15, 7))
+    start = time.perf_counter()
+    cost(Xb, Ub)
+    spent = time.perf_counter() - start
+    assert spent < 0.15, (f"256 rollouts of 16 states took {spent:.2f} s; MPPI calls the cost at every step: work on "
+                          "whole arrays (panda_points on all of X at once)")
 """,
-    [r"""Get all the points at once: `P = panda_points(chain, X)` has shape `(K, H + 1, 8, 3)`. The seven segments
-run from `P[..., :-1, :]` to `P[..., 1:, :]`, and the tool point is `P[..., -1, :]`.""",
-     r"""`gap = m2_segment_distance(P[..., :-1, :], P[..., 1:, :], centre).min(axis=-1)` is `(K, H + 1)`; collisions
-are `gap < radius + M2_LINK`; limits are `((X < chain.lower) | (X > chain.upper)).any(axis=-1)`. Sum each over the
-states (axis 1) and weigh."""],
+    [r"""Get all the points at once: `P = panda_points(chain, X)` has shape `(K, H + 1, 26, 3)`. The 25 centres are
+`P[..., :25, :]` and the tool point is `P[..., 25, :]`; the radii broadcast against the last-but-one axis.""",
+     r"""`clear = np.linalg.norm(P[..., :25, :] - centre, axis=-1) - M2_SPHERES[:, 4] - radius` is `(K, H + 1, 25)`;
+a state is in collision if `clear.min(axis=-1) < M2_MARGIN`; limits are `((X < chain.lower) |
+(X > chain.upper)).any(axis=-1)`. Sum each over the states (axis 1) and weigh."""],
     r"""
 def make_reach_cost(chain, target, centre, radius):
     target, centre = np.asarray(target, dtype=float), np.asarray(centre, dtype=float)
 
     def cost(X, U):
-        P = panda_points(chain, X)                                              # (K, H + 1, 8, 3)
-        reach = 10 * np.sum((P[..., -1, :] - target) ** 2, axis=(-2, -1))
+        P = panda_points(chain, X)                                              # (K, H + 1, 26, 3)
+        reach = 10 * np.sum((P[..., 25, :] - target) ** 2, axis=(-2, -1))
         effort = 0.01 * np.sum(np.asarray(U) ** 2, axis=(-2, -1))
-        gap = m2_segment_distance(P[..., :-1, :], P[..., 1:, :], centre).min(axis=-1)   # the nearest of 7 links
-        hits = (gap < radius + M2_LINK).sum(axis=-1)
+        clear = np.linalg.norm(P[..., :25, :] - centre, axis=-1) - M2_SPHERES[:, 4] - radius   # every sphere's gap
+        hits = (clear.min(axis=-1) < M2_MARGIN).sum(axis=-1)                    # states with any sphere too close
         outside = ((X < chain.lower) | (X > chain.upper)).any(axis=-1).sum(axis=-1)
         return reach + effort + 100 * hits + 100 * outside
 
@@ -623,31 +765,54 @@ def make_reach_cost(chain, target, centre, radius):
 
 CELLS += practice_cells("M2.3", "Plan round the ball, then let the robot follow", 4, "implement",
     r"""
-Put it together: MPPI in a receding-horizon loop on the kinematic model, as in 9.6, then the real (simulated) Panda
-follows the plan.
+Put it together: plan with MPPI in a receding-horizon loop on the kinematic model, then let the simulated Panda
+follow the plan under your own controller. Write two functions.
 
-Write `plan_round_ball(chain, q0, steps, rng)`.
+`plan_round_ball(cost, q0, steps, rng)`, the planner (Part 9):
 
-* **Receives** the chain, the starting joint angles `q0`, the number of control `steps` and a generator `rng`.
-* Plan with `mppi(step, cost, q, U_warm, 128, 0.6, 1.0, rng, u_limit=1.5)` at every step (128 samples, noise
-  0.6 rad/s, temperature 1, joint speeds within 1.5 rad/s), horizon 15 steps starting from zeros, the kinematic
-  step $q \leftarrow q + 0.05\,u$, and `make_reach_cost(chain, M2_TARGET, M2_BALL, M2_BALL_RADIUS)`; apply the first
-  control (clipped to ±1.5), shift the warm start (9.2).
-* **Returns** the joint path, shape `(steps + 1, 7)`, starting with `q0`: one configuration every 0.05 s.
+* **Receives** a batched `cost(X, U)` (the tests pass yours from M2.2, for `M2_TARGET` and the ball), the starting
+  joint angles `q0`, the number of control `steps` and a generator `rng`.
+* At every step: plan from the current configuration with MPPI on the kinematic arm, $q \leftarrow q + 0.05\,u$
+  (`mppi` of `r101.optimal`, or your own), apply the first control, with joint speeds within ±1.5 rad/s, and
+  warm-start the next plan with the rest (9.2).
+* **Your choice:** the number of samples, the horizon, the noise and the temperature (and more than one MPPI update
+  per step, if you like), within a **budget of 500 000 arm states** in all: the sum of $K \times (H + 1)$ over every
+  call of `cost` (the tests count). Draw every random number from `rng`.
+* **Returns** the joint path, shape `(steps + 1, 7)`, starting with `q0`: one configuration every 0.05 s, all within
+  the joint limits (`m2_chain.lower`, `m2_chain.upper`).
 
-The tests run `steps = 80` (4 s), then build the Panda with the ball in its scene and let it follow your path with
-a PD controller and gravity compensation (Part 6). They measure the distance between the ball and the robot's own
-collision meshes with MuJoCo (`mj_geomDistance`): it must stay positive, and the tool point must end within 3 cm
-of the target.
+`make_follower(path)`, the controller (Part 6):
+
+* **Receives** a joint path `(n, 7)`, one configuration every 0.05 s from $t = 0$.
+* **Returns** `controller(model, data, t)` for `simulate` on the torque-controlled Panda: seven joint torques, a PD
+  with $k_p = 400$ N·m/rad and $k_d = 40$ N·m·s/rad on every joint plus gravity compensation (`mj_bias`), that
+  follows the path interpolated linearly between its configurations with the path's velocity fed forward, and
+  after the path's end holds its last configuration. (`pd_torque` is imported.)
+
+The tests first let your controller follow a smooth test path: it must stay within 0.004 rad of it and hold the end
+within 0.001 rad. They then run your planner with `steps = 80` (4 s, `np.random.default_rng(0)`), count the budget
+and check that the plan keeps every sphere off the ball and ends within 3 cm of the target; then they build the
+Panda with the ball in its scene and let your controller follow your plan. They measure the distance between the ball and the robot's own collision meshes with MuJoCo
+(`mj_geomDistance`): it must stay positive, and the tool point must end within 3 cm of the target.
 """,
     r"""
-def plan_round_ball(chain, q0, steps, rng):
+def plan_round_ball(cost, q0, steps, rng):
     # YOUR CODE HERE: the receding-horizon loop; return the joint path (steps + 1, 7)
     raise NotImplementedError
+
+
+def make_follower(path):
+    path = np.asarray(path, dtype=float)
+
+    def torques(model, data, t):
+        # YOUR CODE HERE: seven joint torques
+        raise NotImplementedError
+
+    return torques
 """,
     r"""
 def _tests(fn):
-    def unwritten(f):                                  # does f still raise NotImplementedError itself?
+    def unwritten(f):                                  # does f, or a function inside it, still raise it?
         codes = [f.__code__]
         while codes:
             c = codes.pop()
@@ -656,66 +821,143 @@ def _tests(fn):
             codes += [k for k in c.co_consts if hasattr(k, "co_names")]
         return False
 
-    if unwritten(fn):
-        raise NotImplementedError
-    try:
-        cost = make_reach_cost(m2_chain, M2_TARGET, M2_BALL, M2_BALL_RADIUS)
-        assert np.shape(cost(np.tile(PANDA_HOME, (2, 3, 1)), np.zeros((2, 2, 7)))) == (2,)
+    builds_on("M2.2", globals().get("make_reach_cost"), fn)         # your cost (and panda_points) first
+    follower = globals().get("make_follower")
+    if follower is None or unwritten(follower):
+        if unwritten(fn):
+            raise NotImplementedError
+        raise AssertionError("make_follower (the controller) still raises NotImplementedError: write it too, the "
+                             "tests start with it")
+    fmt = lambda a: np.array2string(np.asarray(a), precision=4, suppress_small=True)
+
+    def follow(path, model, data, extra=1.0):          # your controller on the Panda, and the path it was given
+        data.qpos[:7] = path[0]
+        mujoco.mj_forward(model, data)
+        controller = follower(path.copy())
+        assert callable(controller), "make_follower must return controller(model, data, t)"
+        try:
+            log = simulate(model, data, controller, M2_DT * (len(path) - 1) + extra)
+        except IndexError as error:
+            raise AssertionError(f"your controller raised IndexError ({error}): after the path's last configuration "
+                                 "it must hold that configuration, not read past the end of the path") from None
+        assert not log["diverged"], f"the simulation diverged under your controller at t = {log['t_diverged']:.3f} s"
+        times = M2_DT * np.arange(len(path))
+        wanted = np.stack([np.interp(log["t"], times, path[:, i]) for i in range(7)], axis=1)
+        return log, np.abs(log["q"] - wanted), log["t"] <= times[-1]
+
+    s = np.arange(41) / 40                                                  # 1. a smooth test path: 2 s, 41 points
+    smooth = PANDA_HOME + np.outer(10 * s**3 - 15 * s**4 + 6 * s**5, [0.6, 0.3, -0.5, 0.5, 0.6, -0.5, 0.8])
+    log, error, moving = follow(smooth, *load_panda(torque_control=True))
+    end = np.abs(log["q"][-1] - smooth[-1])
+    if end.max() > 0.01 and np.argmax(end) in (1, 3):
+        raise AssertionError(f"the arm holds the end {fmt(end)} rad away, sagging most at joints 2 and 4: gravity is "
+                             "not compensated (add mj_bias(model, data)[:7])")
+    assert end.max() < 1e-3, f"the arm holds the end {fmt(end)} rad from the path's last configuration"
+    worst = error[moving].max(axis=0)
+    assert worst.max() < 4e-3, (
+        f"while it moves the arm strays up to {fmt(worst)} rad from the path (joint by joint). Follow the path "
+        "interpolated between its points, and feed its velocity forward: the slope of the segment you are on, "
+        "(path[k + 1] - path[k]) / 0.05 (with kd = 40, a missing velocity term lags by kd v / kp)")
+
+    cost, states = make_reach_cost(m2_chain, M2_TARGET, M2_BALL, M2_BALL_RADIUS), [0]
+
+    def counted(X, U):                                 # your cost, counting the arm states it is asked about
+        states[0] += int(np.prod(np.shape(X)[:-1]))
+        return cost(X, U)
+
+    try:                                                                    # 2. your plan
+        path = fn(counted, PANDA_HOME.copy(), 80, np.random.default_rng(0))
     except NotImplementedError:
-        raise AssertionError("M2.2 is not implemented yet: solve it (and M2.1) first") from None
-    except Exception as error:
-        raise AssertionError(f"M2.2 does not pass yet ({type(error).__name__}): solve it first") from None
-    path = fn(m2_chain, PANDA_HOME.copy(), 80, np.random.default_rng(0))
+        raise AssertionError("make_follower passes its tests; plan_round_ball still raises NotImplementedError"
+                             ) from None
     assert path is not None, "return the joint path, shape (steps + 1, 7)"
     path = np.asarray(path, dtype=float)
     assert path.shape == (81, 7), f"80 steps: return 81 configurations, got {path.shape}"
     assert np.allclose(path[0], PANDA_HOME), "the path starts at q0"
     assert np.abs(np.diff(path, axis=0)).max() <= 1.5 * M2_DT + 1e-9, "a step of the path is faster than 1.5 rad/s"
+    assert np.all((path >= m2_chain.lower - 1e-9) & (path <= m2_chain.upper + 1e-9)), (
+        "the path leaves the joint limits")
+    assert 0 < states[0] <= 500_000, (
+        f"the planner asked the cost about {states[0]:,} arm states; the budget is 500,000 (K (H + 1) summed over "
+        "the calls)")
+    clear = []
+    for q in path:                                                          # the plan's own clearance, sphere by sphere
+        frames, T_tip = fk(m2_chain, q)
+        F = frames + [T_tip]
+        clear.append(min(np.linalg.norm(F[int(r[0])][:3, :3] @ r[1:4] + F[int(r[0])][:3, 3] - M2_BALL) - r[4]
+                         for r in M2_SPHERES) - M2_BALL_RADIUS)
+    k = int(np.argmin(clear))
+    assert clear[k] >= 0, (
+        f"the plan itself runs a sphere {-1000 * clear[k]:.0f} mm into the ball at t = {M2_DT * k:.2f} s: the "
+        "planner's own model says it collides. Does each step apply the first control of the plan just made, and is "
+        "the warm start shifted?")
+    planned = np.linalg.norm(fk(m2_chain, path[-1])[1][:3, 3] - M2_TARGET)
+    assert planned < 0.15, (
+        f"the plan ends {100 * planned:.0f} cm from the target: it does not get there. Is a new plan made from the "
+        "current configuration at every step, warm-started with the last one shifted, and the first control applied?")
+    assert planned < 0.03, (
+        f"the plan ends {100 * planned:.1f} cm from the target. Near the target the samples' costs differ by little "
+        "next to the temperature and to the effort the noise adds: the weights hardly prefer the better samples, and "
+        "the plan wanders. Revisit the settings (temperature, noise, samples) within the budget")
 
-    spec = panda_spec(torque_control=True)                                  # the robot, with the ball in its scene
+    spec = panda_spec(torque_control=True)                                  # 3. the robot follows it, ball in the scene
     spec.worldbody.add_geom(name="ball", type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=M2_BALL, size=[M2_BALL_RADIUS, 0, 0],
                             contype=0, conaffinity=0, rgba=[0.9, 0.3, 0.2, 0.6])
     model = spec.compile()
-    data = mujoco.MjData(model)
-    data.qpos[:7] = path[0]
-    mujoco.mj_forward(model, data)
-    times = M2_DT * np.arange(len(path))
-    rates = np.vstack([np.diff(path, axis=0) / M2_DT, np.zeros((1, 7))])
-
-    def follow(model, data, t):                                             # PD along the path, gravity compensated
-        k = min(int(t / M2_DT), len(path) - 1)
-        q_des = np.array([np.interp(t, times, path[:, i]) for i in range(7)])
-        qd_des = rates[k] if t < times[-1] else np.zeros(7)
-        return pd_torque(data.qpos[:7], data.qvel[:7], q_des, qd_des, 400.0, 40.0) + mj_bias(model, data)[:7]
-
-    log = simulate(model, data, follow, times[-1] + 1.0)
-    assert not log["diverged"], "the robot's simulation diverged while following the path"
+    log, error, moving = follow(path, model, mujoco.MjData(model))
     ball = model.geom("ball").id
     arm = [g for g in range(model.ngeom) if model.geom_contype[g] and model.geom_bodyid[g] > 0]
-    probe, closest = mujoco.MjData(model), np.inf
-    for q in log["q"][::5]:
+    probe, closest, when = mujoco.MjData(model), np.inf, 0.0
+    for t, q in zip(log["t"][::5], log["q"][::5]):
         probe.qpos[:7] = q
         mujoco.mj_forward(model, probe)
-        closest = min(closest, min(mujoco.mj_geomDistance(model, probe, ball, g, 1.0, None) for g in arm))
-    assert closest > 0, f"the robot's meshes went {-1000 * closest:.0f} mm into the ball"
+        gap = min(mujoco.mj_geomDistance(model, probe, ball, g, 1.0, None) for g in arm)
+        closest, when = (gap, t) if gap < closest else (closest, when)
+    assert closest > 0, (
+        f"the robot's meshes went {-1000 * closest:.0f} mm into the ball at t = {when:.2f} s, although the plan keeps "
+        f"its spheres {1000 * min(clear):.0f} mm clear: your controller strayed from the plan, by up to "
+        f"{error[moving].max():.3f} rad")
     miss = np.linalg.norm(fk(m2_chain, log["q"][-1])[1][:3, 3] - M2_TARGET)
-    assert miss < 0.03, f"the tool point ends {100 * miss:.1f} cm from the target"
+    assert miss < 0.03, (
+        f"the tool point ends {100 * miss:.1f} cm from the target, though the plan ends {100 * planned:.1f} cm from "
+        "it: the controller does not hold the path's last configuration")
 """,
-    [r"""This is 9.6's loop with the arm of M2.1 and the cost of M2.2: a step function for batches,
-`lambda Q, U: Q + M2_DT * U`, the cost from `make_reach_cost`, and the receding-horizon loop that keeps a warm start
-`U_warm` of shape `(15, 7)`.""",
-     r"""Each of the `steps` iterations: `U_warm = mppi(step, cost, q, U_warm, 128, 0.6, 1.0, rng, u_limit=1.5)[0]`,
-`q = q + M2_DT * np.clip(U_warm[0], -1.5, 1.5)`, append `q`, and `U_warm = np.concatenate([U_warm[1:],
-U_warm[-1:]])`."""],
+    [r"""Two independent pieces. The controller needs, at time $t$, where the path is and how fast it moves there;
+gravity is the third term. The planner is 9.6's loop on seven joints; the budget decides how many samples times
+how long a horizon each of the 80 steps can afford.""",
+     r"""Controller: `k = min(int(t / M2_DT), len(path) - 2)`, `s = min(t / M2_DT - k, 1.0)`; `q_des = path[k] + s *
+(path[k + 1] - path[k])`, `qd_des = (path[k + 1] - path[k]) / M2_DT` while `t` is before the end, zeros after;
+then `pd_torque(data.qpos[:7], data.qvel[:7], q_des, qd_des, 400, 40) + mj_bias(model, data)[:7]`. Planner: the
+budget allows 6250 states per step, so 256 samples of a 15-step horizon (16 states) fit. 9.6's temperature of 1 is
+too warm here: near the target the samples' costs differ by a few tenths, and a temperature of 1 weighs them almost
+alike. Try a temperature of about 0.1 and a noise of about 0.4 rad/s.""",
+     r"""`step = lambda Q, U: Q + M2_DT * U`; `U = np.zeros((15, 7))`; each step: `U = mppi(step, cost, q, U, 256,
+0.4, 0.1, rng, u_limit=1.5)[0]`, `q = np.clip(q + M2_DT * np.clip(U[0], -1.5, 1.5), m2_chain.lower,
+m2_chain.upper)`, append `q`, `U = np.concatenate([U[1:], U[-1:]])`. That is 80 × 256 × 16 = 327,680 states."""],
     r"""
-def plan_round_ball(chain, q0, steps, rng):
+def plan_round_ball(cost, q0, steps, rng):
     step = lambda Q, U: Q + M2_DT * U                                       # the kinematic arm: joint velocities in
-    cost = make_reach_cost(chain, M2_TARGET, M2_BALL, M2_BALL_RADIUS)
-    q, U_warm, path = np.array(q0, dtype=float), np.zeros((15, 7)), [np.array(q0, dtype=float)]
+    q, U, path = np.array(q0, dtype=float), np.zeros((15, 7)), [np.array(q0, dtype=float)]
     for _ in range(steps):
-        U_warm = mppi(step, cost, q, U_warm, 128, 0.6, 1.0, rng, u_limit=1.5)[0]
-        q = q + M2_DT * np.clip(U_warm[0], -1.5, 1.5)                       # apply the first control only
+        # 256 samples x 16 states x 80 steps = 327,680 arm states. A low temperature: near the target the samples'
+        # costs differ by tenths, and lambda = 1 would weigh them all alike
+        U = mppi(step, cost, q, U, 256, 0.4, 0.1, rng, u_limit=1.5)[0]
+        q = np.clip(q + M2_DT * np.clip(U[0], -1.5, 1.5), m2_chain.lower, m2_chain.upper)   # apply the first control
         path.append(q.copy())
-        U_warm = np.concatenate([U_warm[1:], U_warm[-1:]])                  # and warm-start the next plan with the rest
+        U = np.concatenate([U[1:], U[-1:]])                                 # and warm-start the next plan with the rest
     return np.array(path)
+
+
+def make_follower(path):
+    path = np.asarray(path, dtype=float)
+    end = M2_DT * (len(path) - 1)
+
+    def torques(model, data, t):
+        k = min(int(t / M2_DT), len(path) - 2)                              # the segment t lies on
+        s = min(t / M2_DT - k, 1.0)
+        q_des = path[k] + s * (path[k + 1] - path[k])
+        qd_des = (path[k + 1] - path[k]) / M2_DT if t < end else np.zeros(7)   # the path's velocity, fed forward
+        return pd_torque(data.qpos[:7], data.qvel[:7], q_des, qd_des, 400.0, 40.0) + mj_bias(model, data)[:7]
+
+    return torques
 """, "plan_round_ball")

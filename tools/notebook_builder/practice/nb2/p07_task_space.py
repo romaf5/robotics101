@@ -55,96 +55,7 @@ def wiping_scene(top=0.35):
 """))
 
 # ------------------------------------------------------------------------------------------------------ P7.1
-CELLS += practice_cells("P7.1", "The torques that hold a tool", 1, "implement",
-    r"""
-The Panda picks up a tool of mass $m$ whose centre of mass is not at the tool point: it sits at the offset
-$r$ from `tcp`, given **in the hand's frame** (the tool turns with the hand). The robot's gravity compensation,
-`mj_bias`, knows nothing about the tool. Which extra joint torques must the motors supply to hold it still?
-
-Write `tool_holding_torques(chain, q, mass, r_hand)`.
-
-* **Receives** `chain` (the Panda's `panda_chain`, ending at `tcp`), the joint angles `q` (7), the tool's `mass`
-  (kg) and `r_hand`, the offset of its centre of mass from `tcp` in the hand's frame (3, metres). Gravity is
-  9.81 m/s² along world $-z$.
-* **Returns** the seven extra joint torques (N·m) the motors must add to hold the arm and the tool at rest.
-
-The tool's weight is a force at a point that is not `tcp`; `jacobian(chain, q)` describes motion *at* `tcp`. The
-tests attach the tool to MuJoCo's Panda and compare its bias forces with and without it.
-""",
-    r"""
-def tool_holding_torques(chain, q, mass, r_hand):
-    # YOUR CODE HERE: the wrench at tcp that the tool's weight is equivalent to, then the joint torques
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    def with_tool(mass, r_hand):                       # the judge: MuJoCo's Panda with the tool welded to its hand
-        spec = panda_spec(torque_control=True)
-        tool = spec.body("hand").add_body(name="tool", pos=np.array([0.0, 0.0, 0.1034]) + r_hand)
-        tool.explicitinertial, tool.mass, tool.ipos, tool.inertia = True, mass, [0, 0, 0], [1e-6] * 3
-        model = spec.compile()
-        return model, mujoco.MjData(model)
-
-    def extra_bias(model, data, base, base_data, q):   # what the tool adds to the gravity torques at rest
-        for m, d in ((model, data), (base, base_data)):
-            d.qpos[:7], d.qvel[:] = q, 0.0
-            mujoco.mj_forward(m, d)
-        return data.qfrc_bias[:7] - base_data.qfrc_bias[:7]
-
-    base, base_data = load_panda(torque_control=True)
-    chain = panda_chain(base)
-    mass, r_hand = 1.7, np.array([0.03, -0.02, 0.05])
-    model, data = with_tool(mass, r_hand)
-    rng = np.random.default_rng(0)
-    q = rng.uniform(base.jnt_range[:7, 0], base.jnt_range[:7, 1])
-    got = fn(chain, q, mass, r_hand.copy())
-    assert got is not None, "return the seven extra joint torques"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (7,), f"return seven torques, got shape {got.shape}"
-    want = extra_bias(model, data, base, base_data, q)
-    if np.allclose(got, -want, atol=1e-6):
-        raise AssertionError("the sign is flipped: those are the torques the tool's weight applies; the motors must "
-                             "supply the opposite to hold it (to hold still against a wrench F, -J^T F)")
-    at_tcp = extra_bias(*with_tool(mass, np.zeros(3)), base, base_data, q)
-    if np.allclose(got, at_tcp, atol=1e-6):
-        raise AssertionError("that is the tool with its centre of mass on tcp: the offset turns the weight into a "
-                             "force AND a moment about tcp (r x f), and the moment needs the angular rows of J")
-    reversed_moment = extra_bias(*with_tool(mass, -r_hand), base, base_data, q)
-    if np.allclose(got, reversed_moment, atol=1e-6):
-        raise AssertionError("the moment has the wrong sign: a force f acting at the lever arm r has the moment r x f "
-                             "(f x r is its opposite)")
-    R = fk(chain, q)[1][:3, :3]
-    unrotated = extra_bias(*with_tool(mass, R.T @ r_hand), base, base_data, q)
-    if np.allclose(got, unrotated, atol=1e-6):
-        raise AssertionError("r_hand was used as if it were in world axes: it is given in the hand's frame, so turn "
-                             "it into the world with the hand's rotation before taking the cross product")
-    assert np.allclose(got, want, atol=1e-6), (
-        f"MuJoCo needs {want.round(3)} N m more with the tool; you say {got.round(3)}")
-    for _ in range(5):
-        mass, r_hand = rng.uniform(0.2, 3.0), rng.uniform(-0.08, 0.08, 3)
-        q = rng.uniform(base.jnt_range[:7, 0], base.jnt_range[:7, 1])
-        model, data = with_tool(mass, r_hand)
-        want, got = extra_bias(model, data, base, base_data, q), np.asarray(fn(chain, q, mass, r_hand), dtype=float)
-        assert np.allclose(got, want, atol=1e-6), (
-            f"a {mass:.2f} kg tool at {r_hand.round(3)}: MuJoCo {want.round(3)}, you {got.round(3)}")
-""",
-    [r"""Replace the tool by what it does at `tcp`: a force (its weight) and a moment about `tcp` (the weight acting on
-the lever arm from `tcp` to the centre of mass). Six numbers, the wrench the tool applies to the hand. Then 7.1's
-rule for holding still against a wrench.""",
-     r"""With $R$ the hand's rotation (`fk(chain, q)[1][:3, :3]`), the lever arm in world axes is $R\,r$; the
-weight is $f = (0, 0, -m g)$; the wrench at `tcp` is $w = (f,\ (R r) \times f)$. The motors supply
-$\tau = -J^\top w$."""],
-    r"""
-def tool_holding_torques(chain, q, mass, r_hand):
-    T = fk(chain, q)[1]
-    f = np.array([0.0, 0.0, -mass * 9.81])                   # the tool's weight, a force in world axes
-    lever = T[:3, :3] @ np.asarray(r_hand, dtype=float)      # tcp -> centre of mass, turned into world axes
-    wrench = np.concatenate([f, np.cross(lever, f)])         # the weight moved to tcp: a force and a moment
-    return -jacobian(chain, q).T @ wrench                    # to hold still against a wrench w, supply -J^T w
-""", "tool_holding_torques")
-
-# ------------------------------------------------------------------------------------------------------ P7.2
-CELLS += practice_cells("P7.2", "How hard can the tip push?", 1, "derive and verify",
+CELLS += practice_cells("P7.1", "How hard can the tip push?", 1, "derive and verify",
     r"""
 A planar arm lies flat on a table (no gravity in its plane) and presses its tip against a wall. Each motor $i$ can
 deliver at most $\tau_{\max,i}$ in either direction. How large a force can the tip apply in a given direction?
@@ -212,87 +123,209 @@ def max_push(q, lengths, tau_max, direction):
     return float(np.min(np.asarray(tau_max)[working] / per_newton[working]))   # the first motor to reach its limit
 """, "max_push")
 
+# ------------------------------------------------------------------------------------------------------ P7.2
+CELLS += practice_cells("P7.2", "The torques that hold a tool", 2, "implement",
+    r"""
+The Panda picks up a tool of mass $m$ whose centre of mass is not at the tool point: it sits at the offset
+$r$ from `tcp`, given **in the hand's frame** (the tool turns with the hand). The robot's gravity compensation,
+`mj_bias`, knows nothing about the tool. Which extra joint torques must the motors supply to hold it still?
+
+Write `tool_holding_torques(chain, q, mass, r_hand)`.
+
+* **Receives** `chain` (the Panda's `panda_chain`, ending at `tcp`), the joint angles `q` (7), the tool's `mass`
+  (kg) and `r_hand`, the offset of its centre of mass from `tcp` in the hand's frame (3, metres). Gravity is
+  9.81 m/s² along world $-z$.
+* **Returns** the seven extra joint torques (N·m) the motors must add to hold the arm and the tool at rest.
+
+The tool's weight is a force at a point that is not `tcp`; `jacobian(chain, q)` describes motion *at* `tcp`. The
+tests attach the tool to MuJoCo's Panda and compare its bias forces with and without it, and time 20 calls of your
+function with 20 different tools: a formula takes a fraction of a millisecond, a MuJoCo model of the tool far
+longer.
+""",
+    r"""
+def tool_holding_torques(chain, q, mass, r_hand):
+    # YOUR CODE HERE: the wrench at tcp that the tool's weight is equivalent to, then the joint torques
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    def with_tool(mass, r_hand):                       # the judge: MuJoCo's Panda with the tool welded to its hand
+        spec = panda_spec(torque_control=True)
+        tool = spec.body("hand").add_body(name="tool", pos=np.array([0.0, 0.0, 0.1034]) + r_hand)
+        tool.explicitinertial, tool.mass, tool.ipos, tool.inertia = True, mass, [0, 0, 0], [1e-6] * 3
+        model = spec.compile()
+        return model, mujoco.MjData(model)
+
+    def extra_bias(model, data, base, base_data, q):   # what the tool adds to the gravity torques at rest
+        for m, d in ((model, data), (base, base_data)):
+            d.qpos[:7], d.qvel[:] = q, 0.0
+            mujoco.mj_forward(m, d)
+        return data.qfrc_bias[:7] - base_data.qfrc_bias[:7]
+
+    base, base_data = load_panda(torque_control=True)
+    chain = panda_chain(base)
+    mass, r_hand = 1.7, np.array([0.03, -0.02, 0.05])
+    model, data = with_tool(mass, r_hand)
+    rng = np.random.default_rng(0)
+    q = rng.uniform(base.jnt_range[:7, 0], base.jnt_range[:7, 1])
+    got = fn(chain, q, mass, r_hand.copy())
+    assert got is not None, "return the seven extra joint torques"
+    got = np.asarray(got, dtype=float)
+    assert got.shape == (7,), f"return seven torques, got shape {got.shape}"
+    want = extra_bias(model, data, base, base_data, q)
+    if np.allclose(got, -want, atol=1e-6):
+        raise AssertionError("the sign is flipped: those are the torques the tool's weight applies; the motors must "
+                             "supply the opposite to hold it (to hold still against a wrench F, -J^T F)")
+    at_tcp = extra_bias(*with_tool(mass, np.zeros(3)), base, base_data, q)
+    if np.allclose(got, at_tcp, atol=1e-6):
+        raise AssertionError("that is the tool with its centre of mass on tcp: the offset turns the weight into a "
+                             "force AND a moment about tcp (r x f), and the moment needs the angular rows of J")
+    reversed_moment = extra_bias(*with_tool(mass, -r_hand), base, base_data, q)
+    if np.allclose(got, reversed_moment, atol=1e-6):
+        raise AssertionError("the moment has the wrong sign: a force f acting at the lever arm r has the moment r x f "
+                             "(f x r is its opposite)")
+    R = fk(chain, q)[1][:3, :3]
+    unrotated = extra_bias(*with_tool(mass, R.T @ r_hand), base, base_data, q)
+    if np.allclose(got, unrotated, atol=1e-6):
+        raise AssertionError("r_hand was used as if it were in world axes: it is given in the hand's frame, so turn "
+                             "it into the world with the hand's rotation before taking the cross product")
+    assert np.allclose(got, want, atol=1e-6), (
+        f"MuJoCo needs {want.round(3)} N m more with the tool; you say {got.round(3)}")
+    for _ in range(5):
+        mass, r_hand = rng.uniform(0.2, 3.0), rng.uniform(-0.08, 0.08, 3)
+        q = rng.uniform(base.jnt_range[:7, 0], base.jnt_range[:7, 1])
+        model, data = with_tool(mass, r_hand)
+        want, got = extra_bias(model, data, base, base_data, q), np.asarray(fn(chain, q, mass, r_hand), dtype=float)
+        assert np.allclose(got, want, atol=1e-6), (
+            f"a {mass:.2f} kg tool at {r_hand.round(3)}: MuJoCo {want.round(3)}, you {got.round(3)}")
+    import time
+    start = time.perf_counter()
+    for k in range(20):                                                     # 20 calls, 20 different tools
+        fn(chain, q, 0.5 + 0.1 * k, np.array([0.01 * k, -0.02, 0.05]))
+    spent = time.perf_counter() - start
+    assert spent < 0.05, (
+        f"20 calls took {1000 * spent:.0f} ms: the answer is a formula (the weight as a wrench at tcp, through J^T), "
+        "which takes well under a millisecond. A MuJoCo model of the tool is how the tests judge it, not the task")
+""",
+    [r"""Replace the tool by what it does at `tcp`: a force (its weight) and a moment about `tcp` (the weight acting on
+the lever arm from `tcp` to the centre of mass). Six numbers, the wrench the tool applies to the hand. Then 7.1's
+rule for holding still against a wrench.""",
+     r"""With $R$ the hand's rotation (`fk(chain, q)[1][:3, :3]`), the lever arm in world axes is $R\,r$; the
+weight is $f = (0, 0, -m g)$; the wrench at `tcp` is $w = (f,\ (R r) \times f)$. The motors supply
+$\tau = -J^\top w$."""],
+    r"""
+def tool_holding_torques(chain, q, mass, r_hand):
+    T = fk(chain, q)[1]
+    f = np.array([0.0, 0.0, -mass * 9.81])                   # the tool's weight, a force in world axes
+    lever = T[:3, :3] @ np.asarray(r_hand, dtype=float)      # tcp -> centre of mass, turned into world axes
+    wrench = np.concatenate([f, np.cross(lever, f)])         # the weight moved to tcp: a force and a moment
+    return -jacobian(chain, q).T @ wrench                    # to hold still against a wrench w, supply -J^T w
+""", "tool_holding_torques")
+
 # ------------------------------------------------------------------------------------------------------ P7.3
 CELLS += practice_cells("P7.3", "The posture that pushes the hand", 2, "debug",
     r"""
-A colleague combined operational-space control with a posture task, as in 7.4, and wrote the two matrices out
-instead of calling the package. The hand no longer moves like a unit mass, and the elbow's posture drags the hand
-along. Two bugs, one in each matrix. Delete the first line, run the tests, find and fix both. (The package's
-`task_inertia`, `operational_space_torque` and `nullspace_projector` are blocked while the tests call your
-function: the point is to see what is wrong in these lines.)
+A colleague combined operational-space control of the hand's **position** (the three linear rows of $J$) with a
+posture task, and wrote it the way Khatib's papers do, through the **dynamically consistent inverse** of $J$,
+$\bar J = M^{-1} J^\top \Lambda$, which satisfies $J \bar J = I$. The hand accelerates as asked while the posture
+torque is zero; with a posture torque, the elbow drags the hand along. Two bugs, both in the null-space part.
+Delete the first line, run the tests, find and fix both. (The package's `task_inertia`, `operational_space_torque`
+and `nullspace_projector` are switched off, here and inside `r101`, while the tests call your function.)
 
-* **Receives** the hand's Jacobian `J` (6 × n), the mass matrix `M` (n × n), the hand acceleration wanted
-  `a_task` (6) and a posture torque `tau_posture` (n).
+* **Receives** the hand's position Jacobian `J` (3 × n), the mass matrix `M` (n × n), the hand acceleration wanted
+  `a_task` (3) and a posture torque `tau_posture` (n).
 * **Returns** $J^\top \Lambda\, a_\text{task} + N \tau_\text{posture}$ (the caller adds the bias): the hand must
-  accelerate by exactly `a_task` at rest, and the posture torque must not accelerate the hand at all.
+  accelerate by exactly `a_task` at rest, the posture torque must not accelerate the hand at all, and a posture
+  torque that already leaves the hand alone must pass through unchanged.
 """,
     r"""
 def osc_with_posture(J, M, a_task, tau_posture):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
-    n = len(M)
-    Lambda = np.linalg.inv(J @ M @ J.T)                       # task-space inertia: the mass the hand feels
-    N = np.eye(n) - np.linalg.pinv(J) @ J                     # null-space projector: what leaves the hand alone
+    M_inv = np.linalg.inv(M)
+    Lambda = np.linalg.inv(J @ M_inv @ J.T)                   # the hand's inertia, 3 x 3
+    J_bar = J.T @ Lambda                                      # the dynamically consistent inverse of J
+    N = np.eye(len(M)) - J_bar @ J                            # the projector for the posture torque
     return J.T @ Lambda @ a_task + N @ tau_posture
 """,
     r"""
 def _tests(fn):
+    import sys
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        def refuse(*args, **kwargs):
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
+
+    def call(J, M, a, tau):
+        out = switched_off(lambda: fn(J, M, a, tau),
+                           ["task_inertia", "operational_space_torque", "nullspace_projector"],
+                           "the package's operational-space functions are switched off here: fix the lines instead")
+        assert out is not None, "return the joint torques"
+        out = np.asarray(out, dtype=float)
+        assert out.shape == (len(M),), f"return {len(M)} torques, got shape {out.shape}"
+        return out
+
     model, data = load_panda(torque_control=True)
     chain = panda_chain(model)
     rng = np.random.default_rng(1)
-    blocked = {}
-
-    def blocker(name):
-        def refuse(*args, **kwargs):
-            raise AssertionError(f"{name} is blocked in this task: fix the two matrices in the code instead")
-        return refuse
-
-    names = ["task_inertia", "operational_space_torque", "nullspace_projector"]
-    for name in names:
-        blocked[name] = globals().get(name)
-        globals()[name] = blocker(name)
-    try:
-        for trial in range(4):
-            q = PANDA_HOME + rng.uniform(-0.4, 0.4, 7)
-            data.qpos[:7] = q
-            data.qvel[:] = 0.0
-            mujoco.mj_forward(model, data)
-            M, J = mj_mass_matrix(model, data)[:7, :7], jacobian(chain, q)
-            a_task, tau_0 = rng.normal(size=6), 5 * rng.normal(size=7)
-            tau = fn(J, M, a_task, np.zeros(7))
-            assert tau is not None, "return the joint torques"
-            tau = np.asarray(tau, dtype=float)
-            assert tau.shape == (7,), f"return seven torques, got shape {tau.shape}"
-            hand = J @ np.linalg.solve(M, tau)                 # the hand's acceleration at rest under these torques
-            assert np.allclose(hand, a_task, atol=1e-6), (
-                f"pose {trial}: with no posture torque the hand accelerates by {hand.round(3)}, not by a_task "
-                f"{a_task.round(3)}. The hand's acceleration per unit wrench is J M^-1 J^T: Lambda is its inverse "
-                "(the mass matrix appears inverted)")
-            pushed = J @ np.linalg.solve(M, np.asarray(fn(J, M, np.zeros(6), tau_0), dtype=float))
-            assert np.allclose(pushed, 0, atol=1e-6), (
-                f"pose {trial}: the posture torque alone accelerates the hand by {np.abs(pushed).max():.3f} (m/s^2 or "
-                "rad/s^2). I - J^+ J (Part 4) removes joint *velocities* that move the hand; for torques you need the "
-                "projector N with J M^-1 N = 0, built from Lambda and M")
-            both = np.asarray(fn(J, M, a_task, tau_0), dtype=float)
-            assert np.allclose(J @ np.linalg.solve(M, both), a_task, atol=1e-6), (
-                "with both terms the hand must still accelerate by exactly a_task")
-            moved = (np.asarray(fn(J, M, np.zeros(6), tau_0), dtype=float))
-            assert np.linalg.norm(moved) > 0.05 * np.linalg.norm(tau_0), (
-                "the posture torque vanished altogether: N must keep the part of it that leaves the hand alone")
-    finally:
-        for name in names:
-            globals()[name] = blocked[name]
+    for trial in range(4):
+        q = PANDA_HOME + rng.uniform(-0.4, 0.4, 7)
+        data.qpos[:7] = q
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
+        M, J = mj_mass_matrix(model, data)[:7, :7], jacobian(chain, q)[:3]
+        a_task = rng.normal(size=3)
+        hand = J @ np.linalg.solve(M, call(J, M, a_task, np.zeros(7)))  # the hand's acceleration at rest
+        assert np.allclose(hand, a_task, atol=1e-6), (
+            f"pose {trial}: with no posture torque the hand accelerates by {hand.round(3)}, not by a_task "
+            f"{a_task.round(3)}: Lambda = (J M^-1 J^T)^-1 and the task torque J^T Lambda a_task were right as given")
+        N = np.stack([call(J, M, np.zeros(3), e) for e in np.eye(7)], axis=1)   # your projector, column by column
+        leak = J @ np.linalg.solve(M, N)                                # what posture torques do to the hand
+        if np.abs(leak).max() > 1e-6:
+            if np.abs(J @ np.linalg.solve(M, N.T)).max() < 1e-6:
+                raise AssertionError(
+                    f"pose {trial}: a posture torque accelerates the hand (by up to {np.abs(leak).max():.3f} per N m), "
+                    "but the transpose of your N would not. I - J_bar J is the projector for joint velocities "
+                    "(J (I - J_bar J) qd = 0); a torque needs the projector N with J M^-1 N = 0, its transpose")
+            if np.allclose(N, N.T, atol=1e-9):
+                raise AssertionError(
+                    f"pose {trial}: a posture torque accelerates the hand (by up to {np.abs(leak).max():.3f} per N m), "
+                    "and your N is symmetric. With an arm whose inertia M is not a multiple of I, the null-space "
+                    "projector for torques is not symmetric: check J_bar against its definition, M^-1 J^T Lambda")
+            raise AssertionError(f"pose {trial}: a posture torque accelerates the hand by up to "
+                                 f"{np.abs(leak).max():.3f} per N m: N must satisfy J M^-1 N = 0")
+        free = rng.normal(size=7)                                       # a torque that already leaves the hand alone
+        free -= J.T @ np.linalg.solve(J @ np.linalg.solve(M, J.T), J @ np.linalg.solve(M, free))
+        passed = call(J, M, np.zeros(3), free)
+        assert np.allclose(passed, free, atol=1e-6), (
+            f"pose {trial}: a posture torque that does not move the hand (J M^-1 tau = 0) must pass through N "
+            f"unchanged; it came out {np.abs(passed - free).max():.3f} N m different")
+        both = call(J, M, a_task, 5 * rng.normal(size=7))
+        assert np.allclose(J @ np.linalg.solve(M, both), a_task, atol=1e-6), (
+            "with both terms the hand must still accelerate by exactly a_task")
 """,
-    [r"""Delete the first line; the first failure is the task-space inertia. Write out what the hand's acceleration
-is when a wrench $F$ acts at the hand of an arm at rest ($\ddot q = M^{-1} J^\top F$), and compare with the line
-that defines `Lambda`.""",
-     r"""Bug 1: $\Lambda = (J M^{-1} J^\top)^{-1}$, so `np.linalg.inv(J @ np.linalg.solve(M, J.T))`. Bug 2: the
-dynamically consistent projector of 7.4 is $N = I - J^\top \Lambda J M^{-1}$; check it: $J M^{-1} N = J M^{-1} -
-J M^{-1} J^\top \Lambda J M^{-1} = 0$."""],
+    [r"""Delete the first line; the hand part passes, the posture part fails. A torque $\tau$ accelerates the hand at
+rest by $J M^{-1} \tau$, so the posture torque is harmless when $J M^{-1} N = 0$. Multiply out $J M^{-1} N$ for the
+colleague's $N$, and also check the claim $J \bar J = I$ for their $\bar J$.""",
+     r"""Bug 1: $\bar J$ is $M^{-1} J^\top \Lambda$; the colleague dropped the $M^{-1}$, and then $J \bar J = J J^\top
+\Lambda \ne I$. Bug 2: $I - \bar J J$ is the null-space projector for joint *velocities* ($J(I - \bar J J)\dot q = 0$);
+torques need its transpose, $N = I - J^\top \bar J^\top$. Check: $J M^{-1} (I - J^\top \Lambda J M^{-1}) =
+J M^{-1} - J M^{-1} = 0$."""],
     r"""
 def osc_with_posture(J, M, a_task, tau_posture):
-    n = len(M)
-    Lambda = np.linalg.inv(J @ np.linalg.solve(M, J.T))       # bug 1: the inverse of J M^-1 J^T, not of J M J^T
-    N = np.eye(n) - J.T @ Lambda @ J @ np.linalg.inv(M)       # bug 2: torques that do not accelerate the hand
+    M_inv = np.linalg.inv(M)
+    Lambda = np.linalg.inv(J @ M_inv @ J.T)                   # the hand's inertia, 3 x 3
+    J_bar = M_inv @ J.T @ Lambda                              # bug 1: weighted by the inverse inertia, J J_bar = I
+    N = np.eye(len(M)) - J.T @ J_bar.T                        # bug 2: on torques, the transpose of I - J_bar J
     return J.T @ Lambda @ a_task + N @ tau_posture
 """, "osc_with_posture")
 
@@ -340,8 +373,9 @@ def _tests(fn):
             f"displaced by 1 m along the hand's axis {'xyz'[i]}, the hand must be pushed back along that axis with "
             f"{k_lin[i]:g} N; the force is {force.round(2)}, the axis {axis.round(3)}")
         assert np.allclose(K[3:, 3:] @ axis, k_rot[i] * axis), (
-            f"turned by 1 rad about the hand's axis {'xyz'[i]}, the hand must be turned back with {k_rot[i]:g} N m about "
-            f"that axis; the torque is {(K[3:, 3:] @ axis).round(2)}. The rotation block needs the same change of axes")
+            f"turned by 1 rad about the hand's axis {'xyz'[i]}, the hand must be turned back with {k_rot[i]:g} N m "
+            f"about that axis; the torque is {(K[3:, 3:] @ axis).round(2)}. The rotation block needs the same change "
+            "of axes")
     assert np.allclose(K[:3, 3:], 0) and np.allclose(K[3:, :3], 0), "position and rotation do not couple here"
 
     model, data = load_panda(torque_control=True)                         # the Panda, pushed at its tool point
@@ -462,7 +496,8 @@ $a$ is the acceleration you want. The only new piece is $\dot J\dot q$: the tip'
 from the joints' motion alone.""",
      r"""The tip is $x = l_1(c_1, s_1) + l_2(c_{12}, s_{12})$. Differentiate twice with $\ddot q = 0$: each link
 end swinging at its absolute rate gives a centripetal acceleration pointing back along the link,
-$\dot J\dot q = -\big[l_1 c_1 \dot q_1^2 + l_2 c_{12}(\dot q_1 + \dot q_2)^2,\ \ l_1 s_1 \dot q_1^2 + l_2 s_{12}(\dot q_1 + \dot q_2)^2\big]$.""",
+$\dot J\dot q = -\big[l_1 c_1 \dot q_1^2 + l_2 c_{12}(\dot q_1 + \dot q_2)^2,\ \
+l_1 s_1 \dot q_1^2 + l_2 s_{12}(\dot q_1 + \dot q_2)^2\big]$.""",
      r"""`J = jacobian_planar(q, [p.l1, p.l2])`, `x = fk_planar(q, [p.l1, p.l2])[-1]`,
 `a = kp * (x_goal - x) - kd * (J @ qd)`, `Lambda = np.linalg.inv(J @ np.linalg.solve(M, J.T))`, then
 `J.T @ Lambda @ (a - jdot_qd) + arm2_coriolis(q, qd, p) + arm2_gravity(q, p)`."""],
@@ -502,11 +537,13 @@ Write `force_wiping_controller(chain, T_start, f_des, kf, ki)`, which returns a 
 * **Force along z**: add `J.T @ [0, 0, -F, 0, 0, 0]` with
   $F = f_\text{des} + k_f\,(f_\text{des} - f_\text{meas}) + k_i \int (f_\text{des} - f_\text{meas})\,dt$, the
   integral advancing by `model.opt.timestep` per call.
-* **No wind-up**: before the ball touches, the measured force is zero; the integral must not grow then, or the hand
-  arrives with a slam.
+* **No wind-up**: before the ball touches, the measured force is zero; the integral must not change then (it keeps
+  its value whenever nothing touches), or the hand arrives with a slam.
 
-The tests wipe with `f_des = 10`, first with zero gains (which must reproduce 7.6's open-loop controller), then with
-`kf = 1`, `ki = 50`, on two table heights, and judge the force while the hand slides and the spike when it lands.
+The tests first call your controller in contact, then 500 times out of contact, then in contact again, against a
+controller that never left the table (the integral must keep its value in the air); then they wipe with
+`f_des = 10`, first with zero gains (which must reproduce 7.6's open-loop controller), then with `kf = 1`,
+`ki = 50`, on two table heights, and judge the force while the hand slides and the spike when it lands.
 """,
     r"""
 def force_wiping_controller(chain, T_start, f_des, kf, ki):
@@ -534,7 +571,25 @@ def _tests(fn):
         sliding = (t > 1.2) & (t < 3.0)
         return forces[t < 1.0].max(), forces[sliding].mean(), np.sqrt(np.mean((forces[sliding] - 10.0) ** 2))
 
-    landing, mean, rms = wipe(0.35, 0.0, 0.0)
+    model, data = wiping_scene(0.35)                                       # 1. no wind-up in the air, called directly
+    chain = panda_chain(model)
+    T_start = fk(chain, PANDA_HOME)[1]
+    lifted, stayed = fn(chain, T_start.copy(), 10.0, 1.0, 50.0), fn(chain, T_start.copy(), 10.0, 1.0, 50.0)
+    assert callable(lifted), "force_wiping_controller must return controller(model, data, t)"
+    for k in range(100):                                                   # both: 0.2 s pressed at 14 N
+        data.sensordata[0] = 14.0
+        lifted(model, data, 0.002 * k)
+        stayed(model, data, 0.002 * k)
+    for k in range(500):                                                   # one of them: then 1 s in the air
+        data.sensordata[0] = 0.0
+        lifted(model, data, 0.2 + 0.002 * k)
+    data.sensordata[0] = 4.0                                               # both touch again, at the same moment
+    after_air, without = np.asarray(lifted(model, data, 1.2)), np.asarray(stayed(model, data, 1.2))
+    assert np.allclose(after_air, without, atol=1e-9), (
+        f"0.2 s in contact, then 1 s in the air, then contact again: the output differs by "
+        f"{np.abs(after_air - without).max():.3f} N m from a controller that never left the table, so the integral "
+        "moved while nothing touched (it grew, was clamped, or was reset). It must keep its value in the air")
+    landing, mean, rms = wipe(0.35, 0.0, 0.0)                              # 2. the wipes
     assert mean > 1.0, ("with zero gains the hand never presses on the table: the force must point down (-z), and "
                         "nothing else may hold the hand up (no spring along z: K[2] = 0, as in the statement)")
     assert abs(mean - 11.43) < 0.1 and abs(rms - 2.28) < 0.1, (
