@@ -111,166 +111,166 @@ at every decision it rolls out almost thirteen thousand model
 steps: about one and a half million operations.
 
 29
-00:01:47,473 --> 00:01:51,093
+00:01:47,466 --> 00:01:51,086
 PPO paid one and a half million simulated steps before
 
 30
-00:01:51,193 --> 00:01:54,951
+00:01:51,186 --> 00:01:54,944
 its first good decision, then one small network call per
 
 31
-00:01:55,051 --> 00:01:58,533
+00:01:55,044 --> 00:01:58,526
 decision, about four and a half thousand operations.
 
 32
-00:01:58,606 --> 00:02:02,904
+00:01:58,600 --> 00:02:02,897
 The model-based learner needed only five hundred real steps, the
 
 33
-00:02:03,004 --> 00:02:06,546
+00:02:02,997 --> 00:02:06,540
 only method that never used equations or a simulator.
 
 34
-00:02:06,640 --> 00:02:09,723
+00:02:06,633 --> 00:02:09,716
 But it pays at every decision instead: almost
 
 35
-00:02:09,823 --> 00:02:13,260
+00:02:09,816 --> 00:02:13,253
 seven hundred million operations, the most of all.
 
 36
-00:02:14,940 --> 00:02:18,392
+00:02:14,933 --> 00:02:18,385
 On the pole as built, all four swing it up and hold it.
 
 37
-00:02:19,940 --> 00:02:22,196
+00:02:19,933 --> 00:02:22,189
 Now make the pole half as long again,
 
 38
-00:02:22,296 --> 00:02:24,808
+00:02:22,289 --> 00:02:24,801
 and keep every method as it was designed.
 
 39
-00:02:25,206 --> 00:02:28,132
+00:02:25,200 --> 00:02:28,125
 Here are their first five seconds, with a mark under
 
 40
-00:02:28,232 --> 00:02:31,274
+00:02:28,225 --> 00:02:31,268
 each track at the farthest point its cart has reached.
 
 41
-00:02:31,506 --> 00:02:34,108
+00:02:31,500 --> 00:02:34,102
 The fixed plan cannot follow this pole, and
 
 42
-00:02:34,208 --> 00:02:36,182
+00:02:34,202 --> 00:02:36,176
 its cart chases it off the track.
 
 43
-00:02:36,273 --> 00:02:41,285
+00:02:36,266 --> 00:02:41,278
 PPO's policy is past its cliff, and its pole falls again and again.
 
 44
-00:02:41,373 --> 00:02:45,295
+00:02:41,366 --> 00:02:45,288
 The two planners keep the pole up, because they plan again from what
 
 45
-00:02:45,395 --> 00:02:48,785
+00:02:45,388 --> 00:02:48,778
 they measure, but their carts run past the end of the rail.
 
 46
-00:02:49,473 --> 00:02:53,559
+00:02:49,466 --> 00:02:53,552
 Each failure has a fix, at its own price. Measure the pole and
 
 47
-00:02:53,659 --> 00:02:57,879
+00:02:53,652 --> 00:02:57,873
 plan again. Give MPPI the true model. Train PPO on poles of many
 
 48
-00:02:57,979 --> 00:03:02,605
+00:02:57,973 --> 00:03:02,598
 lengths, at more than twice the steps. Or let the learner learn again,
 
 49
-00:03:02,705 --> 00:03:07,061
+00:03:02,698 --> 00:03:07,054
 from seven hundred and fifty real steps, with a longer look ahead.
 
 50
-00:03:07,140 --> 00:03:10,520
+00:03:07,133 --> 00:03:10,513
 And all four hold the long pole, inside the rail.
 
 51
-00:03:13,940 --> 00:03:17,450
+00:03:13,933 --> 00:03:17,443
 The field moved the same way. For half a century
 
 52
-00:03:17,550 --> 00:03:22,037
+00:03:17,543 --> 00:03:22,031
 its milestones were mostly derived: the Kalman filter, A star
 
 53
-00:03:22,137 --> 00:03:27,904
+00:03:22,131 --> 00:03:27,897
 search, impedance control, random trees, iterative LQR, fast simulators, MPPI.
 
 54
-00:03:27,986 --> 00:03:30,791
+00:03:27,966 --> 00:03:30,771
 Learning from demonstrations was there too,
 
 55
-00:03:30,891 --> 00:03:32,614
+00:03:30,871 --> 00:03:32,594
 as DAgger in twenty eleven.
 
 56
-00:03:32,714 --> 00:03:36,056
+00:03:32,666 --> 00:03:36,008
 Then simulation became cheap, and learning took over:
 
 57
-00:03:36,156 --> 00:03:40,018
+00:03:36,108 --> 00:03:39,970
 policies trained in simulation, world models, walking learned
 
 58
-00:03:40,118 --> 00:03:43,331
+00:03:40,070 --> 00:03:43,283
 in minutes, and in twenty twenty-three, chunked and
 
 59
-00:03:43,431 --> 00:03:46,318
+00:03:43,383 --> 00:03:46,270
 diffusion policies and models that read words.
 
 60
-00:03:48,201 --> 00:03:51,528
+00:03:48,166 --> 00:03:51,493
 Six problems are still open, and the course met every
 
 61
-00:03:51,628 --> 00:03:54,696
+00:03:51,593 --> 00:03:54,662
 one of them: robot data at scale, hands that feel
 
 62
-00:03:54,796 --> 00:03:58,253
+00:03:54,762 --> 00:03:58,218
 what they touch, and long tasks, where errors compound.
 
 63
-00:03:58,320 --> 00:04:03,213
+00:03:58,300 --> 00:04:03,193
 Reliability outside the training data; evaluation, where twenty successes
 
 64
-00:04:03,313 --> 00:04:06,906
+00:04:03,293 --> 00:04:06,886
 in twenty trials still prove little; and safety, where
 
 65
-00:04:07,006 --> 00:04:10,532
+00:04:06,986 --> 00:04:10,512
 only the derived controllers came with any guarantee.
 
 66
-00:04:12,432 --> 00:04:16,115
+00:04:12,378 --> 00:04:16,061
 Classical methods give precision and guarantees where you can
 
 67
-00:04:16,215 --> 00:04:19,340
+00:04:16,161 --> 00:04:19,286
 write the model. Learning fills in where you cannot.
 
 68
-00:04:20,240 --> 00:04:24,328
+00:04:20,186 --> 00:04:24,275
 Every box of the loop is lit now, and the loop is yours. Pick a
 
 69
-00:04:24,428 --> 00:04:29,116
+00:04:24,375 --> 00:04:29,062
 robot, decide box by box what to derive and what to learn, and build it.
 
