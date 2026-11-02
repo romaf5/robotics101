@@ -619,13 +619,16 @@ ax.axhline(token_error, color=PALETTE[1], ls="--", label="token head (32 passes)
 ax.set_xscale("log"); ax.set_xticks(step_counts); ax.set_xticklabels(step_counts)
 finish(ax, f"chunk error on {len(VLA_LABELS)} frames of the four demonstrations", "Euler steps", "mean |chunk - expert|")
 plt.show()
+def vla_steps_label(n):
+    return f"{n} Euler step" + ("s" if n > 1 else "")
+
 for n, e in zip(step_counts, flow_errors):
-    print(f"flow, {n:2d} Euler steps: mean error {e:.4f}")
-print(f"tokens:              mean error {token_error:.4f}")
+    print(f"{'flow, ' + vla_steps_label(n) + ':':<23}mean error {e:.4f}")
+print(f"{'tokens:':<23}mean error {token_error:.4f}")
 print("\n16 noise draws on every frame instead of one:")
 for n in (1, 2, 10):
     draws = np.stack([vla_flow_chunks(n, seed) for seed in range(16)])                  # (16, frames, 8, 4)
-    print(f"   {n:2d} Euler step{'s' if n > 1 else ' '}: the draws differ by {draws.std(axis=0)[~VLA_CHUNK_PAD].mean():.3f} "
+    print(f"   {vla_steps_label(n) + ':':<16}the draws differ by {draws.std(axis=0)[~VLA_CHUNK_PAD].mean():.3f} "
           f"(standard deviation of a number between draws); the mean of the 16 chunks has error "
           f"{vla_chunk_error(draws.mean(axis=0)):.4f}")
 """))
