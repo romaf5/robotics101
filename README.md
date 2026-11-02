@@ -11,7 +11,7 @@ the repository.
 
 **Notebooks 1 to 3 (Parts 1 to 13) are complete**: `01_geometry.ipynb`, `02_physics_and_control.ipynb` and
 `03_planning_and_estimation.ipynb` are committed with their outputs, and every Part of them has its narrated
-video. Notebooks 4 and 5 are being written. A Part marked *written* has its notebook section and its video in
+video. Notebooks 4 and 5 are being written; Parts 16, 18 and 20 of them are written. A Part marked *written* has its notebook section and its video in
 the repository; a Part marked *coming* does not exist yet. This table is regenerated as notebooks land.
 
 | Notebook | Part | Topic | State |
@@ -31,11 +31,11 @@ the repository; a Part marked *coming* does not exist yet. This table is regener
 | | 13 | Perception: cameras, depth, point clouds | complete |
 | `04_learning_to_act.ipynb` | 14 | RL for robots | coming |
 | | 15 | Sim-to-real | coming |
-| | 16 | Imitation learning: behaviour cloning and DAgger | coming |
+| | 16 | Imitation learning: behaviour cloning and DAgger | written |
 | | 17 | Action chunking and ACT | coming |
-| | 18 | Diffusion and flow-matching policies | coming |
+| | 18 | Diffusion and flow-matching policies | written |
 | `05_the_frontier.ipynb` | 19 | Vision-language-action models | coming |
-| | 20 | World models | coming |
+| | 20 | World models | written |
 | | 21 | Humanoids and whole-body control | coming |
 | | 22 | The map: comparison, decision guide, reading list, final quiz | coming |
 
@@ -149,8 +149,10 @@ installed). On macOS nothing is set.
 
 Training that takes under about two minutes on a laptop runs live in the notebook. Longer training, which
 notebooks 4 and 5 need as their Parts land, is done ahead of time with the same code by a script in
-`tools/train/`, and ships as a small checkpoint in `checkpoints/`. So far there is one: `latent_cartpole.pt`, the
-world model for Part 20, written by `tools/train/nb5_worldmodel.py`. Notebooks 4 and 5 already have the cell that
+`tools/train/`, and ships as a small checkpoint in `checkpoints/`: notebook 4's are written by `tools/train/nb4.py`
+(the walker's, for now, by `tools/train/nb4_walker.py`), and `tools/train/README.md` lists every entry with its
+metric, threshold and run time; Part 20's world model, `latent_cartpole.pt`, is written by
+`tools/train/nb5_worldmodel.py`. Notebooks 4 and 5 already have the cell that
 chooses, `TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True` retrains instead.
 Starting Jupyter with `R101_TRAIN=1` makes it `True`.
 
