@@ -1,11 +1,12 @@
 """Part 14 - RL for robots.
 
 Hook: Part 9's MPPI simulated 256 futures before every decision, with the equations in hand; take them away and give
-the robot only a score: can trial and error teach it?  Act 1: 128 copies of the cart-pole, one policy, stepped
-together; the swing-up reward; the policy after 100,000 steps of PPO (every cart drives off its rail), after 300,000
-(the poles spin) and after 1.5 million (every pole swings up once and stays).  Act 2: one round of PPO (collect,
-advantages, update) and the rule for episode ends: after a failure the future is worth zero, after a time limit the
-value of the state reached stands in for it; the value targets of both, computed by GAE.  Act 3: the walker and the
+the robot only a score: can trial and error teach it?  Act 1: 128 of the 256 cart-poles of training, practising
+with one policy, stepped together; the swing-up reward; test runs of the policy after 100,000 steps of PPO (every
+cart drives off its rail), after 300,000 (the poles spin) and after 1.5 million (every pole swings up once and
+stays).  Act 2: one round of PPO (collect, advantages, update) and the rule for episode ends: after a failure the
+future is worth zero, after a time limit the value of the state reached stands in for it; the value targets of both,
+computed by GAE.  Act 3: the walker and the
 reward as its specification: velocity only (a bounding run on a stiff leg), the walking reward alone, the walking
 reward with a symmetry loss in training (a walk), and where the walk's reward goes.  Act 4: PD targets instead of
 torques: a cheaper walk with lower feet, but not a smoother one.  Takeaway, then the loop with plan and control lit.
@@ -44,37 +45,49 @@ assert FUTURES.shape == (256, 51, 4)                   # "two hundred and fifty 
 POLE = 0.5                                             # m, the pole length of every cart-pole here
 
 
-# ---- Act 1: train the swing-up as the notebook does, keeping the policy at 100,000 and 300,000 steps
+# ---- Act 1: train the swing-up as the notebook does, keeping the policy at 100,000 and 300,000 steps, and the
+# first seconds of what the first `show` of the copies in training did (their observations [p, cos, sin])
 class Snapshots:
-    """A vectorised environment that passes every call through and keeps copies of the policy at the given steps."""
+    """A vectorised environment that passes every call through, keeps copies of the policy at the given steps, and
+    records the observations of its first `show` environments over the first `keep` steps (and the reset before)."""
 
-    def __init__(self, env, model, obs_norm, at):
+    def __init__(self, env, model, obs_norm, at, keep=0, show=0):
         self.env, self.model, self.obs_norm, self.at = env, model, obs_norm, sorted(at)
         self.steps, self.saved = 0, []
+        self.keep, self.show, self.practice = keep, show, []
 
     def __getattr__(self, name):
         return getattr(self.env, name)
 
     def reset(self, env_ids=None):
-        return self.env.reset(env_ids)
+        obs = self.env.reset(env_ids)
+        if not self.practice and self.keep:
+            self.practice.append(obs[:self.show, :3].clone())
+        return obs
 
     def step(self, action):
         while self.at and self.steps >= self.at[0]:
             self.saved.append((self.steps, copy.deepcopy(self.model), copy.deepcopy(self.obs_norm)))
             self.at.pop(0)
         self.steps += self.env.n
-        return self.env.step(action)
+        out = self.env.step(action)
+        if len(self.practice) <= self.keep:     # what the copies do while they practise (a reset one starts again)
+            self.practice.append(out[0][:self.show, :3].clone())
+        return out
 
 
 torch.manual_seed(0)
 np.random.seed(0)
 import random  # noqa: E402
 random.seed(0)                                         # seed_everything(0), as the notebook's cell
+N_GRID = 128                                           # "a hundred and twenty eight of them"
 _model, _norm = ActorCritic(5, 1), RunningNorm(5)
-_env = Snapshots(BatchedCartPole(256, task="swingup", seed=0), _model, _norm, [100_000, 300_000])
+_env = Snapshots(BatchedCartPole(256, task="swingup", seed=0), _model, _norm, [100_000, 300_000], keep=500,
+                 show=N_GRID)
 _model, _norm, SWING_LOG = ppo_train(_env, 1_500_000, lr=1e-3, seed=0, model=_model, obs_norm=_norm)
 STAGES = [(s, m, n) for s, m, n in _env.saved] + [(SWING_LOG["steps"][-1], _model, _norm)]
-N_GRID = 128                                           # "a hundred and twenty eight of them"
+PRACTICE = torch.stack(_env.practice).numpy()          # (501, 128, 3): the first 10 s of 128 of the 256 copies
+assert PRACTICE.shape == (501, N_GRID, 3) and _env.n == 256    # "128 of the 256 copies in training"
 
 
 @torch.no_grad()
@@ -85,22 +98,25 @@ def swing_trace(model, obs_norm, n=N_GRID, seed=12345):
     env = BatchedCartPole(n, task="swingup", seed=seed)
     obs = env.reset()
     policy = ppo_policy(model, obs_norm)
-    trace, crashed = [obs], torch.zeros(n, dtype=torch.bool)
-    for _ in range(env.episode_steps):
+    trace, crashed, left_at = [obs], torch.zeros(n, dtype=torch.bool), np.full(n, -1)
+    for t in range(env.episode_steps):
         obs, _, terminated, truncated, info = env.step(policy(obs, env))
         reached = torch.where((terminated | truncated)[:, None], info["final_obs"], obs)
         trace.append(torch.where(crashed[:, None], trace[-1], reached))
+        left_at[(terminated & ~crashed).numpy()] = t + 1
         crashed |= terminated
     trace = torch.stack(trace).numpy()
     angle = np.arctan2(trace[..., 2], trace[..., 1])
     held = (np.abs(angle[-50:]) < 0.2).all(0) & ~crashed.numpy()
     turns = np.abs(np.unwrap(angle, axis=0)[-1] - angle[0]) / (2 * np.pi)
-    return {"trace": trace, "crashed": crashed.numpy(), "held": held, "turns": turns}
+    return {"trace": trace, "crashed": crashed.numpy(), "held": held, "turns": turns, "left_at": left_at}
 
 
 TRACES = [swing_trace(m, n) for _, m, n in STAGES]
 assert [s for s, _, _ in STAGES][:2] == [100_096, 300_032]          # the first rollouts at or past 100k and 300k
 assert TRACES[0]["crashed"].all()                                    # "every cart drives off the end of its rail"
+LEFT_A = TRACES[0]["left_at"]                                        # the step at which each cart left its rail
+assert LEFT_A.max() - LEFT_A.min() <= 10 and LEFT_A.max() <= 95      # all within 0.2 s: shown in one half-speed run
 assert not TRACES[1]["crashed"].any() and np.median(TRACES[1]["turns"]) >= 3   # "the poles spin round and round"
 assert TRACES[2]["held"].all() and np.allclose(np.median(TRACES[2]["turns"]), 0.5, atol=0.05)   # "swings up once"
 assert SWING_LOG["steps"][-1] >= 1_500_000                           # "one and a half million steps"
@@ -130,6 +146,11 @@ assert P_M["torque_change"] > W_M["torque_change"]                    # "its tor
 assert WALK[2]["ppo"]["mirror_coef"] > 0 and FAST[2]["ppo"]["mirror_coef"] == 0
 W_WEIGHTS, V_WEIGHTS = WALK[2]["reward_weights"], FAST[2]["reward_weights"]
 TERMS = ("forward", "speed", "alive", "effort", "flight", "upright", "clock")
+PENALTY_TERMS = ("effort", "flight", "upright")                       # terms the reward subtracts
+assert [TERMS[k] for k in (1, 2, 3, 5, 6)] == ["speed", "alive", "effort", "upright", "clock"]   # the rows named
+_terms = VecWalker(1, reward_weights=W_WEIGHTS).reward(np.ones(1), np.ones(1, bool), np.full(1, 0.3),
+                                                      np.full((1, 6), 20.0), np.zeros((1, 2), bool), np.zeros(1))[1]
+assert all((_terms[k][0] < 0) == (k in PENALTY_TERMS) for k in TERMS if W_WEIGHTS[k])   # the dials' minus signs
 
 
 def walker_frames(policy, seconds=3.2, start=150, every=5, size=(560, 296)):
@@ -180,6 +201,11 @@ def pct(x):
     return f"{100 * x:.0f}%"
 
 
+def signed(x, places):
+    """x with its sign, a true minus sign for a negative number: +67, \u22121.2."""
+    return f"{x:+.{places}f}".replace("-", "\u2212")
+
+
 def inside(*mobs):
     """Assert that every mobject lies in the safe area (|x| <= 6.6, |y| <= 3.5)."""
     for m in mobs:
@@ -216,6 +242,19 @@ def player(frames, height):
         m.pixel_array = rgba[k]
         m.orig_alpha_pixel_array = rgba[k][:, :, 3].copy()
     image.show = show
+    image.frames = len(rgba)
+    return image
+
+
+def keep_playing(image, fps=25):
+    """Give a player an updater that runs its clip on in real time, round and round, under whatever else plays (and
+    through waits); remove it with image.clear_updaters()."""
+    image.clock = 0.0
+
+    def tick(m, dt):
+        m.clock += dt
+        m.show(m, (m.clock * fps) % (m.frames - 1) / (m.frames - 1))
+    image.add_updater(tick)
     return image
 
 
@@ -225,15 +264,18 @@ def block(text, color=INK, width=3.0, height=0.9, size=30):
 
 
 def dials(weights, at, length=2.6, color=EMPH):
-    """The reward's weights as horizontal bars (upright's 5.0 the longest), with their names and values."""
+    """The reward's weights as horizontal bars (upright's 5.0 the longest), with their names and values; the weights of
+    the three penalties (the reward subtracts their terms) in the penalty colour and with a minus sign."""
     rows = VGroup()
     for i, name in enumerate(TERMS):
         y = at[1] - 0.48 * i
         w = float(weights.get(name, 0.0))
+        cost = w and name in PENALTY_TERMS
         tag = T(name, size=28, color=INK if w else MUTED).move_to([at[0], y, 0], aligned_edge=RIGHT)
         bar = Rectangle(width=max(0.02, length * w / 5.0), height=0.28, stroke_width=0)
-        bar.set_fill(color if w else FAINT, 0.9).move_to([at[0] + 0.2, y, 0], aligned_edge=LEFT)
-        value = T(f"{w:g}", size=26, color=INK if w else MUTED).next_to(bar, RIGHT, buff=0.15)
+        bar.set_fill((F_C if cost else color) if w else FAINT, 0.9).move_to([at[0] + 0.2, y, 0], aligned_edge=LEFT)
+        value = T(f"\u2212{w:g}" if cost else f"{w:g}", size=26, color=INK if w else MUTED)
+        value.next_to(bar, RIGHT, buff=0.15)
         rows.add(VGroup(tag, bar, value))
     return rows
 
@@ -249,7 +291,7 @@ class Part14(R101Scene):
         end_act(self)
         with self.say("Reinforcement learning works for robots because simulation is cheap. And the robot does "
                       "exactly what its reward and its training ask for, nothing more.") as tr:
-            takeaway(self, "The robot does what you reward, nothing more.", keep=[self.header],
+            takeaway(self, "The robot does what reward and training ask, no more.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
         with self.say("These policies fill the plan and control boxes, handed the simulator's true state. Next: what "
                       "happens when the real robot is not the simulator."):
@@ -296,20 +338,28 @@ class Part14(R101Scene):
     # ------------------------------------------------------------------------------------------------- act 1
     def practice(self):
         cols, rows, cell_w, cell_h = 16, 8, 0.78, 0.62
-        small = VGroup()
-        for k in range(N_GRID):
-            c, r = k % cols, k // cols
-            centre = np.array([(c - (cols - 1) / 2) * cell_w, 1.3 - r * cell_h, 0])
-            o = TRACES[0]["trace"][0, k]
-            small.add(VGroup(Line(centre + [-0.32, 0, 0], centre + [0.32, 0, 0], color=FAINT, stroke_width=1.5),
-                             cartpole(o[0], o[1], o[2], centre, 0.6, width=2)))
-        count = T("128 copies, one policy, stepped together", size=32).move_to([0, 2.6, 0])
+        centres = [np.array([(k % cols - (cols - 1) / 2) * cell_w, 1.3 - (k // cols) * cell_h, 0])
+                   for k in range(N_GRID)]
+        half = 0.32                                                       # each small rail stands for the whole rail
+
+        def grid(t):
+            """The 128 copies after t steps of training, each on its own small rail (+-2.4 m drawn as +-0.32; the
+            cart and pole drawn larger than that, at 0.6 units per metre, so that they show)."""
+            return VGroup(*[VGroup(Line(c + [-half, 0, 0], c + [half, 0, 0], color=FAINT, stroke_width=1.5),
+                                   cartpole(o[0] * half / 2.4 / 0.6, o[1], o[2], c, 0.6, width=2))
+                            for c, o in zip(centres, PRACTICE[t])])
+
+        small = grid(0)
+        count = T("128 of the 256 copies in training: one policy, stepped together", size=32).move_to([0, 2.6, 0])
         inside(small, count)
         with self.say("Trial and error needs a lot of trials, so the robot practises in simulation, in many copies at "
                       "once. Here are a hundred and twenty eight of them, all running one policy.") as tr:
-            self.play(LaggedStart(*[FadeIn(s) for s in small], lag_ratio=0.01), run_time=2.5)
-            self.play(FadeIn(count), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            self.play(LaggedStart(*[FadeIn(s) for s in small], lag_ratio=0.01), FadeIn(count), run_time=2.5)
+            run = tr.get_remaining_duration()                             # the first seconds of training, real time
+            steps = int(round(run / 0.02))
+            assert steps < len(PRACTICE), (steps, len(PRACTICE))
+            self.play(UpdateFromAlphaFunc(small, lambda m, a: m.become(grid(int(round(a * steps))))),
+                      rate_func=linear, run_time=run)
 
         at, scale = np.array([0.0, -1.2, 0]), 2.0                        # one rail for all of them: 2.4 m = 4.8 units
         extent = max(float(np.abs(t["trace"][..., 0]).max()) for t in TRACES) + POLE   # m: the farthest cart or pole
@@ -317,7 +367,8 @@ class Part14(R101Scene):
         rail = VGroup(Line(at + [-2.4 * scale, 0, 0], at + [2.4 * scale, 0, 0], color=MUTED, stroke_width=3),
                       *[Line(at + [s * 2.4 * scale, -0.15, 0], at + [s * 2.4 * scale, 0.15, 0], color=MUTED,
                              stroke_width=3) for s in (-1, 1)])
-        rail_tag = label("one rail, all 128 drawn on it; grey: left the rail", size=26).move_to([0, -2.95, 0])
+        rail_tag = label("test runs, without exploration noise: all 128 on one rail; grey: left the rail",
+                         size=26).move_to([0, -2.95, 0])
         formula = MathTex(r"r = 0.04 + 0.96 \cdot \text{upright} \cdot \text{centred} \cdot \text{gentle}",
                           font_size=40).move_to([0, 2.55, 0])
         floor = label("never below 0.04", size=28, color=EMPH).next_to(formula, DOWN, buff=0.2)
@@ -332,26 +383,35 @@ class Part14(R101Scene):
         shown = overlay(0, 0)
         with self.say("The score is high when the pole is up and the cart is near the middle, and never below a small "
                       "floor.") as tr:
-            self.play(FadeOut(count), ReplacementTransform(small, shown), Create(rail), FadeIn(rail_tag), run_time=2.0)
-            self.play(Write(formula), run_time=1.5)
+            self.play(FadeOut(count), ReplacementTransform(small, shown), Create(rail), run_time=2.0)
+            self.play(Write(formula), FadeIn(rail_tag), run_time=1.5)          # the tag once the grid has gone
             self.play(FadeIn(floor), run_time=max(0.6, tr.get_remaining_duration()))
-        def stage(k, tag, tr, extra=()):
-            """Show the policy of stage k for one episode (250 steps, 5 s, real time) under its tag."""
-            stage_tag = T(tag, size=32, color=LEARN_C).move_to([4.6, 0.9, 0])
+        def stage(k, tag, tr, steps=250, speed=1.0, start=0.0, extra=()):
+            """Show the test runs of stage k under its tag: their first `steps` control steps of 0.02 s, played at
+            `speed` times real time from about the fraction `start` of the narration line."""
+            stage_tag = VGroup(T(tag, size=32, color=LEARN_C),
+                               label("real time" if speed == 1 else "half speed", size=26))
+            stage_tag.arrange(DOWN, buff=0.15).move_to([4.6, 0.75, 0])
+            assert speed in (0.5, 1.0) and inside(stage_tag)
             self.play(*extra, FadeIn(stage_tag), shown.animate.become(overlay(k, 0)), run_time=0.8)
-            self.play(UpdateFromAlphaFunc(shown, lambda m, a: m.become(overlay(k, int(round(a * 250))))),
-                      rate_func=linear, run_time=5.0)
+            self.until(tr, start)
+            self.play(UpdateFromAlphaFunc(shown, lambda m, a: m.become(overlay(k, int(round(a * steps))))),
+                      rate_func=linear, run_time=0.02 * steps / speed)
             self.wait(max(0.1, tr.get_remaining_duration()))
             return stage_tag
 
         with self.say("After a hundred thousand steps of training, the policy has learned that pushing hard swings the "
                       "pole, and every cart drives off the end of its rail.") as tr:
-            tag = stage(0, f"after {STAGES[0][0]:,} steps", tr, [FadeOut(VGroup(formula, floor))])
+            # at half speed, from the start of the episodes until just after the last cart has left its rail, timed
+            # so that the carts leave on "every cart drives off" (about 0.75 of the line)
+            off = 0.02 * float(np.median(LEFT_A)) / 0.5
+            tag = stage(0, f"after {STAGES[0][0]:,} steps", tr, steps=int(LEFT_A.max()) + 5, speed=0.5,
+                        start=0.75 - off / tr.duration, extra=[FadeOut(VGroup(formula, floor))])
         self.play(FadeOut(tag), run_time=0.4)
         with self.say("After three hundred thousand, the carts stay on, and the poles spin round and round. Each turn "
                       "passes the top and earns a little. It is a trap: better than anything so far, and far from the "
                       "goal.") as tr:
-            tag = stage(1, f"after {STAGES[1][0]:,} steps", tr)
+            tag = stage(1, f"after {STAGES[1][0]:,} steps", tr, speed=0.5)          # the whole episode, half speed
         self.play(FadeOut(tag), run_time=0.4)
         with self.say("After one and a half million steps, every pole swings up once and stays there. No one told it "
                       "how.") as tr:
@@ -386,6 +446,8 @@ class Part14(R101Scene):
         with self.say("Update: nudge the policy towards the better actions, but not too far, which is what PPO's "
                       "clipping is for. Then collect again with the new policy.") as tr:
             self.play(Create(arrows[1]), Indicate(update, color=EMPH), FadeIn(notes[2]), run_time=1.5)
+            self.until(tr, 0.36)                                     # "but not too far": the clipped epochs
+            self.play(Indicate(notes[2], color=EMPH, scale_factor=1.1), run_time=1.5)
             self.until(tr, 0.75)
             self.play(Create(arrows[2]), Indicate(collect, color=EMPH), run_time=1.5)
         self.wait(0.6)
@@ -398,10 +460,11 @@ class Part14(R101Scene):
             boxes = VGroup(*[Square(size, color=MUTED, stroke_width=2).move_to([x0 + k * (size + gap), y, 0])
                              for k in range(10)])
             rewards = VGroup(*[T("1", size=28, color=MUTED).move_to(b) for b in boxes])
-            cut = DashedLine(boxes[4].get_right() + [gap / 2, 0.55, 0], boxes[4].get_right() + [gap / 2, -0.55, 0],
-                             color=end_color, stroke_width=4)
+            cut = VGroup(*[DashedLine(boxes[k].get_right() + [gap / 2, 0.55, 0],
+                                      boxes[k].get_right() + [gap / 2, -0.55, 0], color=end_color, stroke_width=4)
+                           for k in (4, 9)])                                 # an end after every fifth step
             name = T(tag, size=30).next_to(boxes, UP, buff=0.8).align_to(boxes, LEFT)   # above the end's label
-            end = label(end_text, size=26, color=end_color).next_to(cut, UP, buff=0.12)
+            end = label(end_text, size=26, color=end_color).next_to(cut[0], UP, buff=0.12)
             targets = VGroup(*[T(f"{v:.1f}" if v < 9.95 else "10", size=28, color=EST_C).next_to(b, DOWN, buff=0.15)
                                for v, b in zip(values, boxes)])
             return boxes, rewards, cut, name, end, targets
@@ -411,7 +474,7 @@ class Part14(R101Scene):
         key = VGroup(label("in each square: the reward of the step", size=26),
                      label("below it: its value target (gamma 0.9, an exact critic)", size=26))
         key.arrange(DOWN, buff=0.1).move_to([0, -3.05, 0])
-        inside(*top[:2], *bottom[:2], key)
+        inside(*top[:3], *bottom[:3], key)
         with self.say("One detail matters on robots. An episode can end because the robot failed, or only because the "
                       "clock ran out.") as tr:
             self.play(FadeIn(VGroup(*top[:2], top[3])), FadeIn(VGroup(*bottom[:2], bottom[3])), run_time=1.2)
@@ -463,15 +526,19 @@ class Part14(R101Scene):
         inside(walk_dial, command)
         with self.say("Ask instead for a speed of one point two metres a second, for staying up, little effort, an "
                       "upright body, and feet in time with a clock.") as tr:
-            self.play(FadeOut(fast_stats), dial.animate.become(walk_dial), run_time=2.5)
-            self.play(FadeIn(command), run_time=max(0.6, tr.get_remaining_duration()))
+            self.play(FadeOut(fast_stats), FadeOut(fast), dial.animate.become(walk_dial), run_time=2.5)
+            self.play(FadeIn(command), Indicate(dial[1][0], color=EMPH), run_time=1.2)      # the speed term
+            for k, at in ((2, 0.44), (3, 0.555), (5, 0.65), (6, 0.8)):  # staying up, effort, upright, the clock
+                self.until(tr, at)
+                self.play(Indicate(dial[k][0], color=EMPH), run_time=0.7)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         limp = player(FRAMES["limp"][0], height).move_to(where)
         limp_stats = clip_tag("the walking reward alone", f"steps {L_M['step_length_right']:.2f} m and "
                               f"{L_M['step_length_left']:.2f} m")
         inside(limp, limp_stats)
         with self.say("Trained on that reward alone, it walks at the right speed, but it limps: one leg does the "
                       "stepping, and the other foot never gets ahead of the hip.") as tr:
-            self.play(FadeOut(fast), FadeIn(limp), FadeIn(limp_stats), run_time=0.8)
+            self.play(FadeIn(limp), FadeIn(limp_stats), run_time=0.8)
             self.play(UpdateFromAlphaFunc(limp, limp.show), rate_func=linear, run_time=3.2)
             self.play(UpdateFromAlphaFunc(limp, limp.show), rate_func=linear,
                       run_time=max(1.0, tr.get_remaining_duration()))
@@ -480,14 +547,21 @@ class Part14(R101Scene):
         walk_stats = clip_tag("and the symmetry loss", f"steps {W_M['step_length_right']:.2f} m and "
                               f"{W_M['step_length_left']:.2f} m")
         prior = VGroup(T("symmetry loss, in training only:", size=28, color=LEARN_C),
-                       MathTex(r"\mu(\text{mirror}(o)) \approx \text{mirror}(\mu(o))", font_size=38, color=LEARN_C))
+                       MathTex(r"\mu(\text{mirror}(o))", r"\approx", r"\text{mirror}(\mu(o))", font_size=38,
+                               color=LEARN_C))                       # its two sides, [1][0] and [1][2]
         prior.arrange(DOWN, buff=0.15).move_to([3.4, -2.3, 0])
         inside(walk_stats, prior)
-        with self.say("Nothing in the reward says the two legs should take equal turns. A symmetry loss in training "
-                      "says it: in the mirrored state, act as the mirror image of what you do now. With it, both legs "
-                      "walk.") as tr:
+        with self.say("Nothing in the reward says the two legs should share the work equally. A symmetry loss in "
+                      "training says it: in the mirrored state, act as the mirror image of what you do now. With it, "
+                      "both legs walk.") as tr:
+            keep_playing(limp)                                       # the limp walks on under the first sentences
             self.play(FadeIn(prior), run_time=1.2)
-            self.until(tr, 0.7)
+            self.until(tr, 0.5)                                      # "in the mirrored state"
+            self.play(Indicate(prior[1][0], color=EMPH, scale_factor=1.15), run_time=1.2)
+            self.until(tr, 0.66)                                     # "the mirror image of what you do now"
+            self.play(Indicate(prior[1][2], color=EMPH, scale_factor=1.15), run_time=1.2)
+            self.until(tr, 0.84)                                     # "With it, both legs walk"
+            limp.clear_updaters()
             self.play(FadeOut(before), FadeIn(walk), FadeIn(walk_stats), run_time=0.8)
             self.play(UpdateFromAlphaFunc(walk, walk.show), rate_func=linear,
                       run_time=max(1.5, tr.get_remaining_duration()))
@@ -502,7 +576,7 @@ class Part14(R101Scene):
             bar = Rectangle(width=length, height=0.5, stroke_width=0).set_fill(EMPH if share > 0 else F_C, 0.9)
             bar.move_to([zero, y, 0], aligned_edge=LEFT if share > 0 else RIGHT)
             tag = T(name, size=32).move_to([zero - 0.3 - (0 if share > 0 else length), y, 0], aligned_edge=RIGHT)
-            value = T(f"{100 * share:+.0f}%" if abs(share) >= 0.015 else f"{100 * share:+.1f}%", size=30)
+            value = T(f"{signed(100 * share, 0 if abs(share) >= 0.015 else 1)}%", size=30)
             value.move_to([zero + (length if share > 0 else 0) + 0.25, y, 0], aligned_edge=LEFT)
             chart.add(VGroup(tag, bar, value))
         title = T("where the walk's reward goes (20 episodes)", size=32).move_to([0, 2.5, 0])

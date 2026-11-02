@@ -62,7 +62,7 @@ import copy, inspect
 from r101.envs.cartpole import BatchedCartPole
 from r101.learn import hub                         # the shipped checkpoints, loaded with clear errors if one is missing
 from r101.learn.adapt import ppo_policy            # (obs, env) -> the deterministic action of a PPO network
-torch.set_num_threads(2)    # the training registry found 2 threads the fastest for these runs, and trained with 2
+torch.set_num_threads(2)    # Part 14 trains with 2 threads, as the training registry did
 """))
 
 # ------------------------------------------------------------------------------------------------------ 14.1
@@ -191,12 +191,42 @@ CELLS.append(md(r"""
 ## 14.2 Thousands of robots at once
 
 PPO learns **on-policy**: every update is computed from experience collected with the current policy, and then that
-experience is thrown away. A swing-up takes about a million and a half steps of it. Stepped one at a time in Python,
-one cart-pole manages a few thousand steps a second at best (the first row of the measurement below gives your
-machine's number); at two thousand a second, the simulation alone would take twelve and a half minutes.
+experience is thrown away. A swing-up takes about a million and a half steps of it. Collected one step at a time,
+every step needs at least two calls: one of the policy network, for the action (and the critic's value), and one of
+the simulator. The next cell times exactly that loop, for one cart-pole and the untrained network of 14.3:
+"""))
 
-But the physics of a thousand cart-poles is the same arithmetic on a thousand numbers. Write the equations of
-motion with tensor operations, give every quantity one entry per environment, and all of them advance in one call:
+CELLS.append(code(r"""
+@torch.no_grad()
+def one_at_a_time14(seconds, repeats=3):
+    '''Seconds per step of a learner that collects one step at a time: a call of the untrained policy network of 14.3
+    (action, log-probability, value), then a step of one cart-pole; the best of `repeats` timings of `seconds` each.'''
+    from r101.learn.ppo import ActorCritic                  # the network 14.3 shows: two hidden layers of 64 units
+    env, net = BatchedCartPole(1, task="swingup", seed=0), ActorCritic(5, 1)
+    obs, best = env.reset(), float("inf")
+    for _ in range(repeats):
+        steps, start = 0, time.perf_counter()
+        while time.perf_counter() - start < seconds:
+            action, log_prob, value = net.act(obs)          # one call of the network
+            obs, *_ = env.step(action)                      # one step of the simulator
+            steps += 1
+        best = min(best, (time.perf_counter() - start) / steps)
+    return best
+
+
+torch.set_num_threads(2)                                    # as in the training below
+one14 = one_at_a_time14(0.5 if not FAST else 0.05)
+print(f"one cart-pole, a network call and a simulator step at a time: {1e3 * one14:.2f} ms per step")
+print(f"the swing-up's 1.5 million steps at that rate: {1.5e6 * one14 / 60:.0f} minutes")
+"""))
+
+CELLS.append(md(r"""
+Most of that time goes into making the calls, not into arithmetic: a step of one cart-pole is a few dozen operations
+on four numbers, and the network has two small hidden layers. (The throughput measurement below shows it for the
+simulator: a step of 256 cart-poles costs a small multiple of a step of one.) So make every call do more work. The
+physics of a thousand cart-poles is the same arithmetic on a thousand numbers: write the equations of motion with
+tensor operations, give every quantity one entry per environment, and all of them advance in one call (one call of
+the network, likewise, acts for all of them, as 14.3's rollouts do):
 """))
 
 CELLS.append(src("envs.cartpole", "cartpole_dynamics_torch"))
@@ -239,8 +269,9 @@ reward and the masks are one tensor each.
 
 How much does that buy, and on which device? The next cell steps $N$ cart-poles with random commands for a tenth of
 a second (three times, keeping the best) at each of several sizes, on the CPU and, if this machine has one, on its
-GPU (`DEVICE`, from the setup cell). For comparison it also draws, as a dashed line, a measurement made on a desktop
-NVIDIA GPU when this environment was built; that line is not measured on your machine.
+GPU (`DEVICE`, from the setup cell). For comparison it also draws, as a dashed line, a measurement made when this
+environment was built, on a desktop CUDA GPU under WSL2 (Windows' Linux layer, where launching work on the GPU is
+slow); that line is not measured on your machine.
 """))
 
 CELLS.append(code(r"""
@@ -283,9 +314,9 @@ fig, ax = plt.subplots(figsize=(8.5, 4.2))
 for (name, rates), colour in zip(throughput_14.items(), PALETTE):
     ax.plot(SIZES_14, rates, "o-", color=colour, label=f"{name}, measured here" + (" (2 threads)" if name == "cpu" else ""))
 ax.plot(list(CUDA_REFERENCE_14), list(CUDA_REFERENCE_14.values()), "s--", color=MUTED,
-        label="a desktop CUDA GPU, measured when the environment was built")
+        label="a desktop CUDA GPU under WSL2 (slow kernel launches),\nmeasured when the environment was built")
 ax.axvline(256, color=INK2, lw=1, ls=":")
-ax.text(256 * 1.15, 3e2, "256: the size\nPPO trains with below", color=INK2, fontsize=9)
+ax.text(256 * 1.15, 3e2, "256: the size PPO\ntrains with in 14.4", color=INK2, fontsize=9)
 ax.set(xscale="log", yscale="log")
 finish(ax, "Cart-pole steps per second against the number of environments", "environments stepped together",
        "environment steps per second", legend=False)
@@ -310,14 +341,14 @@ CELLS.append(md(r"""
   arithmetic itself begins to count and the curve bends over.
 * A GPU pays a larger fixed cost per step: every tensor operation is a separate launch of a small program on the
   GPU (about 85 per step, counted when the environment was built), and launching costs more than the arithmetic of a
-  few hundred cart-poles. So at small $N$ the GPU is **slower** than the CPU, by a large factor on the dashed curve,
-  and it overtakes only at tens of thousands of environments, where it finally has enough work per launch. If your
-  machine has a GPU (on a Mac, `mps`), compare its measured curve with the CPU's at 256 and at the right-hand end.
-* That is why GPU simulators run thousands of robots at once: their advantage exists only at that scale. For the
-  sizes trained in this Part the CPU is at least as fast in the measurements above (check your own GPU's curve at
-  256, if the plot has one), and the networks (two hidden layers of 64 units) are too small to gain from a GPU
-  either; when the PPO code of this notebook was built, a whole swing-up training ran several times slower on a
-  desktop GPU than on its CPU. **So every training run in this Part uses the CPU**
+  few hundred cart-poles. On the machine of the dashed curve the GPU is **slower** than the CPU at small $N$, by a
+  large factor, and it overtakes only at tens of thousands of environments, where it finally has enough work per
+  launch. If your machine has a GPU (on a Mac, `mps`), its own measured curve says where it crosses: compare it with
+  the CPU's at 256 and at the right-hand end.
+* That is why GPU simulators run thousands of robots at once: a GPU needs that much work per launch to pay for its
+  launches. For the sizes trained in this Part the CPU is at least as fast in the measurements above (check your own
+  GPU's curve at 256, if the plot has one), and the networks are small (two hidden layers of 64 units), the same
+  kind of light work per operation as the cart-pole's step. **So every training run in this Part uses the CPU**
   (`BatchedCartPole(..., device="cpu")`, the default), whatever `DEVICE` says.
 """))
 
@@ -547,11 +578,12 @@ depending on a clock the critic cannot see.
 
 The update itself is the clipped surrogate of the PPO paper, with two differences. The first is the distribution:
 `model.dist` returns independent Gaussians and the log-probability of an action vector is summed over its
-components. The second is optional and off by default: given `mirror_action`, the last lines of the loop add a
-**symmetry loss**, which asks the policy to act in the mirror image of a state as the mirror image of what it does in
-the state itself (Yu, Turk and Liu, *Learning Symmetric and Low-energy Locomotion*, SIGGRAPH 2018). The cart-pole
-never uses it; the walker of 14.6 does, and 14.7 shows why. Advantages are normalised over the batch, so the size of
-a step does not depend on the scale of the rewards, and the entropy bonus is 0 by default.
+components. The second is optional and off by default: given `mirror_action`, the `if mirror_action is not None`
+lines, just before the optimiser step, add a **symmetry loss**, which asks the policy to act in the mirror image of a
+state as the mirror image of what it does in the state itself (Yu, Turk and Liu, *Learning Symmetric and Low-energy
+Locomotion*, SIGGRAPH 2018). The cart-pole never uses it; the walker of 14.6 does, and 14.7 shows why. Advantages
+are normalised over the batch, so the size of a step does not depend on the scale of the rewards, and the entropy
+bonus is 0 by default.
 """))
 
 CELLS.append(src("learn.ppo", "ppo_update"))
@@ -721,7 +753,8 @@ shipped = hub.load_ppo("cartpole_swingup.pt")
 shipped_metrics = shipped[3]
 print(f"\nthe shipped cartpole_swingup.pt (the same setting, training seed {shipped[2]['seed']}), as stored: "
       f"return {shipped_metrics['return']:.1f}, held {shipped_metrics['upright']:.2f}, trained in "
-      f"{shipped_metrics['train_wall_seconds']:.0f} s on {shipped_metrics['threads']} threads")
+      f"{shipped_metrics['train_wall_seconds']:.0f} s on {shipped_metrics['threads']} threads (wall time on the "
+      f"machine that built it, under load)")
 
 fig, ax = plt.subplots(figsize=(9, 3.8))
 millions = lambda steps: np.array(steps) / 1e6
@@ -810,8 +843,8 @@ when the PPO code was built: 256 environments rather than 1,024 (for the same nu
 updates) and a learning rate of $10^{-3}$ rather than $3\cdot10^{-4}$. With the textbook values (1,024 environments,
 $3\cdot10^{-4}$, 3 million steps) the run never leaves the spinning optimum: measured when this Part was written, it
 ended with a return of 118, no episode held, and the pole making about fourteen turns in five seconds. To try it,
-change three numbers in the training cell (256 to 1024, `1_500_000` to `3_000_000`, `1e-3` to `3e-4`); the run takes
-about twice as long as the one above.
+change three numbers in the training cell (256 to 1024, `1_500_000` to `3_000_000`, `1e-3` to `3e-4`); the run
+collects twice the steps of the one above.
 """))
 
 CELLS += quiz_cells("14.3",
@@ -1039,9 +1072,9 @@ ankles. In the pictures it walks to the right, and its right leg, nearer the cam
   vectorised contract as the cart-pole, with NumPy arrays, and `TorchEnv` hands them to `ppo_train` as tensors).
 
 The policy is PPO from 14.3, unchanged, on 64 walkers at once: rounds of 64 steps from each, 10 epochs of 32
-minibatches, a learning rate of $3\cdot10^{-4}$, 3 million steps, and the symmetry loss that 14.7 explains. That is
-about 18 to 22 minutes on one CPU thread (measured on the machine that built the file: 18 minutes alone, 22 with
-other runs beside it), too long for this notebook, so the policy is loaded from `checkpoints/walker_nominal.pt`. With
+minibatches, a learning rate of $3\cdot10^{-4}$, 3 million steps, and the symmetry loss that 14.7 explains. The
+shipped run took 22 minutes on one CPU thread of the machine that built it, under load (the next cell prints the time
+stored in the file): too long for this notebook, so the policy is loaded from `checkpoints/walker_nominal.pt`. With
 `TRAIN = True` the next cell trains it here instead, with the settings stored in that file. (Outside the notebook,
 `python tools/train/nb4.py walker_nominal` rebuilds the file itself, as every walker file of this notebook.)
 """))
@@ -1093,6 +1126,9 @@ print(f"   speed {walk14_metrics['speed']:.2f} m/s (commanded {walk14_config['co
       f"{walk14_metrics['no_fall']:.0%} of the episodes, one step of each foot every {walk14_metrics['period']:.2f} s")
 print(f"   steps: right foot {walk14_metrics['step_length_right']:.2f} m, left foot {walk14_metrics['step_length_left']:.2f} m; "
       f"some foot on the floor {1 - walk14_metrics['flight']:.2%} of the time")
+if not TRAIN:                                    # (with TRAIN, walker14 printed it before training)
+    print(f"the shipped file's training run took {hub.load_checkpoint('walker_nominal.pt')['metrics']['train_seconds'] / 60:.0f} "
+          f"minutes on one CPU thread (wall time on the machine that built it, under load)")
 """))
 
 CELLS.append(md(r"""
@@ -1319,28 +1355,71 @@ CELLS.append(md(r"""
   it learned to avoid. Only training without it can say, as the comparison with and without the symmetry loss did.
 """))
 
+CELLS.append(md(r"""
+The exercise below works on the walk's own motors. The next cell runs the same 20 episodes again and records, after
+every control step, the torque of each of the six motors and the angular velocity of its joint.
+"""))
+
+CELLS.append(code(r"""
+def motors14_record(policy_tuple, n=scaled(20, 2), seed=WALKER14_EVAL):
+    '''The six motors' torques (N m) and their joints' angular velocities (rad/s) after every control step of one
+    episode in each of n walkers under the deterministic policy of (model, obs_norm, config, ...): the steps after
+    which the episode still runs, as record_gait counts them, as two arrays (steps, 6); with the control step dt (s)
+    and the walker's mass (kg).'''
+    model, obs_norm, config = policy_tuple[:3]
+    env, act = make_walker(config, n, seed=seed), walker14_policy(model, obs_norm)
+    obs, running, torque, rate = env.reset(), np.ones(n, dtype=bool), [], []
+    for _ in range(config["episode_steps"]):
+        obs, _, terminated, truncated, _ = env.step(act(obs))
+        running &= ~(terminated | truncated)              # an ended episode has been reset: record nothing more of it
+        torque += [d.qfrc_actuator[3:].copy() for d, on in zip(env.datas, running) if on]
+        rate += [d.qvel[3:].copy() for d, on in zip(env.datas, running) if on]
+    return {"torque": np.array(torque), "rate": np.array(rate), "dt": env.dt, "mass": env.models[0].body_subtreemass[1]}
+
+
+print(f"{scaled(20, 2)} episodes of the walk, recorded: a few seconds")
+motors14 = motors14_record(walk14)
+print(f"motors14: torque (N m) and rate (rad/s), arrays of shape {motors14['torque'].shape}, one row per control "
+      f"step of {1000 * motors14['dt']:.0f} ms")
+"""))
+
 CELLS += exercise_cells("14.2",
     r"""
-### Exercise 14.2 · An energy term
+### Exercise 14.2 · An energy term, and its weight
 
 The effort term charges squared torques. A different and common choice charges **energy**. A joint that turns at an
 angular velocity $\dot q$ (rad/s) under a motor torque $\tau$ (N m) exchanges mechanical power $\tau\,\dot q$ (W)
 with its motor: positive when the motor drives the joint, negative when the motor brakes it. An electric motor
 spends energy in both cases (none of it is stored back here).
 
-Implement `energy_penalty(torque, joint_rate, dt, weight)`. `torque` and `joint_rate` are NumPy arrays of shape
-`(N, 6)`, one row per walker, in N m and rad/s; `dt` is the control step in seconds; `weight` is a positive number
-per joule. Return the reward term, an array of shape `(N,)`: for each walker, the energy its six motors spend during
-the control step, times `weight`, as a penalty. The tests check its sign and its scale; the cell after the exercise
-puts it beside the terms above.
+Implement two functions.
+
+* `energy_penalty(torque, joint_rate, dt, weight)`: `torque` and `joint_rate` are NumPy arrays of shape `(N, 6)`,
+  one row per walker (or per recorded step), in N m and rad/s; `dt` is the control step in seconds; `weight` is a
+  positive number per joule. Return the reward term, an array of shape `(N,)`: for each row, the energy the six
+  motors spend during the control step, times `weight`, as a penalty.
+* `energy_weight(joules_per_step, return_per_step, share)`: the weight to give that term so that, added to a reward,
+  it takes `share` of the return, a positive fraction such as 0.1 (the table above would print it as −10.0%).
+  `joules_per_step` is the energy the motors spend in a control step, on average; `return_per_step` is the reward
+  per step without the energy term. Count the share as the table counts a penalty's: the term over the whole return,
+  this term included.
+
+The tests check the term's sign and scale, then the share your weight gives on the walk of 14.6, with the torques
+and joint rates recorded above (`motors14`). The cell after the exercise puts both functions to work on that walk.
 """,
     r"""
 def energy_penalty(torque, joint_rate, dt, weight):
     # YOUR CODE HERE
     raise NotImplementedError
+
+
+def energy_weight(joules_per_step, return_per_step, share):
+    # YOUR CODE HERE
+    raise NotImplementedError
 """,
     r"""
-def _tests(fn):
+def _tests(fns):
+    energy_penalty, energy_weight = fns
     torque = np.array([[50.0, -20.0, 10.0, -40.0, 30.0, 5.0],
                        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                        [12.0, 8.0, -6.0, 25.0, -15.0, 9.0]])           # N m
@@ -1348,7 +1427,7 @@ def _tests(fn):
                      [1.0, -2.0, 3.0, -4.0, 5.0, -6.0],
                      [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])                  # rad/s
     before = torque.copy(), rate.copy()
-    out = fn(torque, rate, 0.008, 0.5)
+    out = energy_penalty(torque, rate, 0.008, 0.5)
     assert out is not None, "return the array of penalties"
     out = np.asarray(out, dtype=float)
     assert np.array_equal(torque, before[0]) and np.array_equal(rate, before[1]), "the inputs were changed in place"
@@ -1370,48 +1449,98 @@ def _tests(fn):
         "that is power (W) times the weight, not energy: multiply by dt for the energy of one control step (J)")
     assert np.isclose(out[0], -0.94), (f"expected -0.94 for the first walker (its motors spend 1.88 J in the 8 ms "
                                        f"step, and the weight is 0.5 per joule); got {out[0]:.4f}")
-    out2 = np.asarray(fn(torque, rate, 0.008, 1.5), dtype=float)
+    out2 = np.asarray(energy_penalty(torque, rate, 0.008, 1.5), dtype=float)
     assert np.isclose(out2[0], 3 * out[0]), "the penalty should grow in proportion to the weight"
-    out3 = np.asarray(fn(torque, rate, 0.002, 0.5), dtype=float)
+    out3 = np.asarray(energy_penalty(torque, rate, 0.002, 0.5), dtype=float)
     assert np.isclose(out3[0], out[0] / 4), "the energy of a step grows in proportion to its length dt"
+
+    # energy_weight: motors that spend 2 J a step, a reward of 3 a step without the term, a quarter asked for
+    w = energy_weight(2.0, 3.0, 0.25)
+    assert w is not None, "energy_weight: return the weight"
+    w = float(np.asarray(w))
+    assert np.isfinite(w), f"energy_weight: the weight must be a finite number, not {w}"
+    assert w > 0, (f"energy_weight: the weight is a positive number per joule; energy_penalty puts in the minus sign "
+                   f"(yours is {w:+.4f})")
+    right = 0.25 * 3.0 / (2.0 * 1.25)
+    assert not np.isclose(w, 0.25 * 3.0 / 2.0), (
+        "energy_weight: at your weight the term costs a quarter of the return without it. But adding the term lowers "
+        "the return, and the share is of the return it is part of (as in the table above: every term over the sum of "
+        "all of them, this one included)")
+    assert not np.isclose(w, 0.25 * 3.0 / (2.0 * 0.75)), (
+        "energy_weight: you added the term's cost to the return. A penalty lowers the return: with the term in it, "
+        "the return per step is return_per_step minus what the term costs")
+    assert not any(np.isclose(w, right * k) for k in (0.008, 1 / 0.008)), (
+        "energy_weight: your weight is off by a factor of 125, the number of 8 ms control steps in a second. "
+        "joules_per_step and return_per_step are both counted per control step, so the weight needs no conversion "
+        "to seconds: a weight per joule gives the same share whichever stretch of time energy and return are both "
+        "counted over")
+    assert np.isclose(w, right), (
+        f"energy_weight(2.0, 3.0, 0.25): expected 0.3 per joule (the term then costs 0.6 a step, a quarter of the "
+        f"2.4 left of the return), got {w:.4f}")
+
+    # on the walk of 14.6: your two functions together, on the recorded torques and joint rates
+    torque, rate, dt = motors14["torque"], motors14["rate"], motors14["dt"]
+    joules = np.abs(torque * rate).sum(axis=1).mean() * dt          # J the walk's motors spend per control step
+    per_step = sum(terms14.values()) / steps14                      # the walk's return per step, without the term
+    for share in (0.02, 0.25):
+        w = float(np.asarray(energy_weight(joules, per_step, share)))
+        term = np.asarray(energy_penalty(torque, rate, dt, w), dtype=float).mean()   # your term per step, on the walk
+        got = -term / (per_step + term)
+        assert np.isclose(got, share, rtol=1e-3), (
+            f"on the walk of 14.6 ({joules:.3f} J and a return of {per_step:.3f} per step), asked for {share:.0%}: at "
+            f"your weight {w:.4g} per joule your term costs {-term:.4f} per step, {got:.2%} of the return with it")
 """,
     r"""
 def energy_penalty(torque, joint_rate, dt, weight):
     power = np.abs(torque * joint_rate).sum(axis=1)       # W: what the six motors deliver or absorb, both cost
     return -weight * power * dt                           # J per control step, as a penalty
-""", "energy_penalty")
+
+
+def energy_weight(joules_per_step, return_per_step, share):
+    # the term costs w J per step and the return becomes R - w J; asking that w J = share * (R - w J):
+    return share * return_per_step / (joules_per_step * (1 + share))
+""", "(energy_penalty, energy_weight)")
 
 CELLS.append(md(r"""
-How large would such a term be on the walk of 14.6? `record_gait` records each step's mechanical power, the sum of
-$|\tau\,\dot q|$ over the six joints, so the energy of every step is at hand. The next cell measures it over the same
-20 episodes, and the share of the return that an energy term would take at three weights.
+Now both functions on the walk of 14.6: the term your `energy_penalty` gives at a weight of 1 per joule, and the
+weights your `energy_weight` gives for three shares of the return, with the share each one then takes.
 """))
 
 CELLS.append(code(r"""
-print(f"{scaled(20, 2)} episodes of the walk, recorded: a few seconds")
-energy_rec14 = gait_record14(walk14, n=scaled(20, 2))
-alive = energy_rec14["alive"]
-joules = energy_rec14["power"][alive] * energy_rec14["dt"]                 # J spent in each step of each episode
-print(f"mechanical power of the six motors: {energy_rec14['power'][alive].mean():.0f} W on average; "
-      f"{joules.mean():.2f} J per control step of {1000 * energy_rec14['dt']:.0f} ms")
-print(f"the walker's mass: {energy_rec14['mass'][0]:.1f} kg; at {walk14_metrics['speed']:.2f} m/s that is a cost of "
-      f"transport of {energy_rec14['power'][alive].mean() / (energy_rec14['mass'][0] * 9.81 * walk14_metrics['speed']):.2f} "
-      f"(stored, measured after the first second: {walk14_metrics['cot']:.2f})")
-for weight in (0.01, 0.1, 1.0):
-    print(f"an energy term of weight {weight:4} per joule would cost {weight * joules.mean():.3f} per step, "
-          f"{weight * joules.mean() * steps14 / total14:.1%} of the walk's return")
+try:                                                         # your two functions, on the walk
+    energy14 = np.asarray(energy_penalty(motors14["torque"], motors14["rate"], motors14["dt"], 1.0), dtype=float)
+    joules14 = -energy14.mean()                              # J the motors spend per control step, on average
+    watts14 = joules14 / motors14["dt"]
+    print(f"your energy_penalty on the {len(energy14):,} recorded steps, at a weight of 1 per joule: from "
+          f"{energy14.min():+.3f} to {energy14.max():+.3f} per step, {energy14.mean():+.3f} on average")
+    print(f"   the motors spend {joules14:.2f} J per control step, {watts14:.0f} W; for the walker's "
+          f"{motors14['mass']:.1f} kg at {walk14_metrics['speed']:.2f} m/s that is a cost of transport of "
+          f"{watts14 / (motors14['mass'] * 9.81 * walk14_metrics['speed']):.2f} (over the steps after the first "
+          f"second, {walk14_metrics['source']}: {walk14_metrics['cot']:.2f})")
+    return14 = total14 / steps14                             # the walk's return per step, without an energy term
+    print(f"\nthe walk's return per step without an energy term: {return14:.3f}")
+    for share14 in (0.01, 0.1, 0.4):
+        weight14 = energy_weight(joules14, return14, share14)
+        term14 = np.mean(energy_penalty(motors14["torque"], motors14["rate"], motors14["dt"], weight14))
+        print(f"your energy_weight for {share14:.0%}: {weight14:.4f} per joule; the term then costs {-term14:.3f} per "
+              f"step, {term14 / (return14 + term14):+.1%} of the return")
+except NotImplementedError:
+    print("(solve Exercise 14.2 and re-run this cell: it runs your energy_penalty and energy_weight on the walk)")
 """))
 
 CELLS.append(md(r"""
-**What to notice**
+**What to notice** (once both functions are written)
 
-* The motors of the walk spend on the order of a joule per control step. Divided by the robot's weight and its
-  speed, that is the cost of transport: over every step of the episode it comes out a little above the stored
-  value, which leaves out the first second, when the walker starts from standing.
-* The weight decides what the term means. At 0.01 per joule it is noise beside the other terms; at 0.1 it takes a
-  few per cent of the return, about the size of a correction; at 1 it would take about two fifths, and saving energy
-  would compete with keeping the speed. The units are part of the specification: a weight per joule written for a
-  23 kg walker means something else on a 50 kg robot or at another control rate.
+* **Sign and scale.** The term is negative at every step (the printed range): it can only cost. At a weight of 1 per
+  joule it averages about −1 per step, because the motors of the walk spend on the order of a joule per control
+  step. Divided by the robot's weight and its speed, that power is the cost of transport: over every step of the
+  episode it comes out a little above the stored value, which leaves out the first second, when the walker starts
+  from standing.
+* **The weight decides what the term means.** A hundredth of the return takes a weight of about 0.025 per joule, a
+  tenth about 0.23, two fifths about 0.72, at which saving energy would compete with keeping the speed. The share
+  is not proportional to the weight, because the term lowers the very return it is a share of. And the units are
+  part of the specification: a weight per joule written for a 23 kg walker means something else on a 50 kg robot,
+  and at another control rate, where a step lasts another time while the other terms are still paid per step.
 * The effort term the walker uses charges squared torque instead. The two are not the same request: squared torque
   also costs a motor that holds a joint still under load, which does no work, while energy costs only motion under
   torque. Which one to charge is a choice the reward makes for you if you do not.
@@ -1509,7 +1638,7 @@ for col, (title, policy) in enumerate([("torques (walker_nominal)", walk14), ("P
     if policy[2]["action_mode"] == "pd":
         target = VecWalker.PD_CENTRE[1] + VecWalker.ACTION_SCALE[1] * rec["action"][:, 0, 1]
         top.plot(t[w], target[w], color=INK2, lw=1.2, ls="--", label="its target")
-    bottom.plot(t[w], rec["torque"][w, 0, 1], color=PALETTE[0], lw=1.4)
+    bottom.plot(t[w], rec["torque"][w, 0, 1], color=PALETTE[2], lw=1.4)
     finish(top, title, None, "right knee (rad)" if col == 0 else None)
     finish(bottom, None, "time (s)", "knee torque / limit" if col == 0 else None)
     m = gait_measures(rec)
@@ -1565,7 +1694,8 @@ CELLS.append(md(r"""
 ## Takeaways
 
 * **RL for robots runs on simulated experience**, many robots at once. Stepping copies together multiplies the
-  experience per second; a GPU pays off only at tens of thousands of copies, and the small runs here train on the CPU.
+  experience per second; on the machine measured when the environment was built, a GPU paid off only at tens of
+  thousands of copies, and the small runs here train on the CPU.
 * **Continuous-action PPO** is the PPO you know with a Gaussian policy, normalised observations and vectorised
   rollouts, plus one rule that matters on robots: bootstrap at a time limit, not at a failure.
 * **Training goes through stages**: the swing-up first learned to crash off the rail with a swing (which the reward's
