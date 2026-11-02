@@ -78,13 +78,15 @@ fig, ax = plt.subplots(figsize=(10, 6.0))
 ax.set(xlim=(-6.2, 6.2), ylim=(-3.5, 3.5), aspect="equal"); ax.axis("off")
 spots = {k: (4.4 * np.cos(np.deg2rad(a)), 2.35 * np.sin(np.deg2rad(a))) for k, a in MAP_RING.items()}
 spots["model"], spots["world"] = (0.0, 0.0), (0.0, -2.75)
+map_patches = {}                                                        # each box's outline, where its arrows end
 for box, (x, y) in spots.items():
     if box == "world":
         ax.text(x, y, "the world", ha="center", va="center", fontsize=11, style="italic", color=INK2)
+        map_patches[box] = ax.add_patch(plt.Rectangle((x - 0.8, y - 0.25), 1.6, 0.5, fc="none", ec="none"))
         continue
     width = 3.4 if box == "model" else 2.6
-    ax.add_patch(plt.matplotlib.patches.FancyBboxPatch((x - width / 2, y - 0.72), width, 1.44,
-                 boxstyle="round,pad=0.05,rounding_size=0.2", fc=GRID, ec=MUTED, lw=1.2))
+    map_patches[box] = ax.add_patch(plt.matplotlib.patches.FancyBboxPatch(
+        (x - width / 2, y - 0.72), width, 1.44, boxstyle="round,pad=0.05,rounding_size=0.2", fc=GRID, ec=MUTED, lw=1.2))
     ax.text(x, y + 0.42, "model of the robot" if box == "model" else box, ha="center", va="center", fontsize=12,
             weight="bold", color=INK)
     parts = map_parts_in(box)
@@ -94,11 +96,10 @@ for box, (x, y) in spots.items():
     for i, (text, colour) in enumerate(lines):                       # one line per kind, derived first
         ax.text(x, y + 0.05 - 0.32 * i, text, ha="center", va="center", fontsize=10, color=colour, weight="bold")
 order = ["sense", "estimate", "plan", "control", "act", "world"]
-for a, b in zip(order, order[1:] + order[:1]):
-    (xa, ya), (xb, yb) = spots[a], spots[b]
-    ax.annotate("", xy=(xa + 0.74 * (xb - xa), ya + 0.74 * (yb - ya)),
-                xytext=(xa + 0.26 * (xb - xa), ya + 0.26 * (yb - ya)),
-                arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.2, connectionstyle="arc3,rad=-0.25"))
+for a, b in zip(order, order[1:] + order[:1]):                      # from box edge to box edge
+    ax.annotate("", xy=spots[b], xytext=spots[a],
+                arrowprops=dict(arrowstyle="->", color=MUTED, lw=1.2, connectionstyle="arc3,rad=-0.25",
+                                patchA=map_patches[a], patchB=map_patches[b], shrinkA=4, shrinkB=4))
 for how, colour in MAP_COLOURS.items():
     ax.plot([], [], "s", color=colour, label={"derived": "derived (Parts 2-13)", "learned": "learned (Parts 14-20)",
                                                "both": "both (Part 21)"}[how])
@@ -129,7 +130,7 @@ built small copies of:
 |---|---|---|
 | Classical arm cell: camera, filter, planner, controller (Parts 3 to 13) | nothing | every box, each with its own model |
 | Reinforcement-learning policy (Parts 14, 15) | plan and control, from the state | where the state comes from |
-| Imitation policy: cloning, chunks, diffusion (Parts 16 to 18) | plan and control, from the state | where the state comes from; inverse kinematics and the joints' position servos |
+| Imitation policy: cloning, chunks, diffusion (Parts 16 to 18) | plan and control, from the state | where the state comes from; inverse kinematics and the joints' position servos (on the tabletop) |
 | Vision-language-action model (Part 19) | sense, estimate, plan and control, from pixels and words | inverse kinematics and the joints' position servos |
 | World-model agent (Part 20) | the model in the middle, learned; planning goes through it | the planner (MPPI), or a policy trained inside the model |
 | Humanoid with two rates (Part 21) | a slow model that reads the scene and the instruction | a fast controller that keeps the balance, a hundred times a second or more |
@@ -143,23 +144,25 @@ does.
 """))
 
 CELLS += quiz_cells("22.1",
-    "A vision-language-action model sends a new target for a robot arm's hand five times a second. What makes the "
-    "motors produce the right torques in between, and why does the network not do it itself?",
-    ["A fast servo at each joint, a PD law run hundreds of times a second: only a loop that fast holds the joints in "
-     "between",
-     "The network's chunk of future actions: a chunk already anticipates the motion, so replaying it needs no "
-     "feedback",
-     "Inverse kinematics: it turns each hand target into the joint torques that hold it, from the arm's geometry "
-     "alone",
-     "Nothing: a motor commanded to an angle reaches it at once, so every target is reached before the next "
-     "answer"], "A",
-    "In the tabletop of Parts 16 to 19 each action becomes joint targets through inverse kinematics (Part 4), and the "
-    "joints' position servos, Part 6's PD law with gravity compensation, turn them into torques at every physics step. "
-    "A network that answers five times a second could not keep a joint stiff for the 200 ms in between; the fast "
-    "loop does, and the network moves its set point. A chunk is still a list of targets, executed through the same "
-    "servos, and replayed with no feedback at all it would be open loop. Inverse kinematics gives angles, not torques: "
-    "the torque that holds a joint depends on gravity and on the error (Parts 5 and 6). And a motor produces a torque; "
-    "an arm with inertia reaches an angle only through such a loop.")
+    "A quadrotor's learned policy sends a new command, how fast to roll, pitch and yaw and how much total thrust, "
+    "50 times a second. What keeps the craft stable in the 20 ms between its answers, and why does the network not "
+    "do it itself?",
+    ["An onboard rate loop that reads the gyroscope about a thousand times a second: only a loop that fast catches a "
+     "tip in between",
+     "The network's last command, held: a quadrotor hovers stably on its own, so a fixed thrust keeps it level until "
+     "the next answer",
+     "The mixer: it turns each commanded rate and thrust into the four motor speeds that produce them, from the "
+     "frame's geometry alone",
+     "The network's chunk of future commands: a chunk already anticipates the motion, so replaying it needs no "
+     "feedback"], "A",
+    "The same layering as under the learned arm policies of this course: a fast, simple feedback loop does the "
+    "holding, and the network moves its set point. The flight controller compares the rates the gyroscope measures "
+    "with the commanded ones and corrects the motors hundreds to thousands of times a second (Part 6's feedback, "
+    "a PD or PID law); the policy changes the commanded rates 50 times a second. A quadrotor does not hover stably on "
+    "its own: in 20 ms a gust or a slightly weaker propeller starts it tipping, and a held command does nothing about "
+    "it. The mixer is to a quadrotor what inverse kinematics is to an arm, geometry that turns a command into "
+    "settings for the actuators with no feedback on what really happened. And a chunk is still a list of commands; "
+    "replayed with no feedback, it would be open loop.")
 
 # ------------------------------------------------------------------------------------------------------ 22.2
 CELLS.append(md(r"""
@@ -328,8 +331,9 @@ map_ilqr_runs = {"pole as built": map_run(map_ilqr(map_plan, MAP_K), map_nominal
                  "pole 50 % longer, re-planned": map_run(map_ilqr(map_plan_long, MAP_K_LONG), map_long,
                                                          map_starts(map_n))}
 print(f"   plan for 0.5 m: {len(map_plan[2]['costs']) - 1} iterations, converged {map_plan[2]['converged']}, "
-      f"{map_plan_steps:,} model steps ({map_plan_seconds:.1f} s); re-plan for 0.75 m: "
-      f"{map_plan_long_steps:,} model steps")
+      f"{map_plan_steps:,} model steps ({map_plan_seconds:.1f} s)")
+print(f"   re-plan for 0.75 m: {len(map_plan_long[2]['costs']) - 1} iterations, converged "
+      f"{map_plan_long[2]['converged']}, {map_plan_long_steps:,} model steps")
 for name, r in map_ilqr_runs.items():
     print(f"   {name:34s} {map_count(r)}, cart at most {r['far'].max():6.2f} m from the centre")
 """))
@@ -370,6 +374,47 @@ map_mppi_per_decision = map_model.count / (2 * map_m * MAP_STEPS)   # the first 
 for name, r in map_mppi_runs.items():
     print(f"   {name:38s} {map_count(r)}, cart at most {r['far'].max():5.2f} m, {r['ms']:4.1f} ms per decision")
 print(f"   model steps per decision: {map_mppi_per_decision:,.0f}")
+"""))
+
+CELLS.append(md(r"""
+A model step and a network call are not the same amount of work, so to put every method's decision in one unit the
+next cell counts arithmetic. It runs one model step, Part 5's equations as PPO's environment writes them in torch
+inside the library's RK4 step, while torch counts every number that an addition, subtraction, multiplication,
+division, power, sine or cosine produces. A network is counted in multiply-adds, one per weight, and a multiply-add
+counts as one operation.
+"""))
+
+CELLS.append(code(r"""
+from r101.envs.cartpole import cartpole_dynamics_torch
+
+
+class MapOps(torch.overrides.TorchFunctionMode):
+    '''While active, counts torch's arithmetic: one operation for every number that an add, subtract, multiply,
+    divide, power, sine or cosine produces (indexing and stacking are free).'''
+    ARITHMETIC = {"add", "sub", "mul", "div", "pow", "sin", "cos"}
+
+    def __init__(self):
+        super().__init__()
+        self.ops = 0
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        if getattr(func, "__name__", "").strip("_") in self.ARITHMETIC:
+            self.ops += out.numel()
+        return out
+
+
+map_params = CartPoleParams(l=0.5)
+map_x = torch.tensor([[0.1, 3.0, 0.2, -0.3]], dtype=torch.float64)          # any state and force will do
+map_u = torch.tensor([5.0], dtype=torch.float64)
+with MapOps() as map_ops:
+    map_x_next = rk4_step(lambda x, u: cartpole_dynamics_torch(x, u, map_params.mc, map_params.mp, map_params.l,
+                                                                map_params.g), map_x, map_u, MAP_DT)
+map_step_ops = map_ops.ops
+print(f"one model step: {map_step_ops} arithmetic operations; the same next state as the NumPy model's step:",
+      np.allclose(map_x_next.numpy(), MapCartPole(0.5)(map_x.numpy(), map_u.numpy()[:, None])))
+print(f"MPPI, one decision: {map_mppi_per_decision:,.0f} model steps x {map_step_ops} = "
+      f"{map_mppi_per_decision * map_step_ops:,.0f} operations")
 """))
 
 CELLS.append(md(r"""
@@ -460,8 +505,8 @@ CELLS.append(md(r"""
 On the long pole the learner has two options. It can keep its model, learned on the pole as built, and plan with
 it (a model is an assumption too); or it can do what it does best and learn again, from scratch, on the robot it now
 has. The MPPI cell above already found that even the true model, planned 0.6 s ahead, takes this pole's cart past
-the rail, so the second learning run plans with Part 9's horizon of 1 s (the next cell but one shows both horizons
-over five seeds).
+the rail, so the second learning run plans with Part 9's horizon of 1 s (a table a few cells below shows both
+horizons over five seeds).
 """))
 
 CELLS.append(code(r"""
@@ -482,20 +527,23 @@ All of it on one table: what each method needs, what it pays before acting and a
 """))
 
 CELLS.append(code(r"""
-map_cost_rows = [  # method, what it needs, paid before acting, work per decision, ms per decision
-    ("LQR (Part 8)", "equations, linearised", f"{map_lqr_steps} model steps", "1 x 4 gain",
+map_cost_rows = [  # method, what it needs, paid before acting, operations per decision, ms per decision
+    ("LQR (Part 8)", "equations, linearised", f"{map_lqr_steps} model steps", MAP_K.size,        # its 1 x 4 gain
      map_lqr_runs["balance, pole as built"]["ms"]),
-    ("iLQR plan + LQR (Part 8)", "equations and derivatives", f"{map_plan_steps:,} model steps", "1 x 4 gain",
-     map_ilqr_runs["pole as built"]["ms"]),
-    ("MPPI (Part 9)", "a fast model, on board", "nothing", f"{map_mppi_per_decision:,.0f} model steps",
+    ("iLQR plan + LQR (Part 8)", "equations and derivatives", f"{map_plan_steps:,} model steps",
+     map_plan[2]["K"][0].size, map_ilqr_runs["pole as built"]["ms"]),                     # the plan's 1 x 4 gains
+    ("MPPI (Part 9)", "a fast model, on board", "nothing", map_mppi_per_decision * map_step_ops,
      map_mppi_runs["pole as built"]["ms"]),
-    ("PPO (Part 14)", "a simulator, for training", f"{map_ppo_steps:,} sim. steps", f"{map_actor_mults:,} mult-adds",
+    ("PPO (Part 14)", "a simulator, for training", f"{map_ppo_steps:,} sim. steps", map_actor_mults,
      map_ppo_runs["pole as built"]["ms"]),
     ("model-based (Part 20)", "nothing but the robot", f"{map_mbrl_steps} real steps",
-     f"{map_imagined * map_ensemble_mults / 1e6:,.0f}M mult-adds", map_mbrl_runs["pole as built"]["ms"])]
-print(f"{'method':26s}{'needs':28s}{'before acting':22s}{'per decision':20s}{'ms':>8s}")
-for name, needs, before, per, ms in map_cost_rows:
-    print(f"{name:26s}{needs:28s}{before:22s}{per:20s}{ms:8.2f}")
+     map_imagined * map_ensemble_mults, map_mbrl_runs["pole as built"]["ms"])]
+map_ops_text = lambda n: f"{n:,.0f}" if n < 1e6 else f"{n / 1e6:,.1f} million"
+print(f"{'method':26s}{'needs':28s}{'before acting':22s}{'ops per decision':>18s}{'ms':>8s}")
+for name, needs, before, ops, ms in map_cost_rows:
+    print(f"{name:26s}{needs:28s}{before:22s}{map_ops_text(ops):>18s}{ms:8.2f}")
+print("(ops: the arithmetic operations of the gain, the network or the model steps, a multiply-add counted as one;\n"
+      " the sampling and weighting of the two MPPI planners are left out)")
 
 map_fixes = [  # method, as built, long pole as designed, the fix, long pole after the fix
     ("LQR, balance", map_lqr_runs["balance, pole as built"], map_lqr_runs["balance, pole 50 % longer"],
@@ -543,13 +591,15 @@ plt.tight_layout(); plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* **Where the cost is paid.** Read the first table's "before acting" and "per decision" columns as a trade. LQR and
-  the iLQR plan pay once, in model steps, and then decide with four multiplications. MPPI pays nothing in advance and
-  thousands of model steps at every decision. PPO paid over a million and a half simulated steps before its first
-  useful decision, then one small network call. The model-based learner used a few hundred *real* steps, the only
-  method that never needed equations or a simulator, and pays with the most computation per decision: here its
-  decisions take longer than the 20 ms between two of them (the last column), so on a robot it would fall behind
-  unless its computer were faster.
+* **Where the cost is paid.** Read the first table's "before acting" and "ops per decision" columns as a trade. LQR
+  and the iLQR plan pay once, in model steps, and then decide with four multiply-adds. MPPI pays nothing in advance
+  and thousands of model steps at every decision, over a million operations. PPO paid over a million and a half
+  simulated steps before its first useful decision, then one small network call, a few thousand multiply-adds. The
+  model-based learner used a few hundred *real* steps, the only method that never needed equations or a simulator,
+  and pays with the most computation per decision, hundreds of times MPPI's: it imagines fewer steps than MPPI
+  simulates, but each goes through five networks instead of one RK4 step of the equations. Here its decisions take
+  longer than the 20 ms between two of them (the last column), so on a robot it would fall behind unless its
+  computer were faster.
 * **As built, every method does its job** (the "pole as built" column): the derived methods because their model is
   exact, the learned ones because they were trained or fitted on this very system.
 * **The long pole sorts them.** LQR's balance does not notice: a longer pole falls more slowly, and the old gains
@@ -561,7 +611,8 @@ CELLS.append(md(r"""
   "angle" count is full) but drive the cart past the rail: each new plan corrects the angle, and the cost they plan
   with cares little about where the cart goes.
 * **Every fix has a price, and a different one.** The derived methods need the new pole *measured* (system
-  identification, Part 15); re-planning then costs a few thousand model steps and no data. MPPI only needs the true
+  identification, Part 15); re-planning then costs one more plan's worth of model steps (here 6,600, because this
+  plan converged in fewer iterations than the first: the printed iLQR lines) and no data. MPPI only needs the true
   model swapped in. PPO's fix needs no measurement at all, but it was paid for in advance: more than twice the
   training steps, over a whole family of poles. The model-based learner measures by acting, learning again from a few
   hundred real steps; but first it needed a longer horizon. MPPI with the *true* model, planning 0.6 s ahead as Part
@@ -633,18 +684,19 @@ CELLS += quiz_cells("22.2",
     "Three controllers were built for a robot arm that carries a 1 kg tool: a trajectory optimised offline and played "
     "with its time-varying feedback gains, an MPC that re-plans every 20 ms with the 1 kg model, and a policy trained "
     "in simulation with the 1 kg tool only. The tool is swapped for a 1.5 kg one and nothing is changed. Which is "
-    "most likely to still do the task, if less precisely?",
+    "most likely to degrade gracefully instead of failing outright?",
     ["The MPC: it starts every plan from the measured state, so the model's error is corrected 50 times a second",
      "The optimised trajectory: its feedback gains correct any deviation from the plan, all along its length",
      "The trained policy: it learned from millions of trials, so it has seen states far from any one plan",
      "All three equally: each one measures the state and corrects itself, so a heavier tool affects all of them alike"], "A",
     "Re-planning from the measured state at every step is feedback on the whole task, with a wrong model: each plan "
-    "is off, but only its first command is used before the next measurement. In 22.2 MPPI with the 0.5 m model kept "
-    "the 0.75 m pole up (it paid in cart position). The optimised trajectory's gains are a local linear correction "
-    "around one planned path; an error that pushes the arm out of that tube is not corrected, and in 22.2 the plan "
-    "for 0.5 m failed in every episode. The policy saw millions of states, but all of them with the 1 kg tool: its "
-    "experience covers one physics, and in 22.2 the policy trained on one pole length failed on the other. All three "
-    "use feedback, but of very different reach.")
+    "is off, but only its first command is used before the next measurement. Degrading is not succeeding, though: an "
+    "MPC keeps what its cost weighs most and drifts in what it weighs little. In 22.2 MPPI with the 0.5 m model kept "
+    "the 0.75 m pole up but let the cart cross the rail, which 22.2's rule counts as a failure. The optimised "
+    "trajectory's gains are a local linear correction around one planned path; an error that pushes the arm out of "
+    "that tube is not corrected, and in 22.2 the plan for 0.5 m failed in every episode. The policy saw millions of "
+    "states, but all of them with the 1 kg tool: its experience covers one physics, and in 22.2 the policy trained on "
+    "one pole length failed on the other. All three use feedback, but of very different reach.")
 
 # ------------------------------------------------------------------------------------------------------ 22.3
 CELLS.append(md(r"""
@@ -661,7 +713,7 @@ course would reach for first, and the reason, with the place where the course me
 | Obstacles in configuration space | A **sampling planner** (PRM, RRT) and a tracking controller | Grids die with the number of joints; random samples do not (Parts 1, 10) |
 | A fast simulator of a contact-rich task (legs, feet, fingers), decisions needed within milliseconds | **Reinforcement learning in simulation**, with randomisation | Needs samples, not derivatives, so contact is no obstacle; pays up front and then decides in one network call (Parts 14, 15, 21; 22.2) |
 | Demonstrations of a task that is hard to write as a cost (manipulation, many objects, instructions) | **Imitation**: cloning with DAgger, chunks, diffusion or flow; a vision-language-action model for many tasks | The demonstrations are the specification; no reward and no simulator needed (Parts 16 to 19) |
-| No model, no demonstrations, and real interactions are expensive | **Model-based learning** | Hundreds of real steps instead of millions, paid for in computation per decision (Part 20; 22.2) |
+| No model and no equations to identify one from (a soft or unknown mechanism), no demonstrations, and real interactions are expensive | **Model-based learning** | Hundreds of real steps instead of millions, paid for in computation per decision (Part 20; 22.2) |
 | You must promise something (stay in a region, respect a limit) | A **model you trust** and a derived controller with its certificate; no model yet: **identify one first** | The certificates of the course (a region of attraction, Part 8) all came from a model; no learned component came with one (Parts 15, 16, 20) |
 
 Real systems combine the rows. The learned arm policies of the course all ran on top of Part 6's PD, played by the
@@ -708,7 +760,8 @@ def _tests(fn):
          "pick-and-place with teleoperated demonstrations and no simulator"),
         ((True, False, False, True), "RL in simulation", "a walking robot with a simulator and no demonstrations"),
         ((False, False, False, False), "model-based RL",
-         "a new motor-driven mechanism with no model and no demonstrations")]
+         "a soft gripper's silicone finger, driven by air pressure, that must curl to commanded angles in free air: "
+         "nobody can write the equations of its deformation, and there are no demonstrations")]
     for args, want, situation in cases:
         got = fn(*args)
         assert got is not None, "return one of the strings in MAP_METHODS"
@@ -727,6 +780,9 @@ def _tests(fn):
                                  "then derive")
         if args == (False, True, True, False) and got == "optimal control":
             raise AssertionError(f"{name}: there is no model to optimise against yet: identify one first")
+        if args[0] and want == "optimal control" and got == "identify a model, then optimal control":
+            raise AssertionError(f"{name}: you already have a model you trust: derive with it, there is nothing left "
+                                 "to identify")
         if args[2] and args[0] and got != "optimal control":
             raise AssertionError(f"{name}: a guarantee comes from a model you trust and a derived controller (Part 8's "
                                  "region of attraction); none of the learned components of the course came with one")
@@ -735,14 +791,30 @@ def _tests(fn):
                                  "22.2 iLQR and MPPI held the pole with no interactions, PPO after 1.5 million")
         if args == (True, False, False, True) and got == "optimal control":
             raise AssertionError(f"{name}: contact makes the dynamics non-smooth and their derivatives uninformative "
-                                 "(Part 8, On a real robot). The simulator is enough for RL, which needs only samples: "
-                                 "Parts 14 and 21 learned walking that way")
+                                 "(Part 8, On a real robot), and a sampling planner would have to simulate the "
+                                 "contacts thousands of times at every decision. RL pays for its samples in advance, "
+                                 "in the simulator, and then decides with one network call: Parts 14 and 21 learned "
+                                 "walking that way")
+        if args == (True, False, False, True) and got == "identify a model, then optimal control":
+            raise AssertionError(f"{name}: the simulator already is a model; what stands in the way of deriving is "
+                                 "the contact, not a missing model. Learn in the simulator (Parts 14 and 21)")
+        if args == (False, False, False, False) and got == "identify a model, then optimal control":
+            raise AssertionError(f"{name}: identification fits the parameters of equations you can write (Part 15); "
+                                 "here there are none to write, so learn the model from data (Part 20)")
         if args == (False, False, False, False) and got == "RL in simulation":
             raise AssertionError(f"{name}: with no model there is no simulator, so RL's million-odd steps would all be "
                                  "real ones. Learn a model from a few hundred real steps instead (Part 20)")
+        if args == (False, False, False, False) and got == "optimal control":
+            raise AssertionError(f"{name}: there is no model to optimise against, and no equations to write one "
+                                 "from: learn it from data (Part 20)")
+        if args == (False, False, False, False) and got == "imitation learning":
+            raise AssertionError(f"{name}: there are no demonstrations to imitate")
         if args == (False, True, False, True) and got in ("RL in simulation", "model-based RL"):
             raise AssertionError(f"{name}: the demonstrations already specify the task, with no reward to write and no "
                                  "simulator to build: imitate them (Parts 16 to 19)")
+        if args == (False, True, False, True) and got in ("optimal control", "identify a model, then optimal control"):
+            raise AssertionError(f"{name}: contact is where derived models are weakest (Part 8, On a real robot), and "
+                                 "the demonstrations already specify the task: imitate them (Parts 16 to 19)")
         raise AssertionError(f"{name}: the guide reaches for {want!r}, got {got!r}")
 """,
     r"""
@@ -765,21 +837,29 @@ def pick_method(has_model, has_demos, needs_guarantee, contact_rich):
 CELLS.append(md(r"""
 ## 22.4 What is still unsolved
 
-Every method of the course worked, on a cart-pole, a planar walker and a tabletop with three cubes. Six problems
-stand between those and a robot that does chores in a stranger's kitchen, and the course touched each of them. The
+The learned methods of the course worked on a cart-pole, a planar walker and a tabletop with three cubes. Six
+problems stand between those and a robot that does chores in a stranger's kitchen, and the course touched each of
+them. The
 next cell prints three pieces of the course's own evidence, read from the shipped files, and one piece of
 arithmetic.
 """))
 
 CELLS.append(code(r"""
 map_curve = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
-print("cloning pick-and-place (Part 16), mean success over 3 training seeds, by number of demonstrations:",
-      ", ".join(f"{n}: {s:.2f}" for n, s in zip(map_curve["sizes"], map_curve["mean_success"])))
+print(f"cloning pick-and-place (Part 16), mean success over {len(map_curve['seeds'])} training seeds, by number of "
+      "demonstrations:", ", ".join(f"{n}: {s:.2f}" for n, s in zip(map_curve["sizes"], map_curve["mean_success"])))
+map_device = {"cuda": "GPU", "cpu": "CPU"}
 for head in ("flow", "tokens"):
     m = hub.load_checkpoint(f"tinyvla_{head}.pt")["metrics"]
-    print(f"TinyVLA, {head} head (Part 19): {m['demonstrations']:,} demonstrations of the 4 training tasks; success "
-          f"{m['success']:.2f} on them, {m['held_out_success']:.3f} on the 2 combinations it never saw "
-          f"({m['episodes_per_task']} episodes per task)")
+    trained = list(m["attention_on_image"]["share"])              # the file measured attention on the training tasks
+    unseen = [task for task in m["per_task"] if task not in trained]
+    cpu = m["cpu_reevaluation"]["final_seeds"]                      # the same weights evaluated again on the CPU
+    n_seen, n_unseen = m["episodes_per_task"] * len(trained), m["episodes_per_task"] * len(unseen)
+    print(f"TinyVLA, {head} head (Part 19): {m['demonstrations']:,} demonstrations of the {len(trained)} training "
+          f"tasks; on the build machine's {map_device[m['evaluation_device']['device']]} it succeeded in "
+          f"{round(m['success'] * n_seen)} of {n_seen} episodes on them and {round(m['held_out_success'] * n_unseen)} "
+          f"of {n_unseen} on the {len(unseen)} combinations it never saw; on its CPU, {round(cpu['success'] * n_seen)} "
+          f"of {n_seen} and {round(cpu['held_out_success'] * n_unseen)} of {n_unseen}")
 print(f"model-based learning (22.2): while it learned, its cart ended episodes at p = {map_mbrl_ends} m")
 print()
 for n in (3, 20, 100, 1000):                              # n successes in n trials happen with probability p ** n
@@ -797,7 +877,7 @@ them, is still collected one teleoperated episode at a time, on one kind of robo
 videos of people, low-cost teleoperation) and how to use one robot's data on another are open.
 
 **Dexterous and tactile manipulation.** The course's hand was a parallel gripper closing on cubes, its contacts
-simulated with simple friction; force appeared only as a hand pressing on a wall or a table (Part 7). Human hands use
+simulated with simple friction; force appeared only as a hand pressing on a table (Part 7). Human hands use
 many fingers and touch, and feel a slip before the eye could see it. Contact is also where the tools of the course
 were weakest: it makes the dynamics non-smooth and their derivatives uninformative (Part 8), and it is hard to
 simulate faithfully, which widens the reality gap of Part 15. Hands with many fingers, tactile sensors that are
@@ -1036,10 +1116,10 @@ CELLS += quiz_cells("22.10",
      "A real cart-pole has no reward function, so PPO would have nothing at all to maximise during training",
      "A real robot's state is never known exactly, and PPO's advantages are undefined when states are noisy"], "A",
     "RL works for robots because simulation is cheap (Part 14): the swing-up took 1.5 million steps, which 256 "
-    "simulated cart-poles ran together in seconds; one real cart-pole at 50 steps a second would need more than eight "
-    "hours of swinging, with someone resetting it after every fall. PPO is model-free: it needs samples, never "
-    "derivatives of the dynamics. A reward can be computed on a real robot from its sensors (an angle, a position). "
-    "Noisy states make learning harder, but advantages are still well defined.")
+    "simulated cart-poles ran together in about a minute; one real cart-pole at 50 steps a second would need more "
+    "than eight hours of swinging, with someone resetting it after every fall. PPO is model-free: it needs samples, "
+    "never derivatives of the dynamics. A reward can be computed on a real robot from its sensors (an angle, a "
+    "position). Noisy states make learning harder, but advantages are still well defined.")
 
 CELLS += quiz_cells("22.11",
     "A policy cloned from expert demonstrations starts well, then drifts and fails half-way through the task. What "
@@ -1056,7 +1136,8 @@ CELLS += quiz_cells("22.11",
 
 CELLS += quiz_cells("22.12",
     "Demonstrations steer round a post, half of them on the left and half on the right, with nothing in the "
-    "observation that says which. What fixes the policy that a mean-squared-error network learns from them?",
+    "observation that says which. A network trained on them by mean squared error predicts the next 16 actions at "
+    "once, and the robot executes all 16 before it looks again. What fixes this policy?",
     ["A generative policy, with a latent as in ACT or denoising as in diffusion, that samples a side instead of "
      "averaging",
      "A larger network trained for longer, which can fit both sides of the post exactly instead of only their "
@@ -1065,11 +1146,14 @@ CELLS += quiz_cells("22.12",
      "reliably",
      "Temporal ensembling of the network's predictions, which smooths the motion so that the robot never has to "
      "commit to a side"], "A",
-    "The squared-error minimiser is the mean of the demonstrated actions, and the mean of left and right goes through "
-    "the post (Part 17). A bigger network or more data only estimates that mean better. A model of the whole "
-    "distribution can return one mode: ACT's latent chooses a side (Part 17), and a diffusion or flow policy starts "
-    "from noise and follows a learned field to one of the sides (Part 18). Temporal ensembling averages overlapping "
-    "chunks; averaging plans for different sides is the original problem again.", shuffle=2)
+    "The squared-error minimiser is the mean of the demonstrated chunks, and the mean of a left plan and a right plan "
+    "goes through the post; executed for 16 steps without looking, nothing corrects it (Part 17's chunk regression). "
+    "A policy that re-decides at every step was saved by feedback in Part 17: a state a hair off the centre line "
+    "tipped its next prediction to that side. The averaging bites when actions are committed in chunks. A bigger "
+    "network or more data only estimates that mean better. A model of the whole distribution can return one mode: "
+    "ACT's latent chooses a side (Part 17), and a diffusion or flow policy starts from noise and follows a learned "
+    "field to one of the sides (Part 18). Temporal ensembling averages overlapping chunks; averaging plans for "
+    "different sides is the original problem again.", shuffle=2)
 
 CELLS += quiz_cells("22.13",
     "A small vision-language-action model trained from scratch fails on cube and zone combinations it never saw, "
@@ -1096,12 +1180,13 @@ CELLS += quiz_cells("22.14",
      "The human's joint torques, which can be copied to the robot's motors so that no learning is needed at all",
      "A substitute for simulation: the recording shows every state the policy will meet, so no trials are needed",
      "A guarantee of balance: a motion that a person performed is feasible for any robot that tracks it closely"], "A",
-    "The reward is the specification (Part 14): rewarded for speed alone, a policy finds leaps and limps nobody "
-    "wanted. A reference says what the body should do at every moment, and a tracking reward scores the match at "
-    "every step (Part 21, where the reference was the walker's own gait, slowed down). Motion capture records "
-    "positions, not torques, and a robot's masses differ from a person's, so the motion must be retargeted and the "
-    "torques found by learning. The policy still learns by trials in simulation, millions of them. And a person's "
-    "motion is feasible for a person's body; a robot with other limits may not be able to follow it.", shuffle=5)
+    "The reward is the specification (Part 14): speed alone gives leaps, and even a six-term walking reward gave a "
+    "limp without a symmetry prior. A reference says what the body should do at every moment, and a tracking reward "
+    "scores the match at every step (Part 21, where the reference was the walker's own gait, slowed down). Motion "
+    "capture records positions, not torques, and a robot's masses differ from a person's, so the motion must be "
+    "retargeted and the torques found by learning. The policy still learns by trials in simulation, millions of "
+    "them. And a person's motion is feasible for a person's body; a robot with other limits may not be able to "
+    "follow it.", shuffle=5)
 
 CELLS.append(code(r"""
 score()

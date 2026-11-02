@@ -5,9 +5,11 @@ Act 1: the loop fills Part by Part (a white tally square for a Part that derived
 learned it); every box but act is filled both ways; learned systems merge boxes (plan and control for the policies of
 notebook 4, four boxes for the vision-language-action model).
 Act 2: one task, several solutions.  On an axis from "derive" to "learn", what each swing-up method (and LQR's
-balance) pays before acting and at every decision; then the pole 50 % longer than every method assumed: four
-cart-poles fail in three different ways; then each method's fix, with its price, and all four hold the long pole.
-Act 3: a timeline of milestones, derived ones on the left, learned ones on the right.
+balance) pays before acting (steps) and at every decision (arithmetic operations, counted as the notebook counts
+them); then the pole 50 % longer than every method assumed: four cart-poles fail in three different ways, with a mark
+at each cart's farthest point and PPO's falls counted; then each method's fix, with its price, and all four hold the
+long pole.
+Act 3: a timeline of milestones, derived ones on the left, learned ones on the right, overlapping in time.
 Act 4: what is still unsolved, six cards, each where the course met it.
 
 Everything shown is computed by r101 when the scene renders, with the notebook's own settings (section 22.2): the
@@ -15,7 +17,9 @@ counting cart-pole, Part 8's LQR and iLQR, Part 9's MPPI, the shipped PPO polici
 The facts the narration states in words are asserted.
 """
 from style import *
-from r101.dynamics import CartPoleParams, cartpole_dynamics
+from voice import spoken
+from r101.dynamics import CartPoleParams, cartpole_dynamics, rk4_step
+from r101.envs.cartpole import cartpole_dynamics_torch
 from r101.optimal import discretize, linearize, lqr_infinite, ilqr, mppi, state_error
 from r101.geometry import wrap_angle
 from r101.learn import hub
@@ -112,6 +116,63 @@ def learn(l, horizon=30):
     return model, log["real_steps"][-1]
 
 
+class Counted:
+    """A step function F(X, U) that counts the states it steps (the notebook's MapCounted)."""
+
+    def __init__(self, step):
+        self.step, self.count = step, 0
+
+    def __call__(self, X, U):
+        self.count += len(np.atleast_2d(X))
+        return self.step(X, U)
+
+
+class Ops(torch.overrides.TorchFunctionMode):
+    """While active, counts torch's arithmetic: one operation for every number that an add, subtract, multiply,
+    divide, power, sine or cosine produces (the notebook's MapOps)."""
+    ARITHMETIC = {"add", "sub", "mul", "div", "pow", "sin", "cos"}
+
+    def __init__(self):
+        super().__init__()
+        self.ops = 0
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        if getattr(func, "__name__", "").strip("_") in self.ARITHMETIC:
+            self.ops += out.numel()
+        return out
+
+
+def falls(X):
+    """falls[k]: how often the pole has fallen in states 0..k, a fall being a pass below the horizontal after the
+    pole was within 0.3 rad of upright."""
+    up, n, out = False, 0, []
+    for a in np.abs(wrap_angle(X[:, 1])):
+        if a < 0.3:
+            up = True
+        elif up and a > np.pi / 2:
+            up, n = False, n + 1
+        out.append(n)
+    return np.array(out)
+
+
+def farthest(X):
+    """farthest[k]: the cart position p, among states 0..k, farthest from the centre."""
+    p, at = X[:, 0], np.zeros(len(X), dtype=int)
+    for k in range(1, len(p)):
+        at[k] = k if abs(p[k]) >= abs(p[at[k - 1]]) else at[k - 1]
+    return p[at]
+
+
+def until(scene, tr, phrase, at, lead=0.0):
+    """Wait until `at` seconds into the clip that `tr` tracks, less `lead`: `at` is when `phrase` (which must be in
+    the line) begins, read off the cached clip with Whisper (scratch word timings, as Part 9 does)."""
+    assert spoken(phrase) in tr.data["input_text"], phrase
+    gap = at - lead - (tr.duration - tr.get_remaining_duration())
+    if gap > 1 / 30:
+        scene.wait(gap)
+
+
 # ---- Act 1: the boxes each Part fills (style.LOOP, the same as Part 1's table) and how
 HOW = {p: "derived" if p <= 13 else "learned" if p <= 20 else "both" for p in range(2, 22)}
 FILLED = {box: [p for p in range(2, 22) if box in LOOP[p]] for box in ("sense", "estimate", "plan", "control", "model")}
@@ -133,11 +194,27 @@ MPPI_STEPS = _model.count
 PPO, DR = hub.load_ppo("cartpole_swingup.pt"), hub.load_ppo("cartpole_dr.pt")
 PPO_STEPS, DR_STEPS = PPO[3]["training_steps"][-1], DR[3]["training_steps"][-1]
 LEARNED, MBRL_STEPS = learn(0.5)
-IMAGINED = 256 * 30                                                        # samples times horizon, every decision
+_imagined = Counted(model_step_fn(LEARNED, "cpu"))                         # one decision of the learner, counted
+mppi(_imagined, swingup_cost, X0, np.zeros((30, 1)), 256, 4.0, 1.0, np.random.default_rng(0), u_limit=U_MAX)
+_p = CartPoleParams(l=0.5)
+_x, _u = torch.tensor([[0.1, 3.0, 0.2, -0.3]], dtype=torch.float64), torch.tensor([5.0], dtype=torch.float64)
+with Ops() as _ops:                                                        # one model step: RK4 on Part 5's equations
+    _step = rk4_step(lambda x, u: cartpole_dynamics_torch(x, u, _p.mc, _p.mp, _p.l, _p.g), _x, _u, DT)
+assert np.allclose(_step.numpy(), Cart(0.5)(np.array([[0.1, 3.0, 0.2, -0.3]]), np.array([[5.0]])))
+STEP_OPS = _ops.ops
+# arithmetic operations per decision, a network's multiply-add counted as one (the notebook's table)
+PER_DECISION = {"LQR": K.size, "iLQR": PLAN[2]["K"][0].size, "MPPI": MPPI_STEPS * STEP_OPS,
+                "model": _imagined.count * sum(layer.weight.numel() for layer in LEARNED.layers),
+                "PPO": sum(m.weight.numel() for m in PPO[0].actor if isinstance(m, torch.nn.Linear))}
 assert LQR_STEPS == 10 and 40_000 < PLAN_STEPS < 60_000
+assert PER_DECISION["LQR"] == PER_DECISION["iLQR"] == 4                     # "just four multiply-adds"
 assert MPPI_STEPS == 12_800                                                # "almost thirteen thousand model steps"
+assert 1.45e6 < PER_DECISION["MPPI"] < 1.6e6                               # "about one and a half million operations"
 assert 1.45e6 < PPO_STEPS < 1.55e6                                         # "one and a half million simulated steps"
+assert 4.4e3 < PER_DECISION["PPO"] < 4.6e3                                 # "about four and a half thousand"
 assert MBRL_STEPS == 500                                                   # "five hundred real steps"
+assert 6.5e8 < PER_DECISION["model"] < 7e8                                 # "almost seven hundred million operations"
+assert PER_DECISION["model"] == max(PER_DECISION.values())                 # "the most of all"
 
 AS_BUILT = {"iLQR": run(ilqr_make(PLAN, K), NOMINAL, X0), "MPPI": run(mppi_make(Cart(0.5)), NOMINAL, X0),
             "PPO": run(policy_make(PPO), NOMINAL, X0),
@@ -163,17 +240,22 @@ FIXED = {"iLQR": run(ilqr_make(PLAN_LONG, K_LONG), LONG, X0), "MPPI": run(mppi_m
          "PPO": run(policy_make(DR), LONG, X0),
          "model": run(mppi_make(model_step_fn(RELEARNED, "cpu"), horizon=50, seed=0), LONG, X0)}
 assert all(r["held"] for r in FIXED.values())                               # "all four hold the long pole"
+for group in (AS_BUILT, LONG_RUNS, FIXED):                                 # the marks and the count of falls
+    for r in group.values():
+        r["falls"], r["farthest"] = falls(r["X"]), farthest(r["X"])
+assert LONG_RUNS["PPO"]["falls"][-1] >= 2                                  # "falls again and again"
+assert all(abs(r["farthest"][-1]) < RAIL and r["falls"][-1] == 0 for r in FIXED.values())   # "inside the rail"
 assert DR_STEPS > 2 * PPO_STEPS                                            # "more than twice the steps"
 assert RELEARN_STEPS == 750                                                # "seven hundred and fifty real steps"
 
 # ---- Act 3: milestones, each confirmed by web lookup (the notebook's reading list, 22.6)
 MILESTONES = [(1960, "Kalman filter", "derived"), (1968, "A* search", "derived"), (1985, "impedance control", "derived"),
               (1998, "rapidly-exploring random trees", "derived"), (2004, "iterative LQR", "derived"),
-              (2012, "MuJoCo", "derived"), (2016, "MPPI", "derived"), (2017, "PPO; domain randomisation", "learned"),
-              (2018, "world models", "learned"), (2021, "walking learned in minutes", "learned"),
-              (2023, "ACT, diffusion policy, RT-2", "learned"), (2024, "π0", "learned")]
-assert [y for y, _, _ in MILESTONES] == sorted(y for y, _, _ in MILESTONES)
-assert all(h == "derived" for y, _, h in MILESTONES if y < 2017) and all(h == "learned" for y, _, h in MILESTONES if y >= 2017)
+              (2011, "DAgger", "learned"), (2012, "MuJoCo", "derived"), (2016, "MPPI", "derived"),
+              (2017, "PPO; domain randomisation", "learned"), (2018, "world models", "learned"),
+              (2021, "walking learned in minutes", "learned"), (2023, "ACT, diffusion policy, RT-2", "learned"),
+              (2024, "π0", "learned")]
+assert [y for y, _, _ in MILESTONES] == sorted(y for y, _, _ in MILESTONES)   # in order of the years
 
 # ---- Act 4: two numbers from the course's own files and arithmetic
 HELD_OUT = hub.load_checkpoint("tinyvla_flow.pt")["metrics"]["held_out_success"]
@@ -221,6 +303,12 @@ def track(origin):
     ends = VGroup(*[Line(origin + S * RAIL * side + 0.18 * UP, origin + S * RAIL * side + 0.18 * DOWN, color=EMPH,
                          stroke_width=6) for side in (LEFT, RIGHT)])
     return VGroup(line, ends)
+
+
+def far_mark(p, origin, opacity=1.0):
+    """A small triangle under the track, pointing up at the cart position p (shown at most 4 m out)."""
+    at = origin + S * float(np.clip(p, -SHOWN, SHOWN)) * RIGHT + 0.36 * DOWN
+    return Triangle(fill_color=INK, fill_opacity=opacity, stroke_width=0).scale(0.1).move_to(at)
 
 
 def mark(ok, at):
@@ -277,8 +365,12 @@ class Part22(R101Scene):
         with self.say("Some from equations, some from data. So for your next robot, which boxes should you derive, "
                       "and which should you learn?") as tr:
             self.play(FadeIn(sources[0], shift=0.2 * UP), run_time=0.9)
+            until(self, tr, "some from data", 1.24)
             self.play(FadeIn(sources[1], shift=0.2 * UP), run_time=0.9)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.0))
+            until(self, tr, "So for your next robot", 2.24)
+            self.play(Indicate(VGroup(*[D.boxes[k] for k in LOOP_BOXES], D.model), color=LIT_C, scale_factor=1.06),
+                      run_time=1.4)
+            until(self, tr, "which boxes should you derive", 4.00, lead=0.3)
             self.play(FadeOut(sources), run_time=0.5)
             self.play(Write(question), run_time=1.5)
         self.wait(0.8)
@@ -287,6 +379,10 @@ class Part22(R101Scene):
     # ------------------------------------------------------------------------------------- act 1: the map
     def the_map(self):
         D = loop_diagram().scale(LOOP_SCALE).shift(LOOP_SHIFT)
+        # an opaque backing under every box, so that the bands of merged boxes pass behind them and never cross a
+        # box's name (the boxes' own fill is translucent)
+        backs = VGroup(*[D.boxes[k].box.copy().set_fill(BG_C, 1).set_stroke(width=0) for k in (*LOOP_BOXES, "model")])
+        backs.set_z_index(-1)
         strip = part_strip(22).move_to([0, -3.05, 0])
         squares = {}                                             # (box, Part) -> its tally square, in its final place
         for box, parts in FILLED.items():                         # derived (and both) on one row, learned below
@@ -304,7 +400,7 @@ class Part22(R101Scene):
         caption = VMobject()
 
         def introduce(p, run_time):
-            """Part p: its dot on the strip, its name, its boxes flashing, and a tally square under each."""
+            """Part p: its dot on the strip, its name, its boxes flashing, and a tally square beside each."""
             nonlocal caption
             new = T(f"Part {p} · {PARTS[p - 1]}", size=30).move_to([0, -2.45, 0])
             dot = strip[p - 1].copy().set_color(LEARN_C if HOW[p] == "learned" else INK)
@@ -317,13 +413,17 @@ class Part22(R101Scene):
                       *[FadeIn(squares[b, p], scale=1.6) for b in LOOP[p]], run_time=max(0.35, run_time - 0.15))
             caption = new
 
-        with self.say("Here is the loop again, with a square under a box for every part that filled it. First the "
+        with self.say("Here is the loop again, with a square beside a box for every part that filled it. First the "
                       "model in the middle was derived: transforms, kinematics and dynamics.") as tr:
-            self.play(FadeIn(D), FadeIn(strip), FadeIn(legend), run_time=1.2)
-            self.play(Indicate(strip[21], color=LIT_C, scale_factor=1.5), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4 * 0.9))
+            self.add(backs)
+            self.play(FadeIn(D), FadeIn(strip), run_time=1.2)
+            self.play(Indicate(strip[21], color=LIT_C, scale_factor=1.5), run_time=0.8)
+            until(self, tr, "with a square beside a box", 1.32)
+            self.play(FadeIn(legend, shift=0.2 * LEFT), run_time=0.8)
+            self.play(Indicate(VGroup(*[row[0] for row in legend]), color=EMPH, scale_factor=1.4), run_time=1.2)
+            until(self, tr, "First the model", 4.84)
             for p in range(2, 6):
-                introduce(p, 0.9)
+                introduce(p, max(0.5, (tr.get_remaining_duration() - 0.1) / (6 - p)))
         with self.say("Then control, planning, estimation and sensing were derived, each from a model someone "
                       "wrote down.") as tr:
             for p in range(6, 14):
@@ -337,18 +437,22 @@ class Part22(R101Scene):
         lit_rows = VGroup(*[squares[k] for k in squares])
         with self.say("Every box but act, which is the motors and the world, has now been built both ways. Deriving "
                       "or learning is not one choice for a robot. It is a choice for each box.") as tr:
-            self.play(Indicate(lit_rows, color=EMPH, scale_factor=1.15), run_time=2.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 3.0))
-            self.play(*[Indicate(D.boxes[k], color=LIT_C, scale_factor=1.1) for k in FILLED], run_time=2.0)
+            self.play(Indicate(D.boxes["act"], color=EMPH, scale_factor=1.12), run_time=1.4)
+            until(self, tr, "has now been built both ways", 3.50)
+            self.play(Indicate(lit_rows, color=EMPH, scale_factor=1.15), run_time=1.8)
+            until(self, tr, "Deriving or learning", 5.84)
+            self.play(LaggedStart(*[Indicate(D.boxes[k], color=LIT_C, scale_factor=1.12) for k in FILLED],
+                                  lag_ratio=0.5), run_time=max(2.0, tr.get_remaining_duration() - 0.1))
 
         rx, ry, c = 4.4 * LOOP_SCALE, 2.35 * LOOP_SCALE, LOOP_SHIFT
 
         def band(a0, a1):
-            """A wide purple band along the ring from angle a0 down to a1 (degrees): boxes fused into one network."""
+            """A wide purple band along the ring from angle a0 down to a1 (degrees): boxes fused into one network.
+            It runs behind the boxes' opaque backings, so it shows between the boxes it joins."""
             pts = [c + np.array([rx * np.cos(np.deg2rad(a)), ry * np.sin(np.deg2rad(a)), 0])
                    for a in np.linspace(a0, a1, 60)]
             ribbon = VMobject(stroke_color=LEARN_C, stroke_width=46, stroke_opacity=0.45).set_points_smoothly(pts)
-            return ribbon.set_z_index(-1)
+            return ribbon.set_z_index(-2)
 
         policy = band(90, 30)
         vla = band(210, 30)
@@ -357,7 +461,13 @@ class Part22(R101Scene):
         with self.say("And learned systems merge boxes. A policy trained by reinforcement or by imitation is plan and "
                       "control in one network.") as tr:
             self.play(Create(policy), run_time=1.6)
+            until(self, tr, "A policy trained", 2.74)
             self.play(FadeIn(tag_policy), run_time=0.8)
+            until(self, tr, "is plan", 5.60)
+            self.play(Indicate(D.boxes["plan"], color=LEARN_C, scale_factor=1.12), run_time=0.9)
+            until(self, tr, "control in one network", 6.66)
+            self.play(Indicate(D.boxes["control"], color=LEARN_C, scale_factor=1.12), run_time=0.9)
+            self.play(Indicate(tag_policy, color=LEARN_C, scale_factor=1.1), run_time=0.9)
             self.wait(max(0.1, tr.get_remaining_duration()))
         with self.say("A vision-language-action model fuses four boxes, from the camera to the motor command.") as tr:
             self.play(FadeOut(policy), FadeOut(tag_policy), run_time=0.6)
@@ -372,12 +482,13 @@ class Part22(R101Scene):
         ends = VGroup(T("derive", size=30, color=INK).next_to(axis.get_start(), DOWN, buff=0.1).shift(0.55 * RIGHT),
                       T("learn", size=30, color=LEARN_C).next_to(axis.get_end(), DOWN, buff=0.1).shift(0.5 * LEFT))
         xs = [-4.3, -2.15, 0.0, 2.15, 4.3]
+        keys = ["LQR", "iLQR", "MPPI", "model", "PPO"]
         names = ["LQR", "iLQR", "MPPI", "model-based", "PPO"]
         name_row = VGroup(*[T(n, size=30, color=LEARN_C if i >= 3 else INK).move_to([x, base - 0.3, 0])
                             for i, (n, x) in enumerate(zip(names, xs))])
-        decade = 0.42                                            # scene units per factor of ten
+        decade = 0.4                                             # scene units per factor of ten
         before = [LQR_STEPS, PLAN_STEPS, 0, MBRL_STEPS, PPO_STEPS]
-        during = [0, 0, MPPI_STEPS, IMAGINED, 0]
+        during = [PER_DECISION[k] for k in keys]
         before_note = ["model", "model", "", "real", "simulated"]
 
         def bars(values, dx, colour, notes=None):
@@ -400,87 +511,152 @@ class Part22(R101Scene):
         key = VGroup(VGroup(Square(0.22).set_fill(REF_C, 0.85).set_stroke(width=0),
                             label("paid before acting: steps", size=28, color=INK)).arrange(RIGHT, buff=0.15),
                      VGroup(Square(0.22).set_fill(EMPH, 0.85).set_stroke(width=0),
-                            label("paid at every decision: model steps", size=28, color=INK)).arrange(RIGHT, buff=0.15))
+                            label("paid at every decision: operations", size=28, color=INK)).arrange(RIGHT, buff=0.15))
         key.arrange(DOWN, aligned_edge=LEFT, buff=0.15).move_to([2.6, 2.7, 0])
         scale_note = label("bar heights on a log scale", size=26).move_to([-3.6, 2.5, 0])
-        with self.say("Now one task, the cart-pole swing-up, solved four ways, with LQR's balance beside them. Put "
-                      "them on one axis, from derived to learned, and count what each one pays.") as tr:
+
+        # the task itself: the cart-pole swinging up (MPPI's run on the pole as built), drawn twice the stations' size
+        icon_at, big, run = np.array([0.0, -0.1, 0.0]), 2.0, AS_BUILT["MPPI"]
+        icon_track = Line(icon_at + big * S * 2.0 * LEFT, icon_at + big * S * 2.0 * RIGHT, color=MUTED, stroke_width=2)
+
+        def drawn(k):
+            return cartpole(run["X"][k], run["U"][min(k, STEPS - 1)], icon_at, 0.5).scale(big, about_point=icon_at)
+
+        icon = drawn(0)
+        with self.say("Now one task, the cart-pole swing-up, solved four ways, with LQR's balance beside them.") as tr:
+            self.play(FadeIn(icon_track), FadeIn(icon), run_time=0.6)
+            self.play(rebuild(icon, lambda a: drawn(int(round(a * 2.0 / DT))), rate_func=linear), run_time=2.0)
+            until(self, tr, "solved four ways", 2.58, lead=0.2)
+            self.play(LaggedStart(*[FadeIn(name_row[i], shift=0.2 * UP) for i in (1, 2, 3, 4)], lag_ratio=0.35),
+                      run_time=1.2)
+            until(self, tr, "with LQR's balance", 3.78)
+            self.play(FadeIn(name_row[0], shift=0.2 * UP), Indicate(icon, color=EMPH, scale_factor=1.15),
+                      run_time=1.0)
+        with self.say("Put them on one axis, from derived to learned, and count what each one pays.") as tr:
             self.play(GrowFromCenter(axis), FadeIn(ends), run_time=1.2)
-            self.play(LaggedStart(*[FadeIn(n, shift=0.2 * UP) for n in name_row], lag_ratio=0.25), run_time=2.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.0))
-            self.play(FadeIn(key), FadeIn(scale_note), run_time=1.0)
-        with self.say("LQR and iLQR pay once, in model steps, and then decide with a few multiplications.") as tr:
-            self.play(*[GrowFromEdge(grey[i], DOWN) for i in (0, 1)], FadeIn(orange[0]), FadeIn(orange[1]), run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration()))
-        with self.say("MPPI is the opposite: it pays nothing in advance, and almost thirteen thousand model steps "
-                      "at every single decision.") as tr:
-            self.play(FadeIn(grey[2]), GrowFromEdge(orange[2], DOWN), run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            until(self, tr, "and count what each one pays", 3.04, lead=0.2)
+            self.play(FadeOut(icon), FadeOut(icon_track), FadeIn(key), FadeIn(scale_note), run_time=1.0)
+        with self.say("LQR and iLQR pay once, in model steps, and then decide with just four multiply-adds.") as tr:
+            self.play(*[GrowFromEdge(grey[i], DOWN) for i in (0, 1)], run_time=1.6)
+            until(self, tr, "in model steps", 3.02)
+            self.play(*[Indicate(grey[i][1], color=REF_C, scale_factor=1.3) for i in (0, 1)], run_time=0.9)
+            until(self, tr, "and then decide", 4.26, lead=0.2)
+            self.play(*[GrowFromEdge(orange[i], DOWN) for i in (0, 1)], run_time=1.0)
+            self.play(*[Indicate(orange[i][1], color=EMPH, scale_factor=1.5) for i in (0, 1)], run_time=1.0)
+        with self.say("MPPI is the opposite. It pays nothing in advance, and at every decision it rolls out almost "
+                      "thirteen thousand model steps: about one and a half million operations.") as tr:
+            self.play(Indicate(name_row[2], color=EMPH, scale_factor=1.2), run_time=0.9)
+            until(self, tr, "It pays nothing in advance", 2.64)
+            self.play(FadeIn(grey[2], scale=2.0), Indicate(key[0], color=REF_C, scale_factor=1.08), run_time=1.0)
+            self.play(Circumscribe(grey[2][1], color=REF_C, buff=0.12), run_time=1.0)
+            until(self, tr, "and at every decision", 4.40)
+            self.play(Indicate(key[1], color=EMPH, scale_factor=1.08), run_time=1.0)
+            until(self, tr, "almost thirteen thousand", 6.06, lead=0.2)
+            self.play(GrowFromEdge(orange[2], DOWN), run_time=1.4)
+            until(self, tr, "about one and a half million", 8.94)
+            self.play(Indicate(orange[2][1], color=EMPH, scale_factor=1.4), run_time=1.2)
         with self.say("PPO paid one and a half million simulated steps before its first good decision, then one small "
-                      "network call per decision.") as tr:
-            self.play(GrowFromEdge(grey[4], DOWN), FadeIn(orange[4]), run_time=1.8)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+                      "network call per decision, about four and a half thousand operations.") as tr:
+            self.play(Indicate(name_row[4], color=LEARN_C, scale_factor=1.2), run_time=0.9)
+            until(self, tr, "one and a half million simulated", 1.42, lead=0.3)
+            self.play(GrowFromEdge(grey[4], DOWN), run_time=1.4)
+            self.play(Indicate(grey[4][1], color=REF_C, scale_factor=1.3), run_time=1.0)
+            until(self, tr, "then one small network call", 5.76, lead=0.2)
+            self.play(GrowFromEdge(orange[4], DOWN), run_time=1.2)
+            until(self, tr, "about four and a half thousand", 8.40)
+            self.play(Indicate(orange[4][1], color=EMPH, scale_factor=1.4), run_time=1.2)
         with self.say("The model-based learner needed only five hundred real steps, the only method that never used "
-                      "equations or a simulator, and it pays at every decision instead.") as tr:
+                      "equations or a simulator.") as tr:
             self.play(GrowFromEdge(grey[3], DOWN), run_time=1.4)
             self.play(Indicate(grey[3][1], color=REF_C, scale_factor=1.3), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
-            self.play(GrowFromEdge(orange[3], DOWN), run_time=1.4)
+            until(self, tr, "the only method", 4.08, lead=0.2)
+            self.play(Indicate(name_row[3], color=LEARN_C, scale_factor=1.2), run_time=1.4)
+        with self.say("But it pays at every decision instead: almost seven hundred million operations, the most of "
+                      "all.") as tr:
+            self.play(GrowFromEdge(orange[3][0], DOWN), run_time=1.6)                # the label would sweep past
+            self.play(FadeIn(orange[3][1], shift=0.1 * DOWN), run_time=0.5)          # PPO's while it grew
+            until(self, tr, "almost seven hundred million", 2.94, lead=0.1)
             self.play(Indicate(orange[3][1], color=EMPH, scale_factor=1.3), run_time=1.2)
-        self.wait(1.8)
+            until(self, tr, "the most of all", 5.44)
+            self.play(Indicate(orange[3][0], color=INK, scale_factor=1.0), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration()))
+        self.wait(0.8)
         end_act(self)
 
     def longer_pole(self):
         titles = {k: T(NAMES[k], size=28, color=LEARN_C if k in ("PPO", "model") else INK).move_to(o + 1.75 * UP)
                   for k, o in STATIONS.items()}
         tracks = VGroup(*[track(o) for o in STATIONS.values()])
+        force_key = VGroup(Line(ORIGIN, 0.45 * RIGHT, color=F_C, stroke_width=7),
+                           label("force on the cart", size=26, color=INK)).arrange(RIGHT, buff=0.15)
+        force_key.move_to([4.6, 2.75, 0])
 
-        def build_at(runs, length, k_of):
-            """The four cart-poles at steps k_of(station) of `runs`, their poles `length` metres long."""
-            return VGroup(*[cartpole(runs[k]["X"][k_of(k)], runs[k]["U"][min(k_of(k), STEPS - 1)], o, length)
-                            for k, o in STATIONS.items()])
-        poles = build_at(AS_BUILT, 0.5, lambda k: 0)
-        clock = label("t = 0.0 s", size=28, color=INK).move_to([0, 2.75, 0])
-        stage = VGroup(poles, clock)
-        rail_tag = label("ends of the rail", size=26, color=EMPH).move_to(STATIONS["iLQR"] + 0.55 * UP)
+        def frame(runs, length, k, shown=1.0):
+            """Step k of `runs`: the four cart-poles (poles `length` metres long), the clock, a mark under each
+            track at its cart's farthest point so far, and PPO's falls so far (the last two at opacity `shown`)."""
+            poles = VGroup(*[cartpole(runs[s]["X"][k], runs[s]["U"][min(k, STEPS - 1)], o, length)
+                             for s, o in STATIONS.items()])
+            clock = label(f"t = {k * DT:.1f} s", size=28, color=INK).move_to([0, 2.75, 0])
+            marks = VGroup(*[far_mark(runs[s]["farthest"][k], o, shown) for s, o in STATIONS.items()])
+            fell = label(f"falls: {runs['PPO']['falls'][k]}", size=26, color=INK).set_opacity(shown)
+            return VGroup(poles, clock, marks, fell.next_to(titles["PPO"], RIGHT, buff=0.3))
+
+        stage = frame(AS_BUILT, 0.5, 0, shown=0.0)
 
         def play_runs(runs, seconds, length=0.75):
-            def update(m, al):
-                k = int(round(al * STEPS))
-                poles.become(build_at(runs, length, lambda _: k))
-                clock.become(label(f"t = {k * DT:.1f} s", size=28, color=INK).move_to([0, 2.75, 0]))
-            return UpdateFromAlphaFunc(stage, update, rate_func=linear, run_time=seconds)
+            return rebuild(stage, lambda a: frame(runs, length, int(round(a * STEPS))), rate_func=linear,
+                           run_time=seconds)
 
+        rail_tag = label("ends of the rail", size=26, color=EMPH).move_to(STATIONS["iLQR"] + 0.55 * UP)
         with self.say("On the pole as built, all four swing it up and hold it.") as tr:
-            self.play(FadeIn(tracks), *[FadeIn(t) for t in titles.values()], FadeIn(stage), run_time=1.0)
-            self.play(play_runs(AS_BUILT, max(3.0, tr.get_remaining_duration() - 0.1), length=0.5))
+            self.play(FadeIn(tracks), *[FadeIn(t) for t in titles.values()], FadeIn(stage), FadeIn(force_key),
+                      run_time=1.0)
+            self.play(rebuild(stage, lambda a: frame(AS_BUILT, 0.5, int(round(a * STEPS)), shown=0.0),
+                              rate_func=linear, run_time=max(3.0, tr.get_remaining_duration() - 0.1)))
         self.wait(0.5)
         self.play(FadeOut(stage), run_time=0.5)
-        poles.become(build_at(LONG_RUNS, 0.5, lambda k: 0))
-        clock.become(label("t = 0.0 s", size=28, color=INK).move_to([0, 2.75, 0]))
+        stage.become(frame(LONG_RUNS, 0.5, 0, shown=0.0))
         with self.say("Now make the pole half as long again, and keep every method as it was designed.") as tr:
             self.play(FadeIn(stage), FadeIn(rail_tag), Indicate(tracks[0][1], color=EMPH, scale_factor=1.3),
                       run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 1.6))
-            self.play(UpdateFromAlphaFunc(stage, lambda m, al: poles.become(
-                build_at(LONG_RUNS, 0.5 + 0.25 * al, lambda k: 0))), run_time=1.6)
+            self.play(rebuild(stage, lambda a: frame(LONG_RUNS, 0.5 + 0.25 * a, 0, shown=0.0)), run_time=1.6)
         self.play(FadeOut(rail_tag), run_time=0.3)
+        with self.say("Here are their first five seconds, with a mark under each track at the farthest point its "
+                      "cart has reached.") as tr:
+            self.play(rebuild(stage, lambda a: frame(LONG_RUNS, 0.75, 0, shown=a)), run_time=0.8)
+            self.play(play_runs(LONG_RUNS, max(5.5, tr.get_remaining_duration())))
 
         def tag(k, ok, text):
-            """A tick or a cross and a line or two of text under station k."""
+            """A tick or a cross and a line or two of text, left-aligned against it, under station k."""
             lines = VGroup(*[label(t, size=26, color=INK if ok else EMPH) for t in text.split("\n")])
-            lines.arrange(DOWN, buff=0.08)
+            lines.arrange(DOWN, buff=0.08, aligned_edge=LEFT)
             return VGroup(mark(ok, ORIGIN), lines).arrange(RIGHT, buff=0.15, aligned_edge=UP).move_to(
                 STATIONS[k] + 1.85 * DOWN)
 
+        marks, fell = stage[2], stage[3]
         outcome = {"iLQR": "off the track", "MPPI": "pole up,\npast the rail", "PPO": "the pole falls",
                    "model": "pole up,\npast the rail"}
-        tags = VGroup(*[tag(k, False, outcome[k]) for k in STATIONS])
-        with self.say("The fixed plan cannot follow this pole, and its cart chases it off the track. PPO's policy is "
-                      "past its cliff, and its pole falls again and again. The two planners keep the pole up, because "
-                      "they plan again from what they measure, but their carts run past the end of the rail.") as tr:
-            self.play(play_runs(LONG_RUNS, max(6.0, tr.get_remaining_duration() - 3.0)))
-            self.play(LaggedStart(*[FadeIn(t) for t in tags], lag_ratio=0.3), run_time=2.0)
+        tags = {k: tag(k, False, outcome[k]) for k in STATIONS}
+        with self.say("The fixed plan cannot follow this pole, and its cart chases it off the track.") as tr:
+            self.play(Indicate(titles["iLQR"], color=EMPH, scale_factor=1.0),
+                      Indicate(tracks[0], color=EMPH, scale_factor=1.05), run_time=1.2)
+            until(self, tr, "chases it off the track", 3.00, lead=0.2)
+            self.play(Indicate(marks[0], color=EMPH, scale_factor=2.0), FadeIn(tags["iLQR"]), run_time=1.2)
+        with self.say("PPO's policy is past its cliff, and its pole falls again and again.") as tr:
+            self.play(LaggedStart(Indicate(titles["PPO"], color=EMPH, scale_factor=1.15),
+                                  Indicate(VGroup(tracks[2], stage[0][2]), color=EMPH, scale_factor=1.05),
+                                  lag_ratio=0.5), run_time=2.0)
+            until(self, tr, "falls again and again", 3.28, lead=0.2)
+            self.play(Indicate(fell, color=EMPH, scale_factor=1.2), FadeIn(tags["PPO"]), run_time=1.2)
+        with self.say("The two planners keep the pole up, because they plan again from what they measure, but their "
+                      "carts run past the end of the rail.") as tr:
+            self.play(LaggedStart(*[Indicate(VGroup(titles[k], stage[0][i][2:]), color=EMPH, scale_factor=1.1)
+                                    for k, i in (("MPPI", 1), ("model", 3))], lag_ratio=0.6), run_time=3.0)
+            until(self, tr, "but their carts", 4.56, lead=0.2)
+            self.play(*[Indicate(marks[i], color=EMPH, scale_factor=2.0) for i in (1, 3)],
+                      *[Indicate(tracks[i][1], color=EMPH, scale_factor=1.3) for i in (1, 3)], run_time=1.2)
+            self.play(FadeIn(tags["MPPI"]), FadeIn(tags["model"]), run_time=0.8)
         self.wait(0.6)
 
         fixes = {"iLQR": "measure the pole,\nplan again", "MPPI": "the true model",
@@ -489,7 +665,7 @@ class Part22(R101Scene):
         with self.say("Each failure has a fix, at its own price. Measure the pole and plan again. Give MPPI the true "
                       "model. Train PPO on poles of many lengths, at more than twice the steps. Or let the learner "
                       "learn again, from seven hundred and fifty real steps, with a longer look ahead.") as tr:
-            self.play(FadeOut(tags), run_time=0.5)
+            self.play(*[FadeOut(t) for t in tags.values()], run_time=0.5)
             self.play(LaggedStart(*[FadeIn(t) for t in fix_tags], lag_ratio=0.8),
                       run_time=max(4.0, tr.get_remaining_duration() - 0.3))
         with self.say("And all four hold the long pole, inside the rail.") as tr:
@@ -499,7 +675,7 @@ class Part22(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 3: the timeline
     def timeline(self):
-        top, gap = 2.7, 0.53
+        top, gap = 2.7, 0.49
         spine = Line([0, top + 0.3, 0], [0, top - gap * (len(MILESTONES) - 1) - 0.3, 0], color=FAINT, stroke_width=3)
         rows = VGroup()
         for i, (year, what, how) in enumerate(MILESTONES):
@@ -519,17 +695,30 @@ class Part22(R101Scene):
         heads = VGroup(T("derived", size=30, color=INK).move_to([-2.6, top + 0.55, 0]),
                        T("learned", size=30, color=LEARN_C).move_to([2.6, top + 0.55, 0]))
         assert top + 0.55 + 0.2 < 3.5 and top - gap * (len(MILESTONES) - 1) - 0.2 > -3.5
-        first_learned = next(i for i, m in enumerate(MILESTONES) if m[2] == "learned")
-        with self.say("The field moved the same way. For half a century its milestones were derived: the Kalman "
-                      "filter, A star search, impedance control, random trees, iterative LQR, fast simulators, "
+        derived = [r for r, m in zip(rows, MILESTONES) if m[2] == "derived"]
+        dagger = next(r for r, m in zip(rows, MILESTONES) if m[1] == "DAgger")
+        mujoco = next(r for r, m in zip(rows, MILESTONES) if m[1] == "MuJoCo")
+        later = [r for r, m in zip(rows, MILESTONES) if m[2] == "learned" and m[1] != "DAgger"]
+        with self.say("The field moved the same way. For half a century its milestones were mostly derived: the "
+                      "Kalman filter, A star search, impedance control, random trees, iterative LQR, fast simulators, "
                       "MPPI.") as tr:
             self.play(Create(spine), FadeIn(heads), run_time=1.0)
-            self.play(LaggedStart(*[FadeIn(r, shift=0.15 * DOWN) for r in rows[:first_learned]], lag_ratio=0.6),
+            until(self, tr, "For half a century", 2.18, lead=0.2)
+            self.play(LaggedStart(*[FadeIn(r, shift=0.15 * DOWN) for r in derived], lag_ratio=0.6),
                       run_time=max(3.0, tr.get_remaining_duration() - 0.2))
-        with self.say("Then simulation became cheap, and learning arrived: policies trained in simulation, world "
-                      "models, walking learned in minutes, and since twenty twenty-three, policies that imitate "
-                      "people and models that read words.") as tr:
-            self.play(LaggedStart(*[FadeIn(r, shift=0.15 * DOWN) for r in rows[first_learned:]], lag_ratio=0.6),
+        with self.say("Learning from demonstrations was there too, as DAgger in twenty eleven.") as tr:
+            self.play(Indicate(heads[1], color=LEARN_C, scale_factor=1.2), run_time=1.0)
+            until(self, tr, "as DAgger", 2.80, lead=0.3)
+            self.play(FadeIn(dagger, shift=0.15 * DOWN), run_time=0.8)
+            self.play(Indicate(dagger, color=LEARN_C, scale_factor=1.15), run_time=1.0)
+        with self.say("Then simulation became cheap, and learning took over: policies trained in simulation, world "
+                      "models, walking learned in minutes, and in twenty twenty-three, chunked and diffusion policies "
+                      "and models that read words.") as tr:
+            self.play(Indicate(mujoco, color=EMPH, scale_factor=1.15), run_time=1.2)      # a fast simulator, 2012
+            until(self, tr, "learning took over", 2.32)
+            self.play(Indicate(heads[1], color=LEARN_C, scale_factor=1.2), run_time=1.0)
+            until(self, tr, "policies trained in simulation", 4.24, lead=0.3)
+            self.play(LaggedStart(*[FadeIn(r, shift=0.15 * DOWN) for r in later], lag_ratio=0.6),
                       run_time=max(3.0, tr.get_remaining_duration() - 0.2))
         self.wait(1.0)
         end_act(self)
