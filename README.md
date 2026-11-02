@@ -148,13 +148,12 @@ installed). On macOS nothing is set.
 ## Training: `TRAIN` and `R101_FAST`
 
 Training that takes under about two minutes on a laptop runs live in the notebook. Longer training, which
-notebooks 4 and 5 need as their Parts land, is done ahead of time with the same code by a script in
-`tools/train/`, and ships as a small checkpoint in `checkpoints/`: notebook 4's are written by `tools/train/nb4.py`
-(the walker's, for now, by `tools/train/nb4_walker.py`), and `tools/train/README.md` lists every entry with its
-metric, threshold and run time; Part 20's world model, `latent_cartpole.pt`, is written by
-`tools/train/nb5_worldmodel.py`. Notebooks 4 and 5 already have the cell that
-chooses, `TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True` retrains instead.
-Starting Jupyter with `R101_TRAIN=1` makes it `True`.
+notebooks 4 and 5 need, is done ahead of time with the same code by a training registry in `tools/train/`, and
+ships as a small checkpoint in `checkpoints/`: notebook 4's files are written by `tools/train/nb4.py` and notebook
+5's by `tools/train/nb5.py`, and `tools/train/README.md` lists every entry with its metric, threshold and run time.
+A missing file's error names the command that rebuilds it. Notebooks 4 and 5 have the cell that chooses,
+`TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True` retrains instead. Starting
+Jupyter with `R101_TRAIN=1` makes it `True`.
 
 `R101_FAST=1`, independently, shrinks every training loop and rollout to a few steps. It is meant for checking
 that every cell runs (the tests use it), not for learning from the results.

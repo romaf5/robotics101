@@ -1059,7 +1059,7 @@ evaluation time is stored in the files.
 |---|---|---|---|---|---|---|---|
 | `tinyvla_flow` | `tinyvla_flow.pt` (9.97 MB) | mean success on the four training tasks, 20 episodes each on the final evaluation seeds; the two held-out tasks reported | success ≥ 0.6 (`nb5_vla.head_bar`) | 1.000; held out 0.150 | 0 | the build machine's GPU (an RTX 3090), deterministic CUDA, 4 CPU threads | 24,000 steps of batch 128, 2,478,624 parameters; 1,290 s |
 | `tinyvla_tokens` | `tinyvla_tokens.pt` (8.38 MB) | the same | none: reported, not required (ruling P5-R12) | 0.900; held out 0.125 | 0 | the same | 24,000 steps of batch 128, 2,082,368 parameters; 910 s |
-| `latent_cartpole` | `latent_cartpole.pt` (0.73 MB) | on 100 held-out sequences at 5 latent steps: pixel error over repeating the last frame (`vs_repeat`) and over the no-dynamics ablation (`vs_no_dynamics`); the imagined pole's angle error over the better static guess (`angle_ratio`), on the sequences whose pole turned | `vs_repeat` ≤ 0.8, `vs_no_dynamics` ≤ 0.8, `angle_ratio` ≤ 0.5, `angle_sequences` ≥ 20 (`nb5_worldmodel.THRESHOLDS`, `MIN_ANGLE_SEQUENCES`) | 0.595, 0.464, 0.095 (against the start angle, below), 87 sequences | 0 | CUDA (the file records the device type, not the GPU) | 3,000 steps of batch 64; 377 s wall, 156 s CPU |
+| `latent_cartpole` | `latent_cartpole.pt` (0.73 MB) | on 100 held-out sequences at 5 latent steps: pixel error over repeating the last frame (`vs_repeat`) and over the no-dynamics ablation (`vs_no_dynamics`); the imagined pole's angle error over the better static guess (`angle_ratio`), on the sequences whose pole turned | `vs_repeat` ≤ 0.8, `vs_no_dynamics` ≤ 0.8, `angle_ratio` ≤ 0.5, `angle_sequences` ≥ 20 (`nb5_worldmodel.THRESHOLDS`, `MIN_ANGLE_SEQUENCES`) | 0.595, 0.464, 0.095 (against the starting angle only, below), 87 sequences | 0 | the build machine's CUDA GPU | 3,000 steps of batch 64; 377 s wall, 156 s CPU |
 | `walker_track` | `walker_track.pt` (54 kB), `walker_reference.npz` (35 kB) | over 100 episodes (seed 777777): tracking reward per step, forward speed over the reference's, the share run to the time limit without a fall or losing the reference | `track_reward` ≥ 0.6, 0.8 ≤ `speed_ratio` ≤ 1.2, `no_fall` ≥ 0.8 (`nb5_walker.BARS`) | 0.977, 1.010, 1.00 (validation episodes, seed 555555: 0.977, 1.010, 1.00) | 1 | the CPU, 1 thread | 5,000,000 PPO steps, a (64, 64) policy; 1,580 s |
 
 All five files were written by their scripts before this registry existed, and are kept as written: they hold no
@@ -1107,11 +1107,13 @@ value under a recorded key, and does not rewrite a file that holds them all. `te
 constants against the shipped files key for key.
 
 **The latent world model** (`latent_cartpole`). `nb5_worldmodel.train` trains on 400 random-force trajectories and
-measures on 100 held-out ones; it is deterministic for a seed and a device type. The shipped file was written on
-2026-10-11 by the script of the world models' first fix round, before the second added the "always hanging" guess to
-criterion (c). It holds no `angle_error_hanging`, and its `angle_ratio` is the imagined pole's error over the start
-angle's (0.134 rad over 1.412 rad). A rebuild stores both guesses and takes the better one, as the script does now.
-`tests/test_worldmodel.py` checks the shipped weights against the current criterion.
+measures on 100 held-out ones; it is deterministic for a seed and a device type. The shipped file was trained on the
+build machine's CUDA GPU (its metrics record the device as `cuda`), on 2026-10-11, by the script of the world
+models' first fix round. That predates the second baseline of criterion (c), the "always hanging" guess, which the
+second fix round added. So the file holds no `angle_error_hanging`, and its stored `angle_ratio` is measured against
+the starting angle only: the imagined pole's error over that guess's, 0.134 rad over 1.412 rad. Part 20's cells
+compute their comparison live, against both guesses. A rebuild stores both guesses and takes the better one, as the
+script does now, and `tests/test_worldmodel.py` checks the shipped weights against that criterion.
 
 **The tracking walker** (`walker_track`). `nb5_walker.train` records the reference from notebook 4's
 `walker_nominal.pt` (in `--out` if it is there, else the shipped one), trains on the CPU with one thread and measures
