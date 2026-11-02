@@ -51,7 +51,7 @@ travelling, so the course must run on Apple Silicon and work offline from a clon
 | | 13 | Perception: cameras, depth, point clouds |
 | `04_learning_to_act.ipynb` | 14 | RL for robots |
 | | 15 | Sim-to-real |
-| | 16 | Imitation learning: behaviour cloning and DAgger |
+| | 16 | Imitation: behaviour cloning and DAgger |
 | | 17 | Action chunking and ACT |
 | | 18 | Diffusion and flow-matching policies |
 | `05_the_frontier.ipynb` | 19 | Vision-language-action models |
@@ -63,14 +63,18 @@ travelling, so the course must run on Apple Silicon and work offline from a clon
 
 - **The loop.** Part 1 draws sense → estimate → plan → control → act. Every later Part fills one box, and every
   video ends on that diagram with its box lit.
-- **Cart-pole, five ways.** Dynamics (5), LQR balance and iLQR swing-up (8), MPPI (9), PPO (14), MPPI on a learned
-  model (20). Part 22 compares them on data, compute and robustness.
+- **Cart-pole, five ways.** On the model Part 5 derives: LQR balance and iLQR swing-up (8), MPPI (9), PPO (14),
+  planning in a learned model (20). Part 22 compares the four swing-ups and LQR's balance on data, compute and
+  robustness. (Amended 2026-11-02 to match Part 22's count: Part 5 derives the model and does not solve the task.)
 - **Your controller becomes the teacher.** The inverse kinematics of Part 4 drives the scripted expert that
   generates the demonstrations for Parts 16–19: hand-written waypoints (hover, descend, close, lift, carry, lower,
   open) computed from the simulator's true state and turned into joint commands by `ik_dls`. (As built, the expert
   does not use Part 10's planner, since the tabletop is uncluttered; a planner is what you add when something is in
   the way. Amended 2026-10-11 to match the code.)
-- **PD underneath.** The PD controller of Part 6 is the low-level layer under every learned policy from Part 14 on.
+- **PD underneath.** On the arm, the PD loop of Part 6 stays in service underneath: the arm's planners send it
+  targets, and so do the learned arm policies of Parts 16–19 (through Part 4's inverse kinematics and the
+  tabletop's position servos) and the walker in its PD mode (Part 14); the cart-pole policies and the torque walkers
+  command forces and torques themselves. (Amended 2026-11-02 to match the code.)
 
 ### The robots
 
