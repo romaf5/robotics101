@@ -115,7 +115,8 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
 - **Cells are small and fast.** One idea per cell, each under about 5 seconds.
 - **Mark a cell that measures this machine's speed.** A cell that times something prints different numbers on every
   run. Print a time with its unit ("0.31 s", "12 ms per call"): the re-run test masks those in any cell that reads
-  a clock, and nothing needs marking. A cell whose live numbers have no unit of time (steps per second, a column
+  a clock, itself or through a function that an earlier cell defines (Part 22's `map_run` times every decision),
+  and nothing needs marking. A cell whose live numbers have no unit of time (steps per second, a column
   of milliseconds under a header, "3.4 times as long") or whose figure plots them is a measurement: build it as
   `measured(code(...))` from `common`, with `figures=True` when its figure is measured too (Part 14's throughput
   plot). The re-run test then compares its printed words with every number masked and the number of its measured
@@ -272,9 +273,10 @@ Notebook
    executed re-run test over all its Parts
    (`tests/test_notebooks.py::test_every_code_cell_can_be_rerun_alone_after_run_all`, slow: after Run All it
    re-runs every code cell alone and expects no error and the same printed text and figures; only the time
-   values of a cell that reads a clock are masked, a cell marked `measured(...)` has every number it prints
-   masked and its measured figures counted, and a clip that MuJoCo renders is not compared byte for
-   byte, because a renderer's first frames differ by a few colour levels). The static test cannot see one
+   values of a cell that reads a clock (itself or through a function the notebook defines) are masked, a cell
+   marked `measured(...)` has every number it prints masked and its measured figures counted, and a clip that
+   MuJoCo renders is not compared byte for byte, because a renderer's first frames differ by a few colour
+   levels). The static test cannot see one
    rule, so check it by hand: a cell must not continue mutable state that another cell left behind (a
    simulation's data, a list it appends to, a random generator advanced elsewhere); a cell that needs such state
    restores it from a snapshot first, and a cell that draws random numbers creates its own generator.

@@ -403,7 +403,7 @@ def test_no_cell_reads_a_name_that_a_later_part_rebinds(n):
 
 # Notebooks held to hazards() as well: every assembled notebook, each of which has had every one removed (notebook
 # 1 in the fix round after its final review). A notebook joins this list when it is assembled.
-_STRICT = [1, 2, 3, 4]
+_STRICT = [1, 2, 3, 4, 5]
 
 
 @pytest.mark.parametrize("n", _STRICT)

@@ -139,12 +139,40 @@ def _without_times(text):
     return re.sub(r"[ \t]+", " ", _TIME.sub("#", text))
 
 
-def _printed(cell, source):
-    """What `cell` printed, as the re-run test compares it: whole, unless `source` reads a clock; then its time values
-    are masked and everything else is still compared.  (A simulated "settles after 1.2 s" in a cell that reads no clock
-    is a result, and is compared.)"""
+def _timed_helpers(cells):
+    """Names of the functions and classes that code cells define and that read a clock, directly or by calling one of
+    the others (Part 22's map_run times every decision; the cells that call it print those times)."""
+    import ast
+    bodies = {}
+    for c in cells:
+        if c.cell_type != "code":
+            continue
+        try:
+            tree = ast.parse(c.source)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                bodies[node.name] = ast.get_source_segment(c.source, node) or ""
+    timed = {name for name, body in bodies.items() if _CLOCK.search(body)}
+    while True:                                          # a helper that calls a timed helper is timed too
+        more = {name for name, body in bodies.items() if name not in timed and _calls(body, timed)}
+        if not more:
+            return frozenset(timed)
+        timed |= more
+
+
+def _calls(source, names):
+    """Whether `source` calls one of `names`."""
+    return any(re.search(rf"\b{re.escape(name)}\s*\(", source) for name in names)
+
+
+def _printed(cell, source, timed=frozenset()):
+    """What `cell` printed, as the re-run test compares it: whole, unless `source` reads a clock, directly or through
+    one of the notebook's `timed` helpers (_timed_helpers); then its time values are masked and everything else is
+    still compared.  (A simulated "settles after 1.2 s" in a cell that reads no clock is a result, and is compared.)"""
     text = _outputs(cell, "text")
-    return _without_times(text) if _CLOCK.search(source) else text
+    return _without_times(text) if _CLOCK.search(source) or _calls(source, timed) else text
 
 
 def test_a_time_is_masked_and_a_count_a_cost_and_a_state_are_not():
@@ -161,6 +189,21 @@ def test_only_a_cell_that_reads_a_clock_has_its_times_masked():
     plain = nbformat.v4.new_code_cell("print(settle)", outputs=said("settles after 1.2 s\n"))
     assert _printed(timed, timed.source) == "took #, cost 4.2\n"
     assert _printed(plain, plain.source) == "settles after 1.2 s\n"
+
+
+def test_a_cell_that_reads_a_clock_through_a_helper_has_its_times_masked_too():
+    said = lambda text: [nbformat.v4.new_output("stream", text=text)]
+    cells = [nbformat.v4.new_code_cell("def run(x):\n    start = time.perf_counter()\n    return x, time.perf_counter() - start"),
+             nbformat.v4.new_code_cell("def trial(x):\n    return run(x)[0]"),          # timed through run
+             nbformat.v4.new_code_cell("def plan(x):\n    return 2 * x"),               # reads no clock
+             nbformat.v4.new_markdown_cell("run(x) in prose defines nothing")]
+    assert _timed_helpers(cells) == {"run", "trial"}
+    via_helper = nbformat.v4.new_code_cell("r = trial(3)", outputs=said("held 20 of 20, 12 µs per decision\n"))
+    planned = nbformat.v4.new_code_cell("p = plan(3)", outputs=said("held 20 of 20, 12 µs per decision\n"))
+    assert _printed(via_helper, via_helper.source, _timed_helpers(cells)) == "held 20 of 20, # per decision\n"
+    assert _printed(planned, planned.source, _timed_helpers(cells)) == "held 20 of 20, 12 µs per decision\n"
+    named = nbformat.v4.new_code_cell("runs = {}", outputs=said("took 0.31 s\n"))   # "run" without a call: not timed
+    assert _printed(named, named.source, _timed_helpers(cells)) == "took 0.31 s\n"
 
 
 def _nearly_the_same_picture(png_a, png_b, levels=24, share=0.01):
@@ -208,15 +251,15 @@ def _without_numbers(text):
     return re.sub(r"[ \t]+", " ", _NUMBER.sub("#", text))
 
 
-def _same_output(first, again, kind):
+def _same_output(first, again, kind, timed=frozenset()):
     """Whether `again`, cell `first` run once more, shows the same output of `kind` ("text", "image/png" or
-    "text/html") as `first` did."""
+    "text/html") as `first` did; `timed` names the notebook's helpers that read a clock (_timed_helpers)."""
     if kind in {_MEASURED[what] for what in first.metadata.get("measurement", [])}:
         if kind == "text":
             return _without_numbers(_outputs(again, kind)) == _without_numbers(_outputs(first, kind))
         return len(_outputs(again, kind)) == len(_outputs(first, kind))
     if kind == "text":
-        return _printed(again, first.source) == _printed(first, first.source)
+        return _printed(again, first.source, timed) == _printed(first, first.source, timed)
     a, b = _outputs(again, kind), _outputs(first, kind)
     if kind == "image/png" and "render(" in first.source:             # a figure that shows frames MuJoCo rendered
         return len(a) == len(b) and all(_nearly_the_same_picture(x, y) for x, y in zip(a, b))
@@ -256,8 +299,9 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
     errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
     assert not errors, f"re-running cells of Parts {parts} after Run All raised: {errors}"
 
+    timed = _timed_helpers(cells)
     changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
-               if not _same_output(cells[i], c, kind)
+               if not _same_output(cells[i], c, kind, timed)
                # MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
                # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
                and not (kind == "text/html" and ("render(" in cells[i].source or "record_fps" in cells[i].source))]
@@ -266,13 +310,16 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("n, parts, fast", [(1, (1, 2, 3, 4), False), (2, (5, 6, 7, 8, 9), True),
-                                            (3, (10, 11, 12, 13), False), (4, (14, 15, 16, 17, 18), True)])
+                                            (3, (10, 11, 12, 13), False), (4, (14, 15, 16, 17, 18), True),
+                                            (5, (19, 20, 21, 22), True)])
 def test_every_code_cell_can_be_rerun_alone_after_run_all(n, parts, fast):
     # A learner goes back after Run All and re-runs one cell (quiz 1.1 invites exactly that): it must not fail, and it
     # must print and draw what it did the first time, whatever the later cells of its own Part and the other Parts
     # did since (a name bound again, a MuJoCo state stepped further, a random generator advanced). The static checks
-    # of names are in tests/test_cross_part_names.py; this one executes every code cell of every Part. Notebooks 2
-    # and 4 run in fast mode (the names and the order of their cells are the same, and notebook 2's Panda simulations
-    # and notebook 4's live training are long: notebook 4 re-run in normal mode took 12.5 minutes, and passed, at its
-    # integration). A cell that measures this machine's speed is marked in its section (common.measured).
+    # of names are in tests/test_cross_part_names.py; this one executes every code cell of every Part. Notebooks 2,
+    # 4 and 5 run in fast mode (the names and the order of their cells are the same, and notebook 2's Panda
+    # simulations and notebook 4's and 5's live training are long: re-run in normal mode at their integrations,
+    # notebook 4 took 12.5 minutes and notebook 5 12.3 minutes, and both passed). A cell that measures this machine's
+    # speed is marked in its section (common.measured); a time printed with its unit is masked in a cell that reads a
+    # clock, itself or through a helper another cell defines (_timed_helpers).
     _assert_cells_can_be_rerun_after_run_all(n, parts, fast)
