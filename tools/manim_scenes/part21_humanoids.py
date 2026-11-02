@@ -186,7 +186,7 @@ def pendulum(x, p, xi=None):
     strut = Line(zmp, com, color=INK, stroke_width=4)
     push = Arrow(zmp, zmp + 0.42 * (com - zmp) / np.linalg.norm(com - zmp), buff=0, color=F_C, stroke_width=6,
                  max_tip_length_to_length_ratio=0.3)
-    mark = Triangle(color=EMPH, fill_opacity=1).scale(0.13).move_to(p1(xi if xi is not None else 0.0) + 0.16 * DOWN)
+    mark = Triangle(color=EMPH, fill_opacity=1).scale(0.11).move_to(p1(xi if xi is not None else 0.0) + 0.24 * DOWN)
     mark.set_opacity(1.0 if xi is not None else 0.0)
     return VGroup(strut, push, Dot(com, radius=0.16, color=INK), Dot(zmp, radius=0.1, color=F_C), mark)
 
@@ -254,8 +254,8 @@ class Part21(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 2.2))
             self.play(Create(body[0]), FadeIn(body[3]), GrowArrow(body[1]), FadeIn(zmp_tag), run_time=2.0)
         self.add(body)
-        toe_tag = label("toes", size=26).next_to(p1(TOE), DOWN, buff=0.22)
-        heel_tag = label("heel", size=26).next_to(p1(-HEEL), DOWN, buff=0.22)
+        toe_tag = label("toes", size=26).move_to(p1(TOE) + np.array([0.62, -0.3, 0]))     # clear of the marker
+        heel_tag = label("heel", size=26).move_to(p1(-HEEL) + np.array([-0.62, -0.3, 0]))
         with self.say("The floor can only push, so that point never leaves the foot."):
             self.play(Indicate(foot, color=EMPH, scale_factor=1.05), FadeIn(toe_tag), FadeIn(heel_tag), run_time=1.6)
 

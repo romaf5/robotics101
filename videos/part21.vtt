@@ -1,0 +1,222 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:06.106
+A humanoid stands on two small feet, and the only
+
+2
+00:00:06.206 --> 00:00:08.768
+thing it can push on is the floor. So when
+
+3
+00:00:08.868 --> 00:00:12.192
+something shoves it, what decides whether it stays up?
+
+4
+00:00:13.592 --> 00:00:17.199
+Keep only what decides it. All the mass at one point, the
+
+5
+00:00:17.299 --> 00:00:21.362
+centre of mass, high above the foot. The floor pushes back along
+
+6
+00:00:21.462 --> 00:00:25.396
+a strut, from one point under the foot: the zero moment point.
+
+7
+00:00:25.496 --> 00:00:29.236
+The floor can only push, so that point never leaves the foot.
+
+8
+00:00:29.329 --> 00:00:33.129
+And the centre of mass falls away from it, faster the further
+
+9
+00:00:33.229 --> 00:00:37.029
+it is. One centimetre ahead becomes twenty in about a second.
+
+10
+00:00:37.629 --> 00:00:40.554
+Now add the speed, divided by a rate set by the
+
+11
+00:00:40.654 --> 00:00:44.417
+height. That point is the capture point. Push the floor from
+
+12
+00:00:44.517 --> 00:00:47.249
+there, and the body glides to rest above it.
+
+13
+00:00:47.329 --> 00:00:50.593
+After a shove, the capture point jumps ahead. If it
+
+14
+00:00:50.693 --> 00:00:54.023
+stays behind the toes, the ankles can stop the body.
+
+15
+00:00:54.123 --> 00:00:57.453
+If it lands beyond them, nothing can, except a step.
+
+16
+00:00:58.062 --> 00:01:00.498
+For the robot of this part, the capture
+
+17
+00:01:00.598 --> 00:01:03.554
+point allows a shove of fifteen newton seconds.
+
+18
+00:01:03.654 --> 00:01:08.077
+Its simple joint controller survives only five. The joints act like
+
+19
+00:01:08.177 --> 00:01:12.532
+springs: the body springs back and falls backwards over its heels.
+
+20
+00:01:12.632 --> 00:01:15.434
+More damping in the legs brings it to nine.
+
+21
+00:01:17.321 --> 00:01:21.743
+Walking moves the support from foot to foot. So plan where the floor
+
+22
+00:01:21.843 --> 00:01:25.933
+must push: over one foot, sliding to the next, step after step.
+
+23
+00:01:26.033 --> 00:01:29.508
+Then find a motion of the body whose push follows that plan.
+
+24
+00:01:29.608 --> 00:01:33.024
+It must lean towards the next foot before it gets there, so
+
+25
+00:01:33.124 --> 00:01:36.301
+the controller reads the plan more than a second ahead.
+
+26
+00:01:36.401 --> 00:01:40.389
+The centre of mass weaves gently between the footprints, and the
+
+27
+00:01:40.489 --> 00:01:44.221
+push stays inside the feet, with three centimetres to spare.
+
+28
+00:01:46.121 --> 00:01:51.097
+Many of today's learned controllers learn something simpler: to follow a motion.
+
+29
+00:01:51.197 --> 00:01:54.905
+Here, a walk is drawn as a see-through ghost, and the walker
+
+30
+00:01:55.005 --> 00:01:58.141
+is paid at every step for being where the ghost is.
+
+31
+00:01:58.241 --> 00:02:02.687
+Four terms, each an exponential of an error. The pose weighs most.
+
+32
+00:02:02.787 --> 00:02:07.165
+Each is bounded and never negative, so staying alive always pays.
+
+33
+00:02:07.265 --> 00:02:11.021
+Episodes start anywhere along the motion, and end as soon
+
+34
+00:02:11.121 --> 00:02:14.471
+as the walker loses it. After five million steps of
+
+35
+00:02:14.571 --> 00:02:18.529
+the reinforcement learning of Part 14, it earns ninety eight
+
+36
+00:02:18.629 --> 00:02:22.453
+percent of the possible reward, and never loses its ghost.
+
+37
+00:02:23.053 --> 00:02:27.314
+But it knows the motion only from inside. Started from standing, it
+
+38
+00:02:27.414 --> 00:02:31.545
+lurches after its ghost, and about a quarter of the walkers fall.
+
+39
+00:02:32.145 --> 00:02:36.429
+Real humanoids learn this way from hours of human motion capture,
+
+40
+00:02:36.529 --> 00:02:41.285
+mapped onto their own bodies, with the physics randomised in simulation.
+
+41
+00:02:43.185 --> 00:02:46.016
+Could the model of Part 19, which reads the
+
+42
+00:02:46.116 --> 00:02:49.901
+camera and the instruction, also keep a humanoid upright?
+
+43
+00:02:50.001 --> 00:02:53.990
+While it thinks, the capture point runs away, exponentially. That
+
+44
+00:02:54.090 --> 00:02:58.394
+model answers in about twenty milliseconds, which already costs nearly
+
+45
+00:02:58.494 --> 00:03:01.037
+a tenth of the shove the robot could take.
+
+46
+00:03:01.137 --> 00:03:05.341
+The large models of two published humanoids answer seven to ten
+
+47
+00:03:05.441 --> 00:03:08.621
+times a second, and lose about a third, or more.
+
+48
+00:03:08.721 --> 00:03:12.475
+So humanoids run two loops: a slow model that decides what
+
+49
+00:03:12.575 --> 00:03:15.797
+to do, a few times a second, and a fast controller
+
+50
+00:03:15.897 --> 00:03:19.253
+that keeps them upright, hundreds of times a second.
+
+51
+00:03:21.153 --> 00:03:24.467
+Balance is a race against an exponential: keep the
+
+52
+00:03:24.567 --> 00:03:27.677
+capture point inside the feet, and act in time.
+
+53
+00:03:28.577 --> 00:03:31.804
+In the loop, this part filled planning and control: a
+
+54
+00:03:31.904 --> 00:03:35.193
+plan for where the floor pushes, and a fast controller
+
+55
+00:03:35.293 --> 00:03:38.269
+that keeps it. Next, the map of the whole course.
+
