@@ -141,19 +141,39 @@ def render(model, data, camera=None, width=480, height=360):
     return r.render().copy()
 
 
-def render_with_ghost(model, data, ghost, camera=None, width=480, height=360, rgba=(0.2, 0.85, 0.35, 0.45)):
+def render_with_ghost(model, data, ghost, camera=None, width=480, height=360, rgba=(1.0, 1.0, 1.0, 0.45), lift=0.25):
     """Render data as render() does, with the moving bodies of a second state of the same model, ghost (an MjData
-    whose positions are computed), drawn into the same picture in one translucent colour rgba (green by default:
-    where the two coincide it tints the robot, where they part it shows as a limb of its own): a reference motion
-    over the robot that follows it. The camera follows data, not the ghost."""
+    whose positions are computed), drawn over it as one see-through figure of colour rgba: a reference motion over
+    the robot that follows it. Where the two coincide the robot shows through the ghost, paler; where they part the
+    ghost is a figure of its own. The camera follows data, not the ghost.
+
+    The ghost is drawn in front of the robot. A robot that tracks closely is within millimetres of its ghost, and
+    surfaces drawn where they are would cut through each other: a patchwork of tinted and untinted pixels that
+    changes from frame to frame. So each ghost geom is moved `lift` metres towards the camera along its line of
+    sight and shrunk in proportion: it covers exactly the pixels it would cover in its own place, nearer. A lift
+    larger than the robot is deep as the camera sees it (the planar walker: 0.22 m from its near leg to its far
+    one) puts the whole ghost in front of the whole robot.
+
+    The default colour is white, glowing a little so that it stays light where the scene's light is weak: a figure
+    far lighter than a robot's dark, middle and bright parts alike. Lightness is what eyes with red-green colour
+    blindness still tell apart (to them a green ghost and an orange leg are the same olive)."""
     import mujoco
     r = _renderer(model, width, height)
     r.update_scene(data, camera=-1 if camera is None else camera)  # starts the scene afresh
     first = r.scene.ngeom
     mujoco.mjv_addGeoms(model, ghost, mujoco.MjvOption(), mujoco.MjvPerturb(), mujoco.mjtCatBit.mjCAT_DYNAMIC,
                         r.scene)
+    eye = mujoco.mjv_averageCamera(r.scene.camera[0], r.scene.camera[1])  # the camera the picture is drawn from
     for g in range(first, r.scene.ngeom):
-        r.scene.geoms[g].rgba[:] = rgba
+        geom = r.scene.geoms[g]
+        geom.rgba[:] = rgba
+        geom.emission = 0.4
+        if eye.orthographic:  # parallel lines of sight: straight towards the camera
+            geom.pos[:] -= lift * np.asarray(eye.forward)
+        else:  # scaled about the eye: every point of the geom stays on its line of sight
+            s = 1.0 - lift / np.linalg.norm(geom.pos - eye.pos)
+            geom.pos[:] = eye.pos + s * (geom.pos - eye.pos)
+            geom.mat[:] *= s  # (mat scales a geom of any type; a mesh ignores size)
     return r.render().copy()
 
 

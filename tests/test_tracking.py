@@ -251,6 +251,40 @@ def test_the_ghost_is_the_reference_drawn_over_the_walker():
     assert np.abs(env.render(width=240, height=180, ghost=False).astype(int) - plain).max() <= 8
 
 
+def test_the_ghost_is_far_lighter_than_every_part_of_the_walker():
+    # Under red-green colour blindness hues fail (a green ghost and the orange leg turn the same olive), lightness
+    # does not. Where the ghost stands on its own, over the floor, it is far lighter than the torso and both legs.
+    import mujoco
+    env = TrackingWalker(1, synthetic_reference(swing=0.5))
+    m, d = env.models[0], env.datas[0]
+    env.phase[0] = 0.25  # the reference's right hip 0.5 rad back, its left 0.5 rad forward
+    d.qpos[3:] = 0.0
+    d.qpos[3], d.qpos[6] = -0.25, 0.25  # the walker's the other way round, both legs in view
+    mujoco.mj_forward(m, d)
+    plain, ghosted = env.render(ghost=False), env.render()
+    seg = mujoco.Renderer(m, 360, 480)  # which geom of the walker's own picture each pixel shows
+    try:
+        seg.enable_segmentation_rendering()
+        seg.update_scene(d, camera="track")
+        ids = seg.render()
+    finally:
+        seg.close()
+    geom = np.where(ids[..., 1] == mujoco.mjtObj.mjOBJ_GEOM, ids[..., 0], -1)
+    part = {name: np.isin(geom, [m.geom(g).id for g in geoms]) for name, geoms in
+            (("torso", ["torso"]), ("right leg", ["right_thigh", "right_shin", "right_foot"]),
+             ("left leg", ["left_thigh", "left_shin", "left_foot"]))}
+    ghost_alone = (np.abs(plain.astype(int) - ghosted).sum(-1) > 60) & (geom == m.geom("floor").id)
+
+    def lightness(pixels):  # CIE L* (0 black .. 100 white) of sRGB pixels, the median
+        c = pixels / 255.0
+        linear = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        y = linear @ [0.2126, 0.7152, 0.0722]
+        return float(np.median(116 * np.cbrt(y) - 16))
+    assert ghost_alone.sum() > 200
+    for name, mask in part.items():
+        assert lightness(ghosted[ghost_alone]) > lightness(plain[mask]) + 15, name
+
+
 def test_make_tracking_walker_takes_the_settings_a_config_names():
     config = {"action_mode": "torque", "frame_skip": 4, "episode_steps": 500, "max_pose_error": 2.0}
     env = make_tracking_walker(config, synthetic_reference(), 2, seed=5)

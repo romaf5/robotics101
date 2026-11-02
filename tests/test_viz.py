@@ -191,6 +191,83 @@ def test_render_and_render_depth_are_separate_cache_entries():
     assert np.array_equal(viz.render_depth(m, d, camera="top", width=160, height=120), depth)
 
 
+# A robot of two links, an orange bar and a blue limb hinged to its end, between a perspective and an orthographic
+# camera that look along +y at the same spot.
+GHOST_XML = '''<mujoco><worldbody><light pos="0 -1 2" dir="0 0.5 -1" castshadow="false"/>
+  <camera name="side" pos="0 -2 0" xyaxes="1 0 0 0 0 1" fovy="45"/>
+  <camera name="flat" pos="0 -2 0" xyaxes="1 0 0 0 0 1" projection="orthographic" fovy="1.2"/>
+  <body><freejoint/><geom type="capsule" fromto="-.3 0 0 .3 0 0" size=".08" rgba=".9 .5 .15 1"/>
+    <body pos=".3 0 0"><joint type="hinge" axis="0 1 0"/>
+      <geom type="capsule" fromto="0 0 0 0 0 -.4" size=".06" rgba=".2 .45 .8 1"/></body></body>
+</worldbody></mujoco>'''
+
+
+def _ghost_scene(tilt=0.0, bend=0.0):
+    """The robot's model, its state, and a second state to draw as the ghost: the robot's pose with the bar tilted
+    by `tilt` and the limb bent by `bend` more (rad, about y)."""
+    import mujoco
+    m = mujoco.MjModel.from_xml_string(GHOST_XML)
+    d, ghost = mujoco.MjData(m), mujoco.MjData(m)
+    ghost.qpos[3:7] = np.cos(tilt / 2), 0.0, np.sin(tilt / 2), 0.0
+    ghost.qpos[7] = bend
+    for state in (d, ghost):
+        mujoco.mj_forward(m, state)
+    return m, d, ghost
+
+
+def _silhouette(m, state, camera):
+    """(H, W) bool: where the robot in `state` is, from the picture with it against the picture with it moved far
+    out of view (the cameras are fixed in the world)."""
+    import mujoco
+    away = mujoco.MjData(m)
+    away.qpos[:] = state.qpos
+    away.qpos[2] += 100.0
+    mujoco.mj_forward(m, away)
+    here, empty = (viz.render(m, s, camera, 160, 120).astype(int) for s in (state, away))
+    return np.abs(here - empty).sum(-1) > 30
+
+
+def _grow(mask, n=2):
+    """mask grown by n pixels (n < 0: shrunk), 4-connected."""
+    for _ in range(abs(n)):
+        p = np.pad(mask, 1, constant_values=n < 0)
+        stacked = (p[1:-1, 1:-1], p[:-2, 1:-1], p[2:, 1:-1], p[1:-1, :-2], p[1:-1, 2:])
+        mask = np.logical_or.reduce(stacked) if n > 0 else np.logical_and.reduce(stacked)
+    return mask
+
+
+@pytest.mark.parametrize("camera", ["side", "flat"])  # perspective and orthographic
+def test_a_ghost_in_nearly_the_robots_pose_tints_every_pixel_where_they_overlap(camera):
+    # A robot that tracks a motion closely: the ghost's surfaces lie within millimetres of the robot's, crossing
+    # them. Drawn where they are, the two would cut through each other, a patchwork of tinted and untinted pixels
+    # that changes from frame to frame. render_with_ghost draws the ghost in front of the robot, over exactly the
+    # pixels it would cover in its own place.
+    m, d, ghost = _ghost_scene(tilt=0.02, bend=0.03)
+    plain = viz.render(m, d, camera, 160, 120).astype(int)
+    ghosted = viz.render_with_ghost(m, d, ghost, camera, 160, 120).astype(int)
+    robot, figure = _silhouette(m, d, camera), _silhouette(m, ghost, camera)
+    tint = np.abs(ghosted - plain).sum(-1)
+    both = _grow(robot & figure, -2)  # (a silhouette's edge pixels are part figure, part background)
+    assert both.sum() > 300
+    assert (tint[both] > 30).all(), f"{(tint[both] <= 30).sum()} of {both.sum()} pixels of the robot untinted"
+    assert (tint[~_grow(robot | figure, 2)] <= 8).all()  # and nothing beside the two changes
+
+
+def test_a_ghost_in_another_pose_shows_its_own_limb_and_the_robot_through_it():
+    m, d, ghost = _ghost_scene(bend=-1.2)  # the ghost's limb swung forward
+    plain = viz.render(m, d, "side", 160, 120).astype(int)
+    ghosted = viz.render_with_ghost(m, d, ghost, "side", 160, 120).astype(int)
+    robot, figure = _silhouette(m, d, "side"), _silhouette(m, ghost, "side")
+    alone = _grow(figure & ~_grow(robot, 2), -2)  # the ghost's own limb, where the robot has none
+    assert alone.sum() > 100
+    assert (ghosted[alone].mean(-1) > plain[alone].mean(-1) + 40).all()  # a light figure over the background
+    bare = _grow(robot & ~_grow(figure, 2), -2)  # the robot's limb, where the ghost has none
+    assert bare.sum() > 100 and (np.abs(ghosted - plain).sum(-1)[bare] <= 8).all()
+    under = _grow(robot & figure, -2)  # the orange bar, under the ghost's: its colour still shows through
+    red, blue = ghosted[under][:, 0], ghosted[under][:, 2]
+    assert under.sum() > 100 and np.median(red - blue) > 40
+
+
 def test_close_always_closes_the_renderer_even_if_freeing_fails():
     class Broken:
         def make_current(self):
