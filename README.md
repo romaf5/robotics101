@@ -184,13 +184,13 @@ may differ)").
   slowly, and the doctor's "render" line says so; on a MacBook's own screen you should not see that note.
 * Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
   `imageio-ffmpeg` package.
-* No notebook has been executed on a Mac yet. The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's
-  Apple Silicon runner and only when you start it by hand: from the repository's Actions tab ("Run workflow"), or
-  with `gh workflow run mac-smoke.yml` (add `-f long=true` for the long job). Its quick job (limit 30 minutes,
-  always run) is the doctor, a line that prints whether PyTorch sees MPS, and the quick test command of "Tests"
-  below; its long job (limit 60 minutes, only when the input `long` is true, false by default) is the long tests
-  command, which executes every notebook. It does not run on every push because macOS minutes count tenfold on a
-  private repository.
+* No notebook has been executed on a Mac yet. The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's Apple
+  Silicon runner and only when you start it by hand: from the repository's Actions tab ("Run workflow"), or with `gh
+  workflow run mac-smoke.yml` (add `-f long=true` for the long job). Its quick job (limit 30 minutes, always run) is the
+  doctor, a line that prints whether PyTorch sees MPS, and the quick test command of "Tests" below; its long job (limit
+  90 minutes, only when the input `long` is true, false by default) executes every main and practice notebook top to
+  bottom in fast mode (`R101_FAST=1`) on the CPU, and notebooks 4 and 5 once more on the Apple GPU (`mps`) when PyTorch
+  sees it. It does not run on every push because macOS minutes count tenfold on a private repository.
 * What the quick job showed when it was last run (12 October 2026, on the course as it was then, macOS 15 on Apple
   silicon, PyTorch 2.14.1, MuJoCo 3.15.0): PyTorch saw MPS, the doctor chose the `mps` device and its training step
   converged there, and the quick tests passed (649 passed, 7 skipped, in 3 minutes 28 seconds; the whole job took
