@@ -95,6 +95,14 @@ def test_load_ppo_rebuilds_the_policy_and_checks_its_config(ckdir):
         hub.load_ppo("pol.pt", expected={"task": "balance"})
 
 
+def test_load_ppo_reads_the_file_once(ckdir, monkeypatch):
+    save_policy(ckdir / "pol.pt", ActorCritic(5, 1), RunningNorm(5), {"task": "swingup"}, {})
+    reads, load = [], torch.load
+    monkeypatch.setattr(torch, "load", lambda *a, **k: reads.append(a[0]) or load(*a, **k))
+    hub.load_ppo("pol.pt", expected={"task": "swingup"})
+    assert reads == [ckdir / "pol.pt"], f"load_ppo read the file {len(reads)} times: {reads}"
+
+
 def test_load_student_refuses_a_student_built_on_other_teacher_weights(ckdir):
     from r101.learn.adapt import Estimator, save_student
     torch.manual_seed(0)

@@ -8,10 +8,10 @@ done in every state the learner visited, adds those labels to the dataset and re
 What this looks like on pick-and-place (measured on four seeds; the numbers are in tests/test_bc.py): cloned from 20
 demonstrations, the hand often ends parked on the table away from the cube (about a third of episodes, with cloning
 trained for as many steps as DAgger). DAgger from those 20 parks it far less often (about a tenth) and makes the hand
-pass over the cube in most episodes, but neither grasps (success 0 to 0.02). Cloned from 200 demonstrations, most
-failures stall, the hand still and the gripper open, close to the cube. evaluate_pick's expert and expert_dims
-arguments tell the grip from the motion: letting the expert decide the grip does not raise success, letting it move
-the hand does (to 98-100 %).
+pass over the cube in most episodes, but neither grasps (success 0 to 0.02). Cloned from 200 demonstrations (the
+tests' size; notebook 4's shipped policy is cloned from 300 and fails the same way), most failures stall: the hand
+still over the cube, its open fingers around it. evaluate_pick's expert and expert_dims arguments tell the grip from
+the motion: letting the expert decide the grip does not raise success, letting it move the hand does (to 98-100%).
 
 Conventions: data arrive as NumPy arrays; Normalizer works on NumPy; the network runs in float32 on any device
 (cuda, mps, cpu); a policy_fn takes and returns NumPy arrays (one observation or a batch) and clips actions to

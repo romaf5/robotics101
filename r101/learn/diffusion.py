@@ -202,7 +202,7 @@ def generative_train(kind, x, cond, steps, batch_size=256, lr=1e-3, hidden=128, 
     # T is the number of DDPM steps (sample with cosine_schedule(T)); flow matching ignores it
     if kind not in ("ddpm", "flow"):
         raise ValueError(f"kind must be 'ddpm' or 'flow', got {kind!r}")
-    device = torch.device(device or "cpu")  # small networks train fastest on the CPU
+    device = torch.device(device or "cpu")  # the CPU unless a device is given: the networks here are small
     torch.manual_seed(seed)
     x = torch.as_tensor(x, dtype=torch.float32, device=device)
     cond = None if cond is None else torch.as_tensor(cond, dtype=torch.float32, device=device)

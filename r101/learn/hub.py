@@ -41,9 +41,6 @@ def rebuild_command(name):
     return f"python tools/train/nb4.py {Path(name).stem}"
 
 
-_rebuild = rebuild_command  # its earlier name, which r101.envs.walker.load_tracking and its tests call
-
-
 def checkpoint_path(name):
     """Path of checkpoints/<name>, where name is a file name such as "cartpole_dr.pt" or "pick_demos.npz"."""
     return CHECKPOINTS / name
@@ -92,10 +89,10 @@ def load_checkpoint(name, expected=None):
 
 
 def load_ppo(name, expected=None, device="cpu"):
-    """(model, obs_norm, config, metrics) of a policy written by r101.learn.ppo.save_policy, config checked."""
-    from r101.learn.ppo import load_policy
-    load_checkpoint(name, expected)  # the clear errors: missing, damaged, stale
-    return load_policy(checkpoint_path(name), device)
+    """(model, obs_norm, config, metrics) of a policy written by r101.learn.ppo.save_policy, config checked; the
+    file is read once."""
+    from r101.learn.ppo import policy_from_checkpoint
+    return policy_from_checkpoint(load_checkpoint(name, expected), device)  # the clear errors: missing, damaged, stale
 
 
 def load_student(name, teacher, expected=None, device="cpu"):

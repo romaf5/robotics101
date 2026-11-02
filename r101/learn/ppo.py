@@ -25,7 +25,8 @@ import torch.nn as nn
 
 from r101.core import seed_everything
 
-__all__ = ["RunningNorm", "ActorCritic", "gae", "ppo_update", "ppo_train", "evaluate", "save_policy", "load_policy"]
+__all__ = ["RunningNorm", "ActorCritic", "gae", "ppo_update", "ppo_train", "evaluate", "save_policy", "load_policy",
+           "policy_from_checkpoint"]
 
 
 class RunningNorm:
@@ -303,7 +304,11 @@ def load_policy(path, device="cpu"):
     if not path.is_file():
         from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
         raise FileNotFoundError(f"{path} is missing; regenerate it with: {rebuild_command(path.name)}")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    return policy_from_checkpoint(torch.load(path, map_location="cpu", weights_only=True), device)
+
+
+def policy_from_checkpoint(checkpoint, device="cpu"):
+    """(model, obs_norm, config, metrics) from a checkpoint save_policy wrote, already loaded as a dict."""
     config = checkpoint["config"]
     model = ActorCritic(config["obs_dim"] + config["extra_dim"], config["act_dim"], tuple(config["hidden"]))
     state = dict(checkpoint["state_dict"])

@@ -385,7 +385,7 @@ def test_load_tracking_refuses_a_policy_trained_to_track_another_motion(tmp_path
     with pytest.raises(ValueError) as error:
         load_tracking()
     for part in ("checkpoints/walker_track.pt", "checkpoints/walker_reference.npz", reference_fingerprint(trained_on),
-                 reference_fingerprint(other), hub._rebuild("walker_track.pt")):
+                 reference_fingerprint(other), hub.rebuild_command("walker_track.pt")):
         assert part in str(error.value), (part, str(error.value))
 
 

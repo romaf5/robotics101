@@ -813,5 +813,5 @@ def load_tracking(name="walker_track.pt", reference="walker_reference.npz", devi
             f"checkpoints/{name} was trained to track another motion than checkpoints/{reference} holds (its "
             f"reference_fingerprint is {config.get('reference_fingerprint')!r}, the reference's samples give "
             f"{printed!r}): a policy follows only the motion it was trained on. Restore both files, or rebuild both "
-            f"with: {hub._rebuild(name)}")
+            f"with: {hub.rebuild_command(name)}")
     return model, obs_norm, config, metrics, motion

@@ -1,8 +1,10 @@
 """Action chunking and ACT: predict the next H actions at once, and let a latent variable choose which plan.
 
 A policy that predicts a chunk of future actions and executes it open loop has to commit to one plan. Trained by
-regression on demonstrations that go two ways round an obstacle, it predicts the average of a left plan and a
-right plan, which goes straight into the obstacle. ACT (Zhao et al., 2023, "Learning Fine-Grained Bimanual
+regression on demonstrations that go two ways round an obstacle, it predicts a single plan between a left plan and a
+right plan (the average of the two under the squared error; under act_train's default L1 loss a median per number,
+which with as many left as right demonstrations can lie anywhere between them), and that plan goes straight into
+the obstacle. ACT (Zhao et al., 2023, "Learning Fine-Grained Bimanual
 Manipulation with Low-Cost Hardware") makes the chunk predictor the decoder of a conditional VAE: during training
 an encoder that sees the demonstrated chunk summarises which plan it is in a latent z, and the decoder predicts
 the chunk from the observation and z. ChunkMLP is the same idea without the latent, for comparison.

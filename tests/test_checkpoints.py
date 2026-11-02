@@ -860,7 +860,6 @@ def test_the_missing_file_message_names_the_registry_of_the_files_notebook(tmp_p
 
 def test_hub_knows_the_entry_of_every_notebook_5_file():
     assert hub.NOTEBOOK5_ENTRIES == {output: name for name, output in NB5_FILES}
-    assert hub._rebuild is hub.rebuild_command  # the earlier name, which r101.envs.walker.load_tracking calls
 
 
 def test_every_shipped_file_names_a_rebuild_command_whose_entry_writes_it():

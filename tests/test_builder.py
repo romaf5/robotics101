@@ -105,6 +105,21 @@ def test_build_twice_is_identical_and_does_not_mutate_sections():
     assert all("part" not in c.metadata for c in s0.CELLS)
 
 
+@pytest.mark.parametrize("n", [1, 2, 3, 4])
+def test_committed_notebook_is_a_fresh_assembly_of_its_sections(n):
+    """The executed notebook in the repository is what its section files build today: the same cells, sources and
+    metadata (apart from the execution timings nbclient adds). After editing a section, assemble and execute the
+    notebook again (README, "Regenerating notebooks and videos"). Notebook 5 joins when it is committed."""
+    name = assemble.NOTEBOOKS[n][0]
+    committed, fresh = nbformat.read(REPO / name, as_version=4).cells, assemble.build(n).cells
+    counts = (len(committed), len(fresh))
+    assert counts[0] == counts[1], f"{name} has {counts[0]} cells, its sections build {counts[1]}: rebuild it"
+    differ = [i for i, (c, f) in enumerate(zip(committed, fresh))
+              if c.cell_type != f.cell_type or c.source != f.source
+              or {k: v for k, v in c.metadata.items() if k != "execution"} != dict(f.metadata)]
+    assert not differ, f"{name}: cells that differ from a fresh assembly: {differ}; rebuild it"
+
+
 def test_build_tags_parts_and_handles_solutions(monkeypatch, tmp_path):
     import types
     ex = common.exercise_cells("e", "task", "starter", "def _tests(f): pass", "solution_src", "f")
