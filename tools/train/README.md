@@ -14,10 +14,12 @@ python tools/train/nb4.py all --record        # add the recorded seed runs to fi
 ```
 
 Options: `--seed` (default: the seed of the shipped file), `--device` (default `cpu`: these small networks train
-faster on a CPU than on a GPU, see Task 2's measurements), `--threads` (default 2: on this machine 2 threads were the
-fastest of 1, 2 and 4 for a batched cart-pole run, 5.3 s against 8.2 s and 5.7 s for 300,000 PPO steps), `--out`
-(default `checkpoints/`). `--fast` shrinks every loop through `r101.core.scaled`, skips the thresholds (it prints
-"(not checked)") and never writes anywhere under `checkpoints/`; it writes only with `--out` elsewhere. A run is
+faster on a CPU than on a GPU, see Task 2's measurements), `--threads` (default: the entry's; 2 for every entry but
+the walker's: on this machine 2 threads were the fastest of 1, 2 and 4 for a batched cart-pole run, 5.3 s against
+8.2 s and 5.7 s for 300,000 PPO steps; 1 for the walker entries, as their shipped files were trained), `--out`
+(default `checkpoints/`). `--fast` shrinks every loop through `r101.core.scaled` (the walker entries: 20,000 steps
+and 4 evaluation episodes), skips the thresholds (it prints "(not checked)") and never writes anywhere under
+`checkpoints/`; it writes only with `--out` elsewhere. A run is
 deterministic for a seed, a device type, a thread count and a machine and library build: rebuilt here, every shipped
 cart-pole file of stage A came back with the same weights. On another machine expect other numbers within the seed
 spreads below; the slow tests therefore check the thresholds and a loose band, not equality. `--record` trains
@@ -763,31 +765,47 @@ A MacBook was not measured.
 
 ## The walker entries (Parts 14 and 15)
 
-`tools/train/nb4_walker.py` trains the four walker policies with the course's PPO and writes them into
-`checkpoints/` (a later task folds these entries into the registry `tools/train/nb4.py`; this section then joins the
-registry's README). A file is written only when its acceptance is met; `--force` overrides that, `--fast` never
-writes into `checkpoints/`.
+`tools/train/nb4.py` builds the five walker policies with the course's PPO. Their entries call
+`tools/train/nb4_walker.py`, which holds the walker's settings (`ENTRIES`, `PPO`), training (`train`), measures
+(`measure`) and bars (`GAIT_BARS`, turned into the registry's thresholds by `acceptance`). As for every entry, a file
+is written only when its thresholds hold, and `--fast` (20,000 steps, 4 evaluation episodes) never writes into
+`checkpoints/`. Build them in the registry's order, which `nb4.py all` follows:
 
 ```bash
-python tools/train/nb4_walker.py walker_velocity_only   # build in this order: the walking entries' cost-of-transport
-python tools/train/nb4_walker.py walker_nominal         # bar is read from walker_velocity_only.pt, and walker_dr
-python tools/train/nb4_walker.py walker_pd              # continues from walker_nominal.pt
-python tools/train/nb4_walker.py walker_dr              # also measures Part 15's table and stores it
-python tools/train/nb4_walker.py perturbations          # print Part 15's table from the saved files
-python tools/train/nb4_walker.py walker_nominal --seed 3 --out /tmp/try.pt --force   # another seed, elsewhere
+python tools/train/nb4.py walker_velocity_only   # first: the walking entries' cost-of-transport bar is read from it
+python tools/train/nb4.py walker_nominal         # before walker_dr, which continues from walker_nominal.pt
+python tools/train/nb4.py walker_pd
+python tools/train/nb4.py walker_dr              # also measures Part 15's table and stores it
+python tools/train/nb4.py walker_no_symmetry     # needs neither
+python tools/train/nb4.py walker_nominal --seed 3 --out /tmp/try                     # another seed, elsewhere
+python tools/train/nb4_walker.py perturbations                                       # Part 15's table, printed
+python tools/train/nb4_walker.py walker_nominal --reward flight=0 --out /tmp/nf.pt --force   # a trial
 ```
 
-Every run is on the CPU with one torch thread and is deterministic: each shipped file was written by the command
-above and has the same weights, bit for bit, as the candidate run its seed was chosen from (`walker_velocity_only`:
-as fix round 1's file). Times are training only, for one run on this machine with up to eleven others beside it;
-measuring adds about a minute, and Part 15's table about seven more for `walker_dr`.
+`nb4_walker.py`'s own command line runs trials such as the variants below (other PPO settings, reward weights, step
+counts or starting policies). It writes a trial only to `--out`, never under `checkpoints/`, and checks it against
+the same bars as its entry.
 
-| entry | what it is | steps | seed | time |
-|---|---|---|---|---|
-| `walker_velocity_only` | reward = forward speed, nothing else (the contrast of Part 14) | 2,000,000 | 0 | 12 min |
-| `walker_nominal` | the walking specification, torque actions | 3,000,000 | 0 | 22 min |
-| `walker_pd` | the same specification, PD joint targets as actions | 3,000,000 | 2 | 22 min |
-| `walker_dr` | `walker_nominal` fine-tuned on randomised physics | 3,000,000 more | 2 | 22 min |
+Every walker entry trains on the CPU with one torch thread (their `--threads` default) and is deterministic.
+`walker_velocity_only.pt`, `walker_nominal.pt`, `walker_pd.pt` and `walker_dr.pt` were written by `nb4_walker.py`
+before these entries joined the registry, and they are kept as written: their metrics hold no registry run fields
+(`seed`, `threads`, `wall_seconds`, `fast`, ...), and `walker_velocity_only.pt` gained one recorded key,
+`fresh_starts` (below), through `nb4.py walker_velocity_only --record`. Rebuilt here with `nb4.py <entry> --out
+<a scratch directory>`, each came back with the same weights and normaliser, bit for bit, and the same config, key
+for key (a rebuild lists `name` and `seed` first); every stored measure came back equal, the training time aside.
+`walker_no_symmetry.pt` was written by `nb4.py walker_no_symmetry`; its weights are, bit for bit, those of the N0
+run of seed 2 in the variant table below. Times, from those builds, five side by side on one thread each:
+
+| entry | what it is | steps | seed | training | whole build |
+|---|---|---|---|---|---|
+| `walker_velocity_only` | reward = forward speed, nothing else (Part 14's contrast) | 2,000,000 | 0 | 797 s | 812 s |
+| `walker_nominal` | the walking specification, torque actions | 3,000,000 | 0 | 1444 s | 1466 s |
+| `walker_pd` | the same specification, PD joint targets as actions | 3,000,000 | 2 | 1467 s | 1492 s |
+| `walker_dr` | `walker_nominal` fine-tuned on randomised physics | 3,000,000 more | 2 | 1550 s | 1926 s, with Part 15's table |
+| `walker_no_symmetry` | the walking specification without the symmetry loss (Part 14's contrast) | 3,000,000 | 2 | 1253 s | 1273 s |
+
+None of them trains live: one run of 3,000,000 steps alone on one thread here took 1072 s (18 minutes). The notebook
+loads the files.
 
 ### The specification
 
@@ -809,7 +827,9 @@ VecWalker.mirror_action), mirror_coef=4.0)`, after Yu, Turk and Liu, 2018): PPO'
 between the policy's mean action in the mirror-image state (legs swapped, gait clock half a period on) and the mirror
 image of its mean action in the state itself. It is a property of the training, not of the reward: it asks the
 policy to treat its two legs alike. It is off by default and leaves every other result of `ppo_train` unchanged,
-bit for bit.
+bit for bit. Without it the same reward limps on every one of four seeds; `walker_no_symmetry` is one of them. The
+walking policies are therefore specified by the reward and a symmetry prior: the reward fixes speed, timing, effort
+and posture, and the loss fixes how the two legs share the work.
 
 Other PPO settings (every entry): 64 environments × 64 steps per rollout, 10 epochs of 32 minibatches, lr 3e-4,
 clip 0.2, γ 0.99, λ 0.95, (64, 64) tanh networks. `walker_dr`: lr 1e-4, exploration noise reset to std 0.3 at the
@@ -833,6 +853,12 @@ Over 100 episodes of 1000 control steps (8 s) in the nominal world, measured aft
 | hip_height | ≥ 0.9 m | crouching (1.0 m standing) |
 | cot | < `walker_velocity_only`'s (3.15) | wasting energy |
 
+These are the thresholds of `walker_nominal`, `walker_pd` and `walker_dr`. `walker_velocity_only` has one: forward
+progress (`distance` > 0). `walker_no_symmetry` has the lesson it shows: it walks (speed 1.0 to 1.4 m/s, flight
+≤ 0.05 and no fall in at least 90 % of the episodes, the walking entries' values) and it misses at least one of the
+four two-leg bars, step ratio ≥ 0.8 and each mirror error < 0.25 rad (`two_leg_bars_missed` ≥ 1: how many of them
+it misses, `nb4_walker.two_leg_bars_missed`).
+
 Double support (`double`) is reported but has no bar: the PD walk has 5 to 11 % on its four seeds, the torque walks
 11 to 26 %, so no single value both means something and is met comfortably by every shipped walk.
 
@@ -842,16 +868,18 @@ Acceptance measures (100 episodes, starts 777777), as stored in each file's `met
 
 | entry | speed m/s | flight | double | L/R | steps R / L m | step ratio | reach R / L m | mirror hip / knee / ankle rad | pitch rad | hip m | CoT | no fall |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| walker_nominal | 1.20 | 0.03% | 22% | 1.00 | 0.38 / 0.41 | 0.91 | 0.12 / 0.14 | 0.040 / 0.045 / 0.041 | 0.017 | 0.99 | 0.50 | 100% |
+| walker_nominal | 1.20 | 0.03% | 22% | 1.00 | 0.37 / 0.41 | 0.91 | 0.12 / 0.14 | 0.040 / 0.045 / 0.041 | 0.017 | 0.99 | 0.50 | 100% |
 | walker_pd | 1.21 | 0.01% | 5% | 1.02 | 0.44 / 0.46 | 0.95 | 0.16 / 0.17 | 0.026 / 0.021 / 0.009 | 0.010 | 0.94 | 0.34 | 100% |
-| walker_dr | 1.20 | 0.26% | 22% | 1.00 | 0.45 / 0.42 | 0.93 | 0.12 / 0.10 | 0.030 / 0.022 / 0.030 | 0.020 | 0.93 | 0.55 | 100% (training distribution: 100%) |
+| walker_dr | 1.20 | 0.26% | 21% | 1.00 | 0.45 / 0.42 | 0.93 | 0.12 / 0.10 | 0.030 / 0.021 / 0.030 | 0.020 | 0.93 | 0.55 | 100% (training distribution: 100%) |
 | walker_velocity_only | 4.25 | 62% | 0.6% | 2.70 | 0.01 / 0.59 | 0.01 | −0.07 / 0.16 | 0.82 / 1.39 / 0.61 | 0.46 | 1.01 | 3.15 | 80% |
+| walker_no_symmetry | 1.19 | 0.37% | 16% | 0.85 | 0.53 / 0.16 | 0.30 | 0.19 / −0.03 | 0.53 / 0.63 / 0.36 | 0.035 | 0.97 | 0.59 | 100% |
 
-The gaits, from contact sheets of two gait cycles (24 frames, the walker moving to the right; positive pitch is
-leaning forward):
+The gaits, from contact sheets of two gait cycles (24 frames, start seed 4242, control steps 400 to 600, unless
+stated; the walker moves to the right; positive pitch is leaning forward). A median swing height is that of a
+swinging foot's lowest point over 20 episodes (starts 424242):
 - **walker_nominal**: an upright walk (about 1° back: pitch −0.017 rad) in which the legs take turns and pass each
   other. Each foot swings to about 0.1 m ahead of the hip (reach 0.12 and 0.14 m) and lands there, carries the body
-  until it is about 0.37 m behind the hip, then swings through on a knee bent up to 1.15 rad, its lowest point a
+  until it is about 0.37 m behind the hip, then swings through on a knee bent up to 1.16 rad, its lowest point a
   median 5.8 cm above the floor. Both feet stand together for about 90 ms at each change of foot (double support
   22 %).
 - **walker_pd**: the same alternation with lower, flatter feet: the knees stay between 0.23 and 0.83 rad (the PD
@@ -859,21 +887,31 @@ leaning forward):
   median 2.6 cm up. One foot lifts as the other lands (double support 5 %). The cheapest walk: cost of transport 0.34.
 - **walker_dr**: the nominal walk, about 1° forward (pitch +0.021 rad) with a deeper knee bend in the swing (up to
   1.23 rad); 10 % more energy per metre than walker_nominal.
-- **walker_velocity_only**: a bounding run leaning 0.46 rad (26°) forward, in the air 62 % of the time. The right leg
-  stays almost straight (knee −0.14 to +0.22 rad) and never gets ahead of the hip, a pole the body vaults over; the
-  left leg whips through with its knee folding up to 2.7 rad. It falls in 20 % of episodes.
+- **walker_velocity_only** (start seed 8675309, steps 250 to 450): a bounding run leaning 0.46 rad (27°) forward, in
+  the air 62 % of the time. The right leg stays almost straight (knee −0.13 to +0.12 rad) and never gets ahead of the
+  hip, a pole the body vaults over; the left leg whips through with its knee folding up to 2.7 rad. It falls in about
+  a quarter of episodes: in 27 % of 300 episodes from three other start seeds (`metrics["fresh_starts"]`), in 20 % on
+  the acceptance starts.
+- **walker_no_symmetry**: a limp, plain at a glance. The torso is upright (pitch +0.029 rad, about 2° forward) and
+  the feet keep time with the clock (right alone on the floor 45 % of the window, left alone 39 %, both 16 %), but
+  only the right leg steps. It swings through on a knee bent up to 0.88 rad, its lowest point rising 16 to 17 cm,
+  lands 0.13 to 0.14 m ahead of the hip and carries the body until it is 0.31 to 0.32 m behind. The left leg stays
+  nearly straight (knee −0.15 to +0.25 rad) and its foot never gets ahead of the hip (0.04 to 0.51 m behind it): it
+  shuffles forward low, brushing the floor (8.5 brushes per episode over the 20 episodes, none for walker_nominal),
+  and is put down just behind the hip. Steps 0.53 m right and 0.16 m left. It falls in no episode, and its return is
+  2808 per episode, 98 % of walker_nominal's 2866: the reward barely tells the limp from the walk.
 
 ### How the specification was found: every variant against the bars
 
 Selection used other starts (validation seed 424242, 100 episodes); "met" means every bar above. Seeds 0 to 3,
-2M steps unless stated. Fix round 1's specification was speed, alive, effort, flight, upright and a clock that paid
-"right foot down in the first half, left in the second" (which also charged a foot for being down in the other's
-half, and so charged double support), without the symmetry loss.
+2M steps unless stated. The first specification tried was speed, alive, effort, flight, upright and a clock that
+paid "right foot down in the first half, left in the second" (which also charged a foot for being down in the
+other's half, and so charged double support), without the symmetry loss.
 
 | variant | seeds meeting every bar | what failed |
 |---|---|---|
-| round 1's specification (shipped in round 1) | 0 of 4 | every seed a limp in space: step ratio −0.41 to 0.32, largest mirror error 0.43 to 1.46 rad, one foot never ahead of the hip |
-| A: round 1 + placement (at each touchdown after ≥ 64 ms in the air, 10 per metre the landing foot is ahead of the other, up to 0.5 m) | 0 of 4 | step ratio, mirror, reach, falls |
+| the first specification | 0 of 4 | every seed a limp in space: step ratio −0.41 to 0.32, largest mirror error 0.43 to 1.46 rad, one foot never ahead of the hip |
+| A: the first + placement (at each touchdown after ≥ 64 ms in the air, 10 per metre the landing foot is ahead of the other, up to 0.5 m) | 0 of 4 | step ratio, mirror, reach, falls |
 | B: A with the clock per foot (the final clock) | 1 of 4 | a hop on one leg, a limp in time with falls, unequal steps |
 | M: B + a mirror reward (−0.3 × Σ\|joint − other leg's joint half a period before\|) | 0 of 4 | all four stepped in place (stopped at 1.2M) |
 | M1: M with weight 0.1 | 1 of 4 | feet put down behind the hip, unequal steps |
@@ -883,9 +921,9 @@ half, and so charged double support), without the symmetry loss.
 | T: S with a landing only after ≥ 0.2 s in the air (a brush forfeits the pay), 2M / 3M | 2 of 4 / 2 of 4 | unequal steps, falls, feet behind the hip |
 | T8: T with symmetry coefficient 8, 2M / 3M | 1 of 4 / 3 of 4 | crouch, falls |
 | U: S paying only landings outside the middle of the swing | 2 of 4 | unequal steps, falls and a crouch |
-| **N: S without placement (the final specification), 2M / 3M** | **3 of 4 / 4 of 4** | at 2M one seed falls in 20% of episodes |
+| **N: S without placement (the final specification), 2M / 3M** | **3 of 4 / 4 of 4** | at 2M one seed falls in 20% of episodes; at 3M, on other starts (913579), seed 2 has no fall in 89 % of episodes, under the bar: 3 of 4 there |
 | NF: N without flight, 2M / 3M | 3 of 4 / 0 of 4 | at 3M three seeds fall in 14 to 18% of episodes, one has a step ratio of 0.80 |
-| N0: N without the symmetry loss, 2M / 3M | 0 of 4 / 0 of 4 | every seed a limp in space at 3M: step ratio 0.12 to 0.67, the left foot never ahead of the hip on two seeds |
+| N0: N without the symmetry loss, 2M / 3M | 0 of 4 / 0 of 4 | every seed a limp in space at 3M: step ratio 0.12 to 0.67, the left foot never ahead of the hip on two seeds; seed 2 is `walker_no_symmetry` |
 | PD: N with PD actions, 2M / 3M | 4 of 4 / 4 of 4 | none |
 
 What the variants show:
@@ -893,14 +931,18 @@ What the variants show:
   lift the foot again and land: two paid landings per step on three of four seeds (seed 1: 34 touchdowns against 17
   steps in 7 s, the swinging foot's lowest point a median 1.7 cm above the floor). The forms that cannot be gamed
   (T, U, T8) met every bar on at most three of four seeds.
-- **With the symmetry loss, placement is not needed.** Without it (N) every bar is met on four of four seeds at 3M,
-  each foot lands once per step (17.2 touchdowns, 17.1 steps), the swinging foot's lowest point is a median 5.8 cm up,
-  and the feet reach further ahead of the hip (0.12 to 0.21 m against S's 0.06 to 0.11).
+- **With the symmetry loss, placement is not needed.** Without it (N) every bar is met on four of four seeds at 3M
+  on the validation starts, each foot lands once per step (17.2 touchdowns, 17.1 steps), the swinging foot's lowest
+  point is a median 5.8 cm up, and the feet reach further ahead of the hip (0.12 to 0.21 m against S's 0.06 to
+  0.11). The margin is thin on one seed: on other starts seed 2 falls in 11 % of episodes, one more than the bar
+  allows, so a rebuild on another machine (in effect another seed) can miss the no-fall bar.
 - **Flight earns its place.** Without it (NF) three of four seeds fall in 14 to 18 % of episodes at 3M, against 0 to
   6 % with it, and no seed meets every bar.
 - **The symmetry loss is what gives two walking legs.** The final reward without it (N0) limps on every seed: one
   foot steps 0.47 to 0.64 m, the other 0.08 to 0.34 m. The reward pays for timing and speed and says nothing about
   how the two legs share the work; our reading is that nothing then pulls a lopsided pattern back once it pays.
+  Asking for symmetry inside the reward failed in instructive ways (M, M1: a mirror reward stepped in place or put
+  the feet behind the hip); asking for it as a constraint on the policy worked on four of four seeds.
 
 The shipped seed of each walking entry was chosen by a rule fixed before the runs: among the seeds meeting every
 bar on the validation starts, the largest share of episodes without a fall (`walker_dr`: on its training
@@ -908,15 +950,18 @@ distribution, physics seed 55555), ties broken by the smaller largest mirror err
 every bar with no fall in 100, 97, 96 and 94 % of episodes: seed 0. `walker_pd`: 99, 99, 100, 99 %: seed 2.
 `walker_dr`: three fine-tunes of `walker_nominal`, all meeting every nominal-world bar; on the training distribution
 95, 100 and 100 % without a fall; seeds 1 and 2 tied, largest mirror error 0.043 against 0.030: seed 2.
+`walker_no_symmetry`: seed 2 of the four N0 runs, whose limp is the plainest to see: the largest mirror errors of the
+four (hip, knee and ankle 0.53, 0.63 and 0.36 rad on the validation starts), the left foot never ahead of the hip,
+and no fall in any validation episode. Seed 1 has the smaller step ratio (0.12 against 0.31) but falls in 8 %; on
+the validation starts every N0 seed meets `walker_no_symmetry`'s bars.
 
 ### Randomisation and Part 15's table
 
 `walker_dr` draws, per environment and every 1000 control steps (taken at its next reset), mass ×0.85 to ×1.15
 (every body's mass and inertia), floor and foot friction 0.7 to 1.3, motor strength ×0.9 to ×1.1, a command delay of
 0, 1 or 2 control steps (8 ms each) and sensor noise of standard deviation 0 to 0.02 per observation entry
-(`DEFAULT_RANGES`, drawn by `WalkerParams.sample`). These are the re-review's suggestion, kept as they are: fix
-round 1's wider ranges (mass ±30 %, friction 0.5 to 1.5, motors ±20 %) have a corner that fells both policies (the
-last row below).
+(`DEFAULT_RANGES`, drawn by `WalkerParams.sample`). Wider ranges (mass ±30 %, friction 0.5 to 1.5, motors ±20 %) were
+tried first: they have a corner that fells both policies (the last row below).
 
 Part 15's table (stored in `walker_dr.pt`'s `metrics["perturbations"]`; `python tools/train/nb4_walker.py
 perturbations` prints it again): 100 episodes per row and policy, the same start states (seed 777777) for every row
@@ -935,23 +980,30 @@ CoT: the cost of transport of the episodes that did not fall.
 | combined + delay 1 | 100% | 2.03 | — | 27% | 1.25 | 0.57 |
 | beyond both: mass ×1.3, friction ×0.5, motors ×0.8 | 100% | 2.28 | — | 100% | 2.44 | — |
 
+Where the rows sit in the training ranges: mass ×1.15 and motors ×0.9 are the edges of theirs; friction 0.75 is
+inside 0.7 to 1.3, near its low end; one step of delay is the middle of 0 to 2 and two steps its edge; the combined
+robot is inside the ranges, at a corner (mass and motors at their edges, friction near its edge); "beyond both" lies
+outside every range it changes.
+
 What the table shows, row by row:
 - **The nominal world.** Neither policy falls; both walk at 1.20 m/s. Randomisation cost 10 % more energy per metre
   (cost of transport 0.55 against 0.50).
-- **One change at the edge of the ranges** (mass ×1.15, friction ×0.75, motors ×0.9, one step of delay). The nominal
-  policy already copes: it falls in at most 1 % of episodes. It speeds up under the heavier body, the weaker motors
-  and the delay (1.25 to 1.29 m/s), and with one step of delay it spends 60 % more energy per metre (0.80). The
-  randomised policy falls in none and keeps its speed (1.20 to 1.21 m/s). Here the randomisation buys a steadier
-  walk, not fewer falls.
+- **One change at a time** (mass, friction, motors, one step of delay). The nominal policy already copes: it falls
+  in at most 1 % of episodes. It speeds up under the heavier body, the weaker motors and the delay (1.25 to
+  1.29 m/s), and with one step of delay it spends 60 % more energy per metre (0.80). The randomised policy falls in
+  none and keeps its speed (1.20 to 1.21 m/s). Here the randomisation buys a steadier walk, not fewer falls.
 - **Two steps of delay** (16 ms) fell the nominal policy in 99 % of episodes and the randomised one in none.
-- **The three physical changes together** fell the nominal policy in every episode and the randomised one in 47 %;
-  with one step of delay as well, 100 % against 27 %. The randomised policy is better here, but it does not walk this
-  robot reliably.
-- **Beyond both:** the corner of fix round 1's wider ranges fells both policies in every episode.
+- **The three physical changes together** fell the nominal policy in every episode and the randomised one in 47 %:
+  the randomised policy is better here, but it does not walk this robot reliably, although the robot lies inside its
+  training ranges (uniform draws almost never land on a corner).
+- **The same robot with one step of delay as well** fells the randomised policy *less* often: 27 % against 47 %
+  without the delay. On 200 episodes from other starts (913579 and 271828) the two rows give 28.5 % and 46 %, 3.7
+  standard errors apart, so the drop is not chance. Why is not measured; a plausible reading is that the policy
+  trained on delays of 0 to 2 steps, one on average. The nominal policy falls in every episode of both rows.
+- **Beyond both:** the corner of the wider ranges tried first fells both policies in every episode.
 
-In fix round 1 the randomised policy fell more often than the nominal one under heavier mass and weaker motors; now
-it falls no more often in any row, though it spends more energy per metre wherever the nominal policy walks without
-trouble (0.54 to 0.55 against 0.47 to 0.50). On a random draw of the training ranges (100 episodes, physics seed
-777778) the nominal policy falls in 29 % of episodes and the randomised one in none (`walker_dr.pt`'s
-`metrics["randomised_world"]`; the nominal policy's figure is measured the same way, with `measure` and
-`randomised_params(100, 777778)`).
+The randomised policy falls no more often than the nominal one in any row, though it spends more energy per metre
+wherever the nominal policy walks without trouble (0.54 to 0.55 against 0.47 to 0.50). On a random draw of the
+training ranges (100 episodes, physics seed 777778) the nominal policy falls in 29 % of episodes and the randomised
+one in none (`walker_dr.pt`'s `metrics["randomised_world"]`; the nominal policy's figure is measured the same way,
+with `measure` and `randomised_params(100, 777778)`).
