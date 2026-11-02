@@ -329,7 +329,7 @@ VLA_FLOW_CPU = _VLA_METRICS["inference"]["cpu"]["seconds"]
 assert 0.015 < VLA_FLOW_CPU < 0.025                                       # "about twenty milliseconds"
 _MEASURED_ON = _VLA_METRICS["inference_measured_on"]["cpu"]
 assert "build machine's CPU" in _MEASURED_ON and "with 1 thread" in _MEASURED_ON
-#   "on one CPU thread of the computer that trained it" (on screen: "one CPU thread, where it was trained")
+#   "on one CPU thread of the computer that trained it" (on screen: "one CPU thread of the build machine")
 assert 0.05 < 1 - np.exp(-OMEGA * VLA_FLOW_CPU) < 0.1                     # "nearly a tenth of the shove"
 RATES = [(f"joint PD, {1000 * G1.opt.timestep:.0f} ms", G1.opt.timestep),
          (f"Part 19's model, {1000 * VLA_FLOW_CPU:.0f} ms", VLA_FLOW_CPU),
@@ -816,7 +816,7 @@ class Part21(R101Scene):
             return x0 + (x1 - x0) * t / horizon
 
         rows = [([f"fast controller, every {1000 * G1.opt.timestep:.0f} ms"], G1.opt.timestep, INK, 2.55),
-                ([f"Part 19's model, every {1000 * VLA_FLOW_CPU:.0f} ms", "one CPU thread, where it was trained"],
+                ([f"Part 19's model, every {1000 * VLA_FLOW_CPU:.0f} ms", "one CPU thread of the build machine"],
                  VLA_FLOW_CPU, LEARN_C, 1.45),
                 (["a large model, 7 times a second"], 1 / 7, LEARN_C, 0.5)]
         lanes = VGroup()
