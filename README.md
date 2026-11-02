@@ -9,10 +9,11 @@ the repository.
 
 ## What is finished
 
-**Notebooks 1 to 3 (Parts 1 to 13) are complete**: `01_geometry.ipynb`, `02_physics_and_control.ipynb` and
-`03_planning_and_estimation.ipynb` are committed with their outputs, and every Part of them has its narrated
-video. Notebooks 4 and 5 are being written; Parts 16, 18 and 20 of them are written. A Part marked *written* has its notebook section and its video in
-the repository; a Part marked *coming* does not exist yet. This table is regenerated as notebooks land.
+**Notebooks 1 to 4 (Parts 1 to 18) are complete**: `01_geometry.ipynb`, `02_physics_and_control.ipynb`,
+`03_planning_and_estimation.ipynb` and `04_learning_to_act.ipynb` are committed with their outputs, and every Part
+of them has its narrated video. Notebook 5 is being written; Part 20 of it is written. A Part marked *written* has
+its notebook section and its video in the repository; a Part marked *coming* does not exist yet. This table is
+regenerated as notebooks land.
 
 | Notebook | Part | Topic | State |
 |---|---|---|---|
@@ -29,18 +30,18 @@ the repository; a Part marked *coming* does not exist yet. This table is regener
 | | 11 | State estimation: Bayes, Kalman, EKF, particle filters | complete |
 | | 12 | SLAM | complete |
 | | 13 | Perception: cameras, depth, point clouds | complete |
-| `04_learning_to_act.ipynb` | 14 | RL for robots | coming |
-| | 15 | Sim-to-real | coming |
-| | 16 | Imitation learning: behaviour cloning and DAgger | written |
-| | 17 | Action chunking and ACT | coming |
-| | 18 | Diffusion and flow-matching policies | written |
+| `04_learning_to_act.ipynb` | 14 | RL for robots | complete |
+| | 15 | Sim-to-real | complete |
+| | 16 | Imitation learning: behaviour cloning and DAgger | complete |
+| | 17 | Action chunking and ACT | complete |
+| | 18 | Diffusion and flow-matching policies | complete |
 | `05_the_frontier.ipynb` | 19 | Vision-language-action models | coming |
 | | 20 | World models | written |
 | | 21 | Humanoids and whole-body control | coming |
 | | 22 | The map: comparison, decision guide, reading list, final quiz | coming |
 
-Notebooks 1 to 3 are committed as notebooks. To read the Parts of notebooks 4 and 5 that are written so far,
-build the notebook yourself (see "Regenerating notebooks and videos"); it contains the written Parts only.
+Notebooks 1 to 4 are committed as notebooks. To read the Part of notebook 5 that is written so far, build the
+notebook yourself (see "Regenerating notebooks and videos"); it contains the written Parts only.
 
 ## Setup
 
@@ -102,12 +103,18 @@ The committed `01_geometry.ipynb` already shows every output, figure and clip, s
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
 other work; about half of that time goes to rendering its clips, and the four slowest cells are the Panda's
-clips, drawn by MuJoCo's software renderer.
+clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 18 seconds on the CPU of the same computer
+(8 threads, at a load average of 4 to 6 from other work); its slowest cells train policies live, the longest Part
+15's randomised cart-pole (about a minute). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not
+measured.
 
 ## On a MacBook
 
 * Run `python -m r101.doctor` first.
-* Nothing in notebooks 1 to 3 needs a GPU: they use NumPy and MuJoCo, which run on the CPU.
+* Nothing in notebooks 1 to 4 needs a GPU. Notebooks 1 to 3 use NumPy and MuJoCo, which run on the CPU. Notebook 4's
+  networks and batched simulations are small enough that most of its cells run on the CPU whichever device PyTorch
+  picks (Part 14 measures, on your machine, where a GPU starts to pay); only Part 16's cloning networks train on
+  the chosen device. Notebook 4 has not been run on a Mac yet.
 * PyTorch code picks Apple's GPU (`mps`) automatically when it is there. To choose, start Jupyter with
   `R101_DEVICE=mps jupyter lab` or `R101_DEVICE=cpu jupyter lab`. The setup cell of every notebook prints the
   device it uses.
@@ -147,13 +154,26 @@ installed). On macOS nothing is set.
 
 ## Training: `TRAIN` and `R101_FAST`
 
-Training that takes under about two minutes on a laptop runs live in the notebook. Longer training, which
-notebooks 4 and 5 need, is done ahead of time with the same code by a training registry in `tools/train/`, and
-ships as a small checkpoint in `checkpoints/`: notebook 4's files are written by `tools/train/nb4.py` and notebook
-5's by `tools/train/nb5.py`, and `tools/train/README.md` lists every entry with its metric, threshold and run time.
-A missing file's error names the command that rebuilds it. Notebooks 4 and 5 have the cell that chooses,
-`TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True` retrains instead. Starting
-Jupyter with `R101_TRAIN=1` makes it `True`.
+Training that takes a minute or two runs live in the notebook. Longer training, which notebooks 4 and 5 need, is
+done ahead of time with the same code by a training registry in `tools/train/`, and ships in `checkpoints/`.
+Notebook 4's 26 files (16.5 MB in all: the cart-pole, walker, reaching and pick-and-place policies, two
+demonstration sets, and the measurements its Parts print) are written by `tools/train/nb4.py`; notebook 5's five
+files by `tools/train/nb5.py`. No other script writes there. `tools/train/README.md` lists every entry with its
+metric, threshold, seeds and run time. A missing file's error names the command that rebuilds it. Notebooks 4 and 5
+have the cell that chooses, `TRAIN = ...` near their top: `False`, the default, loads the checkpoints, and `True`
+retrains instead (each retraining cell says what it retrains). Starting Jupyter with `R101_TRAIN=1` makes it
+`True`.
+
+How long retraining takes was measured only on the machine that built the files, an AMD Ryzen Threadripper 3970X
+shared with other work (2 threads for most entries, 1 for the walkers), and its load decided the times: rebuilding
+a file there took up to about twice as long as the build before it. The files store those wall times and the
+retraining cells quote them before they start; read them as rough sizes, not as what your machine will take. On
+that machine, under load, training one of notebook 4's shipped policies took from seconds (cloning on the reaching
+task) to minutes (the cart-pole policies up to 5, the diffusion and flow policies up to 4, DAgger 11), and 12 to 22
+minutes for each walker and 18 for ACT on pick-and-place. The two entries that only measure, `pick_bc_curve`
+(success against the number of demonstrations) and `pick_size_control`, train 20 and 16 networks and took over
+half an hour each with their evaluations. A laptop was not measured. Notebook 4 with `TRAIN = True` has been run
+end to end only in fast mode (`R101_TRAIN=1 R101_FAST=1`), which checks that every retraining path runs.
 
 `R101_FAST=1`, independently, shrinks every training loop and rollout to a few steps. It is meant for checking
 that every cell runs (the tests use it), not for learning from the results.
@@ -184,12 +204,11 @@ python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fa
 ```
 
 **`assemble.py 1` replaces `01_geometry.ipynb`**, which is also your working copy: your answers and your own
-cells in it are lost; `assemble.py 2` and `assemble.py 3` replace `02_physics_and_control.ipynb` and
-`03_planning_and_estimation.ipynb` in the same way. To keep a build apart from your copy, give `--out` another
-name, still in the repository folder so that the relative video paths of the lesson cells work.
-`assemble.py 4` and `assemble.py 5` build notebooks 4 and 5 with the Parts written so far (they print the
-sections they skip). `run_nb.py` prints the number of cells that raised an error and exits with status 1 if
-there were any.
+cells in it are lost; `assemble.py 2`, `assemble.py 3` and `assemble.py 4` replace `02_physics_and_control.ipynb`,
+`03_planning_and_estimation.ipynb` and `04_learning_to_act.ipynb` in the same way. To keep a build apart from your
+copy, give `--out` another name, still in the repository folder so that the relative video paths of the lesson
+cells work. `assemble.py 5` builds notebook 5 with the Parts written so far (it prints the sections it skips).
+`run_nb.py` prints the number of cells that raised an error and exits with status 1 if there were any.
 
 The videos are Manim scenes in `tools/manim_scenes/` with a local text-to-speech voice. Rendering them needs the
 development packages (`pip install -r requirements-dev.txt`), LaTeX and a few system libraries; it has been set
@@ -209,10 +228,11 @@ python -m pytest -q tests -m "slow and not video"       # only the long tests, a
 ```
 
 The long tests execute every notebook in both variants in fast mode on the CPU and check that every exercise
-passes when the solutions are filled in (`tests/test_notebooks.py`); the others train or run the library code of
-later Parts (behaviour cloning, PPO, the world models, the pick-and-place expert). The tests marked `video`
-check the video pipeline and need `pip install -r requirements-dev.txt`; `python -m pytest -q tests`, with no
-`-m`, runs every test, those included.
+passes when the solutions are filled in, and re-run every code cell of notebooks 1 to 4 alone after Run All and
+check that it prints and draws what it did the first time (`tests/test_notebooks.py`); the others train or run the
+library code of later Parts (behaviour cloning, PPO, the world models, the pick-and-place expert). The tests
+marked `video` check the video pipeline and need `pip install -r requirements-dev.txt`; `python -m pytest -q
+tests`, with no `-m`, runs every test, those included.
 
 ## The voice
 
@@ -231,12 +251,13 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 ## Layout
 
 ```
-01_geometry.ipynb                  notebook 1, executed (notebooks 4 and 5 will sit beside these three)
+01_geometry.ipynb                  notebook 1, executed (notebook 5 will sit beside these four)
 02_physics_and_control.ipynb       notebook 2, executed
 03_planning_and_estimation.ipynb   notebook 3, executed
+04_learning_to_act.ipynb           notebook 4, executed (TRAIN = False: it loads checkpoints/)
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
 assets/                            robot models (MJCF) with their licences
-checkpoints/                       small pre-trained weights
+checkpoints/                       small pre-trained weights and demonstration sets, with their measurements
 videos/                            partNN.mp4 with .srt and .vtt captions
 tools/notebook_builder/            one section file per Part, assemble.py and run_nb.py
 tools/manim_scenes/                the video scenes, the voice and the render tools
