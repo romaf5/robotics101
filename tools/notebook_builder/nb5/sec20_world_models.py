@@ -109,7 +109,7 @@ def wm_fit(data, grad_steps, seed=0):
 torch.set_num_threads(min(4, WM_THREADS))              # small networks: a few threads are as fast as many
 WM_GRAD_STEPS = scaled(3200, 40)
 print("training 5 members on 20,000 transitions for", WM_GRAD_STEPS,
-      "updates: about 10 s on 4 threads of the build machine's CPU, under load (a laptop may differ)")
+      "updates: about 7 to 10 s on 4 threads of the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 wm_box_data = wm_box_transitions(scaled(20_000, 2000), seed=0)
 wm_ensemble, log = wm_fit(wm_box_data, WM_GRAD_STEPS)
@@ -346,7 +346,7 @@ box, with the same number of updates, and compares their imagined rollouts with 
 """))
 
 CELLS.append(code(r"""
-print("training two more ensembles (1,000 and 5,000 transitions): about 20 to 40 s on the build machine's CPU, under load (a laptop may differ)")
+print("training two more ensembles (1,000 and 5,000 transitions): about 15 to 20 s on the build machine's CPU, under load (a laptop may differ)")
 start, drift = time.time(), {}
 for n in (1000, 5000):
     small, _ = wm_fit(wm_box_transitions(scaled(n, n // 10), seed=0), WM_GRAD_STEPS)
@@ -820,7 +820,7 @@ def plan_and_compare(model, weight, seed, steps):
 
 torch.set_num_threads(1)
 GAP_STEPS = scaled(70, 5)
-print("6 runs of", GAP_STEPS, "planned steps: about 30 to 40 s on the build machine's CPU, under load (a laptop may differ)")
+print("6 runs of", GAP_STEPS, "planned steps: about 25 s on the build machine's CPU, under load (a laptop may differ)")
 start, gaps = time.time(), {}
 for weight in (0.0, 10.0, 100.0):
     for seed in (0, 1):
@@ -879,8 +879,8 @@ CELLS.append(code(r"""
 # threads the threads spend longer waiting for each other than computing (measured on a loaded 64-core machine:
 # 1 thread 41 s for two episodes, 4 threads did not finish in ten minutes; no other machine was measured).
 torch.set_num_threads(1)
-print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 30 s "
-      "on the build machine's CPU, under load (a laptop may differ)")
+print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 20 to "
+      "25 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 mb_model, mb_log = mbrl_swingup(wm_cartpole_step, scaled(15, 2), steps_per_episode=scaled(200, 20), seed=0,
                                 stop_when_upright=50 if not FAST else None, verbose=True)

@@ -451,7 +451,7 @@ def vla_time(model, repeats):
         torch.set_num_threads(threads)
     return float(np.median(times[1:]))                     # the first call warms up
 
-print("timing both heads, one chunk at a time on one CPU thread: about 3 s on the build machine's CPU, under load (a laptop may differ)")
+print("timing both heads, one chunk at a time on one CPU thread: about 1 to 2 s on the build machine's CPU, under load (a laptop may differ)")
 for name, model, stored in (("tokens", VLA_TOKENS, VLA_TOKENS_STORED), ("flow", VLA_FLOW, VLA_FLOW_STORED)):
     here = vla_time(model, scaled(15, 2))
     built = stored["inference"]
@@ -1069,7 +1069,7 @@ instructions that differ in a single word.
 
 CELLS.append(code(r"""
 vla_pair = [("red", "yellow"), ("green", "yellow")]
-print("the flow head on one layout, two instructions: about 4 s on the build machine's CPU, under load (a laptop may differ)")
+print("the flow head on one layout, two instructions: about 5 s on the build machine's CPU, under load (a laptop may differ)")
 vla_twice = [vla_episode(VLA_FLOW, instruction(task), task, VLA_FRESH + 200, max_steps=scaled(200, 8)) for task in vla_pair]
 for task, run in zip(vla_pair, vla_twice):
     print(f"   {instruction(task)!r}: lifted the {run['lifted']} cube, left it in the {run['left_in']} zone, "
@@ -1208,7 +1208,7 @@ What does it do instead? Watch the first three final-seed episodes of each held-
 
 CELLS.append(code(r"""
 print(f"the flow head on the first {scaled(3, 1)} final-seed layouts of each held-out sentence, up to 6 s each: "
-      f"about {scaled(25, 2)} s on the build machine's CPU, under load (a laptop may differ)")
+      f"about {scaled(20, 2)} s on the build machine's CPU, under load (a laptop may differ)")
 vla_failures = {}
 for task in VLA_HELD_OUT:
     vla_failures[task] = [vla_episode(VLA_FLOW, instruction(task), task, EVAL_SEED_BASE + k, max_steps=scaled(120, 8))

@@ -684,8 +684,8 @@ backward fall (the push lands at 0.5 s; the camera follows the robot, so watch t
 
 CELLS.append(code(r"""
 G1_CLIP_FPS = scaled(10, 2)                       # frames per second of simulated time (fast mode: fewer)
-print(f"simulating up to 5.5 s and rendering {G1_CLIP_FPS} frames per simulated second: a few seconds on the build machine's CPU, under load (a laptop may differ), "
-      "with MuJoCo's software renderer")
+print(f"simulating up to 5.5 s and rendering {G1_CLIP_FPS} frames per simulated second with MuJoCo's software "
+      "renderer: about 5 to 10 s on the build machine's CPU, under load (a laptop may differ)")
 log = stand(g1_model, g1_fresh(), 5.5, 300.0, 5.0, push=(0.5, [5.5, 0.0, 0.0]), record_fps=G1_CLIP_FPS)
 fig, ax = plt.subplots(figsize=(4.8, 3.6))
 fig.subplots_adjust(0, 0, 1, 1)
@@ -718,7 +718,7 @@ def g1_largest_push(direction, kd=5.0, high=16.0):
         low, high = (low, mid) if log["fell"] else (mid, high)
     return low, high
 
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: about 2 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 g1_threshold_forward = g1_largest_push([1, 0, 0])
 print(f"forward : survives {g1_threshold_forward[0]:.3f} N·s, falls at {g1_threshold_forward[1]:.3f} N·s "
@@ -730,7 +730,7 @@ Then backward:
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: about 2 s on the build machine's CPU, under load (a laptop may differ)")
 g1_threshold_backward = g1_largest_push([-1, 0, 0])
 print(f"backward: survives {g1_threshold_backward[0]:.3f} N·s, falls at {g1_threshold_backward[1]:.3f} N·s")
 """))
@@ -740,7 +740,7 @@ And sideways (towards the robot's left):
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: about 2 s on the build machine's CPU, under load (a laptop may differ)")
 g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_threshold_backward,
                  "sideways": g1_largest_push([0, 1, 0])}
 print(f"sideways: survives {g1_thresholds['sideways'][0]:.3f} N·s, falls at {g1_thresholds['sideways'][1]:.3f} N·s")
@@ -1568,7 +1568,7 @@ class TrackStandingStart(TrackingWalker):
     def _reset(self, i):
         VecWalker._reset(self, i)
 
-print("32 walkers × 600 control steps (4.8 s): a few seconds on the build machine's CPU, under load (a laptop may differ)")
+print("32 walkers × 600 control steps (4.8 s): about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 env = TrackStandingStart(32, track_ref, max_pose_error=np.inf, seed=31)    # no episode ends by losing the reference
 obs, alive = env.reset(), np.ones(32, dtype=bool)
 reward, steps, fell_after = np.zeros(32), np.zeros(32), []
@@ -1609,7 +1609,7 @@ of 1.2) and ask it to follow:
 CELLS.append(code(r"""
 tempo_steps, tempo_n = scaled(500, 50), 8
 tempo_unmeasured = False                                     # a tempo whose landings could not be measured
-print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: a few seconds on the build machine's CPU, under load (a laptop may differ)")
+print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 print(f"{'cycle':6s}   {'reference speed':>15s}   {'policy speed':>12s}   {'each foot lands every':>21s}   {'stride':>6s}   "
       f"{'reward per step':>15s}   lost the reference")
 for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk played this many times slower
