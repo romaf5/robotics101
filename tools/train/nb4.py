@@ -3,6 +3,7 @@
     python tools/train/nb4.py                               list the entries
     python tools/train/nb4.py <name> [--fast] [--device D] [--seed S] [--out DIR] [--threads T]
     python tools/train/nb4.py all [...]                     rebuild every entry, in the registry's order
+    python tools/train/nb4.py <name>|all --record [--out DIR] add recorded metrics to existing files; no training
 
 Each entry names its output file, its metric, its thresholds and the function that trains it, which calls the same
 r101.learn function the notebook shows. An entry prints its metrics and refuses to write a file that misses a
@@ -10,7 +11,8 @@ threshold, saying by how much. --seed defaults to the seed of the shipped file, 
 train faster on a CPU than on a GPU), --threads to 2 (the fastest of 1, 2 and 4 for a batched cart-pole run), and
 --out to checkpoints/. --fast shrinks every loop through r101.core.scaled, skips the thresholds and never writes into
 checkpoints/ (it writes only with --out elsewhere). A run is deterministic for a seed, a device type, a thread count
-and a machine and library build.
+and a machine and library build. An entry's recorded metrics (Entry.recorded: other training seeds' results, each
+with its source) are stored by every build; --record adds them to a file that does not hold them yet.
 
 Adding an entry (stage B): write its training function, which takes a Context and returns Built(config, metrics,
 write), and append Entry(...) to REGISTRY below. tests/test_checkpoints.py then checks its file automatically.
@@ -48,8 +50,9 @@ class Context:
     out: pathlib.Path
 
     def find(self, name):
-        """Path of a file this entry builds on: the one in --out if an earlier entry of this run wrote it there,
-        else the shipped one in checkpoints/ (FileNotFoundError naming the rebuild command if it is missing)."""
+        """Path of a file this entry builds on: the file of that name in --out if there is one (written there by
+        this run or left by an earlier one), else the shipped one in checkpoints/ (FileNotFoundError naming the
+        rebuild command if it is missing)."""
         path = self.out / name
         return path if path.is_file() else hub.require(name)
 
@@ -73,6 +76,9 @@ class Entry:
     brief: str = ""  # the brief's prediction, where measurement replaced it
     device: str = "cpu"  # the default of --device
     note: Callable = None  # note(metrics) -> lines printed under the thresholds (none in a --fast run)
+    # metrics measured outside the run that writes the file (other training seeds, with their source): stored by
+    # every build, and added to an existing file by record_entry (nb4.py <name> --record) without training
+    recorded: dict = None
 
     @property
     def size_limit(self):
@@ -118,6 +124,10 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
     metrics = {**hub.plain(built.metrics), "seed": seed, "device": torch.device(context.device).type,
                "threads": threads, "wall_seconds": round(wall, 1), "cpu_seconds": round(cpu, 1), "fast": fast,
                "torch": str(torch.__version__)}
+    clash = sorted(set(entry.recorded or {}) & set(metrics))
+    if clash:
+        raise ValueError(f"{entry.name}: the recorded metrics {clash} would replace values this run measured")
+    metrics.update(hub.plain(entry.recorded or {}))  # stored unchanged by every build, on any machine
     print(f"   {wall:.0f} s wall, {cpu:.0f} s CPU")
     for k, v in built.metrics.items():
         if not isinstance(v, (dict, list)):
@@ -127,6 +137,8 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
         verdict = "(not checked)" if fast else "ok" if ok else "MISSED"
         print(f"   threshold {key} {op} {bound:.4g}: {value:.4g} {verdict}")
     for line in entry.note(metrics) if entry.note and not fast else []:
+        print(f"   {line}")
+    for line in recorded_lines(entry, metrics) if not fast else []:
         print(f"   {line}")
     if fast:
         if out.resolve().is_relative_to(hub.CHECKPOINTS.resolve()):
@@ -153,6 +165,88 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
     return True
 
 
+# A recorded seed run stores each value rounded: returns and times to upright to 0.1, mean episode lengths to 0.01,
+# a KL term to 6 decimals (the collapsed latent's is about 0.0001 nats), everything else (shares, effort, action
+# change, distances) to 4 decimals. recorded_round rounds a measured value the same way.
+SEED_RUN_DIGITS = {"return": 1, "real_return": 1, "wide_return": 1, "upright_time": 1, "mean_steps": 2, "kl": 6}
+
+
+def recorded_round(key, value):
+    """value (measured under metrics[key]) rounded as a recorded seed run stores it (SEED_RUN_DIGITS)."""
+    return round(value, SEED_RUN_DIGITS.get(key, 4))
+
+
+def seed_run_pairs(runs, metrics, index):
+    """(key path, recorded, measured) for every per-seed list of a seed_runs block that mirrors a number of metrics
+    (the same key at the same depth): the value recorded for the seed at `index`, beside the one in metrics."""
+    for key, value in runs.items():
+        measured = metrics.get(key)
+        if isinstance(value, dict) and isinstance(measured, dict):
+            for path, recorded, got in seed_run_pairs(value, measured, index):
+                yield (key,) + path, recorded, got
+        elif isinstance(value, list) and isinstance(measured, (int, float)) and not isinstance(measured, bool):
+            yield (key,), value[index], measured
+
+
+def recorded_lines(entry, metrics, subject="this run"):
+    """What is printed about an entry's recorded metrics beside the measured ones (of a build, or of the file
+    record_entry adds them to): their source, and whether the measured values reproduce the recorded values of
+    their own seed when that seed is one of the recorded ones."""
+    lines = []
+    for key, runs in (entry.recorded or {}).items():
+        lines.append(f"recorded metrics[{key!r}], not measured by {subject}: {runs['source']}")
+        if metrics["seed"] in runs.get("seeds", []):
+            pairs = list(seed_run_pairs(runs, metrics, runs["seeds"].index(metrics["seed"])))
+            off = [".".join(p) for p, recorded, got in pairs if recorded_round(p[-1], got) != recorded]
+            lines.append(f"{subject} {'differs from' if off else 'reproduces'} seed {metrics['seed']}'s recorded "
+                         f"values ({len(pairs) - len(off)} of {len(pairs)} equal)" + (
+                             f"; differing: {', '.join(off)} (another machine, thread count or library build: "
+                             "expect the seed spread)" if off else ""))
+    return lines
+
+
+def record_entry(entry, out=None):
+    """Add an entry's recorded metrics (Entry.recorded) to its existing file in out (checkpoints/ by default)
+    without training: every tensor and every stored value stays as it is. A recorded key the file already holds
+    with the same value is left alone; one it holds with another value refuses the file (a stored value is never
+    changed). The file is rewritten as run_entry writes one: a .partial file, the size limit, then a rename. True if
+    the file holds the recorded metrics afterwards."""
+    out = pathlib.Path(out) if out is not None else hub.CHECKPOINTS
+    path = out / entry.output
+    print(f"== {entry.name}: recorded metrics -> {path}", flush=True)
+    if not entry.recorded:
+        print("   nothing recorded for this entry")
+        return True
+    if path.suffix != ".pt":
+        raise ValueError(f"{path.name}: recorded metrics are added to .pt files only")
+    if not path.is_file():
+        print(f"   NOT written: {path} is missing; build it first: python tools/train/nb4.py {entry.name}")
+        return False
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    metrics, recorded = checkpoint["metrics"], hub.plain(entry.recorded)
+    other = [k for k in recorded if k in metrics and metrics[k] != recorded[k]]
+    if other:
+        print(f"   NOT written: the file already holds other values under {', '.join(map(repr, other))}")
+        return False
+    new = [k for k in recorded if k not in metrics]
+    for line in recorded_lines(entry, metrics, subject="this file"):
+        print(f"   {line}")
+    if not new:
+        print("   nothing to add: the file already holds them")
+        return True
+    checkpoint["metrics"] = {**metrics, **{k: recorded[k] for k in new}}
+    tmp = out / (entry.output + ".partial")
+    torch.save(checkpoint, tmp)
+    size = tmp.stat().st_size
+    if size > entry.size_limit:
+        tmp.unlink()
+        print(f"   NOT written: {size / MB:.2f} MB is over the limit of {entry.size_limit / MB:.0f} MB")
+        return False
+    tmp.replace(path)
+    print(f"   added metrics {', '.join(map(repr, new))} to {path} ({size / MB:.3f} MB)")
+    return True
+
+
 def listing():
     """One line per entry: name, output, thresholds, metric."""
     for e in REGISTRY.values():
@@ -168,16 +262,26 @@ def main(argv=None):
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--out", default=None, help="directory to write into (default: checkpoints/)")
     ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--record", action="store_true",
+                    help="train nothing: add the entry's recorded metrics (other seeds' results, with their source) "
+                         "to its existing file in --out")
     args = ap.parse_args(argv)
     if args.name is None:
         listing()
         return 0
     if args.name != "all" and args.name not in REGISTRY:
         ap.error(f"unknown entry {args.name!r}; the entries are: {', '.join(REGISTRY)}, all")
-    torch.set_num_threads(args.threads)
-    torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
     names = list(REGISTRY) if args.name == "all" else [args.name]
     fast = core.FAST or args.fast  # R101_FAST=1 in the environment also means --fast
+    if args.record:
+        if args.fast or args.seed is not None or args.device is not None:
+            ap.error("--record trains nothing: --fast, --seed and --device do not apply")
+        failed = [n for n in names if not record_entry(REGISTRY[n], args.out)]
+        if failed:
+            print(f"failed: {', '.join(failed)}")
+        return 1 if failed else 0
+    torch.set_num_threads(args.threads)
+    torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
     failed = [n for n in names if not run_entry(REGISTRY[n], args.seed, args.device, fast, args.out, args.threads)]
     if failed:
         print(f"failed: {', '.join(failed)}")
@@ -339,6 +443,10 @@ def _ppo_entry(setting, ranges=None, privileged=False, sweeps=True, wide=False, 
 STUDENT = {"n_envs": 256, "iterations": 40, "horizon": 16, "hidden": [256, 256], "lr": 1e-3, "keep": 16384,
            "steps_per_iteration": 250, "batch_size": 1024, "act_on_estimate": True,
            "average": "mean of the guesses from full histories", "validate_every": 5, "validate_episodes": 256}
+# The student's control: the same settings, but the teacher acts on the true physics in every iteration, so the data
+# hold only the teacher's own episodes (plain regression, no DAgger). Not an entry: its three seeds are recorded in
+# cartpole_student.pt (metrics["seed_runs"]["regression_only"]; tools/train/README.md, "All seeds").
+STUDENT_REGRESSION_ONLY = {**STUDENT, "act_on_estimate": False}
 PHYSICS = ["mc", "mp", "l", "gain", "delay"]  # the order of env.privileged()
 
 
@@ -365,37 +473,40 @@ def estimate_trace(student, env, device):
     return out
 
 
-def _train_student(ctx):
-    """The student: an estimator of the teacher's privileged input from the last 16 steps, trained by DAgger on
-    episodes of the frozen wide teacher (r101.learn.adapt.train_student), the iterate chosen on held-out physics,
-    evaluated by feeding the running mean of its guesses to the teacher."""
-    from r101.learn.adapt import Student, save_student, train_student, upright_rate
-    from r101.learn.ppo import load_policy
-    teacher_file = ctx.find("cartpole_teacher.pt")
-    teacher, obs_norm, _, _ = load_policy(teacher_file, ctx.device)
-    teacher_print = hub.fingerprint(torch.load(teacher_file, map_location="cpu", weights_only=True)["state_dict"])
-    s = STUDENT
-    make = lambda n, estimator: Student(teacher, obs_norm, estimator, n)
-    n_valid = core.scaled(s["validate_episodes"], 8)
-    validate = lambda estimator: upright_rate(_cartpole(n_valid, ctx.device, VALID_SEED, ranges=WIDE_RANGE),
-                                              make(n_valid, estimator)).mean().item()
-    iterations, steps = core.scaled(s["iterations"], 2), core.scaled(s["steps_per_iteration"], 4)
-    clock = _Clock()
-    estimator, log = train_student(
-        _cartpole(s["n_envs"], ctx.device, ctx.seed), teacher, obs_norm, WIDE_RANGE, iterations=iterations,
-        horizon=s["horizon"], hidden=tuple(s["hidden"]), lr=s["lr"], keep=s["keep"], steps_per_iteration=steps,
-        batch_size=s["batch_size"],
-        act_on_estimate=s["act_on_estimate"], validate=validate, validate_every=s["validate_every"], seed=ctx.seed)
-    training = clock.read()
-    metrics = {**cartpole_metrics(lambda n: make(n, estimator), ctx.device, wide=True), **training}
-    metrics.update({k: log[k] for k in ("loss", "error", "samples", "valid", "best")})
-    metrics["estimate_real2"] = estimate_trace(make(core.scaled(100, 5), estimator),
-                                               _cartpole(core.scaled(100, 5), ctx.device, EVAL_SEED,
-                                                         params=REAL_ROBOT_2), ctx.device)
-    config = {"task": "swingup", "ranges": WIDE_RANGE, **s, "iterations": iterations, "steps_per_iteration": steps,
-              "validate_episodes": n_valid, "valid_seed": VALID_SEED, "teacher": "cartpole_teacher.pt",
-              "teacher_fingerprint": teacher_print}
-    return Built(config, metrics, lambda path, c, m: save_student(path, estimator.cpu(), c, m))
+def _student_entry(settings):
+    """A training function: the student with these settings (STUDENT, the shipped one; STUDENT_REGRESSION_ONLY, its
+    control): an estimator of the teacher's privileged input from the last 16 steps, trained on episodes of the
+    frozen wide teacher (r101.learn.adapt.train_student; by DAgger when settings["act_on_estimate"]), the iterate
+    chosen on held-out physics, evaluated by feeding the running mean of its guesses to the teacher."""
+    def train(ctx):
+        from r101.learn.adapt import Student, save_student, train_student, upright_rate
+        from r101.learn.ppo import load_policy
+        teacher_file = ctx.find("cartpole_teacher.pt")
+        teacher, obs_norm, _, _ = load_policy(teacher_file, ctx.device)
+        teacher_print = hub.fingerprint(torch.load(teacher_file, map_location="cpu", weights_only=True)["state_dict"])
+        s = settings
+        make = lambda n, estimator: Student(teacher, obs_norm, estimator, n)
+        n_valid = core.scaled(s["validate_episodes"], 8)
+        validate = lambda estimator: upright_rate(_cartpole(n_valid, ctx.device, VALID_SEED, ranges=WIDE_RANGE),
+                                                  make(n_valid, estimator)).mean().item()
+        iterations, steps = core.scaled(s["iterations"], 2), core.scaled(s["steps_per_iteration"], 4)
+        clock = _Clock()
+        estimator, log = train_student(
+            _cartpole(s["n_envs"], ctx.device, ctx.seed), teacher, obs_norm, WIDE_RANGE, iterations=iterations,
+            horizon=s["horizon"], hidden=tuple(s["hidden"]), lr=s["lr"], keep=s["keep"], steps_per_iteration=steps,
+            batch_size=s["batch_size"], act_on_estimate=s["act_on_estimate"], validate=validate,
+            validate_every=s["validate_every"], seed=ctx.seed)
+        training = clock.read()
+        metrics = {**cartpole_metrics(lambda n: make(n, estimator), ctx.device, wide=True), **training}
+        metrics.update({k: log[k] for k in ("loss", "error", "samples", "valid", "best")})
+        metrics["estimate_real2"] = estimate_trace(make(core.scaled(100, 5), estimator),
+                                                   _cartpole(core.scaled(100, 5), ctx.device, EVAL_SEED,
+                                                             params=REAL_ROBOT_2), ctx.device)
+        config = {"task": "swingup", "ranges": WIDE_RANGE, **s, "iterations": iterations,
+                  "steps_per_iteration": steps, "validate_episodes": n_valid, "valid_seed": VALID_SEED,
+                  "teacher": "cartpole_teacher.pt", "teacher_fingerprint": teacher_print}
+        return Built(config, metrics, lambda path, c, m: save_student(path, estimator.cpu(), c, m))
+    return train
 
 
 SHIPPED_WIDE = 0.775  # metrics["wide"] of the shipped cartpole_dr_wide.pt (seed 1), which Part 15 quotes
@@ -412,6 +523,92 @@ def _dr_wide_note(metrics):
             "three seeds), and Part 15 quotes the shipped file.",
             "To keep the shipped file: git checkout checkpoints/cartpole_dr_wide.pt; or try another seed: "
             "python tools/train/nb4.py cartpole_dr_wide --seed N (the shipped file is seed 1)."]
+
+
+# Every training seed of the cart-pole entries (tools/train/README.md, "All seeds"), stored in each file as
+# metrics["seed_runs"] (Entry.recorded) so that Part 15 prints the spread from the files: per key, one value per seed
+# of "seeds", under the key that holds the file's own value (recorded_round's rounding); the shipped seed is among
+# them. Recorded constants, like PICK_DAGGER_SEED_RUNS: a rebuild stores them unchanged beside its own result and
+# says whether it reproduces its own seed's values. Each block's "source" says which runs produced the values.
+_RECORDED = "Recorded constants, not measured by the run that wrote this file: "
+_BUILT = "the build machine, 2 threads, PyTorch 2.14.1, 2026-10-12"
+_REAL2 = ("real2, which those runs measured on an earlier candidate robot, from the same files re-evaluated by "
+          "cartpole_metrics (the same episodes) once REAL_ROBOT_2 was fixed, in the same round")
+CARTPOLE_SEED_RUNS = {
+    "cartpole_nominal": {
+        "seeds": [0, 1, 2], "shipped": 2, "rule": "the seed of cartpole_swingup: the best upright share, ties to the "
+                                                  "higher return",
+        "upright": [0.98, 1.0, 1.0], "return": [223.0, 217.5, 219.2], "real": [0.0, 0.0, 0.0],
+        "range": [0.39, 0.36, 0.45], "sweep_min": [0.0, 0.0, 0.0], "upright_time": [59.7, 49.6, 47.1],
+        "effort": [0.1729, 0.1581, 0.1521],
+        "source": _RECORDED + f"stage A's registry runs nb4.py cartpole_nominal --seed 0, 1 and 2 ({_BUILT}), each "
+                  "value from its run's file, and upright_time and effort from the same three files re-evaluated by "
+                  "swingup_cost (200 nominal episodes, EVAL_SEED) in stage A's follow-up round, as its log printed "
+                  "them. Seed 2 is this file's policy."},
+    "cartpole_dr": {
+        "seeds": [0, 1, 2, 3, 4], "shipped": 2, "rule": "the best range share, ties to the higher return",
+        "upright": [1.0, 1.0, 1.0, 1.0, 1.0], "return": [220.5, 220.6, 211.4, 203.1, 224.2],
+        "real": [1.0, 0.0, 1.0, 1.0, 0.97], "range": [0.965, 0.795, 0.975, 0.96, 0.94],
+        "sweep_min": [0.99, 0.79, 1.0, 0.96, 0.99], "upright_time": [61.4, 90.0, 64.7, 94.5, 49.3],
+        "effort": [0.1172, 0.1425, 0.0749, 0.1287, 0.1083],
+        "source": _RECORDED + f"stage A's registry runs nb4.py cartpole_dr --seed 0 to 4 ({_BUILT}), each value "
+                  "from its run's file, and upright_time and effort from the same five files re-evaluated by "
+                  "swingup_cost (200 nominal episodes, EVAL_SEED) in stage A's follow-up round, as its log printed "
+                  "them. Seed 2 is this file's policy; only it was evaluated on the wide family (this file's wide, "
+                  "wide_return, real2, robots and wide_sweep)."},
+    "cartpole_dr_wide": {
+        "seeds": [0, 1, 2], "shipped": 1, "rule": "the best wide share, ties to the higher return",
+        "upright": [1.0, 1.0, 0.94], "return": [212.4, 205.6, 205.7], "real": [0.0, 1.0, 0.51],
+        "range": [0.6, 0.915, 0.345], "sweep_min": [0.0, 0.84, 0.0], "upright_time": [88.0, 83.3, 114.9],
+        "effort": [0.1322, 0.0758, 0.1844], "wide": [0.48, 0.775, 0.35], "wide_return": [163.5, 178.6, 152.9],
+        "real2": [0.0, 1.0, 0.08],
+        "half_budget": {
+            "settings": {"total_steps": ROBUST["total_steps"]},
+            "seeds": [0, 1, 2], "upright": [1.0, 1.0, 0.27], "return": [212.5, 206.5, 198.9],
+            "real": [1.0, 1.0, 0.0], "range": [0.725, 0.795, 0.085], "sweep_min": [0.06, 0.02, 0.0],
+            "upright_time": [80.1, 91.9, 147.2], "effort": [0.1447, 0.1166, 0.2304], "wide": [0.555, 0.67, 0.0675],
+            "wide_return": [165.0, 171.7, 145.2], "real2": [0.0, 0.0, 0.0],
+            "source": _RECORDED + "the same training with half the budget, 4,000,000 steps (_ppo_entry(ROBUST, "
+                      "ranges=WIDE_RANGE, wide=True), run through run_entry): seeds 0 and 1 in stage A's follow-up "
+                      f"round ({_BUILT}), each value from its run's file except {_REAL2}; seed 2, which the registry "
+                      "then refused (upright 0.27) and so left only in a log, run again by the same function in "
+                      "stage B's fix round 4 (the build machine, 2 threads, 2026-11-01), each value from that run's "
+                      "file: deterministic, it printed every value of the log again, times aside."},
+        "source": _RECORDED + "stage A's follow-up round's registry runs nb4.py cartpole_dr_wide --seed 0, 1 and 2 "
+                  f"(8,000,000 steps; {_BUILT}), each value from its run's file except {_REAL2}. Seed 1 is this "
+                  "file's policy."},
+    "cartpole_teacher": {
+        "seeds": [0, 1, 2], "shipped": 0, "rule": "the best wide share, ties to the higher return",
+        "upright": [1.0, 1.0, 1.0], "return": [214.4, 209.2, 213.1], "real": [1.0, 1.0, 0.91],
+        "range": [1.0, 0.98, 0.885], "sweep_min": [1.0, 0.97, 0.28], "upright_time": [63.9, 58.9, 58.1],
+        "effort": [0.0868, 0.1311, 0.1268], "wide": [0.9125, 0.85, 0.805], "wide_return": [196.8, 188.1, 183.0],
+        "real2": [1.0, 0.74, 0.61],
+        "source": _RECORDED + "stage A's follow-up round's registry runs nb4.py cartpole_teacher --seed 0, 1 and 2 "
+                  f"({_BUILT}), each value from its run's file except {_REAL2}. Seed 0 is this file's policy."},
+    "cartpole_student": {
+        "seeds": [0, 1, 2], "shipped": 0, "rule": "the best wide share, ties to the higher return",
+        "teachers": ["dd2572f20a3eae72", "de293bcb6c48dc21", "d7b50535abada32a"],
+        "upright": [1.0, 1.0, 1.0], "return": [214.3, 213.0, 212.8], "real": [1.0, 1.0, 0.99],
+        "range": [0.99, 0.965, 0.895], "sweep_min": [1.0, 0.99, 0.68], "upright_time": [64.0, 58.4, 64.1],
+        "effort": [0.088, 0.1313, 0.1278], "wide": [0.8925, 0.8375, 0.7375], "wide_return": [195.9, 189.1, 180.2],
+        "real2": [0.92, 0.94, 0.75], "best": [35, 25, 25],
+        "regression_only": {
+            "settings": STUDENT_REGRESSION_ONLY,
+            "seeds": [0, 1, 2], "teachers": ["dd2572f20a3eae72", "de293bcb6c48dc21", "d7b50535abada32a"],
+            "upright": [1.0, 1.0, 1.0], "return": [214.2, 213.0, 213.1], "real": [0.99, 1.0, 0.93],
+            "range": [0.965, 0.97, 0.895], "sweep_min": [1.0, 0.99, 0.39], "upright_time": [61.0, 59.0, 60.7],
+            "effort": [0.0917, 0.1344, 0.1279], "wide": [0.895, 0.8175, 0.7725],
+            "wide_return": [195.2, 184.3, 182.3], "real2": [0.99, 0.96, 0.77], "best": [20, 30, 25],
+            "source": _RECORDED + "the control STUDENT_REGRESSION_ONLY (settings: the teacher acts on the true "
+                      "physics in every iteration, so the student is fitted by plain regression on the teacher's "
+                      "own episodes; everything else as STUDENT), trained and evaluated by the registry's own "
+                      "functions (run_entry with _student_entry(STUDENT_REGRESSION_ONLY)) on seeds 0, 1 and 2, each "
+                      "on the same teacher as the DAgger student of its seed (teachers), in stage B's fix round 4 "
+                      "(the build machine, 2 threads, PyTorch 2.14.1, 2026-11-01), each value from its run's file."},
+        "source": _RECORDED + "stage A's follow-up round's registry runs nb4.py cartpole_student --seed 0, 1 and 2 "
+                  f"({_BUILT}), each on the teacher of its own seed (nb4.py cartpole_teacher --seed S; teachers: "
+                  "their fingerprints), each value from its run's file. Seed 0 is this file's student."},
+}
 
 
 # ------------------------------------------------------------------------------------------------ demonstrations
@@ -453,22 +650,26 @@ REGISTRY = {e.name: e for e in [
     Entry("cartpole_nominal", "cartpole_nominal.pt",
           UPRIGHT + "; also on the real robot, across the test range and along each sweep (Part 15)",
           [("upright", ">=", 0.9), ("sweep_min", "<", 0.5)],
-          _ppo_entry(SWINGUP, note="the swing-up setting and seed of cartpole_swingup: the same weights"), seed=2),
+          _ppo_entry(SWINGUP, note="the swing-up setting and seed of cartpole_swingup: the same weights"), seed=2,
+          recorded={"seed_runs": CARTPOLE_SEED_RUNS["cartpole_nominal"]}),
     Entry("cartpole_dr", "cartpole_dr.pt", UPRIGHT + "; range: 200 episodes with all four parameters drawn at random;"
           " also the wide family's draws and named robots, as cartpole_dr_wide (Part 15, step two compares it)",
-          [("upright", ">=", 0.9), ("range", ">=", 0.7)], _ppo_entry(ROBUST, ranges=TEST_RANGE, wide=True), seed=2),
+          [("upright", ">=", 0.9), ("range", ">=", 0.7)], _ppo_entry(ROBUST, ranges=TEST_RANGE, wide=True), seed=2,
+          recorded={"seed_runs": CARTPOLE_SEED_RUNS["cartpole_dr"]}),
     Entry("cartpole_dr_wide", "cartpole_dr_wide.pt",
           UPRIGHT + "; wide: 400 episodes with the four parameters drawn from the wide family (Part 15, step two)",
           [("upright", ">=", 0.9), ("wide", ">=", 0.25)],
           _ppo_entry(ROBUST_LONG, ranges=WIDE_RANGE, wide=True, note="8,000,000 steps: twice the teacher's budget"),
-          seed=1, note=_dr_wide_note),
+          seed=1, note=_dr_wide_note, recorded={"seed_runs": CARTPOLE_SEED_RUNS["cartpole_dr_wide"]}),
     Entry("cartpole_teacher", "cartpole_teacher.pt",
           "as cartpole_dr_wide with half its budget (4,000,000 steps), the true physics as an extra input",
           [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.7)],
-          _ppo_entry(ROBUST, ranges=WIDE_RANGE, privileged=True, wide=True), seed=0),
+          _ppo_entry(ROBUST, ranges=WIDE_RANGE, privileged=True, wide=True), seed=0,
+          recorded={"seed_runs": CARTPOLE_SEED_RUNS["cartpole_teacher"]}),
     Entry("cartpole_student", "cartpole_student.pt",
           "as cartpole_dr_wide, the teacher acting on the mean of the student's guesses",
-          [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.7)], _train_student, seed=0),
+          [("upright", ">=", 0.9), ("range", ">=", 0.7), ("wide", ">=", 0.7)], _student_entry(STUDENT), seed=0,
+          recorded={"seed_runs": CARTPOLE_SEED_RUNS["cartpole_student"]}),
     Entry("pick_demos", "pick_demos.npz", "share of attempted expert episodes that succeeded (300 kept, noise 0.3)",
           [("success", ">=", 0.9)], _train_pick_demos, seed=0),
     Entry("reach_demos", "reach_demos.npz", "share of expert episodes that succeeded (200, both sides)",
@@ -1197,10 +1398,13 @@ SIZE_CONTROL_OWN = ("wide_stalled_mean",)  # pick_size_control's threshold key: 
 
 def _curve_small_runs(curve_config, curve_metrics, seeds, held_out):
     """{seed: record} of the curve's networks at 300 demonstrations (pick_bc_curve.pt, more_seeds_300["runs"]) that
-    the size control takes as its small column instead of training them again: only from a curve trained by
-    cloning's recipe (PICK_BC) whose records hold the error on the same held-out demonstrations (`held_out`, their
-    description); none from an older curve file that keeps no records."""
+    the size control takes as its small column instead of training them again: only from a curve built like this run
+    (a --fast curve in a --fast run, a full one in a full run) by cloning's recipe (PICK_BC) whose records hold the
+    error on the same held-out demonstrations (`held_out`, their description); none from an older curve file that
+    keeps no records."""
     more = curve_metrics.get("more_seeds_300", {})
+    if curve_metrics.get("fast", False) != core.FAST:  # the curve's networks were shrunk, or this run's are
+        return {}
     if any(curve_config.get(k) != v for k, v in PICK_BC.items()) or more.get("held_out", {}).get("demos") != held_out:
         return {}
     return {r["seed"]: r for r in more.get("runs", []) if r["seed"] in seeds and r.get("demos") == 300}
@@ -1369,6 +1573,108 @@ SINGLE_STEP_FLOW_SEED_RUNS = {
     "source": "Recorded constants, not measured by the run that wrote this file: the single-step flow control of the "
               "registry's runs nb4.py pick_flow --seed 0, 1 and 2 on the build machine (2 threads), on the same 100 "
               "layouts; seed 0 is this file's own metrics['single_step']."}
+# The three training seeds of reach_chunk, reach_act and pick_act (each file's metrics["seed_runs"], Entry.recorded),
+# so that Part 17 prints the spreads from the files: the same layout as the cart-pole seed runs (CARTPOLE_SEED_RUNS),
+# one value per seed under the key and at the depth that hold the file's own value (recorded_round's rounding).
+# Recorded from stage B's registry runs nb4.py <entry> --seed 0, 1 and 2: each "source" says so, and that the run of
+# the shipped seed holds the shipped file's weights bit for bit and equals it in every value both hold.
+_STAGE_B = ("Recorded constants, not measured by the run that wrote this file: stage B's registry runs nb4.py {entry} "
+            "--seed 0, 1 and 2 (the build machine, 2 threads, PyTorch 2.14.1, 2026-10-12), each value from its run's "
+            "file, on the same {episodes} as this file. Seed {shipped}'s run holds this file's weights bit for bit and "
+            "equals this file in each of the {common} values both hold (times aside); {added} Seed {shipped} is this "
+            "file's policy.")
+REACH_CHUNK_SEED_RUNS = {  # ChunkMLP on the reaching task: 16 of 16, 8 of 16, ensembling, one side, the horizon sweep
+    "seeds": [0, 1, 2], "shipped": 0, "rule": "the median of success (16 of 16) over seeds 0, 1, 2",
+    "success": [0.01, 0.03, 0.0], "collision": [0.99, 0.97, 1.0], "timeout": [0.0, 0.0, 0.0],
+    "left": [0.01, 0.03, 0.0], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0],
+    "execute_8": {"success": [0.13, 0.02, 0.1], "collision": [0.87, 0.98, 0.9], "timeout": [0.0, 0.0, 0.0],
+                  "left": [0.13, 0.0, 0.09], "right": [0.0, 0.02, 0.01], "rarer_side": [0.0, 0.0, 0.01]},
+    "ensemble": {"success": [0.0, 0.0, 0.0], "collision": [1.0, 1.0, 1.0], "timeout": [0.0, 0.0, 0.0],
+                 "left": [0.0, 0.0, 0.0], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0]},
+    "one_side": {"success": [1.0, 1.0, 1.0], "collision": [0.0, 0.0, 0.0], "timeout": [0.0, 0.0, 0.0],
+                 "left": [1.0, 1.0, 1.0], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0]},
+    "by_horizon": {
+        "1": {"success": [1.0, 1.0, 0.99], "collision": [0.0, 0.0, 0.01], "timeout": [0.0, 0.0, 0.0],
+              "left": [0.59, 0.62, 0.61], "right": [0.41, 0.38, 0.38], "rarer_side": [0.41, 0.38, 0.38]},
+        "2": {"success": [0.91, 0.94, 0.94], "collision": [0.09, 0.06, 0.06], "timeout": [0.0, 0.0, 0.0],
+              "left": [0.44, 0.65, 0.56], "right": [0.47, 0.29, 0.38], "rarer_side": [0.44, 0.29, 0.38]},
+        "4": {"success": [0.65, 0.69, 0.83], "collision": [0.35, 0.31, 0.17], "timeout": [0.0, 0.0, 0.0],
+              "left": [0.45, 0.58, 0.67], "right": [0.2, 0.11, 0.16], "rarer_side": [0.2, 0.11, 0.16]},
+        "8": {"success": [0.07, 0.07, 0.06], "collision": [0.93, 0.93, 0.94], "timeout": [0.0, 0.0, 0.0],
+              "left": [0.03, 0.0, 0.06], "right": [0.04, 0.07, 0.0], "rarer_side": [0.03, 0.0, 0.0]},
+        "16": {"success": [0.01, 0.03, 0.0], "collision": [0.99, 0.97, 1.0], "timeout": [0.0, 0.0, 0.0],
+               "left": [0.01, 0.03, 0.0], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0]}},
+    "source": _STAGE_B.format(entry="reach_chunk", episodes="100 episodes", shipped=0, common=60,
+                              added="the keys added since (the networks' sizes and budgets) were not recorded for "
+                                    "seeds 1 and 2.")}
+_COLLAPSED_DECODE = {"end_x": [0.4725, 0.465, 0.4405], "collided": [True, True, True]}  # the latent ignored: one plan
+REACH_ACT_SEED_RUNS = {  # ACT on the reaching task (beta 0.01) and its collapsed control (beta 10)
+    "seeds": [0, 1, 2], "shipped": 2,
+    "rule": "the median of success (z sampled per chunk, 16 of 16) over seeds 0, 1, 2",
+    "success": [0.92, 0.97, 0.95], "collision": [0.08, 0.03, 0.05], "timeout": [0.0, 0.0, 0.0],
+    "left": [0.43, 0.61, 0.48], "right": [0.49, 0.36, 0.47], "rarer_side": [0.43, 0.36, 0.47],
+    "zero_z": {"success": [0.47, 0.77, 0.58], "collision": [0.53, 0.23, 0.42], "timeout": [0.0, 0.0, 0.0],
+               "left": [0.1, 0.74, 0.53], "right": [0.37, 0.03, 0.05], "rarer_side": [0.1, 0.03, 0.05]},
+    "execute_8": {"success": [0.87, 0.91, 0.91], "collision": [0.13, 0.09, 0.09], "timeout": [0.0, 0.0, 0.0],
+                  "left": [0.28, 0.51, 0.34], "right": [0.59, 0.4, 0.57], "rarer_side": [0.28, 0.4, 0.34]},
+    "ensemble": {"success": [0.41, 0.33, 0.29], "collision": [0.59, 0.67, 0.71], "timeout": [0.0, 0.0, 0.0],
+                 "left": [0.1, 0.29, 0.07], "right": [0.31, 0.04, 0.22], "rarer_side": [0.1, 0.04, 0.07]},
+    "posterior": {"agree": [1.0, 1.0, 1.0], "left": [-1.2822, -1.0126, -1.1903], "right": [1.0441, 1.2551, 1.0829],
+                  "gap": [2.3263, 2.2678, 2.2732], "active_dims": [3, 2, 2],
+                  "decode_left": {"end_x": [0.1913, 0.1932, 0.1861], "collided": [False, False, False]},
+                  "decode_right": {"end_x": [0.8044, 0.8042, 0.8023], "collided": [False, False, False]},
+                  "decode_zero": {"end_x": [0.6145, 0.3063, 0.3922], "collided": [False, False, True]}},
+    "kl": [0.864868, 0.882591, 0.822417],
+    "collapsed": {
+        "success": [0.0, 0.0, 0.01], "collision": [1.0, 1.0, 0.99], "timeout": [0.0, 0.0, 0.0],
+        "left": [0.0, 0.0, 0.01], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0],
+        "kl": [7.9e-05, 0.000142, 0.0001],
+        "zero_z": {"success": [0.0, 0.0, 0.01], "collision": [1.0, 1.0, 0.99], "timeout": [0.0, 0.0, 0.0],
+                   "left": [0.0, 0.0, 0.01], "right": [0.0, 0.0, 0.0], "rarer_side": [0.0, 0.0, 0.0]},
+        "execute_8": {"success": [0.58, 0.89, 0.85], "collision": [0.42, 0.11, 0.15], "timeout": [0.0, 0.0, 0.0],
+                      "left": [0.37, 0.52, 0.85], "right": [0.21, 0.37, 0.0], "rarer_side": [0.21, 0.37, 0.0]},
+        "ensemble": {"success": [0.31, 0.83, 0.45], "collision": [0.69, 0.17, 0.55], "timeout": [0.0, 0.0, 0.0],
+                     "left": [0.14, 0.48, 0.45], "right": [0.17, 0.35, 0.0], "rarer_side": [0.14, 0.35, 0.0]},
+        "posterior": {"agree": [0.9011, 0.9944, 0.8711], "left": [-0.0024, -0.0057, -0.0038],
+                      "right": [0.0055, 0.009, 0.0051], "gap": [0.0079, 0.0147, 0.0089], "active_dims": [0, 0, 0],
+                      "decode_left": _COLLAPSED_DECODE, "decode_right": _COLLAPSED_DECODE,
+                      "decode_zero": _COLLAPSED_DECODE}},
+    "source": _STAGE_B.format(entry="reach_act", episodes="100 episodes", shipped=2, common=93,
+                              added="the keys added since (the networks' sizes and budgets) were not recorded for "
+                                    "seeds 0 and 1.")}
+PICK_ACT_SEED_RUNS = {  # the policy as shipped (z sampled per plan, 8 of 16), its alternatives, the ChunkMLP control
+    # and, of the collapsed control, the setting that metrics["collapsed"]["seed_runs"] does not hold
+    "seeds": [0, 1, 2], "shipped": 0, "rule": "the median of success (z sampled, 8 of 16) over seeds 0, 1, 2",
+    "success": [0.94, 0.92, 0.95], "above": [1.0, 1.0, 1.0], "reached": [1.0, 1.0, 1.0], "lifted": [1.0, 0.99, 0.98],
+    "parked": [0.0, 0.01, 0.0], "stalled": [0.0, 0.0, 0.0], "action_change": [0.1569, 0.1573, 0.1588],
+    "mean_steps": [107.52, 105.17, 106.65],
+    "zero_z": {"success": [0.03, 0.56, 0.73], "above": [1.0, 1.0, 1.0], "reached": [1.0, 1.0, 1.0],
+               "lifted": [0.08, 1.0, 1.0], "parked": [0.05, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+               "action_change": [0.1022, 0.2242, 0.1871], "mean_steps": [196.52, 134.58, 122.66]},
+    "open_loop": {"success": [0.88, 0.9, 0.95], "above": [1.0, 1.0, 1.0], "reached": [0.98, 0.98, 0.99],
+                  "lifted": [0.98, 0.96, 0.98], "parked": [0.0, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+                  "action_change": [0.1377, 0.1365, 0.134], "mean_steps": [97.63, 96.82, 87.48]},
+    "zero_z_ensemble": {"success": [1.0, 0.7, 0.95], "above": [1.0, 1.0, 1.0], "reached": [1.0, 1.0, 1.0],
+                        "lifted": [1.0, 1.0, 1.0], "parked": [0.0, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+                        "action_change": [0.0706, 0.0566, 0.0766], "mean_steps": [71.37, 109.66, 80.45]},
+    "replan_every_step": {"success": [0.06, 0.02, 0.13], "above": [1.0, 1.0, 1.0], "reached": [1.0, 1.0, 1.0],
+                          "lifted": [0.81, 0.47, 0.8], "parked": [0.0, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+                          "action_change": [0.3553, 0.3417, 0.3435], "mean_steps": [197.7, 198.56, 193.19]},
+    "chunk_mlp": {
+        "execute_8": {"success": [0.61, 0.41, 0.02], "above": [1.0, 1.0, 1.0], "reached": [0.97, 0.99, 1.0],
+                      "lifted": [0.96, 0.96, 0.97], "parked": [0.0, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+                      "action_change": [0.1441, 0.1591, 0.1433], "mean_steps": [122.24, 148.66, 197.42]},
+        "replan_every_step": {"success": [0.0, 0.0, 0.0], "above": [1.0, 1.0, 1.0], "reached": [0.84, 0.89, 0.88],
+                              "lifted": [0.01, 0.0, 0.0], "parked": [0.0, 0.0, 0.0], "stalled": [1.0, 0.99, 1.0],
+                              "action_change": [0.0128, 0.0126, 0.0128], "mean_steps": [200.0, 200.0, 200.0]}},
+    "collapsed": {
+        "zero_z_ensemble": {"success": [0.0, 0.0, 0.0], "above": [1.0, 1.0, 1.0], "reached": [1.0, 1.0, 1.0],
+                            "lifted": [1.0, 1.0, 1.0], "parked": [0.0, 0.0, 0.0], "stalled": [0.0, 0.0, 0.0],
+                            "action_change": [0.0368, 0.038, 0.0381], "mean_steps": [200.0, 200.0, 200.0]}},
+    "source": _STAGE_B.format(entry="pick_act", episodes="100 layouts", shipped=0, common=232,
+                              added="the keys added since (every way an episode ends, the networks' sizes and "
+                                    "budgets) were not recorded for seeds 1 and 2; the collapsed control's other "
+                                    "settings over seeds are in metrics['collapsed']['seed_runs'].")}
 
 
 def _seed_zero_note(label, recorded, measured):
@@ -1480,10 +1786,11 @@ REGISTRY.update({e.name: e for e in [
     Entry("reach_chunk", "reach_chunk.pt", "chunk regression (ChunkMLP), " + REACH_RATE_WORDS
           + "; an upper bound: the averaged plan collides",
           [("success", "<=", 0.4), ("one_side_success", ">=", 0.85)], _train_reach_chunk, seed=0,
-          note=_upper_bound_note("success", 0.4, "the averaged plan colliding")),
+          note=_upper_bound_note("success", 0.4, "the averaged plan colliding"),
+          recorded={"seed_runs": REACH_CHUNK_SEED_RUNS}),
     Entry("reach_act", "reach_act.pt", "ACT (beta 0.01, z sampled for every chunk), " + REACH_RATE_WORDS,
           [("success", ">=", 0.8), ("rarer_side", ">=", 0.2), ("collapsed_collision", ">=", 0.8)],
-          _train_reach_act, seed=2),
+          _train_reach_act, seed=2, recorded={"seed_runs": REACH_ACT_SEED_RUNS}),
     Entry("reach_diffusion", "reach_diffusion.pt", "diffusion chunk policy, DDPM-100, " + REACH_RATE_WORDS,
           [("success", ">=", 0.85), ("rarer_side", ">=", 0.2)], _reach_generative_entry("ddpm"), seed=1),
     Entry("reach_flow", "reach_flow.pt", "flow-matching chunk policy, 10 Euler steps, " + REACH_RATE_WORDS,
@@ -1503,7 +1810,7 @@ REGISTRY.update({e.name: e for e in [
           seed=2, note=_dagger_note),
     Entry("pick_act", "pick_act.pt", "ACT on 300 demonstrations, 8 of each 16-step plan executed: " + PICK_WORDS,
           [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05), ("success", ">=", 0.8)],
-          _pick_chunk_entry("act"), seed=0, note=_act_note),
+          _pick_chunk_entry("act"), seed=0, note=_act_note, recorded={"seed_runs": PICK_ACT_SEED_RUNS}),
     Entry("pick_diffusion", "pick_diffusion.pt", "diffusion policy (DDPM-100), 8 of each 16-step plan executed: "
           + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
                          ("success", ">=", 0.8)], _pick_chunk_entry("ddpm"), seed=1),

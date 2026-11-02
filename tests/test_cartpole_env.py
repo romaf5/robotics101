@@ -160,3 +160,16 @@ def test_swingup_driving_off_the_rail_earns_less_than_hanging_still():
     off, crashed = first_episode(1.0)
     still, hung_on = first_episode(0.0)
     assert crashed.all() and not hung_on.any() and off.max() < still.min(), (off.max(), still.min())
+
+def test_the_docstring_states_the_reward_floor_exactly_and_what_it_does_not_guarantee():
+    # the floor holds: every step that does not end the episode earns at least 0.04, whatever the state and command
+    env = BatchedCartPole(1000, task="swingup", episode_steps=1000)
+    g = torch.Generator().manual_seed(5)
+    env.state = (torch.rand(1000, 4, generator=g) * 2 - 1) * torch.tensor([2.3, np.pi, 5.0, 10.0])
+    _, r, term, *_ = env.step(torch.randn(1000, 1, generator=g) * 3)
+    assert (r[~term] >= 0.04 - 1e-6).all() and (~term).sum() > 900
+    # and the docstring says only that: not that every policy that leaves the rail earns less than every one that
+    # stays (Part 14 measured policies that drive off the rail earning 22-46, against about 10 for hanging still)
+    doc = " ".join(BatchedCartPole.__doc__.split())
+    assert "Every step on the rail earns at least 0.04" in doc and "22 to 46" in doc
+    assert "can never pay" not in doc and "worth more" not in doc

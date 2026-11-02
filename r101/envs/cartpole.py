@@ -44,8 +44,11 @@ class BatchedCartPole:
     task="swingup": starts hanging down (θ = π ± 0.1); terminates when |p| > x_limit; reward per step
     r = 0.04 + 0.96 · (1 + cos θ)/2 · max(0, 1 - (p / x_limit)²) · (1 - 0.001 a²), with a the clipped command.
     Each factor lies in [0, 1], so r lies in [0.04, 1]: 1 upright at the centre with no push, 0.04 hanging still.
-    Never negative, so leaving the rail early can never pay; the 0.04 per step of staying on the rail is worth
-    more than the brief swing a run off the rail gives, and the position factor fades to 0 at the ends.
+    Every step on the rail earns at least 0.04, so ending an episode always forfeits reward that staying on would
+    have earned. That does not make every policy that leaves the rail earn less than every policy that stays on it:
+    a policy after 100,000 steps of PPO that drives off the rail earns 22 to 46 (four training seeds, measured in
+    notebook 4, Part 14), against about 10 for hanging still all 250 steps. The position factor fades to 0 at the
+    ends of the rail.
     task="balance": starts upright (θ = 0 ± 0.1); reward 1 per step; terminates when |p| > x_limit or |θ| > 0.4.
     Both are truncated after `episode_steps` steps.
     A state that turns NaN or infinite also terminates, with reward 0 and zeros in its final observation, and is

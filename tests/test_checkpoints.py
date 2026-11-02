@@ -223,6 +223,157 @@ def test_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path):
     assert _snapshot(hub.CHECKPOINTS) == before
 
 
+RECORDED = {"seed_runs": {"seeds": [0, 3], "score": [0.95, 0.5], "inner": {"x": [0.25, 0.1]},
+                          "source": "Recorded constants, not measured by the run that wrote this file: two runs"}}
+
+
+def _fake_recorded_entry(metrics, seed=0):
+    return nb4.Entry("fake", "fake.pt", "a number", [("score", ">=", 0.1)],
+                     lambda ctx: nb4.Built({}, metrics, _saver), seed=seed, recorded=RECORDED)
+
+
+def test_a_build_stores_its_entrys_recorded_metrics_and_says_whether_it_reproduces_its_seed(tmp_path, capsys):
+    assert nb4.run_entry(_fake_recorded_entry({"score": 0.95, "inner": {"x": 0.25}}), out=tmp_path) is True
+    _, metrics = nb4.read_file(tmp_path / "fake.pt")
+    assert metrics["seed_runs"] == RECORDED["seed_runs"] and metrics["score"] == 0.95
+    out = capsys.readouterr().out
+    assert "recorded metrics['seed_runs'], not measured by this run: Recorded constants" in out
+    assert "this run reproduces seed 0's recorded values (2 of 2 equal)" in out
+    assert nb4.run_entry(_fake_recorded_entry({"score": 0.95, "inner": {"x": 0.25}}, seed=3), out=tmp_path)
+    out = capsys.readouterr().out
+    assert "this run differs from seed 3's recorded values (0 of 2 equal); differing: score, inner.x" in out
+
+
+def test_recorded_metrics_never_replace_what_a_run_measured(tmp_path):
+    with pytest.raises(ValueError, match="'seed_runs'.*would replace values this run measured"):
+        nb4.run_entry(_fake_recorded_entry({"score": 0.95, "seed_runs": 1}), out=tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
+def _file_with_weights(path, metrics):
+    state = {"w": torch.arange(6, dtype=torch.float32).reshape(2, 3), "nested": {"b": torch.ones(3, dtype=torch.int64)}}
+    torch.save({"state_dict": state, "config": {"entry": "fake", "seed": 0}, "metrics": metrics}, path)
+    return state
+
+
+def test_record_adds_recorded_metrics_to_an_existing_file_and_keeps_every_tensor_and_value(tmp_path, capsys):
+    stored = {"score": 0.95, "inner": {"x": 0.25}, "seed": 0, "fast": False}
+    state = _file_with_weights(tmp_path / "fake.pt", stored)
+    entry = _fake_recorded_entry({})
+    assert nb4.record_entry(entry, tmp_path) is True
+    after = torch.load(tmp_path / "fake.pt", map_location="cpu", weights_only=True)
+    assert after["config"] == {"entry": "fake", "seed": 0} and after["metrics"] == {**stored, **RECORDED}
+    assert torch.equal(after["state_dict"]["w"], state["w"]) and after["state_dict"]["w"].dtype == torch.float32
+    assert torch.equal(after["state_dict"]["nested"]["b"], state["nested"]["b"])
+    assert [p.name for p in tmp_path.iterdir()] == ["fake.pt"]  # no partial file left behind
+    out = capsys.readouterr().out
+    assert "this file reproduces seed 0's recorded values (2 of 2 equal)" in out and "added metrics 'seed_runs'" in out
+    mtime = (tmp_path / "fake.pt").stat().st_mtime_ns
+    assert nb4.record_entry(entry, tmp_path) is True  # again: the file already holds them; it is not rewritten
+    assert "nothing to add" in capsys.readouterr().out and (tmp_path / "fake.pt").stat().st_mtime_ns == mtime
+
+
+def test_record_never_changes_a_stored_value_and_needs_the_file(tmp_path, capsys):
+    other = {"score": 0.95, "seed": 0, "seed_runs": {"seeds": [0], "score": [0.9], "source": "another record"}}
+    _file_with_weights(tmp_path / "fake.pt", other)
+    before = (tmp_path / "fake.pt").read_bytes()
+    assert nb4.record_entry(_fake_recorded_entry({}), tmp_path) is False
+    assert "NOT written: the file already holds other values under 'seed_runs'" in capsys.readouterr().out
+    assert (tmp_path / "fake.pt").read_bytes() == before
+    assert nb4.record_entry(_fake_recorded_entry({}), tmp_path / "empty") is False
+    assert "is missing; build it first: python tools/train/nb4.py fake" in capsys.readouterr().out
+
+
+def test_record_trains_nothing_so_takes_no_training_option(capsys):
+    for extra in (["--fast"], ["--seed", "1"], ["--device", "cpu"]):
+        with pytest.raises(SystemExit):
+            nb4.main(["cartpole_dr", "--record", *extra])
+        assert "--record trains nothing" in capsys.readouterr().err
+
+
+def test_record_on_the_shipped_files_has_nothing_left_to_add(tmp_path, capsys):
+    # every shipped file already holds its entry's recorded metrics: nb4.py all --record would change nothing
+    for name, entry in REGISTRY.items():
+        if entry.recorded:
+            (tmp_path / entry.output).write_bytes(hub.require(entry.output).read_bytes())
+    assert nb4.main(["all", "--record", "--out", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert out.count("nothing to add") == sum(1 for e in REGISTRY.values() if e.recorded) >= 8
+    assert "differs from" not in out and "NOT written" not in out
+
+
+RECORDED_ENTRIES = [name for name, e in REGISTRY.items() if e.recorded]
+# how the shipped seed was chosen (tools/train/README.md): the best value of the metric, ties to the higher return,
+# for the cart-pole entries; the median of the first metric (seeds sorted by value, then seed) for the imitation ones
+SHIPPED_BY = {"cartpole_nominal": ("upright", "best"), "cartpole_dr": ("range", "best"),
+              "cartpole_dr_wide": ("wide", "best"), "cartpole_teacher": ("wide", "best"),
+              "cartpole_student": ("wide", "best"), "reach_chunk": ("success", "median"),
+              "reach_act": ("success", "median"), "pick_act": ("success", "median")}
+
+
+def _per_seed_lists(block, n, path=""):
+    """Every per-seed list of a seed_runs block (a nested block with its own seeds checked against those; a block's
+    settings are settings, not per seed)."""
+    for key, value in block.items():
+        if key == "settings":
+            continue
+        if isinstance(value, dict):
+            yield from _per_seed_lists(value, len(value["seeds"]) if "seeds" in value else n, f"{path}{key}.")
+        elif isinstance(value, list) and key != "seeds":
+            yield f"{path}{key}", value, n
+
+
+@pytest.mark.parametrize("name", RECORDED_ENTRIES)
+def test_every_shipped_file_stores_its_entrys_seed_runs_with_their_source_and_its_own_seed_among_them(name):
+    entry = REGISTRY[name]
+    _, metrics = nb4.read_file(hub.require(entry.output))
+    runs = metrics["seed_runs"]
+    assert set(entry.recorded) == {"seed_runs"} and runs == hub.plain(entry.recorded["seed_runs"])
+    assert runs["source"].startswith("Recorded constants, not measured by the run that wrote this file")
+    assert runs["shipped"] == entry.seed == metrics["seed"] and metrics["seed"] in runs["seeds"]
+    for path, values, n in _per_seed_lists(runs, len(runs["seeds"])):
+        assert len(values) == n and None not in values, path
+    # the shipped seed's recorded values are this file's own, rounded as recorded
+    pairs = list(nb4.seed_run_pairs(runs, metrics, runs["seeds"].index(metrics["seed"])))
+    assert len(pairs) >= 7
+    for path, recorded, measured in pairs:
+        assert nb4.recorded_round(path[-1], measured) == recorded, (".".join(path), recorded, measured)
+    key, how = SHIPPED_BY[name]
+    if how == "best":
+        best = max(zip(runs[key], runs["return"], runs["seeds"]))[2]
+        assert best == runs["shipped"]
+    else:
+        assert sorted(zip(runs[key], runs["seeds"]))[len(runs["seeds"]) // 2][1] == runs["shipped"]
+
+
+def test_every_recorded_cartpole_seed_passes_its_entrys_thresholds_but_the_half_budget_failure():
+    # tools/train/README.md: every seed of the shipped settings passes its entry's thresholds; the wide randomised
+    # policy at half the budget failed outright on seed 2 (nominal upright 0.27), which its thresholds refuse
+    for name in ("cartpole_nominal", "cartpole_dr", "cartpole_dr_wide", "cartpole_teacher", "cartpole_student"):
+        entry, runs = REGISTRY[name], nb4.CARTPOLE_SEED_RUNS[name]
+        for i, seed in enumerate(runs["seeds"]):
+            assert all(ok for *_, ok in nb4.check(entry, {k: runs[k][i] for k, _, _ in entry.thresholds})), (name, seed)
+    half, entry = nb4.CARTPOLE_SEED_RUNS["cartpole_dr_wide"]["half_budget"], REGISTRY["cartpole_dr_wide"]
+    assert half["settings"]["total_steps"] == nb4.ROBUST["total_steps"] and half["seeds"] == [0, 1, 2]
+    verdicts = [all(ok for *_, ok in nb4.check(entry, {k: half[k][i] for k, _, _ in entry.thresholds}))
+                for i in range(3)]
+    assert verdicts == [True, True, False] and half["upright"][2] == 0.27
+
+
+def test_the_student_stores_the_regression_only_control_on_the_same_seeds_and_teachers():
+    # Part 15: a student trained by plain regression on the teacher's own episodes, beside the DAgger student
+    _, metrics = nb4.read_file(hub.require("cartpole_student.pt"))
+    runs = metrics["seed_runs"]
+    control = runs["regression_only"]
+    assert control["settings"] == hub.plain(nb4.STUDENT_REGRESSION_ONLY)
+    assert {k for k in nb4.STUDENT if nb4.STUDENT[k] != nb4.STUDENT_REGRESSION_ONLY[k]} == {"act_on_estimate"}
+    assert control["settings"]["act_on_estimate"] is False and nb4.STUDENT["act_on_estimate"] is True
+    assert control["seeds"] == runs["seeds"] and control["teachers"] == runs["teachers"]
+    assert runs["teachers"][runs["seeds"].index(metrics["seed"])] == nb4.read_file(
+        hub.require("cartpole_student.pt"))[0]["teacher_fingerprint"]
+    assert control["source"].startswith("Recorded constants, not measured by the run that wrote this file")
+
+
 def test_listing_names_every_entry():
     result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py")], env=_cpu_env(),
                             capture_output=True, text=True, timeout=120)

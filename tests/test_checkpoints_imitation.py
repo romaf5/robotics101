@@ -327,7 +327,8 @@ def test_pick_flow_copies_the_size_control_without_training_it(tmp_path, monkeyp
         nb4._size_control_copy(nb4.Context(0, "cpu", False, tmp_path))
 
 
-def test_the_size_control_takes_from_the_curve_only_networks_trained_like_its_own():
+def test_the_size_control_takes_from_the_curve_only_networks_trained_like_its_own(monkeypatch):
+    monkeypatch.setattr(nb4.core, "FAST", False)  # a full build (R101_FAST=1 in the environment would make it fast)
     held = "collect_pick_demos(40, seed=777)"
     config = {k: nb4.PICK_BC[k] for k in ("hidden", "adam_steps", "batch_size", "lr", "loss")}
     runs = [{"seed": s, "demos": 300, "stalled": 0.1 * s} for s in (0, 1)]
@@ -336,6 +337,11 @@ def test_the_size_control_takes_from_the_curve_only_networks_trained_like_its_ow
     assert nb4._curve_small_runs(config, metrics, [0], "collect_pick_demos(2, seed=777)") == {}  # other held-out set
     assert nb4._curve_small_runs({**config, "hidden": [64, 64]}, metrics, [0], held) == {}  # another network
     assert nb4._curve_small_runs(config, {"more_seeds_300": {"seeds": [0]}}, [0], held) == {}  # an older curve file
+    # a --fast curve left in --out, even one whose records look like the full recipe's
+    assert nb4._curve_small_runs(config, {**metrics, "fast": True}, [0], held) == {}
+    monkeypatch.setattr(nb4.core, "FAST", True)  # and a --fast build takes a --fast curve's networks, not a full one's
+    assert nb4._curve_small_runs(config, {**metrics, "fast": True}, [0], held) == {0: runs[0]}
+    assert nb4._curve_small_runs(config, {**metrics, "fast": False}, [0], held) == {}
 
 
 def test_the_size_control_stores_short_minus_wide_and_how_held_out_error_goes_with_stalling():
