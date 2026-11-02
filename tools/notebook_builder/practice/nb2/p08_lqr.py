@@ -603,8 +603,10 @@ Write `integral_controller(A, B, Q, R, q_int, dt, u_max)`, which returns `contro
 
 The tests run the **nonlinear** cart-pole under your controller, clipping its force to ±`u_max` = 20 N: pushed by
 2 N and by -3 N from a small offset for 15 s, the pole must stay up and the cart must come back to $p = 0$ (plain LQR
-parks it 0.7 m away for 2 N); held still 1 m off its mark for 8 s with your controller running, then let go with
-the 2 N push, it must recover in the same way; and with a smaller `q_int` the integral must act more slowly.
+parks it 0.7 m away for 2 N); called 400 times at a cart held 1 m off its mark, the force it asks for must pass
+±`u_max` and from then on stay exactly the same; held still 1 m off its mark for 8 s with your controller running,
+then let go with the 2 N push, it must recover in the same way; and with a smaller `q_int` the integral must act
+more slowly.
 """,
     r"""
 def integral_controller(A, B, Q, R, q_int, dt, u_max):
@@ -655,14 +657,24 @@ def _tests(fn):
                                  "between calls?")
         assert np.abs(xs[-1]).max() < 1e-3, (
             f"push {push} N: after 15 s the state is {xs[-1].round(4)}; the integral must bring the cart back to p = 0")
-    xs = run(make(2.0), 2.0, (1.0, 0.0, 0.0, 0.0), 20.0, hold=8.0)   # 2. held 1 m off for 8 s, then let go
+    held = make(2.0)                                             # 2. the rule itself: held at 1 m, 400 calls
+    u = np.array([force(held, (1.0, 0.0, 0.0, 0.0)) for _ in range(400)])
+    first = int(np.argmax(np.abs(u) > u_max)) if np.any(np.abs(u) > u_max) else None
+    rule = ("held at 1 m, the integral must grow while the force asked for is within +-u_max and stop the moment it "
+            "is not, so that the force then stays exactly the same: ")
+    assert first is not None, rule + f"yours asks for {u[0]:.1f} N at first and {u[-1]:.1f} N after 400 calls"
+    later = u[first + 1:]
+    assert np.all(later == later[0]), (
+        rule + f"yours passes {u_max:.0f} N at call {first + 1} ({u[first]:.2f} N) and then still changes, from "
+        f"{later.min():.2f} to {later.max():.2f} N")
+    xs = run(make(2.0), 2.0, (1.0, 0.0, 0.0, 0.0), 20.0, hold=8.0)   # 3. held 1 m off for 8 s, then let go
     assert np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.7 and np.abs(xs[-1]).max() < 1e-3, (
         "held still 1 m off its mark for 8 s with your controller running, then let go: "
         + ("the pole falls" if not (np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.7) else
            f"after 20 s the state is {xs[-1].round(3)}")
         + ". While it was held, the force asked for went past 20 N and the integral kept growing (wound up); let go, "
         "that stored integral throws the cart. While the force the law asks for is beyond +-u_max, z must not change")
-    drift = []                                                   # 3. the weight q_int sets how fast z acts
+    drift = []                                                   # 4. the weight q_int sets how fast z acts
     for q_int in (2.0, 0.2):
         controller = make(q_int)
         u = [force(controller, (0.05, 0.0, 0.0, 0.0)) for _ in range(50)]

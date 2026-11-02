@@ -424,11 +424,11 @@ Write `pd_rest_pose(model, data, q_des, kp)`.
 
 To get $g(q)$: set `data.qpos[:7] = q` and `data.qvel[:] = 0`, call `mujoco.mj_forward(model, data)`, and read
 `mj_bias(model, data)[:7]` (at rest, the bias is gravity alone; leave the two fingers where they are). The tests
-run `simulate` with that PD controller until the arm is still and compare; with soft PDs, held up, leaning or
-hanging, they nudge the arm 0.01 rad from your balance pose and watch where it goes. The question is about the
-equations alone: those simulations switch the joint limits and contacts off (one balance lies past a joint limit).
-The tests also time your function: each call well under 0.2 s (solve the equations; do not simulate until the arm
-is still).
+run `simulate` with that PD controller until the arm is still and compare; with soft PDs, held up, leaning, folded
+or twisted, they nudge the arm 0.01 rad from your balance pose and watch it for 6 s under the PD with
+$k_d = 20$ N·m·s/rad. The question is about the equations alone: those simulations switch the joint limits and
+contacts off. The tests also time your function: each call well under 0.2 s (solve the equations; do not simulate
+until the arm is still).
 """,
     r"""
 def pd_rest_pose(model, data, q_des, kp):
@@ -495,12 +495,13 @@ def _tests(fn):
         nudge = np.random.default_rng(5).normal(size=7)
         d2.qpos[:7] = q + 0.01 * nudge / np.abs(nudge).max()
         mujoco.mj_forward(m2, d2)
-        log = simulate(m2, d2, lambda m, d, t: pd_torque(d.qpos[:7], d.qvel[:7], q_des, np.zeros(7), kp, 20.0), 3.0)
-        return np.rad2deg(np.abs(log["q"][-1] - q)).max()  # degrees off the balance after 3 s (0.57 at the start)
+        log = simulate(m2, d2, lambda m, d, t: pd_torque(d.qpos[:7], d.qvel[:7], q_des, np.zeros(7), kp, 20.0), 6.0)
+        return np.rad2deg(np.abs(log["q"][-1] - q)).max()  # degrees off the balance after 6 s (0.57 at the start)
 
     q_up = np.array([0.0, -0.3, 0.0, -0.3, 0.0, 0.3, 0.0])
     q_lean = np.array([0.5, -0.2, 0.3, -0.4, 0.0, 0.5, 0.0])
-    q_hang = np.array([0.0, 1.4, 0.0, -0.2, 0.0, 1.6, 0.0])
+    q_fold = np.array([0.0, -0.48, 0.0, -2.74, 0.0, 2.69, 0.0])
+    q_twist = np.array([0.0, -0.05, 2.31, -1.38, -0.08, 2.66, -0.98])
     cases = [  # q_des, kp, the balance (worked out offline), stable, what the arm does there
         (PANDA_HOME, 25.0, [0.0, -0.60674337, 0.02904556, -3.04329229, -0.01477084, 1.56463537, 0.78401734], True,
          "at home with a soft kp = 25 the arm sags 39° (mostly at the elbow)"),
@@ -508,8 +509,10 @@ def _tests(fn):
          "the arm held up and leaning, kp = 25"),
         (q_up, 10.0, [0.0, -0.42188418, 0.19659143, -0.91698243, -0.01070196, 0.1446538, -0.00090896], False,
          "the arm held up, kp = 10"),
-        (q_hang, 30.0, [0.0, 2.34163173, -0.01610515, -0.52705092, -0.00518464, 1.62884909, -0.00063953], True,
-         "the arm reaching forward and down, kp = 30: it sags 54° at the shoulder, past joint 2's limit, and hangs"),
+        (q_fold, 30.0, [0.0, 0.17956574, -0.00496326, -2.96445361, 0.00001186, 2.64950137, -0.00031636], True,
+         "the arm folded, kp = 30: it sags 38° and the forearm hangs below the elbow"),
+        (q_twist, 23.0, [0.0, 0.65515869, 1.52261684, -2.14308684, -0.07283567, 2.55936696, -0.97939519], False,
+         "the arm twisted at joint 3, kp = 23: it sags 45°"),
     ]
     why = {  # the mistake each case exposes, if the answer is wrong
         0: ("Judge the stiffness at the balance, where the arm is, not at q_des: at home kp I + dg/dq has a negative "
@@ -517,9 +520,11 @@ def _tests(fn):
         1: "Near the balance a displacement dq meets the torque -(kp I + dg/dq) dq: look at its eigenvalues there",
         2: ("Two eigenvalues of kp I + dg/dq are negative there, so its determinant is positive: every eigenvalue "
             "must be positive, not the determinant"),
-        3: ("Every eigenvalue of kp I + dg/dq is positive there: where the arm hangs, gravity's slope is a positive "
-            "spring (59 N m/rad) and helps; kp need not exceed the size of dg/dq's eigenvalues, kp I + dg/dq must be "
-            "positive definite"),
+        3: ("Every eigenvalue of kp I + dg/dq is positive there: where the forearm hangs, gravity's slope is a "
+            "positive spring (up to 34 N m/rad) and helps; kp need not exceed the size of dg/dq's eigenvalues, "
+            "kp I + dg/dq must be positive definite"),
+        4: ("Every diagonal entry of kp I + dg/dq is positive there, so each joint alone would hold, but gravity "
+            "couples the joints: one eigenvalue is -17. Judge the eigenvalues, not the diagonal"),
     }
     for k, (q_des, kp, balance, want, where) in enumerate(cases):
         got, stable = call(model, data, q_des, kp)
@@ -533,13 +538,13 @@ def _tests(fn):
                 "q_des gets there in a few steps (a fixed-point iteration q = q_des - g(q) / kp diverges where "
                 "gravity's slope is steeper than kp)")
         moved = nudged(q_des, kp, got)
-        assert (moved < 0.3) if want else (moved > 5), (
+        assert (moved < 0.45) if want else (moved > 5), (
             f"(the test's own simulation should {'settle back to' if want else 'fall away from'} this balance; it is "
-            f"{moved:.2f}° off after 3 s)")
+            f"{moved:.2f}° off after 6 s)")
         assert stable == want, (
             f"{where}: nudged by 0.01 rad from the balance the arm "
-            + (f"settles back ({moved:.2f}° off after 3 s): stable is True. " if want else
-               f"falls {moved:.0f}° in 3 s: stable is False. ") + why[k])
+            + (f"settles back ({moved:.2f}° off after 6 s): stable is True. " if want else
+               f"falls {moved:.0f}° in 6 s: stable is False. ") + why[k])
 """,
     [r"""Two parts. Newton on $F(q) = k_p(q_\text{des} - q) - g(q) = 0$ needs the Jacobian of $F$. Stability is a
 question about that same matrix at the solution: if the arm is displaced from the balance by a small $\delta q$, which

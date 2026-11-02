@@ -179,10 +179,12 @@ def _tests(fn):
         U0 = np.full((H, 1), -1.0)
         try:
             out = fn(plan, world, np.zeros(1), U0, 9, replan_every=k)
-        except IndexError as error:
+        except (IndexError, ValueError) as error:
             lengths = [len(warm) for _, warm in calls]
-            raise AssertionError(f"replan_every = {k}: IndexError ({error}) after warm starts of {lengths} controls: "
-                                 f"the horizon must stay {H}") from None
+            longer = f" (this planner returns plans {extra} controls longer than their warm starts)" if extra else ""
+            raise AssertionError(f"replan_every = {k}: {type(error).__name__} ({error}) after warm starts of {lengths} "
+                                 f"controls{longer}: every warm start must have the horizon {H}, padded or cut"
+                                 ) from None
         lengths = [len(warm) for _, warm in calls]
         if extra and lengths[1:] and lengths[1] != H:
             raise AssertionError(f"replan_every = {k}: the planner returns plans {extra} controls longer than its "
@@ -528,9 +530,9 @@ Write `bouncing_obstacle_problem(target, centre0, velocity, radius, box)`, which
   point-to-segment distances, batched.
 
 The tests make states only with your `make_state` and move them only with your `step`. They check the reach and
-effort terms on a rollout that moves the arm, then hold the arm still with its tip on a target and count the states
-in collision in windows of 21 states, while a disc bounces round the box for 5 s, off three of its walls, twice
-between two steps; and a disc that sits still on the elbow.
+effort terms on a rollout that moves the arm from a pose off the target, then hold the arm still with its tip on
+the target and count the states in collision in windows of 21 states, while a disc bounces round the box for 5 s,
+off three of its walls, twice between two steps; and they place still discs on the elbow and on the first link.
 """,
     r"""
 def bouncing_obstacle_problem(target, centre0, velocity, radius, box):
@@ -576,16 +578,18 @@ def _tests(fn):
     U[0, :, 1] = 0.4
     far = fn(target, np.array([3.0, 2.5]), np.array([0.0, 0.0]), 0.1, (-5.0, 5.0, -5.0, 5.0))
     step_f, cost_f, make_f = far
-    X = [make_f(np.array([q_hold]))]
+    q_start = q_hold + np.array([0.0, -0.3])                            # the tip off the target at the first state
+    X = [make_f(np.array([q_start]))]
     for u in U[0]:
         X.append(step_f(X[-1], u[None]))
     X = np.stack([np.asarray(s, dtype=float) for s in X], axis=1)
-    q_path = q_hold + 0.05 * np.arange(21)[:, None] * np.array([0.0, 0.4])
+    q_path = q_start + 0.05 * np.arange(21)[:, None] * np.array([0.0, 0.4])
     want = np.sum((arm9_points(q_path)[2] - target) ** 2) + 0.01 * np.sum(U**2)
     got = float(np.asarray(cost_f(X, U))[0])
     assert np.isclose(got, want), (
-        f"the elbow opening at 0.4 rad/s for 1 s, the disc far away: reach plus effort is {want:.4f}, your cost "
-        f"{got:.4f}. Does step move the joints by 0.05 u, and does the reach sum all 21 states?")
+        f"the elbow opening at 0.4 rad/s for 1 s from 0.3 rad short of the target, the disc far away: reach plus "
+        f"effort is {want:.4f}, your cost {got:.4f}. Does step move the joints by 0.05 u, and does the reach sum all "
+        "21 states, the first one included?")
 
     X = rollout_from(q_hold, np.zeros((1, 100, 2)))                       # 2. the arm still, the disc bouncing for 5 s
     counts = [round(float(np.asarray(cost(X[:, w:w + 21], np.zeros((1, 20, 2))))[0]) / 100)
@@ -593,6 +597,10 @@ def _tests(fn):
     if counts == [0, 0, 0, 0, 0]:
         raise AssertionError("no state is ever in collision, yet the disc bounces off the wall x = 3.2 at t = 0.57 s "
                              "and comes back through the arm from t = 1.2 s: does your disc bounce (and move at all)?")
+    if counts == [0, 6, 5, 0, 4]:
+        raise AssertionError(f"collisions per window {counts}, expected [0, 5, 6, 0, 2]: the disc turned back before "
+                             "it reached the wall (the whole step reversed, or the velocity flipped before moving). "
+                             "Move it the full step, then fold back only the overshoot past the wall")
     if counts in ([0, 4, 7, 0, 0],):
         raise AssertionError(f"collisions per window {counts}, expected [0, 5, 6, 0, 2]: a bounce fell between two "
                              "steps and the disc ended the step on the wrong side or on the wall. Fold the overshoot "
@@ -614,6 +622,16 @@ def _tests(fn):
         "a disc sitting on the elbow touches both links at every one of the 21 states: 100 per state in collision "
         "(2100), not per link (4200). Count states, not links")
     assert np.isclose(got, 2100.0), f"a disc sitting on the elbow, 21 states all in collision: expected 2100, got {got}"
+    middle = arm9_points(q_hold)[1] / 2                                   # 4. a still disc on the first link's middle
+    first = fn(target, middle, np.array([0.0, 0.0]), 0.1, (-5.0, 5.0, -5.0, 5.0))
+    X = [first[2](np.array([q_hold]))]
+    for _ in range(20):
+        X.append(first[0](X[-1], np.zeros((1, 2))))
+    X = np.stack([np.asarray(s, dtype=float) for s in X], axis=1)
+    got = float(np.asarray(first[1](X, np.zeros((1, 20, 2))))[0])
+    assert np.isclose(got, 2100.0), (
+        f"a small disc sitting on the middle of the first link (base to elbow), 21 states: every one is in collision, "
+        f"2100; got {got:.0f}. Either link counts, the first one too")
 """,
     [r"""What must a state carry so that `cost` can place the disc, and `step` can move it on? Think of the disc as a
 second body that your step function simulates alongside the arm.""",

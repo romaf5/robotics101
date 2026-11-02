@@ -220,7 +220,8 @@ the tests to see the symptoms, then find and fix both.
   with `q0` and `qd0`.
 
 The tests run MuJoCo's own model of the same arm (`load_arm2`) with the semi-implicit Euler integrator and the
-same step, and compare.
+same step, and compare. While your function runs they switch off `arm2_forward_dynamics` and
+`semi_implicit_euler_step` (here and inside `r101`): the point is to find what is wrong in these lines.
 """,
     r"""
 def simulate_arm2(q0, qd0, torque, p, dt, steps):
@@ -255,8 +256,27 @@ def _tests(fn):
             QD.append(data.qvel.copy())
         return np.array(Q), np.array(QD)
 
+    def switched_off(call, names, why):                # call() with these functions refused, here and in r101
+        import sys
+        def refuse(*args, **kwargs):
+            raise AssertionError(why)
+        space = getattr(fn, "__globals__", globals())
+        saved = [(space, n, space[n]) for n in names if n in space]
+        saved += [(vars(m), n, getattr(m, n)) for k, m in list(sys.modules.items())
+                  if m is not None and k.split(".")[0] == "r101" for n in names if hasattr(m, n)]
+        for d, n, _ in saved:
+            d[n] = refuse
+        try:
+            return call()
+        finally:
+            for d, n, f in reversed(saved):
+                d[n] = f
+
     def run(q0, qd0, torque, steps):
-        out = fn(np.array(q0, dtype=float), np.array(qd0, dtype=float), torque, p, dt, steps)
+        out = switched_off(lambda: fn(np.array(q0, dtype=float), np.array(qd0, dtype=float), torque, p, dt, steps),
+                           ["arm2_forward_dynamics", "semi_implicit_euler_step"],
+                           "arm2_forward_dynamics and semi_implicit_euler_step are switched off in this task: find "
+                           "what is wrong in the colleague's lines instead")
         assert out is not None and len(out) == 2, "return (Q, QD)"
         Q, QD = (np.asarray(a, dtype=float) for a in out)
         assert Q.shape == QD.shape == (steps + 1, 2), (

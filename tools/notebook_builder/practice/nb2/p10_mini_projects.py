@@ -339,10 +339,16 @@ def _tests(fn):
         "pass")
     assert np.abs(K[-1]).max() > 0, "K is all zeros: return the gains of the last backward pass"
     x_fall = np.array([0.0, 0.8, 0.5, 2.0])                         # a pole falling fast: the steps want > 20 N
-    U_fall = np.asarray(switched_off(lambda: fn(x_fall, np.zeros((M1_STEPS, 1)), 3), blocked, why)[1], dtype=float)
+    with np.errstate(all="ignore"):
+        fall = switched_off(lambda: fn(x_fall, np.zeros((M1_STEPS, 1)), 3), blocked, why)
+    X_fall, U_fall = np.asarray(fall[0], dtype=float), np.asarray(fall[1], dtype=float)
     assert np.all(np.abs(U_fall) <= 20 + 1e-9), (
         f"three iterations from a pole falling fast, x0 = {x_fall}, asked for {np.abs(U_fall).max():.0f} N: clip the "
         "forward pass's forces to +-20 N")
+    with np.errstate(all="ignore"):
+        assert np.allclose(X_fall, rollout(m1_step, x_fall, U_fall), atol=1e-8), (
+            f"three iterations from a pole falling fast, x0 = {x_fall}: the returned X is not the trajectory of the "
+            "returned U. Clip the forces inside the forward pass, where the trajectory is made, not afterwards")
     g_end = np.asarray(gradient(M1_DOWN.copy(), U.copy()), dtype=float).ravel()   # 3. a stationary point
     free = np.abs(U.ravel()) < 20 - 1e-6                             # a control at the clip may keep a gradient
     pushing = np.where(U.ravel() >= 20 - 1e-6, np.maximum(g_end, 0), np.minimum(g_end, 0))   # outwards: fine there
