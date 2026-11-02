@@ -227,8 +227,9 @@ controls:
 The tests swing the pole up from hanging in 2.5 s from a slightly random first plan (`ilqr` and its helpers in
 `r101.optimal` are switched off, here and inside `r101`: they know only quadratic costs). The plan must end near
 upright with the cart on the rail, at a cost below 6 % of the first plan's, and it must be a **stationary point**:
-your `rail_gradient` at the returned plan close to zero, and no small random change of the plan cheaper. This takes
-a few seconds.
+your `rail_gradient` at the returned plan close to zero, and no small random change of the plan cheaper. They also
+check the gradient at a plan whose pole ends past $\pi$, and run three iterations from a pole falling so fast that
+the steps ask for more than 20 N. This takes a few seconds.
 """,
     r"""
 def rail_gradient(x0, U):
@@ -307,8 +308,19 @@ def _tests(fn):
     assert spent < 0.5, (
         f"rail_gradient took {spent:.2f} s: one backward sweep takes hundredths of a second; finite differences of the "
         "whole plan are how the tests check it, not the task")
+    U_past = U0 - 1.5                                                # a plan whose pole ends at 3.19 rad, past pi
+    g_past = np.asarray(gradient(M1_DOWN.copy(), U_past.copy()), dtype=float)
+    h = np.zeros_like(U0)
+    h[-1] = 1e-5
+    fd = (total(U_past + h) - total(U_past - h)) / 2e-5
+    assert np.isclose(g_past[-1, 0], fd, rtol=1e-4, atol=1e-6), (
+        f"at a plan whose pole ends at theta = 3.19 rad, past pi, dJ/du_N-1 is {fd:.4f} by finite differences, yours "
+        f"{g_past[-1, 0]:.4f}: the final cost wraps the angle error, so the sweep must start from the wrapped e_N")
 
-    out = switched_off(lambda: fn(M1_DOWN.copy(), U0.copy(), 150), blocked, why)   # 2. the planner
+    try:                                                             # 2. the planner
+        out = switched_off(lambda: fn(M1_DOWN.copy(), U0.copy(), 150), blocked, why)
+    except NotImplementedError:
+        raise AssertionError("rail_gradient passes its tests; ilqr_rail still raises NotImplementedError") from None
     assert out is not None and len(out) == 3, "return (X, U, K)"
     X, U, K = (np.asarray(a, dtype=float) for a in out)
     assert X.shape == (M1_STEPS + 1, 4) and U.shape == (M1_STEPS, 1) and K.shape == (M1_STEPS, 1, 4), (
@@ -326,6 +338,11 @@ def _tests(fn):
         "the backward pass: l_x, l_u, l_xx, l_uu and l_ux of the cost at every step, and the feedback in the forward "
         "pass")
     assert np.abs(K[-1]).max() > 0, "K is all zeros: return the gains of the last backward pass"
+    x_fall = np.array([0.0, 0.8, 0.5, 2.0])                         # a pole falling fast: the steps want > 20 N
+    U_fall = np.asarray(switched_off(lambda: fn(x_fall, np.zeros((M1_STEPS, 1)), 3), blocked, why)[1], dtype=float)
+    assert np.all(np.abs(U_fall) <= 20 + 1e-9), (
+        f"three iterations from a pole falling fast, x0 = {x_fall}, asked for {np.abs(U_fall).max():.0f} N: clip the "
+        "forward pass's forces to +-20 N")
     g_end = np.asarray(gradient(M1_DOWN.copy(), U.copy()), dtype=float).ravel()   # 3. a stationary point
     free = np.abs(U.ravel()) < 20 - 1e-6                             # a control at the clip may keep a gradient
     pushing = np.where(U.ravel() >= 20 - 1e-6, np.maximum(g_end, 0), np.minimum(g_end, 0))   # outwards: fine there
@@ -792,8 +809,9 @@ follow the plan under your own controller. Write two functions.
 The tests first let your controller follow a smooth test path: it must stay within 0.004 rad of it and hold the end
 within 0.001 rad. They then run your planner with `steps = 80` (4 s, `np.random.default_rng(0)`), count the budget
 and check that the plan keeps every sphere off the ball and ends within 3 cm of the target; then they build the
-Panda with the ball in its scene and let your controller follow your plan. They measure the distance between the ball and the robot's own collision meshes with MuJoCo
-(`mj_geomDistance`): it must stay positive, and the tool point must end within 3 cm of the target.
+Panda with the ball in its scene and let your controller follow your plan. They measure the distance between the
+ball and the robot's own collision meshes with MuJoCo (`mj_geomDistance`): it must stay positive, and the tool point
+must end within 3 cm of the target.
 """,
     r"""
 def plan_round_ball(cost, q0, steps, rng):
@@ -841,13 +859,15 @@ def _tests(fn):
             raise AssertionError(f"your controller raised IndexError ({error}): after the path's last configuration "
                                  "it must hold that configuration, not read past the end of the path") from None
         assert not log["diverged"], f"the simulation diverged under your controller at t = {log['t_diverged']:.3f} s"
-        times = M2_DT * np.arange(len(path))
-        wanted = np.stack([np.interp(log["t"], times, path[:, i]) for i in range(7)], axis=1)
-        return log, np.abs(log["q"] - wanted), log["t"] <= times[-1]
+        return log
 
-    s = np.arange(41) / 40                                                  # 1. a smooth test path: 2 s, 41 points
-    smooth = PANDA_HOME + np.outer(10 * s**3 - 15 * s**4 + 6 * s**5, [0.6, 0.3, -0.5, 0.5, 0.6, -0.5, 0.8])
-    log, error, moving = follow(smooth, *load_panda(torque_control=True))
+    def min_jerk(t):                                   # the smooth test move, 2 s long, at any time t
+        s = np.clip(np.asarray(t) / 2.0, 0.0, 1.0)[..., None]
+        return PANDA_HOME + (10 * s**3 - 15 * s**4 + 6 * s**5) * np.array([0.6, 0.3, -0.5, 0.5, 0.6, -0.5, 0.8])
+
+    smooth = min_jerk(M2_DT * np.arange(41))                                # 1. its 41 points, 0.05 s apart
+    log = follow(smooth, *load_panda(torque_control=True))
+    error, moving = np.abs(log["q"] - min_jerk(log["t"])), log["t"] <= 2.0
     end = np.abs(log["q"][-1] - smooth[-1])
     if end.max() > 0.01 and np.argmax(end) in (1, 3):
         raise AssertionError(f"the arm holds the end {fmt(end)} rad away, sagging most at joints 2 and 4: gravity is "
@@ -896,15 +916,17 @@ def _tests(fn):
         f"the plan ends {100 * planned:.0f} cm from the target: it does not get there. Is a new plan made from the "
         "current configuration at every step, warm-started with the last one shifted, and the first control applied?")
     assert planned < 0.03, (
-        f"the plan ends {100 * planned:.1f} cm from the target. Near the target the samples' costs differ by little "
-        "next to the temperature and to the effort the noise adds: the weights hardly prefer the better samples, and "
-        "the plan wanders. Revisit the settings (temperature, noise, samples) within the budget")
+        f"the plan ends {100 * planned:.1f} cm from the target. Check that each warm start is the last plan shifted; "
+        "then the settings: too warm (a high temperature) and the weights barely choose between samples whose costs "
+        "differ by tenths near the target; too cold or too noisy and the plan follows single noisy samples")
 
     spec = panda_spec(torque_control=True)                                  # 3. the robot follows it, ball in the scene
     spec.worldbody.add_geom(name="ball", type=mujoco.mjtGeom.mjGEOM_SPHERE, pos=M2_BALL, size=[M2_BALL_RADIUS, 0, 0],
                             contype=0, conaffinity=0, rgba=[0.9, 0.3, 0.2, 0.6])
     model = spec.compile()
-    log, error, moving = follow(path, model, mujoco.MjData(model))
+    log = follow(path, model, mujoco.MjData(model))
+    on_sample = np.isclose(log["t"] / M2_DT, np.round(log["t"] / M2_DT), atol=1e-6) & (log["t"] <= M2_DT * 80)
+    strayed = np.abs(log["q"][on_sample] - path[np.round(log["t"][on_sample] / M2_DT).astype(int)]).max()
     ball = model.geom("ball").id
     arm = [g for g in range(model.ngeom) if model.geom_contype[g] and model.geom_bodyid[g] > 0]
     probe, closest, when = mujoco.MjData(model), np.inf, 0.0
@@ -916,7 +938,7 @@ def _tests(fn):
     assert closest > 0, (
         f"the robot's meshes went {-1000 * closest:.0f} mm into the ball at t = {when:.2f} s, although the plan keeps "
         f"its spheres {1000 * min(clear):.0f} mm clear: your controller strayed from the plan, by up to "
-        f"{error[moving].max():.3f} rad")
+        f"{strayed:.3f} rad at the path's points")
     miss = np.linalg.norm(fk(m2_chain, log["q"][-1])[1][:3, 3] - M2_TARGET)
     assert miss < 0.03, (
         f"the tool point ends {100 * miss:.1f} cm from the target, though the plan ends {100 * planned:.1f} cm from "

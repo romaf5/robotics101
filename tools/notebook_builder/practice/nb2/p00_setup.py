@@ -13,8 +13,8 @@ videos here, only code to write, and more of it than the main notebook's exercis
 | 5. Dynamics and simulation | P5.1 to P5.6 | integrators and their limits, Lagrange on new systems, a payload weighed |
 | 6. Feedback control | P6.1 to P6.6 | step responses, wind-up, noise and delay, PD's rest, moves within torque limits |
 | 7. Task-space control | P7.1 to P7.6 | $J^\top F$, null spaces, a tool's stiffness, exact OSC, force feedback |
-| 8. LQR and iLQR | P8.1 to P8.6 | linearising by hand, Riccati, least squares, policy iteration, integral action |
-| 9. MPC and MPPI | P9.1 to P9.6 | correlated noise, receding horizons, temperature, MPPI exactly, a moving obstacle |
+| 8. LQR and iLQR | P8.1 to P8.6 | linearising by hand, Riccati, least squares, policy iteration, no-wind-up integral |
+| 9. MPC and MPPI | P9.1 to P9.6 | correlated noise, receding horizons, temperature, MPPI exactly, a bouncing ball |
 | Mini-projects | M1.1 to M2.3 | a swing-up on a short rail, flown in MuJoCo; the Panda's plan round a ball, followed |
 
 ### How the tasks work

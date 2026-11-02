@@ -1,5 +1,5 @@
-"""Practice · Part 9 · MPC and MPPI: six tasks, from noise that is smooth in time to an arm that dodges a moving
-obstacle."""
+"""Practice · Part 9 · MPC and MPPI: six tasks, from noise that is smooth in time to an arm whose planner must know
+where a bouncing ball will be."""
 from common import md, code, practice_cells
 
 PART = 9
@@ -131,13 +131,15 @@ into it, reads the next control from there, and builds a warm start only when it
 planner's horizon shrinks from one plan to the next until the loop crashes, and the first control of every plan is
 never used. Two bugs. Delete the first line, run the tests, find and fix both.
 
-* `my_run_mpc(plan, world, x0, U0, steps, replan_every=1)` behaves as 9.2's `run_mpc`: every `replan_every` steps
+* `my_run_mpc(plan, world, x0, U0, steps, replan_every=1)` works like 9.2's `run_mpc`: every `replan_every` steps
   it calls `plan(x, U_warm)` with the **measured** state and a warm start, and gets a plan back; at every step it
   applies the next control of the current plan that has not been applied yet to `world(x, u, t)`. A plan made at
   step $t_0$ supplies its controls 0, 1, 2, ... at $t_0, t_0 + 1, t_0 + 2, \dots$
 * The warm start has the horizon $H$ of `U0`, always: the first is `U0`; each later one is the current plan without
-  the controls already applied, padded at the end with copies of its last control back to length $H$ (the plan
-  shifted by `replan_every`). A planner keeps the horizon of its warm start, as `mppi` does.
+  the controls already applied, padded at the end with copies of its last control, or cut, to length $H$. Unlike
+  `run_mpc`, the loop must accept a planner that returns a plan of another length than its warm start (one that
+  plans further ahead, say, at least `replan_every` controls); most keep the horizon they are given, as `mppi`
+  does.
 * **Returns** `(X, U_applied)`: the states `(steps + 1, n)` and the controls applied `(steps, m)`.
 * It must not change `U0`, nor any array that `plan` returned (a planner may keep it).
 """,
@@ -161,19 +163,19 @@ def my_run_mpc(plan, world, x0, U0, steps, replan_every=1):
 def _tests(fn):
     H = 8
 
-    def recording_planner():                            # a planner that keeps its warm start's horizon, as mppi does
+    def recording_planner(extra):                       # returns plans `extra` controls longer than its warm start
         calls, returned, copies = [], [], []
         def plan(x, U_warm):
             calls.append((np.array(x, dtype=float), np.array(U_warm, dtype=float)))
-            U = (100.0 * len(calls) + np.arange(len(U_warm)))[:, None]   # plan c holds 100c, 100c + 1, ...
+            U = (100.0 * len(calls) + np.arange(len(U_warm) + extra))[:, None]   # plan c: 100c, 100c + 1, ...
             returned.append(U)
             copies.append(U.copy())
             return U
         return plan, calls, returned, copies
 
     world = lambda x, u, t: x + u                                     # the state adds up the controls applied
-    for k in (1, 3):
-        plan, calls, returned, copies = recording_planner()
+    for k, extra in ((1, 0), (3, 0), (2, 3)):
+        plan, calls, returned, copies = recording_planner(extra)
         U0 = np.full((H, 1), -1.0)
         try:
             out = fn(plan, world, np.zeros(1), U0, 9, replan_every=k)
@@ -182,6 +184,10 @@ def _tests(fn):
             raise AssertionError(f"replan_every = {k}: IndexError ({error}) after warm starts of {lengths} controls: "
                                  f"the horizon must stay {H}") from None
         lengths = [len(warm) for _, warm in calls]
+        if extra and lengths[1:] and lengths[1] != H:
+            raise AssertionError(f"replan_every = {k}: the planner returns plans {extra} controls longer than its "
+                                 f"warm start, and the next warm starts had {lengths[1:]} controls; every warm start "
+                                 f"has the horizon of U0, {H}: cut it (or pad it) to {H}")
         assert all(n == H for n in lengths), (
             f"replan_every = {k}: the planner was warm-started with {lengths} controls; every warm start has the "
             f"horizon of U0, {H}: pad the controls not yet applied back to {H} with copies of the last one (a planner "
@@ -190,7 +196,8 @@ def _tests(fn):
         X, U_applied = (np.asarray(a, dtype=float) for a in out)
         assert X.shape == (10, 1) and U_applied.shape == (9, 1), (
             f"9 steps: X is (10, 1) and U (9, 1); got {X.shape}, {U_applied.shape}")
-        assert len(calls) == 9 // k, f"replan_every = {k}: {9 // k} plans in 9 steps, got {len(calls)}"
+        assert len(calls) == len(range(0, 9, k)), (
+            f"replan_every = {k}: {len(range(0, 9, k))} plans in 9 steps, got {len(calls)}")
         applied = np.diff(X[:, 0])                                    # what the world really received
         want = np.array([100.0 * (t // k + 1) + t % k for t in range(9)])
         if np.allclose(applied, want + 1):
@@ -208,10 +215,10 @@ def _tests(fn):
         assert np.array_equal(calls[0][1], U0), "the first plan is warm-started with U0"
         for c in range(1, len(calls)):
             prev = copies[c - 1]
-            shifted = np.concatenate([prev[k:], np.repeat(prev[-1:], k, axis=0)])
+            shifted = np.concatenate([prev[k:], np.repeat(prev[-1:], H, axis=0)])[:H]
             assert np.array_equal(calls[c][1], shifted), (
                 f"replan_every = {k}: plan {c + 1} was warm-started with {calls[c][1][:, 0].astype(int).tolist()}; "
-                f"the previous plan shifted by {k}, padded with its last control, is "
+                f"the previous plan shifted by {k}, padded with its last control or cut to {H}, is "
                 f"{shifted[:, 0].astype(int).tolist()}")
             assert np.allclose(calls[c][0], X[c * k]), "the planner must be given the state measured at that step"
 """,
@@ -219,16 +226,16 @@ def _tests(fn):
 `replan_every = 1`: which of its controls is read at the step it was made, and what does the next call of `plan`
 receive?""",
      r"""Bug 1: `U[i:]` drops the applied controls but never pads the warm start back: a planner keeps the horizon it
-is given, so every plan is shorter than the last until `U[i]` falls off the end. Pad it:
-`np.concatenate([U[i:], np.repeat(U[-1:], i, axis=0)])`. Bug 2: `i += 1` comes before `u = U[i]`, so control 0 of
-each plan is skipped; read the control first, then move the index on."""],
+is given, so every plan is shorter than the last until `U[i]` falls off the end. Keep `H = len(U0)` and pad or
+cut it to H: `np.concatenate([U[i:], np.repeat(U[-1:], H, axis=0)])[:H]` (a plan of any length). Bug 2: `i += 1`
+comes before `u = U[i]`, so control 0 of each plan is skipped; read the control first, then move the index on."""],
     r"""
 def my_run_mpc(plan, world, x0, U0, steps, replan_every=1):
     x, U = np.array(x0, dtype=float), np.array(U0, dtype=float)
-    xs, us, i = [x], [], 0                              # i: the next control of the current plan
+    xs, us, i, H = [x], [], 0, len(U)                   # i: the next control of the current plan
     for t in range(steps):
         if t % replan_every == 0:
-            warm = np.concatenate([U[i:], np.repeat(U[-1:], i, axis=0)])    # bug 1: padded back to the horizon H
+            warm = np.concatenate([U[i:], np.repeat(U[-1:], H, axis=0)])[:H]   # bug 1: padded or cut to the horizon H
             U = plan(x, warm)
             i = 0
         u = U[i]                                        # bug 2: read the control first ...
@@ -496,39 +503,42 @@ def mppi_expected_update(H, U_star, U, sigma, lam):
 """, "mppi_expected_update")
 
 # ------------------------------------------------------------------------------------------------------ P9.6
-CELLS += practice_cells("P9.6", "Dodge a moving obstacle", 3, "extend",
+CELLS += practice_cells("P9.6", "Dodge a bouncing ball", 3, "extend",
     r"""
-In 9.6 the obstacle stood still, so the cost of a rollout could check every state against one disc. Now it moves:
-its centre is $c(t) = c_0 + v\,t$, and a rollout's state $j$ steps ahead must be checked against where the obstacle
-**will be** at that state's time. But `mppi` hands the step function and the cost nothing but states and controls:
-no clock, no step index. Design the state so that the cost can know.
+In 9.6 the obstacle stood still, so the cost of a rollout could check every state against one disc. Now it moves,
+and not in a straight line: a disc of radius `radius` whose centre starts at `centre0` with the velocity `velocity`
+(m/s) and moves like a billiard ball in the box `box = (x_lo, x_hi, y_lo, y_hi)`: in straight lines, and when the
+centre reaches a wall, the velocity's component across that wall changes sign (only the centre bounces; the disc's
+edge may cross the walls). A rollout's state $j$ steps ahead must be checked against where the disc **will be**
+then. But `mppi` hands the step function and the cost nothing but states and controls. Design the state.
 
-Write `moving_obstacle_problem(target, centre0, velocity, radius)`, which returns `(step, cost, make_state)`.
+Write `bouncing_obstacle_problem(target, centre0, velocity, radius, box)`, which returns `(step, cost, make_state)`.
 
 * The arm is 9.6's kinematic arm: two 1 m links, joint angles $q$, joint velocities $u$ as controls, steps of
   0.05 s, $q \leftarrow q + 0.05\,u$.
-* **The state is yours to design**, with as many entries as you need. `make_state(q, t)` builds states from joint
-  angles `q` `(..., 2)` and times `t` (seconds; an array of shape `(...)`, or a number); `step(X, U)` takes states
-  `(..., n)` and controls `(..., 2)` and returns the states 0.05 s later.
+* **The state is yours to design**, with as many entries as you need. `make_state(q)` builds the states at $t = 0$
+  from joint angles `q` `(..., 2)`; `step(X, U)` takes states `(..., n)` and controls `(..., 2)` and returns the
+  states 0.05 s later, **exactly**: when a bounce falls between two steps, the disc must be where the bounced motion
+  puts it at the next step.
 * `cost(X, U)` takes `X` `(K, H + 1, n)` and `U` `(K, H, 2)` and returns `(K,)`: the sum over all $H + 1$ states of
   the squared distance from the tip to `target`, plus 0.01 times the sum of the squared controls, plus **100 for
-  every state at which the arm (either link) comes within `radius + 0.02` of the obstacle's centre at that state's
-  own time**.
+  every state at which the arm (either link) comes within `radius + 0.02` of the disc's centre at that state's own
+  time**.
 * `arm9_points(Q)` and `segment_distance(a, b, c)` from this Part's first cell give the arm's points and
   point-to-segment distances, batched.
 
-The tests make states only with your `make_state` and move them only with your `step`, then check the cost on
-hand-made rollouts: the arm holding its tip on a target while a disc sweeps through it at 1.2 m/s, the rollouts
-starting at different times. (Run it in a receding-horizon loop afterwards, if you like: with 256 samples, a
-horizon of 30, noise 1, temperature 10 and joint speeds within 2 rad/s, the arm ducks out of the disc's way and
-comes back.)
+The tests make states only with your `make_state` and move them only with your `step`. They check the reach and
+effort terms on a rollout that moves the arm, then hold the arm still with its tip on a target and count the states
+in collision in windows of 21 states, while a disc bounces round the box for 5 s, off three of its walls, twice
+between two steps; and a disc that sits still on the elbow.
 """,
     r"""
-def moving_obstacle_problem(target, centre0, velocity, radius):
+def bouncing_obstacle_problem(target, centre0, velocity, radius, box):
     target, centre0, velocity = (np.asarray(a, dtype=float) for a in (target, centre0, velocity))
+    x_lo, x_hi, y_lo, y_hi = box
 
-    def make_state(q, t):
-        # YOUR CODE HERE: states (..., n) from joint angles (..., 2) and times (...)
+    def make_state(q):
+        # YOUR CODE HERE: states (..., n) at t = 0 from joint angles (..., 2)
         raise NotImplementedError
 
     def step(X, U):
@@ -545,93 +555,107 @@ def moving_obstacle_problem(target, centre0, velocity, radius):
 def _tests(fn):
     target = np.array([1.2, 1.2])
     q_hold = ik_planar_2link(target, [1.0, 1.0])                          # the tip on the target
-    centre0, velocity, radius = np.array([3.4, 1.2]), np.array([-1.2, 0.0]), 0.3
-    out = fn(target, centre0, velocity, radius)
+    box = (-1.0, 3.2, 0.7, 2.6)
+    out = fn(target, np.array([2.4, 1.6]), np.array([1.4, -0.3]), 0.3, box)
     assert out is not None and len(out) == 3, "return (step, cost, make_state)"
     step, cost, make_state = out
-    x = make_state(np.array([0.1, 0.2]), 1.0)
-    assert x is not None and np.ndim(x) == 1, "make_state(q, t) for one q (2,) and one time returns one state (n,)"
-    got = step(np.asarray(x)[None], np.array([[2.0, -1.0]]))
-    want = make_state(np.array([[0.2, 0.15]]), np.array([1.05]))
-    assert got is not None, "step must return the next states"
-    assert np.shape(got) == np.shape(want) and np.allclose(got, want), (
-        "from q = (0.1, 0.2) at t = 1 s with u = (2, -1), one step must give the state that make_state builds for "
-        f"q = (0.2, 0.15) at t = 1.05 s: {np.asarray(want).round(4)}; got {np.asarray(got).round(4)}")
-    X3 = make_state(np.zeros((4, 7, 2)), np.zeros((4, 7)))
+    x0 = make_state(np.array(q_hold))
+    assert x0 is not None and np.ndim(x0) == 1, "make_state(q) for one q (2,) returns one state (n,)"
+    X3 = make_state(np.zeros((4, 7, 2)))
     n = np.shape(X3)[-1]
     assert np.shape(X3) == (4, 7, n) and np.shape(step(X3, np.ones((4, 7, 2)))) == (4, 7, n), (
-        "make_state and step must work on any batch shape: (..., 2) and (...) give (..., n)")
+        "make_state and step must work on any batch shape: (..., 2) gives (..., n)")
 
-    def still(t0, H=20):                                                  # the arm holding its pose, from time t0
-        X = [make_state(np.array([q_hold]), np.array([t0]))]
-        for _ in range(H):
-            X.append(step(X[-1], np.zeros((1, 2))))
-        return np.stack([np.asarray(s, dtype=float) for s in X], axis=1), np.zeros((1, H, 2))
+    def rollout_from(q, U):                                               # states only through make_state and step
+        X = [make_state(np.array([q]))]
+        for u in U[0]:
+            X.append(step(X[-1], u[None]))
+        return np.stack([np.asarray(s, dtype=float) for s in X], axis=1)
 
-    early = float(np.asarray(cost(*still(0.0)))[0])                       # t = 0 ... 1 s: the disc is still far away
-    assert np.isfinite(early) and abs(early) < 1e-9, (
-        f"the tip on the target, not moving, the disc far away (it reaches the tip at t = 1.83 s): the cost must be 0, "
-        f"got {early}")
-    passing = float(np.asarray(cost(*still(1.3)))[0])                     # t = 1.3 ... 2.3 s: the disc sweeps through
-    if passing < 1:
-        raise AssertionError("from t = 1.3 s to 2.3 s the disc passes through the tip, yet the cost is 0: the states "
-                             "were checked against the disc where it was at t = 0, or at the first state's time. Each "
-                             "state must be checked against the obstacle at its own time")
-    assert np.isclose(passing, 1100.0), (
-        f"from t = 1.3 s, 21 states 0.05 s apart: the arm (either link) is within radius + 0.02 of the moving centre "
-        f"at 11 of them (t = 1.60 ... 2.10 s), a cost of 1100; got {passing}")
-    entering = float(np.asarray(cost(*still(1.0)))[0])                    # t = 1.0 ... 2.0 s: the disc arrives
-    if np.isclose(entering, 1000.0):
-        raise AssertionError("from t = 1.0 s the arm is in the disc's way at 9 states (t = 1.60 ... 2.00 s); you count "
-                             "10: each state is checked against the obstacle one step later than its own time")
-    if np.isclose(entering, 800.0):
-        raise AssertionError("from t = 1.0 s the arm is in the disc's way at 9 states (t = 1.60 ... 2.00 s); you count "
-                             "8: each state is checked against the obstacle one step earlier than its own time")
-    assert np.isclose(entering, 900.0), (
-        f"from t = 1.0 s, 21 states: the arm is in the disc's way at 9 of them (t = 1.60 ... 2.00 s), a cost of 900; "
-        f"got {entering}")
-    X, U = still(0.0)
-    U = np.full((1, 20, 2), 0.5)
-    assert np.isclose(float(np.asarray(cost(X, U))[0]), 0.01 * 20 * 2 * 0.25), (
-        "the control cost is 0.01 times the sum of u^2")
-    bent = np.array([q_hold[0], q_hold[1] + 0.3])                         # the elbow bent: the tip leaves the target
-    Xb = make_state(np.tile(bent, (1, 21, 1)), 0.05 * np.arange(21)[None])
-    tip_off = 21 * np.sum((arm9_points(bent)[2] - target) ** 2)
-    assert np.isclose(float(np.asarray(cost(Xb, np.zeros((1, 20, 2))))[0]), tip_off), (
-        "the reach cost is the squared tip-to-target distance summed over all H + 1 states")
+    U = np.zeros((1, 20, 2))                                              # 1. reach and effort, the disc far away
+    U[0, :, 1] = 0.4
+    far = fn(target, np.array([3.0, 2.5]), np.array([0.0, 0.0]), 0.1, (-5.0, 5.0, -5.0, 5.0))
+    step_f, cost_f, make_f = far
+    X = [make_f(np.array([q_hold]))]
+    for u in U[0]:
+        X.append(step_f(X[-1], u[None]))
+    X = np.stack([np.asarray(s, dtype=float) for s in X], axis=1)
+    q_path = q_hold + 0.05 * np.arange(21)[:, None] * np.array([0.0, 0.4])
+    want = np.sum((arm9_points(q_path)[2] - target) ** 2) + 0.01 * np.sum(U**2)
+    got = float(np.asarray(cost_f(X, U))[0])
+    assert np.isclose(got, want), (
+        f"the elbow opening at 0.4 rad/s for 1 s, the disc far away: reach plus effort is {want:.4f}, your cost "
+        f"{got:.4f}. Does step move the joints by 0.05 u, and does the reach sum all 21 states?")
+
+    X = rollout_from(q_hold, np.zeros((1, 100, 2)))                       # 2. the arm still, the disc bouncing for 5 s
+    counts = [round(float(np.asarray(cost(X[:, w:w + 21], np.zeros((1, 20, 2))))[0]) / 100)
+              for w in (0, 20, 40, 60, 80)]
+    if counts == [0, 0, 0, 0, 0]:
+        raise AssertionError("no state is ever in collision, yet the disc bounces off the wall x = 3.2 at t = 0.57 s "
+                             "and comes back through the arm from t = 1.2 s: does your disc bounce (and move at all)?")
+    if counts in ([0, 4, 7, 0, 0],):
+        raise AssertionError(f"collisions per window {counts}, expected [0, 5, 6, 0, 2]: a bounce fell between two "
+                             "steps and the disc ended the step on the wrong side or on the wall. Fold the overshoot "
+                             "back: the centre goes as far back into the box as it would have gone past the wall")
+    if counts == [0, 5, 6, 0, 15]:
+        raise AssertionError(f"collisions per window {counts}, expected [0, 5, 6, 0, 2]: the disc reaches the box's "
+                             "floor y = 0.7 at t = 3 s and must bounce off it too (every wall, both components)")
+    assert counts == [0, 5, 6, 0, 2], (
+        f"the arm held still, the disc bouncing for 5 s: the numbers of states in collision in the windows starting at "
+        f"0, 1, 2, 3 and 4 s should be [0, 5, 6, 0, 2]; yours {counts}")
+    still = fn(target, arm9_points(q_hold)[1], np.array([0.0, 0.0]), 0.3, (-5.0, 5.0, -5.0, 5.0))   # 3. on the elbow
+    X = []
+    X.append(still[2](np.array([q_hold])))
+    for _ in range(20):
+        X.append(still[0](X[-1], np.zeros((1, 2))))
+    X = np.stack([np.asarray(s, dtype=float) for s in X], axis=1)
+    got = float(np.asarray(still[1](X, np.zeros((1, 20, 2))))[0])
+    assert not np.isclose(got, 4200.0), (
+        "a disc sitting on the elbow touches both links at every one of the 21 states: 100 per state in collision "
+        "(2100), not per link (4200). Count states, not links")
+    assert np.isclose(got, 2100.0), f"a disc sitting on the elbow, 21 states all in collision: expected 2100, got {got}"
 """,
-    [r"""What does the cost need to know about a state, besides the joint angles, to place the obstacle? If the cost
-only ever sees `X` and `U`, where can that piece of information live?""",
-     r"""Put the time into the state: $x = [q_1, q_2, t]$. `make_state` stacks `q` and `t` along a new last axis
-(broadcast `t` to `q`'s batch shape first); `step` advances the joints by $0.05\,u$ and the time by 0.05. In `cost`,
-the obstacle's centre for every state is $c_0 + v\,t$ with $t$ = `X[..., 2]`: an array of centres shaped like the
-states, `(K, H + 1, 2)`.""",
-     r"""`make_state`: `np.concatenate([q, np.broadcast_to(t, q.shape[:-1])[..., None]], axis=-1)`. `step`:
-`Xn = np.array(X, dtype=float)`, `Xn[..., :2] += 0.05 * U`, `Xn[..., 2] += 0.05`. `cost`: `centre = centre0 +
-velocity * X[..., 2:3]`; with `base, elbow, tip = arm9_points(X[..., :2])`, the clearance is the smaller of the two
-`segment_distance`s; `100 * (clearance < radius + 0.02).sum(axis=-1)` plus the reach and effort sums."""],
+    [r"""What must a state carry so that `cost` can place the disc, and `step` can move it on? Think of the disc as a
+second body that your step function simulates alongside the arm.""",
+     r"""Carry the disc in the state, its centre and its velocity: $[q_1, q_2, c_x, c_y, v_x, v_y]$. `make_state`
+appends `centre0` and `velocity` to every `q`; `step` moves the joints by $0.05\,u$ and the centre by $0.05\,v$, and
+where the new centre has left the box, reflects it back across that wall ($c \leftarrow 2\,\text{wall} - c$) and
+flips that component of $v$. (Carrying only the time also works, with the straight-line motion folded into the box,
+a triangle wave in each coordinate; the reflection is simpler.)""",
+     r"""`make_state`: `np.concatenate([q, np.broadcast_to(np.concatenate([centre0, velocity]), q.shape[:-1] + (4,))],
+axis=-1)`. `step`: `Xn = np.array(X, dtype=float)`, `Xn[..., :2] += 0.05 * U`, `Xn[..., 2:4] += 0.05 * Xn[..., 4:]`,
+then for each axis `i` with walls `lo, hi`: `over = Xn[..., 2 + i] > hi`, `Xn[..., 2 + i] = np.where(over, 2 * hi -
+Xn[..., 2 + i], Xn[..., 2 + i])`, `Xn[..., 4 + i] = np.where(over, -Xn[..., 4 + i], Xn[..., 4 + i])`, and the same
+below `lo`. `cost`: the centre of every state is `X[..., 2:4]`."""],
     r"""
-def moving_obstacle_problem(target, centre0, velocity, radius):
+def bouncing_obstacle_problem(target, centre0, velocity, radius, box):
     target, centre0, velocity = (np.asarray(a, dtype=float) for a in (target, centre0, velocity))
+    x_lo, x_hi, y_lo, y_hi = box
 
-    def make_state(q, t):                                        # [q1, q2, t]: the clock rides along in the state
+    def make_state(q):                                           # [q1, q2, cx, cy, vx, vy]: the disc rides along
         angles = np.asarray(q, dtype=float)
-        times = np.broadcast_to(np.asarray(t, dtype=float), angles.shape[:-1])
-        return np.concatenate([angles, times[..., None]], axis=-1)
+        disc = np.broadcast_to(np.concatenate([centre0, velocity]), angles.shape[:-1] + (4,))
+        return np.concatenate([angles, disc], axis=-1)
 
     def step(X, U):
         X_next = np.array(X, dtype=float)
         X_next[..., :2] += 0.05 * np.asarray(U)                  # the kinematic arm
-        X_next[..., 2] += 0.05                                   # and the clock: time is part of the state
+        X_next[..., 2:4] += 0.05 * X_next[..., 4:6]              # the disc, in a straight line ...
+        for i, (lo, hi) in enumerate([(x_lo, x_hi), (y_lo, y_hi)]):
+            c, v = X_next[..., 2 + i], X_next[..., 4 + i]
+            past = np.where(c > hi, hi, np.where(c < lo, lo, np.nan))   # the wall it went past, if any
+            out = ~np.isnan(past)
+            X_next[..., 2 + i] = np.where(out, 2 * np.nan_to_num(past) - c, c)   # ... folded back off the wall
+            X_next[..., 4 + i] = np.where(out, -v, v)
         return X_next
 
     def cost(X, U):
         base, elbow, tip = arm9_points(X[..., :2])
-        centre = centre0 + velocity * X[..., 2:3]                # where the obstacle is at each state's own time
+        centre = X[..., 2:4]                                     # where the disc is at each state's own time
         clearance = np.minimum(segment_distance(base, elbow, centre), segment_distance(elbow, tip, centre))
         hits = (clearance < radius + 0.02).sum(axis=-1)
         reach = np.sum((tip - target) ** 2, axis=(-2, -1))
         return reach + 0.01 * np.sum(np.asarray(U) ** 2, axis=(-2, -1)) + 100.0 * hits
 
     return step, cost, make_state
-""", "moving_obstacle_problem")
+""", "bouncing_obstacle_problem")

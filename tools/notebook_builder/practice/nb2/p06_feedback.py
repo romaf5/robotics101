@@ -424,9 +424,11 @@ Write `pd_rest_pose(model, data, q_des, kp)`.
 
 To get $g(q)$: set `data.qpos[:7] = q` and `data.qvel[:] = 0`, call `mujoco.mj_forward(model, data)`, and read
 `mj_bias(model, data)[:7]` (at rest, the bias is gravity alone; leave the two fingers where they are). The tests
-run `simulate` with that PD controller until the arm is still and compare; with the arm held up by a soft PD, they
-nudge it from your balance pose and watch where it goes. They also time your function: each call well under
-0.2 s (solve the equations; do not simulate until the arm is still).
+run `simulate` with that PD controller until the arm is still and compare; with soft PDs, held up, leaning or
+hanging, they nudge the arm 0.01 rad from your balance pose and watch where it goes. The question is about the
+equations alone: those simulations switch the joint limits and contacts off (one balance lies past a joint limit).
+The tests also time your function: each call well under 0.2 s (solve the equations; do not simulate until the arm
+is still).
 """,
     r"""
 def pd_rest_pose(model, data, q_des, kp):
@@ -486,28 +488,58 @@ def _tests(fn):
                               f"from the target, you say {fmt(np.rad2deg(got - q_des))}°")
         assert stable, f"q_des = {fmt(q_des)}, kp = {kp}: the arm comes to rest there (the simulation settles): True"
 
-    q_lean = np.array([0.5, -0.2, 0.3, -0.4, 0.0, 0.5, 0.0])             # the arm held up, leaning: a soft PD of 25
-    got, stable = call(model, data, q_lean, 25.0)
-    balance = np.array([0.5, -0.25513298, 0.35471164, -0.44889195, 0.00381231, 0.39728069, 0.00006088])
-    if np.abs(got - balance).max() > 1e-5:
-        data.qpos[:7], data.qvel[:] = got, 0.0
-        mujoco.mj_forward(model, data)
-        off = np.abs(25.0 * (q_lean - got) - mj_bias(model, data)[:7]).max()
-        raise AssertionError(
-            f"q_des = {fmt(q_lean)} (the arm held up), kp = 25: the torques balance at {fmt(balance)}, a few degrees "
-            f"from q_des; at your pose they miss by {off:.3g} N m. Newton from q_des gets there in a few steps (a "
-            "fixed-point iteration q = q_des - g(q) / kp diverges here: gravity's slope is steeper than kp)")
-    nudge = np.random.default_rng(5).normal(size=7)
-    m2, d2 = load_panda(torque_control=True)
-    d2.qpos[:7] = got + 0.01 * nudge / np.abs(nudge).max()               # 0.01 rad off the balance, at rest
-    mujoco.mj_forward(m2, d2)
-    log = simulate(m2, d2, lambda m, d, t: pd_torque(d.qpos[:7], d.qvel[:7], q_lean, np.zeros(7), 25.0, 20.0), 3.0)
-    fell = np.rad2deg(np.abs(log["q"][-1] - got)).max()
-    assert fell > 5, f"(the test's own simulation should fall away from this balance; it moved {fell:.1f}°)"
-    assert not stable, (
-        f"q_des = {fmt(q_lean)}, kp = 25: the torques balance at your pose, but nudged by 0.01 rad the arm falls "
-        f"{fell:.0f}° in 3 s: stable is False. Near the balance a displacement dq meets the torque -(kp I + dg/dq) dq; "
-        "look at the eigenvalues of kp I + dg/dq there")
+    def nudged(q_des, kp, q):                          # the judge: 0.01 rad off the balance, limits and contacts off
+        m2, d2 = load_panda(torque_control=True)
+        m2.jnt_limited[:] = 0
+        m2.opt.disableflags |= mujoco.mjtDisableBit.mjDSBL_CONTACT
+        nudge = np.random.default_rng(5).normal(size=7)
+        d2.qpos[:7] = q + 0.01 * nudge / np.abs(nudge).max()
+        mujoco.mj_forward(m2, d2)
+        log = simulate(m2, d2, lambda m, d, t: pd_torque(d.qpos[:7], d.qvel[:7], q_des, np.zeros(7), kp, 20.0), 3.0)
+        return np.rad2deg(np.abs(log["q"][-1] - q)).max()  # degrees off the balance after 3 s (0.57 at the start)
+
+    q_up = np.array([0.0, -0.3, 0.0, -0.3, 0.0, 0.3, 0.0])
+    q_lean = np.array([0.5, -0.2, 0.3, -0.4, 0.0, 0.5, 0.0])
+    q_hang = np.array([0.0, 1.4, 0.0, -0.2, 0.0, 1.6, 0.0])
+    cases = [  # q_des, kp, the balance (worked out offline), stable, what the arm does there
+        (PANDA_HOME, 25.0, [0.0, -0.60674337, 0.02904556, -3.04329229, -0.01477084, 1.56463537, 0.78401734], True,
+         "at home with a soft kp = 25 the arm sags 39° (mostly at the elbow)"),
+        (q_lean, 25.0, [0.5, -0.25513298, 0.35471164, -0.44889195, 0.00381231, 0.39728069, 0.00006088], False,
+         "the arm held up and leaning, kp = 25"),
+        (q_up, 10.0, [0.0, -0.42188418, 0.19659143, -0.91698243, -0.01070196, 0.1446538, -0.00090896], False,
+         "the arm held up, kp = 10"),
+        (q_hang, 30.0, [0.0, 2.34163173, -0.01610515, -0.52705092, -0.00518464, 1.62884909, -0.00063953], True,
+         "the arm reaching forward and down, kp = 30: it sags 54° at the shoulder, past joint 2's limit, and hangs"),
+    ]
+    why = {  # the mistake each case exposes, if the answer is wrong
+        0: ("Judge the stiffness at the balance, where the arm is, not at q_des: at home kp I + dg/dq has a negative "
+            "eigenvalue, 39° lower it has none"),
+        1: "Near the balance a displacement dq meets the torque -(kp I + dg/dq) dq: look at its eigenvalues there",
+        2: ("Two eigenvalues of kp I + dg/dq are negative there, so its determinant is positive: every eigenvalue "
+            "must be positive, not the determinant"),
+        3: ("Every eigenvalue of kp I + dg/dq is positive there: where the arm hangs, gravity's slope is a positive "
+            "spring (59 N m/rad) and helps; kp need not exceed the size of dg/dq's eigenvalues, kp I + dg/dq must be "
+            "positive definite"),
+    }
+    for k, (q_des, kp, balance, want, where) in enumerate(cases):
+        got, stable = call(model, data, q_des, kp)
+        if np.abs(got - balance).max() > 1e-5:
+            data.qpos[:7], data.qvel[:] = got, 0.0
+            mujoco.mj_forward(model, data)
+            off = np.abs(kp * (q_des - got) - mj_bias(model, data)[:7]).max()
+            raise AssertionError(
+                f"{where}: the torques balance at {fmt(balance)}; you return {fmt(got)}, where they miss by "
+                f"{off:.3g} N m. Newton from "
+                "q_des gets there in a few steps (a fixed-point iteration q = q_des - g(q) / kp diverges where "
+                "gravity's slope is steeper than kp)")
+        moved = nudged(q_des, kp, got)
+        assert (moved < 0.3) if want else (moved > 5), (
+            f"(the test's own simulation should {'settle back to' if want else 'fall away from'} this balance; it is "
+            f"{moved:.2f}° off after 3 s)")
+        assert stable == want, (
+            f"{where}: nudged by 0.01 rad from the balance the arm "
+            + (f"settles back ({moved:.2f}° off after 3 s): stable is True. " if want else
+               f"falls {moved:.0f}° in 3 s: stable is False. ") + why[k])
 """,
     [r"""Two parts. Newton on $F(q) = k_p(q_\text{des} - q) - g(q) = 0$ needs the Jacobian of $F$. Stability is a
 question about that same matrix at the solution: if the arm is displaced from the balance by a small $\delta q$, which

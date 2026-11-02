@@ -1,5 +1,5 @@
 """Practice · Part 8 · Optimal control, LQR and iLQR: six tasks, from linearising the cart-pole by hand to LQR by
-policy iteration and an integral state that parks the cart against a steady push."""
+policy iteration and an integral state that parks the cart against a steady push without winding up."""
 from common import md, code, practice_cells
 
 PART = 8
@@ -581,93 +581,127 @@ def lqr_policy_iteration(A, B, Q, R, K0, iters):
 """, "lqr_policy_iteration")
 
 # ------------------------------------------------------------------------------------------------------ P8.6
-CELLS += practice_cells("P8.6", "Integral action: park the cart against a steady push", 3, "extend",
+CELLS += practice_cells("P8.6", "Integral action that does not wind up", 3, "extend",
     r"""
 Push the balanced cart-pole with a constant force $d$ (a slope, a wind, a cable) and LQR still balances it, but the
 cart parks in the wrong place: at rest the controller must cancel $d$, and $u = -Kx$ can only do that with a
 position error, the sag of Part 6. Part 6's cure was an integral term. Give LQR one, the LQR way: the controller
-keeps $z(t) = \int_0^t p(s)\,ds$, the **integral of the cart's position** since it started, and the gain is designed by
-LQR for a system whose state includes $z$, charged in the cost by $\tfrac12 q_\text{int} z^2$. How $z$ evolves from
-step to step, and what the augmented problem is, is yours to work out.
+keeps $z(t) = \int_0^t p(s)\,ds$, the **integral of the cart's position** since it was made, and its gain is designed
+by LQR for a system whose state includes $z$, charged in the cost by $\tfrac12 q_\text{int} z^2$. The motor gives
+at most `u_max`, and an integral that keeps growing while the force is saturated **winds up** (Part 6): a cart-pole
+that was held still away from its mark is thrown over when it is let go.
 
-Write `integral_lqr(A, B, Q, R, q_int, dt)`.
+Write `integral_controller(A, B, Q, R, q_int, dt, u_max)`, which returns `controller(x)`.
 
 * **Receives** the linearised cart-pole `A` (4, 4), `B` (4, 1) of 8.3, one step of `dt` seconds (state
-  $[p, \theta, \dot p, \dot\theta]$), the weights `Q` (4, 4) and `R` (1, 1), the weight `q_int` and the step `dt`.
-* **Returns** the steady LQR gain $K_a$, shape `(1, 5)`, of $u = -K_a\,[p, \theta, \dot p, \dot\theta, z]$.
+  $[p, \theta, \dot p, \dot\theta]$), the weights `Q` (4, 4) and `R` (1, 1), the weight `q_int`, the step `dt` and
+  the motor's limit `u_max` (N).
+* **Returns** `controller(x)`, which is called once per step of `dt` with the measured state and returns the force
+  (N): the steady LQR law on the state and your integral ($z = 0$ when the controller is made). How $z$ evolves from
+  step to step, and what the augmented problem is, is yours to work out. **No wind-up**: while the force the law asks
+  for is beyond $\pm$`u_max`, $z$ must not change.
 
-The tests run the **nonlinear** cart-pole with a constant push for 15 s under your gain, the controller integrating
-the cart's position as it goes and clipping the force to ±20 N: the pole must stay up and the cart must come back to
-$p = 0$ (plain LQR parks it 0.7 m away for a 2 N push).
+The tests run the **nonlinear** cart-pole under your controller, clipping its force to ±`u_max` = 20 N: pushed by
+2 N and by -3 N from a small offset for 15 s, the pole must stay up and the cart must come back to $p = 0$ (plain LQR
+parks it 0.7 m away for 2 N); held still 1 m off its mark for 8 s with your controller running, then let go with
+the 2 N push, it must recover in the same way; and with a smaller `q_int` the integral must act more slowly.
 """,
     r"""
-def integral_lqr(A, B, Q, R, q_int, dt):
-    # YOUR CODE HERE: the gain (1, 5) for the state [p, theta, p_dot, theta_dot, z]
+def integral_controller(A, B, Q, R, q_int, dt, u_max):
+    # YOUR CODE HERE: design the gain, keep the integral in a closure (as make_pid in P6.2), return controller(x)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    dt = 0.02
+    dt, u_max = 0.02, 20.0
     F = discretize(cartpole_dynamics, dt)
     A, B = linearize(lambda x, u: F(x, u[..., 0]), np.zeros(4), np.zeros(1))
     Q, R = np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.1]])
 
-    def parked(K, push, x0=(0.3, 0.05, 0.0, 0.0), steps=750):    # the nonlinear cart-pole, pushed, for 15 s
-        x, z, xs = np.array(x0, dtype=float), 0.0, []
-        f = lambda x, u: cartpole_dynamics(x, u)
+    def make(q_int):
+        try:
+            controller = fn(A.copy(), B.copy(), Q.copy(), R.copy(), q_int, dt, u_max)
+        except ValueError as error:
+            raise AssertionError(f"no gain came out ({str(error)[:60]}...): the augmented system cannot be "
+                                 "stabilised. Is z the integral of p, the first state, and does the force act on "
+                                 "it at all?") from None
+        assert callable(controller), "integral_controller must return controller(x)"
+        return controller
+
+    def force(controller, x):
+        u = controller(np.array(x, dtype=float))
+        assert u is not None and np.size(u) == 1, "controller(x) returns the force, one number"
+        return float(np.asarray(u, dtype=float).ravel()[0])
+
+    def run(controller, push, x0, seconds, hold=0.0):           # the nonlinear cart-pole, the force clipped
+        x, xs = np.array(x0, dtype=float), []
+        for _ in range(round(hold / dt)):                        # held still: the controller runs, nothing moves
+            force(controller, x)
         with np.errstate(all="ignore"):
-            for _ in range(steps):
-                u = float(np.clip(-(K @ np.append(x, z))[0], -20, 20))
-                z += dt * x[0]                                           # the controller integrates p
-                x = rk4_step(f, x, u + push, dt)
+            for _ in range(round(seconds / dt)):
+                u = float(np.clip(force(controller, x), -u_max, u_max))
+                x = rk4_step(lambda x, u: cartpole_dynamics(x, u), x, u + push, dt)
                 xs.append(x)
         return np.array(xs)
 
-    try:
-        K = fn(A, B, Q, R, 2.0, dt)
-    except ValueError as error:
-        raise AssertionError(f"lqr_infinite found no gain ({str(error)[:60]}...): the augmented system cannot be "
-                             "stabilised. Is z the integral of p (the first state), growing by dt p_t in a step?"
-                             ) from None
-    assert K is not None, "return the gain K_a, shape (1, 5)"
-    K = np.asarray(K, dtype=float)
-    assert K.shape == (1, 5), (
-        f"return a gain of shape (1, 5) for the state [p, theta, p_dot, theta_dot, z], got {K.shape}")
-    if abs(K[0, 4]) < 1e-9:
-        raise AssertionError("the gain on z is zero: LQR sees no reason to use z. Is z charged in the cost (q_int at "
-                             "z's place in Q_a), and does z keep its value from step to step (z_{t+1} = z_t + dt p_t)?")
-    if np.allclose(K, [[-145.836772, 171.361916, -57.493976, 38.439474, -3.606618]], rtol=1e-4):
-        raise AssertionError("that gain models z as advancing by p per step, z_(t+1) = z_t + p_t: z is an integral "
-                             "over time (m s), so one step of dt adds dt p_t. The controller's z grows 50 times slower "
-                             "than your model's, and the gains, sized for the wrong z, saturate the force")
-    for push in (2.0, -3.0):
-        xs = parked(K, push)
+    for push in (2.0, -3.0):                                     # 1. a steady push
+        xs = run(make(2.0), push, (0.3, 0.05, 0.0, 0.0), 15.0)
         assert np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.5, (
-            f"push {push} N: the pole falls under your gain {K.round(3)}. Is the fifth row of the augmented model "
-            "the step of z over dt, and does z leave the cart-pole's own four rows alone?")
+            f"push {push} N: the pole falls under your controller. Do the augmented model and the controller agree on "
+            "how z grows over one step, and is the force the law's -K_a [x, z]?")
+        if abs(xs[-1, 0]) > 0.05 and np.abs(xs[-1, 1:]).max() < 1e-3 and np.abs(xs[-50:, 0] - xs[-1, 0]).max() < 1e-3:
+            raise AssertionError(f"push {push} N: the cart parks {xs[-1, 0]:.2f} m away, as plain LQR does: the "
+                                 "integral does nothing. Is z charged in the cost, and does the controller keep it "
+                                 "between calls?")
         assert np.abs(xs[-1]).max() < 1e-3, (
-            f"push {push} N: after 15 s the state is {xs[-1].round(4)}; the integral must bring the cart back to p = 0 "
-            "(plain LQR parks it at d / K[0], 0.7 m away for 2 N)")
-    K_soft = np.asarray(fn(A, B, Q, R, 0.2, dt), dtype=float)
-    assert abs(K_soft[0, 4]) < abs(K[0, 4]), "a smaller q_int must give a weaker integral gain"
+            f"push {push} N: after 15 s the state is {xs[-1].round(4)}; the integral must bring the cart back to p = 0")
+    xs = run(make(2.0), 2.0, (1.0, 0.0, 0.0, 0.0), 20.0, hold=8.0)   # 2. held 1 m off for 8 s, then let go
+    assert np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.7 and np.abs(xs[-1]).max() < 1e-3, (
+        "held still 1 m off its mark for 8 s with your controller running, then let go: "
+        + ("the pole falls" if not (np.all(np.isfinite(xs)) and np.abs(xs[:, 1]).max() < 0.7) else
+           f"after 20 s the state is {xs[-1].round(3)}")
+        + ". While it was held, the force asked for went past 20 N and the integral kept growing (wound up); let go, "
+        "that stored integral throws the cart. While the force the law asks for is beyond +-u_max, z must not change")
+    drift = []                                                   # 3. the weight q_int sets how fast z acts
+    for q_int in (2.0, 0.2):
+        controller = make(q_int)
+        u = [force(controller, (0.05, 0.0, 0.0, 0.0)) for _ in range(50)]
+        drift.append(abs(u[-1] - u[0]))
+    assert drift[0] > 1e-3, (
+        "at a constant offset of 5 cm the force does not change over 50 calls: where is the integral?")
+    assert drift[1] < drift[0], (
+        f"at a constant offset the force drifts by {drift[1]:.3f} N in 50 calls with q_int = 0.2 and by "
+        f"{drift[0]:.3f} N with q_int = 2: a smaller weight on z must give a weaker integral")
 """,
-    [r"""$z$ is a fifth state, so the model needs a fifth row: in one step of $dt$, how does $z$ change, and does
-the force enter it? Then ask what LQR must see, besides the new $A$ and $B$, so that it bothers to drive $z$ to 0.""",
-     r"""In one step $z$ grows by $dt\,p$ (its rate is $p$; the force does not enter it, and $z$ does not move the
-cart-pole). The augmented system is $A_a = \begin{pmatrix} A & 0 \\ dt\, e_1^\top & 1 \end{pmatrix}$ with
-$e_1 = (1, 0, 0, 0)$, $B_a = \begin{pmatrix} B \\ 0 \end{pmatrix}$, $Q_a = \text{diag}(Q, q_\text{int})$; its steady
-gain is what 8.3 computed for the plain cart-pole.""",
+    [r"""Two parts. The design: $z$ is a fifth state, so the model needs a fifth row (in one step of $dt$, how does $z$
+change, and does the force enter it?), and LQR must see a reason to drive $z$ to 0. The controller: a closure, as
+`make_pid` was in P6.2, that keeps $z$ between calls and decides when not to integrate.""",
+     r"""$A_a = \begin{pmatrix} A & 0 \\ dt\, e_1^\top & 1 \end{pmatrix}$ with $e_1 = (1, 0, 0, 0)$,
+$B_a = \begin{pmatrix} B \\ 0 \end{pmatrix}$, $Q_a = \text{diag}(Q, q_\text{int})$; the steady gain is what 8.3
+computed for the plain cart-pole (`lqr_infinite`). The controller computes $u = -K_a\,[x, z]$, then advances $z$ by
+$dt\,p$, unless $|u| >$ `u_max`, when $z$ stays as it is (conditional integration, as in P6.2).""",
      r"""`A_a = np.zeros((5, 5)); A_a[:4, :4] = A; A_a[4, 0], A_a[4, 4] = dt, 1.0`;
-`B_a = np.vstack([B, np.zeros((1, 1))])`; `Q_a = np.zeros((5, 5)); Q_a[:4, :4] = Q; Q_a[4, 4] = q_int`; then
-`lqr_infinite(A_a, B_a, Q_a, R)[0]`."""],
+`B_a = np.vstack([B, np.zeros((1, 1))])`; `Q_a = np.zeros((5, 5)); Q_a[:4, :4] = Q; Q_a[4, 4] = q_int`;
+`K_a = lqr_infinite(A_a, B_a, Q_a, R)[0]`. Inside: `nonlocal z`, `u = float(-(K_a @ np.append(x, z))[0])`,
+`if abs(u) <= u_max: z += dt * x[0]`, `return u`."""],
     r"""
-def integral_lqr(A, B, Q, R, q_int, dt):
+def integral_controller(A, B, Q, R, q_int, dt, u_max):
     n = len(A)
     A_a = np.zeros((n + 1, n + 1))
     A_a[:n, :n] = A                                    # the cart-pole itself; z does not move it
-    A_a[n, 0], A_a[n, n] = dt, 1.0                     # z_{t+1} = z_t + dt p_t: the integral of the cart's position
+    A_a[n, 0], A_a[n, n] = dt, 1.0                     # z grows by dt p in a step: the integral of the cart's position
     B_a = np.vstack([B, np.zeros((1, B.shape[1]))])
     Q_a = np.zeros((n + 1, n + 1))
     Q_a[:n, :n], Q_a[n, n] = Q, q_int                  # charging for z is what makes LQR use it
-    return lqr_infinite(A_a, B_a, Q_a, R)[0]
-""", "integral_lqr")
+    K_a = lqr_infinite(A_a, B_a, Q_a, R)[0]
+    z = 0.0
+
+    def controller(x):
+        nonlocal z
+        u = float(-(K_a @ np.append(x, z))[0])
+        if abs(u) <= u_max:                            # no wind-up: the integral waits while the motor is saturated
+            z += dt * x[0]
+        return u
+
+    return controller
+""", "integral_controller")

@@ -139,8 +139,8 @@ Write `tool_holding_torques(chain, q, mass, r_hand)`.
 
 The tool's weight is a force at a point that is not `tcp`; `jacobian(chain, q)` describes motion *at* `tcp`. The
 tests attach the tool to MuJoCo's Panda and compare its bias forces with and without it, and time 20 calls of your
-function with 20 different tools: a formula takes a fraction of a millisecond, a MuJoCo model of the tool far
-longer.
+function with 20 different tools (under half a second: a formula takes milliseconds, a MuJoCo model of the tool
+built at every call takes seconds).
 """,
     r"""
 def tool_holding_torques(chain, q, mass, r_hand):
@@ -203,9 +203,10 @@ def _tests(fn):
     for k in range(20):                                                     # 20 calls, 20 different tools
         fn(chain, q, 0.5 + 0.1 * k, np.array([0.01 * k, -0.02, 0.05]))
     spent = time.perf_counter() - start
-    assert spent < 0.05, (
-        f"20 calls took {1000 * spent:.0f} ms: the answer is a formula (the weight as a wrench at tcp, through J^T), "
-        "which takes well under a millisecond. A MuJoCo model of the tool is how the tests judge it, not the task")
+    assert spent < 0.5, (
+        f"20 calls took {spent:.1f} s, where the weight as a wrench at tcp, through J^T, takes about 10 ms. If your "
+        "function builds a MuJoCo model of the tool, as the tests' judge does, that is the slow part: the judge is "
+        "how the tests check you, not the task")
 """,
     [r"""Replace the tool by what it does at `tcp`: a force (its weight) and a moment about `tcp` (the weight acting on
 the lever arm from `tcp` to the centre of mass). Six numbers, the wrench the tool applies to the hand. Then 7.1's
@@ -228,15 +229,17 @@ CELLS += practice_cells("P7.3", "The posture that pushes the hand", 2, "debug",
 A colleague combined operational-space control of the hand's **position** (the three linear rows of $J$) with a
 posture task, and wrote it the way Khatib's papers do, through the **dynamically consistent inverse** of $J$,
 $\bar J = M^{-1} J^\top \Lambda$, which satisfies $J \bar J = I$. The hand accelerates as asked while the posture
-torque is zero; with a posture torque, the elbow drags the hand along. Two bugs, both in the null-space part.
-Delete the first line, run the tests, find and fix both. (The package's `task_inertia`, `operational_space_torque`
-and `nullspace_projector` are switched off, here and inside `r101`, while the tests call your function.)
+torque is zero; with a posture torque, the elbow drags the hand along. Two bugs, both in the null-space part (one of
+them in $\bar J$, which the function also returns). Delete the first line, run the tests, find and fix both. (The
+package's `task_inertia`, `operational_space_torque` and `nullspace_projector` are switched off, here and inside
+`r101`, while the tests call your function.)
 
 * **Receives** the hand's position Jacobian `J` (3 × n), the mass matrix `M` (n × n), the hand acceleration wanted
   `a_task` (3) and a posture torque `tau_posture` (n).
-* **Returns** $J^\top \Lambda\, a_\text{task} + N \tau_\text{posture}$ (the caller adds the bias): the hand must
-  accelerate by exactly `a_task` at rest, the posture torque must not accelerate the hand at all, and a posture
-  torque that already leaves the hand alone must pass through unchanged.
+* **Returns** `(tau, J_bar)`: the torque $J^\top \Lambda\, a_\text{task} + N \tau_\text{posture}$ (the caller adds
+  the bias), with which the hand must accelerate by exactly `a_task` at rest, the posture torque must not
+  accelerate the hand at all, and a posture torque that already leaves the hand alone must pass through unchanged;
+  and the dynamically consistent inverse $\bar J$ (n × 3), which the tests check too.
 """,
     r"""
 def osc_with_posture(J, M, a_task, tau_posture):
@@ -245,7 +248,7 @@ def osc_with_posture(J, M, a_task, tau_posture):
     Lambda = np.linalg.inv(J @ M_inv @ J.T)                   # the hand's inertia, 3 x 3
     J_bar = J.T @ Lambda                                      # the dynamically consistent inverse of J
     N = np.eye(len(M)) - J_bar @ J                            # the projector for the posture torque
-    return J.T @ Lambda @ a_task + N @ tau_posture
+    return J.T @ Lambda @ a_task + N @ tau_posture, J_bar
 """,
     r"""
 def _tests(fn):
@@ -269,10 +272,11 @@ def _tests(fn):
         out = switched_off(lambda: fn(J, M, a, tau),
                            ["task_inertia", "operational_space_torque", "nullspace_projector"],
                            "the package's operational-space functions are switched off here: fix the lines instead")
-        assert out is not None, "return the joint torques"
-        out = np.asarray(out, dtype=float)
-        assert out.shape == (len(M),), f"return {len(M)} torques, got shape {out.shape}"
-        return out
+        assert out is not None and len(out) == 2, "return (tau, J_bar)"
+        tau, J_bar = (np.asarray(a, dtype=float) for a in out)
+        assert tau.shape == (len(M),), f"return {len(M)} torques, got shape {tau.shape}"
+        assert J_bar.shape == (len(M), len(J)), f"J_bar is ({len(M)}, {len(J)}), got shape {J_bar.shape}"
+        return tau, J_bar
 
     model, data = load_panda(torque_control=True)
     chain = panda_chain(model)
@@ -284,11 +288,20 @@ def _tests(fn):
         mujoco.mj_forward(model, data)
         M, J = mj_mass_matrix(model, data)[:7, :7], jacobian(chain, q)[:3]
         a_task = rng.normal(size=3)
-        hand = J @ np.linalg.solve(M, call(J, M, a_task, np.zeros(7)))  # the hand's acceleration at rest
+        tau, J_bar = call(J, M, a_task, np.zeros(7))
+        assert np.allclose(J @ J_bar, np.eye(3), atol=1e-6), (
+            f"pose {trial}: J J_bar must be the identity (J_bar is an inverse of J); yours gives\n"
+            f"{(J @ J_bar).round(3)}\nJ_bar = M^-1 J^T Lambda: the inverse inertia comes first")
+        free = np.linalg.svd(J)[2][3:]                                  # joint motions that do not move the hand
+        assert np.allclose(free @ M @ J_bar, 0, atol=1e-6), (
+            f"pose {trial}: your J_bar is an inverse of J, but not the dynamically consistent one: the joint motion "
+            "it gives must have no part along the null space of J in the metric of M (free^T M J_bar = 0), which is "
+            "what M^-1 J^T Lambda does and the pseudo-inverse does not")
+        hand = J @ np.linalg.solve(M, tau)                              # the hand's acceleration at rest
         assert np.allclose(hand, a_task, atol=1e-6), (
             f"pose {trial}: with no posture torque the hand accelerates by {hand.round(3)}, not by a_task "
             f"{a_task.round(3)}: Lambda = (J M^-1 J^T)^-1 and the task torque J^T Lambda a_task were right as given")
-        N = np.stack([call(J, M, np.zeros(3), e) for e in np.eye(7)], axis=1)   # your projector, column by column
+        N = np.stack([call(J, M, np.zeros(3), e)[0] for e in np.eye(7)], axis=1)   # your projector, column by column
         leak = J @ np.linalg.solve(M, N)                                # what posture torques do to the hand
         if np.abs(leak).max() > 1e-6:
             if np.abs(J @ np.linalg.solve(M, N.T)).max() < 1e-6:
@@ -303,19 +316,19 @@ def _tests(fn):
                     "projector for torques is not symmetric: check J_bar against its definition, M^-1 J^T Lambda")
             raise AssertionError(f"pose {trial}: a posture torque accelerates the hand by up to "
                                  f"{np.abs(leak).max():.3f} per N m: N must satisfy J M^-1 N = 0")
-        free = rng.normal(size=7)                                       # a torque that already leaves the hand alone
-        free -= J.T @ np.linalg.solve(J @ np.linalg.solve(M, J.T), J @ np.linalg.solve(M, free))
-        passed = call(J, M, np.zeros(3), free)
-        assert np.allclose(passed, free, atol=1e-6), (
+        unmoving = rng.normal(size=7)                                   # a torque that already leaves the hand alone
+        unmoving -= J.T @ np.linalg.solve(J @ np.linalg.solve(M, J.T), J @ np.linalg.solve(M, unmoving))
+        passed = call(J, M, np.zeros(3), unmoving)[0]
+        assert np.allclose(passed, unmoving, atol=1e-6), (
             f"pose {trial}: a posture torque that does not move the hand (J M^-1 tau = 0) must pass through N "
-            f"unchanged; it came out {np.abs(passed - free).max():.3f} N m different")
-        both = call(J, M, a_task, 5 * rng.normal(size=7))
+            f"unchanged; it came out {np.abs(passed - unmoving).max():.3f} N m different")
+        both = call(J, M, a_task, 5 * rng.normal(size=7))[0]
         assert np.allclose(J @ np.linalg.solve(M, both), a_task, atol=1e-6), (
             "with both terms the hand must still accelerate by exactly a_task")
 """,
     [r"""Delete the first line; the hand part passes, the posture part fails. A torque $\tau$ accelerates the hand at
 rest by $J M^{-1} \tau$, so the posture torque is harmless when $J M^{-1} N = 0$. Multiply out $J M^{-1} N$ for the
-colleague's $N$, and also check the claim $J \bar J = I$ for their $\bar J$.""",
+colleague's $N$, and check the claim $J \bar J = I$ for their $\bar J$.""",
      r"""Bug 1: $\bar J$ is $M^{-1} J^\top \Lambda$; the colleague dropped the $M^{-1}$, and then $J \bar J = J J^\top
 \Lambda \ne I$. Bug 2: $I - \bar J J$ is the null-space projector for joint *velocities* ($J(I - \bar J J)\dot q = 0$);
 torques need its transpose, $N = I - J^\top \bar J^\top$. Check: $J M^{-1} (I - J^\top \Lambda J M^{-1}) =
@@ -326,7 +339,7 @@ def osc_with_posture(J, M, a_task, tau_posture):
     Lambda = np.linalg.inv(J @ M_inv @ J.T)                   # the hand's inertia, 3 x 3
     J_bar = M_inv @ J.T @ Lambda                              # bug 1: weighted by the inverse inertia, J J_bar = I
     N = np.eye(len(M)) - J.T @ J_bar.T                        # bug 2: on torques, the transpose of I - J_bar J
-    return J.T @ Lambda @ a_task + N @ tau_posture
+    return J.T @ Lambda @ a_task + N @ tau_posture, J_bar
 """, "osc_with_posture")
 
 # ------------------------------------------------------------------------------------------------------ P7.4
