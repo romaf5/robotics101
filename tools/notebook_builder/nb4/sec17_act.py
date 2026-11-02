@@ -117,7 +117,7 @@ torch.set_num_threads(2)
 p17_n = scaled(100, 5)                                                  # evaluation episodes (5 in fast mode)
 print(f"training single-step cloning as in Part 16 (an MLP, {scaled(60, 2)} epochs, mean squared error, "
       "training seed 1): "
-      + ("about 3 to 5 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+      + ("about 3 to 6 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
          else "a second or two (fast mode) ..."))
 p17_bc, _, _, p17_bc_log = bc_train(p17_demos["obs"], p17_demos["action"], scaled(60, 2), 256, 1e-3, (256, 256),
                                     "cpu", seed=1, loss="mse")         # the settings of the shipped reach_bc.pt
@@ -328,7 +328,7 @@ from r101.envs.reach2d import collect_reach_demos
 
 p17_left_demos = collect_reach_demos(scaled(200, 10), seed=0, sides=(-1,))   # 200 demonstrations, all on the left
 print(f"training a ChunkMLP on {len(p17_left_demos['side'])} demonstrations, all on the left ({p17_epochs} epochs): "
-      + ("about 7 to 10 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+      + ("about 7 to 11 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
          else "a second or two (fast mode) ..."))
 p17_left_mlp, p17_left_norms, _ = act_train(p17_left_demos["obs"], p17_left_demos["action"],
                                             p17_left_demos["episode"], P17_H, epochs=p17_epochs,
@@ -397,7 +397,7 @@ chunks (1, 2, 4 and 8 steps, each run open loop to its end).
 
 CELLS.append(code(r"""
 print(f"training four more ChunkMLPs (chunks of 1, 2, 4 and 8 steps, {p17_epochs} epochs each): "
-      + ("about 25 to 30 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+      + ("about 25 to 35 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
          else "a few seconds (fast mode) ..."))
 p17_by_h = {}
 for h in (1, 2, 4, 8):

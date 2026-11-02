@@ -363,7 +363,7 @@ CELLS.append(code(r"""
 STAGES = ("above", "reached", "lifted", "success")
 EVAL_SEED = 12345                                                   # the layouts every shipped file was scored on
 n_live = scaled(10, 2)
-print(f"{n_live} evaluation episodes: about 2 to 3 s on the build machine's CPU, under load (a laptop may differ)")
+print(f"{n_live} evaluation episodes: about 2 to 4 s on the build machine's CPU, under load (a laptop may differ)")
 live = evaluate_pick(policy_300, n_live, seed=EVAL_SEED)
 shipped_300 = load_bc(hub.require("pick_bc_300.pt"), device=DEVICE)
 policy_300_shipped, metrics_300 = shipped_300[0], shipped_300[4]
@@ -531,7 +531,7 @@ if TRAIN:
 print(f"{source_20}: {config_20['episodes']} demonstrations; success {metrics_20['success']:.2f}, "
       f"parked {metrics_20['parked']:.2f} ({layouts_20} layouts)")
 n_side = scaled(12, 2)
-print(f"{n_side} episodes of the learner and {n_side} of the expert: about 6 to 9 s on the build machine's "
+print(f"{n_side} episodes of the learner and {n_side} of the expert: about 6 to 10 s on the build machine's "
       "CPU, under load (a laptop may differ)")
 runs_20 = evaluate_pick(policy_20, n_side, seed=EVAL_SEED)["episodes"]
 runs_expert = evaluate_pick(lambda features: np.zeros(4), n_side, seed=EVAL_SEED, expert=relabel,
@@ -674,7 +674,7 @@ its top face is 2 cm above its centre, and the fingertips reach 9 mm below the h
 
 CELLS.append(code(r"""
 n_stall = scaled(20, 2)
-print(f"{n_stall} evaluation episodes: about 4 to 6 s on the build machine's CPU, under load (a laptop may differ)")
+print(f"{n_stall} evaluation episodes: about 4 to 8 s on the build machine's CPU, under load (a laptop may differ)")
 runs_300 = evaluate_pick(policy_300_shipped, n_stall, seed=EVAL_SEED)["episodes"]
 stalls = [r for r in runs_300 if stalled(r)]
 low_stalls = [r for r in stalls if r["states"][-1, 2] - r["states"][-1, 6] < 0.03]     # under 3 cm above the centre
@@ -1293,7 +1293,7 @@ label at every state, which shows what the expert would say where DAgger's learn
 """))
 
 CELLS.append(code(r"""
-print(f"{len(runs_20)} episodes of DAgger's final policy, the expert labelling every state: about 5 to 7 s on the "
+print(f"{len(runs_20)} episodes of DAgger's final policy, the expert labelling every state: about 5 to 8 s on the "
       "build machine's CPU, under load (a laptop may differ)")
 env_dagger, rng_dagger = PickPlace(), np.random.default_rng(0)
 runs_dagger = []

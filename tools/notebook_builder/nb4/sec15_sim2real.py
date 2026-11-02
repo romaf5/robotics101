@@ -190,7 +190,7 @@ def pole_clip(runs, every=3):
     return frames
 
 
-print("drawing 84 frames: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
+print("drawing 84 frames: about 3 to 6 s on the build machine's CPU, under load (a laptop may differ)")
 sim_states, sim_commands = nominal_runs["nominal simulator"]
 real_states, real_commands = nominal_runs["the real robot"]
 show_video(pole_clip([(sim_states[:, 0], sim_commands[:, 0], NOMINAL["l"],
@@ -1196,7 +1196,7 @@ and robots (evaluation seeds 12345 and 777), since one draw can mislead.
 """))
 
 CELLS.append(code(r"""
-print("12 evaluations of 100 or 400 episodes: about 4 to 6 s on the build machine's CPU, under load "
+print("12 evaluations of 100 or 400 episodes: about 4 to 7 s on the build machine's CPU, under load "
       "(a laptop may differ)")
 pole_seeds = (POLE_SEED, 777)
 print(f"{'evaluation seeds ' + ' / '.join(map(str, pole_seeds)):32s}{'wide family (400)':>22s}"
@@ -1472,7 +1472,7 @@ def walk_15(who, params, n=8, steps=1000, film_steps=600, film_every=10, size=(2
     return fell_at, frames
 
 
-print("4 runs of 8 walkers for 8 s, 240 frames: about 11 to 13 s on the build machine's CPU, under load "
+print("4 runs of 8 walkers for 8 s, 240 frames: about 10 to 14 s on the build machine's CPU, under load "
       "(a laptop may differ)")
 panels, panel_falls = {}, {}
 for robot, params in WALKER_ROBOTS_15.items():
