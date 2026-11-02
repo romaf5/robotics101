@@ -2,7 +2,9 @@
 Usage: python assemble.py N [--practice] [--solutions] [--out PATH]
 
 --practice builds the notebook's practice companion, 0N_<name>_practice.ipynb, from the files
-practice/nbN/p*.py (in the order of their names); --solutions fills in the reference solutions of either."""
+practice/nbN/p*.py (in the order of their names); --solutions fills in the reference solutions of either.
+Without --out, --practice --solutions writes 0N_<name>_practice.solutions.ipynb (git ignores it), never the
+learner's working copy of the tasks."""
 import argparse, base64, copy, importlib, pathlib, sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -31,6 +33,14 @@ PRACTICE = pathlib.Path(__file__).resolve().parent / "practice"
 def practice_filename(n):
     """The practice notebook of notebook n: 01_geometry.ipynb -> 01_geometry_practice.ipynb."""
     return NOTEBOOKS[n][0].replace(".ipynb", "_practice.ipynb")
+
+
+def default_output(n, practice=False, solutions=False):
+    """The file assemble.py writes without --out: the notebook's own file; for a practice notebook's solutions
+    variant 0N_<name>_practice.solutions.ipynb, so that it never replaces the copy the learner works in."""
+    if not practice:
+        return NOTEBOOKS[n][0]
+    return practice_filename(n).replace(".ipynb", ".solutions.ipynb") if solutions else practice_filename(n)
 
 
 def practice_sections(n):
@@ -80,11 +90,11 @@ if __name__ == "__main__":
     ap.add_argument("n", type=int, choices=sorted(NOTEBOOKS))
     ap.add_argument("--practice", action="store_true", help="build the notebook's practice notebook of coding tasks")
     ap.add_argument("--solutions", action="store_true", help="fill in the reference solutions")
-    ap.add_argument("--out", default=None, help="output path (default: the notebook's file in the repo root)")
+    ap.add_argument("--out", default=None, help="output path (default: the notebook's file in the repo root; "
+                    "for --practice --solutions, 0N_<name>_practice.solutions.ipynb)")
     a = ap.parse_args()
     if a.practice and not practice_sections(a.n):
         ap.error(f"notebook {a.n} has no practice notebook yet; these do: {practice_notebooks()}")
-    default = practice_filename(a.n) if a.practice else NOTEBOOKS[a.n][0]
-    out = pathlib.Path(a.out) if a.out else ROOT / default
+    out = pathlib.Path(a.out) if a.out else ROOT / default_output(a.n, a.practice, a.solutions)
     nb = build(a.n, out, solutions=a.solutions, practice=a.practice)
     print(f"wrote {out} with {len(nb.cells)} cells")

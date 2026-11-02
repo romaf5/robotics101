@@ -150,3 +150,113 @@ def test_in_a_notebook_a_hint_is_shown_as_markdown_so_its_maths_renders(monkeypa
     Q.hint("P2.5")
     assert len(shown) == 1 and "Hint 2 of 2 for P2.5" in capsys.readouterr().out
     Q._HINTS.clear()
+
+
+@pytest.mark.parametrize("eid", [["P1.3"], ("P1.3",), 13, None, {"P1.3": 1}, b"P1.3"])
+def test_a_task_id_that_is_not_a_string_never_raises_and_shows_how_to_write_one(three_hints, capsys, eid):
+    Q.hint(eid)
+    out = capsys.readouterr().out
+    assert "hint('P1.3')" in out and "in quotes" in out and "nudge" not in out
+
+
+def test_hint_without_a_task_id_says_how_to_call_it(three_hints, capsys):
+    Q.hint()
+    assert "hint('P1.3')" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("eid, written", [("p1.3", "P1.3"), (" P1.3 ", "P1.3"), ("m2.1", "M2.1")])
+def test_a_mistyped_task_id_is_named_with_the_way_to_write_it(three_hints, capsys, eid, written):
+    # Not "run the check cell above first", which misleads when the check cell ran and the id was mistyped.
+    Q.hint(eid)
+    out = capsys.readouterr().out
+    assert f"no task {eid!r}: ids look like {written!r}" in out and "Run the" not in out and "nudge" not in out
+
+
+@pytest.mark.parametrize("eid", ["1.3", "P1", "hint 1", ""])
+def test_a_string_that_is_no_task_id_at_all_gets_the_shape_of_one(three_hints, capsys, eid):
+    Q.hint(eid)
+    out = capsys.readouterr().out
+    assert f"no task {eid!r}" in out and "'P1.3'" in out and "'M1.2'" in out and "Run the" not in out
+
+
+def test_a_numpy_integer_level_is_a_level(three_hints, capsys):
+    import numpy as np
+    Q.hint("P1.3", np.int64(2))
+    out = capsys.readouterr().out
+    assert "Hint 2 of 3" in out and "closer" in out
+    Q.hint("P1.3", np.float64(2.0))                                # not a whole-number type: the list of levels
+    assert "1 to 3" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("eid", [["e1"], {"e1": 1}])
+def test_solution_of_an_unhashable_id_never_raises(capsys, eid):
+    Q.solution(eid)
+    assert "Run the" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------- builds_on (mini-projects)
+@pytest.fixture
+def earlier_task_checked(capsys):
+    Q._CHECKED.clear()
+    def tests_m11(f):
+        print("M1.1's tests print nothing a later step should show")
+        assert f(2) == 4, "f(2) should be 4"
+    Q.check("M1.1", lambda x: 2 * x, tests_m11)
+    capsys.readouterr()
+    yield
+    Q._CHECKED.clear()
+
+
+def _later_step_done(x):
+    return x
+
+
+def _later_step_untouched(x):
+    raise NotImplementedError
+
+
+def _earlier_untouched(x):
+    raise NotImplementedError
+
+
+def test_builds_on_lets_a_later_step_run_once_the_earlier_one_passes(earlier_task_checked, capsys):
+    assert Q.builds_on("M1.1", lambda x: 2 * x, _later_step_done) is None
+    assert capsys.readouterr().out == ""                             # the earlier tests run silently
+
+
+def test_builds_on_names_the_earlier_step_when_it_fails_or_is_not_written(earlier_task_checked):
+    with pytest.raises(AssertionError, match="builds on M1.1, which does not pass its own tests yet: solve M1.1 first"):
+        Q.builds_on("M1.1", lambda x: x, _later_step_done)
+    with pytest.raises(AssertionError, match="builds on M1.1, which is not solved yet: solve M1.1 first"):
+        Q.builds_on("M1.1", _earlier_untouched, _later_step_done)
+    with pytest.raises(AssertionError, match="which is not solved yet"):
+        Q.builds_on("M1.1", None, _later_step_done)                   # the earlier cell never ran: no function yet
+    with pytest.raises(AssertionError, match="run the check cell of M9.1 first"):
+        Q.builds_on("M9.1", lambda x: x, _later_step_done)            # an earlier task never checked in this session
+
+
+def test_builds_on_leaves_an_untouched_step_not_implemented(earlier_task_checked):
+    # The learner variant as built: neither step is written, and the later one must say "not implemented yet" (its
+    # own call says so once the earlier step passes).
+    assert Q.builds_on("M1.1", lambda x: 2 * x, _later_step_untouched) is None
+    for earlier in (lambda x: x, _earlier_untouched, None):
+        with pytest.raises(NotImplementedError):
+            Q.builds_on("M1.1", earlier, _later_step_untouched)
+    with pytest.raises(NotImplementedError):
+        Q.builds_on("M9.1", lambda x: x, _later_step_untouched)
+
+
+def test_check_of_a_later_step_reports_the_earlier_step_it_builds_on(earlier_task_checked, capsys):
+    earlier = {"fn": lambda x: x}                                     # M1.1 as the learner left it: wrong
+
+    def tests_m12(fn):
+        Q.builds_on("M1.1", earlier["fn"], fn)
+        assert fn(3) == 3, "f(3) should be 3"
+
+    Q.check("M1.2", _later_step_done, tests_m12)
+    assert "[M1.2] FAIL: this step builds on M1.1" in capsys.readouterr().out
+    Q.check("M1.2", _later_step_untouched, tests_m12)
+    assert "[M1.2] not implemented yet" in capsys.readouterr().out
+    earlier["fn"] = lambda x: 2 * x                                   # M1.1 fixed: the step is judged on its own
+    Q.check("M1.2", _later_step_done, tests_m12)
+    assert "[M1.2] PASS" in capsys.readouterr().out

@@ -335,3 +335,16 @@ def test_assemble_command_line_writes_the_practice_notebook(tmp_path):
     nb = nbformat.read(str(out), as_version=4)
     assert any(c.metadata.get("practice", {}).get("role") == "starter" for c in nb.cells)
     assert f"wrote {out} with {len(nb.cells)} cells" in r.stdout
+
+
+def test_the_solutions_variant_of_a_practice_notebook_never_replaces_the_learners_copy():
+    # Without --out, `assemble.py 1 --practice --solutions` writes a file git ignores, not 01_geometry_practice.ipynb.
+    import fnmatch
+    assert assemble.default_output(1, practice=True) == "01_geometry_practice.ipynb"
+    assert assemble.default_output(1, practice=True, solutions=True) == "01_geometry_practice.solutions.ipynb"
+    assert assemble.default_output(1) == assemble.default_output(1, solutions=True) == "01_geometry.ipynb"  # as before
+    ignored = [line.strip() for line in (REPO / ".gitignore").read_text().splitlines()]
+    assert any(fnmatch.fnmatch("01_geometry_practice.solutions.ipynb", pattern) for pattern in ignored)
+    r = subprocess.run([sys.executable, str(REPO / "tools/notebook_builder/assemble.py"), "--help"],
+                       capture_output=True, text=True)
+    assert "practice.solutions.ipynb" in " ".join(r.stdout.split())

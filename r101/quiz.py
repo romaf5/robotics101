@@ -1,14 +1,22 @@
 """Quiz and exercise framework (answers are hashed so you can't peek by accident).
 
 The tasks of the practice notebooks also have progressive hints: hint(eid) prints the next one each time it is
-called, hint(eid, k) prints hint k, and after the last hint solution(eid) prints the reference solution."""
+called, hint(eid, k) prints hint k, and after the last hint solution(eid) prints the reference solution.  A step of
+a mini-project that builds on an earlier task starts its tests with builds_on(...), which re-runs that task's tests
+first, so that a mistake in the earlier step is reported as such."""
 import base64
+import contextlib
 import hashlib
+import io
+import numbers
+import re
 
 __all__ = ["register_quiz", "quiz", "answer", "score", "register_exercise", "check", "solution", "register_hints",
-           "hint"]
+           "hint", "builds_on"]
 
 _QUIZ, _EX, _SCORE, _HINTS = {}, {}, {"correct": 0, "attempted": 0}, {}
+_CHECKED = {}               # task id -> the tests its check cell ran most recently in this session (for builds_on)
+_TASK_ID = re.compile(r"[PM]\d+\.\d+")       # P<part>.<k> for a Part's task, M<project>.<step> for a mini-project
 
 
 def _dec(b64):
@@ -23,7 +31,7 @@ def register_quiz(qid, question, options, answer_hash, explanation_b64):
 
 def _missing(qid, table, kind):
     """True, after saying what to do, if `qid` was never registered (its cell has not run in this kernel)."""
-    if qid in table:
+    if isinstance(qid, str) and qid in table:      # a list or another unhashable value is simply not known
         return False
     print(f"Run the {kind} cell above first: {kind} {qid!r} is not known yet in this session "
           f"(a kernel restart forgets every cell that ran before it).")
@@ -78,6 +86,7 @@ def check(eid, fn, tests):
     """Run `tests(fn)` and report PASS, FAIL (assertion message), ERROR or not implemented.  For a task with hints
     (in a practice notebook), every report but a PASS also says how to ask for one."""
     stuck = f"  (stuck? hint('{eid}'))" if eid in _HINTS else ""
+    _CHECKED[eid] = tests
     try:
         if fn is None:
             raise NotImplementedError
@@ -111,11 +120,23 @@ def register_hints(eid, hints_b64):
     _HINTS[eid] = dict(hints=hints, shown=0)
 
 
-def hint(eid, level=None):
-    """Print the next hint of task `eid` (one more on each call), or hint number `level`.  Bad input never raises."""
+def hint(eid=None, level=None):
+    """Print the next hint of task `eid` (one more on each call), or hint number `level`.  Bad input never raises:
+    an id that is missing, not a string, or not written like one ('p1.1' for 'P1.1'), and a level that is not a
+    whole number from 1 to the number of hints are answered with what to type instead."""
+    if not isinstance(eid, str):
+        print(f"hint takes a task id in quotes, such as hint('P1.3'); got {eid!r}.")
+        return
     if eid not in _HINTS:
-        print(f"Run the check cell above first: the hints of task {eid!r} are not known yet in this session "
-              f"(a kernel restart forgets every cell that ran before it).")
+        written = eid.strip().upper()
+        if not _TASK_ID.fullmatch(eid) and _TASK_ID.fullmatch(written):
+            print(f"no task {eid!r}: ids look like {written!r}. Try hint({written!r}).")
+        elif not _TASK_ID.fullmatch(eid):
+            print(f"no task {eid!r}: ids look like 'P1.3' (task 3 of Part 1) or 'M1.2' (step 2 of mini-project 1), "
+                  f"as in the title of each task.")
+        else:
+            print(f"Run the check cell above first: the hints of task {eid!r} are not known yet in this session "
+                  f"(a kernel restart forgets every cell that ran before it).")
         return
     h = _HINTS[eid]
     n = len(h["hints"])
@@ -125,14 +146,45 @@ def hint(eid, level=None):
                   f"solution('{eid}') prints the reference solution.")
             return
         level = h["shown"] + 1
-    elif isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= n:
+    elif isinstance(level, bool) or not isinstance(level, numbers.Integral) or not 1 <= level <= n:
         print(f"{eid} has {n} hints, numbered 1 to {n}: hint('{eid}') prints the next one, "
               f"hint('{eid}', 1) the first.")
         return
+    level = int(level)                             # a NumPy integer (from a loop over np.arange) works as well
     h["shown"] = max(h["shown"], level)
     after = (f"That was the last hint; solution('{eid}') prints the reference solution." if level == n
              else f"Run hint('{eid}') again for the next one.")
     _show(f"Hint {level} of {n} for {eid}:\n\n{_dec(h['hints'][level - 1])}\n\n({after})")
+
+
+def builds_on(eid, earlier_fn, fn):
+    """The first line of the tests of a step that builds on the earlier task `eid` (a mini-project's M1.2 on M1.1):
+    run that task's tests, silently, against `earlier_fn`, the learner's current function of that task.  If they do
+    not pass, the step's own tests would blame the step's code for a mistake made earlier; instead this raises an
+    AssertionError that names the earlier task.  While `fn`, the step's own function, is still its starter (it still
+    raises NotImplementedError), the step reports "not implemented yet" instead, as an untouched task does."""
+    untouched = "NotImplementedError" in getattr(getattr(fn, "__code__", None), "co_names", ("NotImplementedError",))
+    tests = _CHECKED.get(eid)
+    if tests is None:
+        if untouched:
+            raise NotImplementedError
+        raise AssertionError(f"this step builds on {eid}: run the check cell of {eid} first (this session has not "
+                             f"run it yet), then this one again")
+    try:
+        if earlier_fn is None:
+            raise NotImplementedError
+        with contextlib.redirect_stdout(io.StringIO()):
+            tests(earlier_fn)
+    except NotImplementedError:
+        if untouched:
+            raise NotImplementedError from None
+        raise AssertionError(f"this step builds on {eid}, which is not solved yet: solve {eid} first, then run this "
+                             f"cell again") from None
+    except Exception:
+        if untouched:
+            raise NotImplementedError from None
+        raise AssertionError(f"this step builds on {eid}, which does not pass its own tests yet: solve {eid} first "
+                             f"(its check cell says what is wrong), then run this cell again") from None
 
 
 def _show(text):

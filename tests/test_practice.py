@@ -129,25 +129,38 @@ def _visible_text(nb):
     return "\n".join(parts)
 
 
+def _flat(text):
+    """Text with every run of white space (newlines included) made one space, in lower case: a hint reflowed into
+    another cell, a sentence of it quoted after a colon, or a line of code re-indented, reads the same."""
+    return " ".join(text.split()).lower()
+
+
 def _hidden_lines(t):
     """The lines of a task's solution that its starter does not already show, long enough to give something away:
-    each whole, and its code without the comment at its end."""
+    each whole, and its code without the comment at its end (white space flattened)."""
     starter = t["cells"]["starter"].source.splitlines()
-    shown = {line.strip() for line in starter} | {line.split("  #")[0].strip() for line in starter}
+    shown = {_flat(line) for line in starter} | {_flat(line.split("  #")[0]) for line in starter}
     lines = set()
     for line in t["solution"].splitlines():
-        for part in (line.strip(), line.split("  #")[0].strip()):
+        for part in (_flat(line), _flat(line.split("  #")[0])):
             if len(part) >= 30 and part not in shown:
                 lines.add(part)
     return sorted(lines)
 
 
+def _hint_sentences(h):
+    """The sentences of a hint long enough to give something away, white space flattened."""
+    return [s for s in re.split(r"(?<=[.;:?!])\s+", _flat(h)) if len(s) >= 40]
+
+
 def _assert_nothing_readable(nb, all_tasks, where):
-    text = _visible_text(nb)
+    text = _flat(_visible_text(nb))
     for tid, t in all_tasks.items():
         for k, h in enumerate(t["hints"], 1):
-            assert h not in text, f"{where}: hint {k} of {tid} is readable in plain text"
-        assert t["solution"] not in text, f"{where}: the solution of {tid} is readable in plain text"
+            assert _flat(h) not in text, f"{where}: hint {k} of {tid} is readable in plain text"
+            for sentence in _hint_sentences(h):
+                assert sentence not in text, f"{where}: a sentence of hint {k} of {tid} is readable: {sentence!r}"
+        assert _flat(t["solution"]) not in text, f"{where}: the solution of {tid} is readable in plain text"
         for line in _hidden_lines(t):
             assert line not in text, f"{where}: a line of the solution of {tid} is readable in plain text: {line!r}"
 
@@ -173,6 +186,28 @@ def test_a_solution_line_shown_anywhere_in_the_notebook_is_found():
     _assert_nothing_readable(nb, tasks(nb), "test")
     nb.cells.append(nbformat.v4.new_code_cell("print('first hint of this task')"))
     with pytest.raises(AssertionError, match="hint 1 of P1.1"):
+        _assert_nothing_readable(nb, tasks(nb), "test")
+
+
+def test_a_hint_or_a_solution_line_reflowed_into_another_cell_is_found():
+    # Copied text rarely keeps its line breaks: a hint pasted as one line, or one sentence of it, is still a leak.
+    hint = ("The four neighbours of a cell are one step up, down, left and right.\nThe `% n` glues the edges of\n"
+            "the square together, so the grid becomes a torus.")
+    cells = common.practice_cells("P1.1", "t", 1, "implement", "Count the regions.",
+                                  "def f():\n    raise NotImplementedError", "def _tests(f):\n    pass",
+                                  [hint, "second hint of this task"],
+                                  "def f():\n    for a, b in ((i - 1) % n, j), ((i + 1) % n, j):   # the four cells\n"
+                                  "        pass", "f")
+    nb = nbformat.v4.new_notebook(cells=cells)
+    _assert_nothing_readable(nb, tasks(nb), "test")
+    nb.cells.append(nbformat.v4.new_markdown_cell(" ".join(hint.split())))       # the whole hint, as one line
+    with pytest.raises(AssertionError, match="hint 1 of P1.1"):
+        _assert_nothing_readable(nb, tasks(nb), "test")
+    nb.cells[-1].source = "Remember: the `% n` glues the edges of the\nsquare together, so the grid becomes a torus."
+    with pytest.raises(AssertionError, match="a sentence of hint 1 of P1.1"):
+        _assert_nothing_readable(nb, tasks(nb), "test")
+    nb.cells[-1].source = "for a, b in ((i - 1) % n,   j),\n    ((i + 1) % n, j):"            # re-indented code
+    with pytest.raises(AssertionError, match="a line of the solution of P1.1"):
         _assert_nothing_readable(nb, tasks(nb), "test")
 
 
