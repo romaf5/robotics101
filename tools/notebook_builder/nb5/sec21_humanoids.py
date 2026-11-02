@@ -1568,7 +1568,7 @@ class TrackStandingStart(TrackingWalker):
     def _reset(self, i):
         VecWalker._reset(self, i)
 
-print("32 walkers × 600 control steps (4.8 s): about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)")
+print("32 walkers × 600 control steps (4.8 s): about 4 to 6 s on the build machine's CPU, under load (a laptop may differ)")
 env = TrackStandingStart(32, track_ref, max_pose_error=np.inf, seed=31)    # no episode ends by losing the reference
 obs, alive = env.reset(), np.ones(32, dtype=bool)
 reward, steps, fell_after = np.zeros(32), np.zeros(32), []
@@ -1609,7 +1609,7 @@ of 1.2) and ask it to follow:
 CELLS.append(code(r"""
 tempo_steps, tempo_n = scaled(500, 50), 8
 tempo_unmeasured = False                                     # a tempo whose landings could not be measured
-print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)")
+print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: about 4 to 6 s on the build machine's CPU, under load (a laptop may differ)")
 print(f"{'cycle':6s}   {'reference speed':>15s}   {'policy speed':>12s}   {'each foot lands every':>21s}   {'stride':>6s}   "
       f"{'reward per step':>15s}   lost the reference")
 for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk played this many times slower
