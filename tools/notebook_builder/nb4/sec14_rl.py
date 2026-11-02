@@ -1394,18 +1394,20 @@ spends energy in both cases (none of it is stored back here).
 
 Implement two functions.
 
-* `energy_penalty(torque, joint_rate, dt, weight)`: `torque` and `joint_rate` are NumPy arrays of shape `(N, 6)`,
-  one row per walker (or per recorded step), in N m and rad/s; `dt` is the control step in seconds; `weight` is a
-  positive number per joule. Return the reward term, an array of shape `(N,)`: for each row, the energy the six
-  motors spend during the control step, times `weight`, as a penalty.
-* `energy_weight(joules_per_step, return_per_step, share)`: the weight to give that term so that, added to a reward,
-  it takes `share` of the return, a positive fraction such as 0.1 (the table above would print it as −10.0%).
-  `joules_per_step` is the energy the motors spend in a control step, on average; `return_per_step` is the reward
-  per step without the energy term. Count the share as the table counts a penalty's: the term over the whole return,
-  this term included.
+* `energy_penalty(torque, joint_rate, dt, weight)`: the reward term that charges `weight`, a positive number per
+  joule, for every joule the six motors spend in a control step of `dt` seconds. `torque` and `joint_rate` are NumPy
+  arrays of shape `(N, 6)`, one row per walker (or per recorded step), in N m and rad/s. Return the term of each row,
+  an array of shape `(N,)`.
+* `energy_weight(torque, joint_rate, dt, terms, steps, share)`: the weight at which that term, added to the reward
+  at every control step, takes `share` of the return: a positive fraction such as 0.1, which the table above would
+  print as −10.0%. Count the share as the table counts a penalty's: the term over the whole return, this term
+  included. The other arguments describe a set of episodes, as the cells above describe the walk's: `torque` and
+  `joint_rate` hold every control step recorded in them, one row per step, and `dt` is the control step (as in
+  `motors14`); `terms` holds each term of the reward per episode, on average, and `steps` the number of control
+  steps per episode, on average (as `terms14` and `steps14`). Return one number.
 
-The tests check the term's sign and scale, then the share your weight gives on the walk of 14.6, with the torques
-and joint rates recorded above (`motors14`). The cell after the exercise puts both functions to work on that walk.
+The tests check `energy_penalty` on three made-up walkers, then `energy_weight` on a made-up record whose energy and
+return are known, and on the walk of 14.6. The cell after the exercise puts both functions to work on that walk.
 """,
     r"""
 def energy_penalty(torque, joint_rate, dt, weight):
@@ -1413,7 +1415,7 @@ def energy_penalty(torque, joint_rate, dt, weight):
     raise NotImplementedError
 
 
-def energy_weight(joules_per_step, return_per_step, share):
+def energy_weight(torque, joint_rate, dt, terms, steps, share):
     # YOUR CODE HERE
     raise NotImplementedError
 """,
@@ -1441,54 +1443,118 @@ def _tests(fns):
         "step)")
     assert out[0] <= 0, ("a penalty can only lower the reward: return minus weight times the energy (yours is "
                          f"{out[0]:+.4f})")
-    work = (torque[0] * rate[0]).sum() * 0.008 * 0.5          # signed work, as if braking gave energy back
-    assert not np.isclose(out[0], -work), (
-        "your term counts a braking joint (torque and rate of opposite signs) as giving energy back. A motor spends "
-        "energy when it brakes too: take the absolute value of each joint's power before adding them up")
-    assert not np.isclose(out[0], -np.abs(torque[0] * rate[0]).sum() * 0.5), (
-        "that is power (W) times the weight, not energy: multiply by dt for the energy of one control step (J)")
+    driving = rate.copy()
+    driving[0, [1, 2, 4]] *= -1          # the first walker's three braking joints turned round: now every motor drives
+    assert np.isclose(np.asarray(energy_penalty(torque, driving, 0.008, 0.5), dtype=float)[0], out[0]), (
+        "your term does not charge a braking joint (torque and rate of opposite signs) as it charges a driving one: "
+        "the first walker's term changed when its three braking joints were turned round to drive at the same "
+        "speeds. A motor spends energy when it brakes too: take the absolute value of each joint's power before "
+        "adding them up")
+    quarter = np.asarray(energy_penalty(torque, rate, 0.002, 0.5), dtype=float)
+    assert not np.isclose(quarter[0], out[0]), (
+        "that is power (W) times the weight, not energy: your term stays the same when the control step dt is a "
+        "quarter as long. Multiply by dt for the energy of one control step (J)")
     assert np.isclose(out[0], -0.94), (f"expected -0.94 for the first walker (its motors spend 1.88 J in the 8 ms "
                                        f"step, and the weight is 0.5 per joule); got {out[0]:.4f}")
     out2 = np.asarray(energy_penalty(torque, rate, 0.008, 1.5), dtype=float)
     assert np.isclose(out2[0], 3 * out[0]), "the penalty should grow in proportion to the weight"
-    out3 = np.asarray(energy_penalty(torque, rate, 0.002, 0.5), dtype=float)
-    assert np.isclose(out3[0], out[0] / 4), "the energy of a step grows in proportion to its length dt"
+    assert np.isclose(quarter[0], out[0] / 4), "the energy of a step grows in proportion to its length dt"
 
-    # energy_weight: motors that spend 2 J a step, a reward of 3 a step without the term, a quarter asked for
-    w = energy_weight(2.0, 3.0, 0.25)
-    assert w is not None, "energy_weight: return the weight"
-    w = float(np.asarray(w))
-    assert np.isfinite(w), f"energy_weight: the weight must be a finite number, not {w}"
-    assert w > 0, (f"energy_weight: the weight is a positive number per joule; energy_penalty puts in the minus sign "
-                   f"(yours is {w:+.4f})")
-    right = 0.25 * 3.0 / (2.0 * 1.25)
-    assert not np.isclose(w, 0.25 * 3.0 / 2.0), (
+    # energy_weight on a made-up record: four episodes of 150 control steps of 10 ms, recorded as motors14 is (the 149
+    # steps after which each episode still runs), with the motors at steps of four kinds. On average its motors spend
+    # 180 J in an episode, and an episode returns 360 without the energy term.
+    kinds_t = np.array([[40.0, -24.0, 15.0, 30.0, -20.0, 12.0], [-6.0, 7.0, 4.0, 8.0, 16.0, -5.5],
+                        [30.0, 25.0, -14.0, -20.0, 11.0, 8.0], [-14.0, 20.0, 6.5, -18.0, 3.5, -4.0]])    # N m
+    kinds_q = np.array([[1.6, 1.5, 2.0, -0.8, -1.4, -1.5], [1.5, 2.0, -1.5, 1.5, -0.5, -2.0],
+                        [1.5, 0.8, 2.5, 0.8, 2.0, -1.5], [1.5, -0.5, 2.0, -0.5, -2.0, -2.5]])           # rad/s
+    torque, rate = np.tile(kinds_t, (149, 1)), np.tile(kinds_q, (149, 1))
+    terms = {"forward": 240.0, "alive": 75.0, "clock": 60.0, "effort": -9.0, "flight": -1.5, "upright": -4.5}
+
+    def weight(*args):
+        w = energy_weight(*args)
+        assert w is not None, "energy_weight: return the weight"
+        assert not isinstance(w, (tuple, list, dict)) and np.ndim(w) == 0, (
+            f"energy_weight: return one number, the weight (yours: {type(w).__name__}"
+            + (f" of shape {np.shape(w)})" if hasattr(w, "shape") else ")"))
+        w = float(w)
+        assert np.isfinite(w), f"energy_weight: the weight must be a finite number, not {w}"
+        assert w > 0, (f"energy_weight: the weight is a positive number per joule; energy_penalty puts in the minus "
+                       f"sign (yours is {w:+.4f})")
+        return w
+
+    before = torque.copy(), rate.copy(), dict(terms)
+    w = weight(torque, rate, 0.01, terms, 150.0, 0.25)
+    assert np.array_equal(torque, before[0]) and np.array_equal(rate, before[1]) and terms == before[2], (
+        "energy_weight: the inputs were changed in place")
+    twice = weight(np.concatenate([torque, torque]), np.concatenate([rate, rate]), 0.01, terms, 150.0, 0.25) / w
+    stronger = weight(2 * torque, rate, 0.01, terms, 150.0, 0.25) / w      # every torque doubled
+    quick = weight(torque, rate, 0.005, terms, 150.0, 0.25) / w            # the same motions, control steps of 5 ms
+    longer = weight(torque, rate, 0.01, terms, 300.0, 0.25) / w            # the same return, episodes of 300 steps
+    near = lambda a, b: np.isclose(a, b, rtol=1e-4)
+    assert not (near(stronger, 0.5) and near(twice, 0.5) and near(quick, 2)), (
+        "energy_weight: given the same record twice (the same motors at every step, twice as many rows), your weight "
+        "halves. You used the energy of the whole record, which holds every recorded step of several episodes. The "
+        "term is paid at every control step and the terms are counted per episode: compare energy and return on the "
+        "same footing")
+    assert not (near(stronger, 0.5) and near(twice, 1) and near(longer, 0.5) and near(quick, 1)), (
+        "energy_weight: with control steps half as long (the same torques and joint rates, so every step spends half "
+        "the energy, for the same return per step), your weight stays the same, where the same share takes twice the "
+        "weight. You compared the energy per second (the power) with the return per control step, or turned the "
+        "weight into one per joule per second: the term is paid at every control step, like the other terms")
+    assert not (near(stronger, 0.5) and near(twice, 1) and near(longer, 0.5) and near(quick, 4)), (
+        "energy_weight: with control steps half as long (every step spends half the energy, for the same return per "
+        "step), your weight grows four times, where the same share takes twice the weight. You turned the return into "
+        "a return per second and compared it with the energy of a control step: count both over the same stretch of "
+        "time")
+    assert not (near(stronger, 0.5) and near(twice, 1) and near(quick, 2) and near(longer, 1)), (
+        "energy_weight: with the same return per episode spread over twice as many control steps (each step then "
+        "earns half as much, and spends the same energy), your weight stays the same, where the same share takes half "
+        "the weight. You compared the return of a whole episode (terms holds each term per episode) with the energy of "
+        "one control step")
+    assert not (near(stronger, 0.5) and near(twice, 1) and near(quick, 2) and near(longer, 0.25)), (
+        "energy_weight: with the same return per episode spread over twice as many control steps, your weight falls "
+        "to a quarter, where the same share takes half the weight. You compared the energy of a whole episode with "
+        "the return of one control step: count both over the same stretch of time")
+    cost = w * 180.0                     # what your term costs in an episode of the made-up record
+    assert not near(cost / 360.0, 0.25), (
         "energy_weight: at your weight the term costs a quarter of the return without it. But adding the term lowers "
         "the return, and the share is of the return it is part of (as in the table above: every term over the sum of "
         "all of them, this one included)")
-    assert not np.isclose(w, 0.25 * 3.0 / (2.0 * 0.75)), (
+    assert not near(cost / (360.0 + cost), 0.25), (
         "energy_weight: you added the term's cost to the return. A penalty lowers the return: with the term in it, "
-        "the return per step is return_per_step minus what the term costs")
-    assert not any(np.isclose(w, right * k) for k in (0.008, 1 / 0.008)), (
-        "energy_weight: your weight is off by a factor of 125, the number of 8 ms control steps in a second. "
-        "joules_per_step and return_per_step are both counted per control step, so the weight needs no conversion "
-        "to seconds: a weight per joule gives the same share whichever stretch of time energy and return are both "
-        "counted over")
-    assert np.isclose(w, right), (
-        f"energy_weight(2.0, 3.0, 0.25): expected 0.3 per joule (the term then costs 0.6 a step, a quarter of the "
-        f"2.4 left of the return), got {w:.4f}")
+        "the return is the return without it minus what the term costs")
+    assert near(cost / (360.0 - cost), 0.25), (
+        f"energy_weight on the made-up record (an episode returns 360 without the term, and its motors spend 180 J), "
+        f"asked for a quarter: expected 0.4 per joule (the term then costs 72 per episode, a quarter of the 288 left "
+        f"of the return), got {w:.4f}")
+    assert near(twice, 1), (f"energy_weight: the same record given twice (the same motors at every step, twice as "
+                            f"many rows) should give the same weight; yours went from {w:.4f} to {w * twice:.4f}")
+    assert near(stronger, 0.5), (
+        f"energy_weight: with every torque doubled (twice the energy at every step, for the same return), the same "
+        f"share takes half the weight; yours went from {w:.4f} to {w * stronger:.4f}")
+    assert near(quick, 2), (
+        f"energy_weight: with control steps half as long (the same torques and joint rates: every step spends half "
+        f"the energy, for the same return per step), the same share takes twice the weight; yours went from {w:.4f} "
+        f"to {w * quick:.4f}")
+    assert near(longer, 0.5), (
+        f"energy_weight: with the same return per episode over twice as many control steps (each step earns half as "
+        f"much, and spends the same energy), the same share takes half the weight; yours went from {w:.4f} to "
+        f"{w * longer:.4f}")
 
-    # on the walk of 14.6: your two functions together, on the recorded torques and joint rates
-    torque, rate, dt = motors14["torque"], motors14["rate"], motors14["dt"]
-    joules = np.abs(torque * rate).sum(axis=1).mean() * dt          # J the walk's motors spend per control step
-    per_step = sum(terms14.values()) / steps14                      # the walk's return per step, without the term
+    # on the walk of 14.6 (motors14, terms14, steps14), and on a record as long with the made-up motors under the
+    # walk's control step and rewards: the same share of the same return costs the same, whichever motors pay it
+    walk_t, walk_q, walk_dt = motors14["torque"], motors14["rate"], motors14["dt"]
+    other_t, other_q = np.resize(kinds_t, walk_t.shape), np.resize(kinds_q, walk_q.shape)
     for share in (0.02, 0.25):
-        w = float(np.asarray(energy_weight(joules, per_step, share)))
-        term = np.asarray(energy_penalty(torque, rate, dt, w), dtype=float).mean()   # your term per step, on the walk
-        got = -term / (per_step + term)
-        assert np.isclose(got, share, rtol=1e-3), (
-            f"on the walk of 14.6 ({joules:.3f} J and a return of {per_step:.3f} per step), asked for {share:.0%}: at "
-            f"your weight {w:.4g} per joule your term costs {-term:.4f} per step, {got:.2%} of the return with it")
+        w_walk = weight(walk_t, walk_q, walk_dt, terms14, steps14, share)
+        w_other = weight(other_t, other_q, walk_dt, terms14, steps14, share)
+        paid = -np.sum(energy_penalty(walk_t, walk_q, walk_dt, w_walk))
+        paid_other = -np.sum(energy_penalty(other_t, other_q, walk_dt, w_other))
+        assert np.isclose(paid, paid_other, rtol=1e-4), (
+            f"on the walk of 14.6, asked for {share:.0%}: the walk's motors and the made-up ones, under the walk's "
+            f"control step and rewards, should pay the same for the same share of the same return. At your weights "
+            f"({w_walk:.4g} and {w_other:.4g} per joule) your term costs {paid:.2f} over the walk's {len(walk_t):,} "
+            f"recorded steps and {paid_other:.2f} over as many steps of the made-up motors")
 """,
     r"""
 def energy_penalty(torque, joint_rate, dt, weight):
@@ -1496,9 +1562,12 @@ def energy_penalty(torque, joint_rate, dt, weight):
     return -weight * power * dt                           # J per control step, as a penalty
 
 
-def energy_weight(joules_per_step, return_per_step, share):
-    # the term costs w J per step and the return becomes R - w J; asking that w J = share * (R - w J):
-    return share * return_per_step / (joules_per_step * (1 + share))
+def energy_weight(torque, joint_rate, dt, terms, steps, share):
+    joules = -np.mean(energy_penalty(torque, joint_rate, dt, 1.0))   # J per control step, over the recorded steps
+    reward = sum(terms.values()) / steps                             # the return per control step, without the term
+    # the term costs w * joules per step, and the return per step becomes reward - w * joules; asking that
+    # w * joules = share * (reward - w * joules):
+    return share * reward / (joules * (1 + share))
 """, "(energy_penalty, energy_weight)")
 
 CELLS.append(md(r"""
@@ -1520,7 +1589,7 @@ try:                                                         # your two function
     return14 = total14 / steps14                             # the walk's return per step, without an energy term
     print(f"\nthe walk's return per step without an energy term: {return14:.3f}")
     for share14 in (0.01, 0.1, 0.4):
-        weight14 = energy_weight(joules14, return14, share14)
+        weight14 = energy_weight(motors14["torque"], motors14["rate"], motors14["dt"], terms14, steps14, share14)
         term14 = np.mean(energy_penalty(motors14["torque"], motors14["rate"], motors14["dt"], weight14))
         print(f"your energy_weight for {share14:.0%}: {weight14:.4f} per joule; the term then costs {-term14:.3f} per "
               f"step, {term14 / (return14 + term14):+.1%} of the return")
