@@ -1388,9 +1388,9 @@ CELLS.append(md(r"""
 * **The learning rate mattered**, and the file records it (the two rows of candidates). At Part 14's 3e-4 the final
   policy met the acceptance bars (reward per step at least 0.6, speed within 20 %, 80 % of episodes run to the end)
   on one seed of four: two of the others ran none of their acceptance episodes to the end. At 1e-4 all four met them.
-  The training logs, summarised in `tools/train/README.md`, add that a smaller learning rate makes such a collapse
-  rarer, not impossible: one 1e-4 seed lost the reference in most of its training episodes for a while late in
-  training and then recovered, so a rerun may land differently. The shipped policy is the 1e-4 seed printed above,
+  The training logs, summarised in `tools/train/README.md`, add that a smaller learning rate makes a collapse during
+  training rarer, not impossible: one 1e-4 seed lost the reference in most of its training episodes for a while late
+  in the run and then recovered, so a rerun may land differently. The shipped policy is the 1e-4 seed printed above,
   chosen (the README says) by a rule fixed before the candidates were measured.
 
 Now watch it walk, with the reference drawn as the ghost: the reference's pose at the walker's phase, its torso put
@@ -1517,6 +1517,7 @@ of 1.2) and ask it to follow:
 
 CELLS.append(code(r"""
 tempo_steps, tempo_n = scaled(500, 50), 8
+tempo_unmeasured = False                                     # a tempo whose landings could not be measured
 print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: a few seconds")
 print(f"{'cycle':6s}   {'reference speed':>15s}   {'policy speed':>12s}   {'each foot lands every':>21s}   {'stride':>6s}   "
       f"{'reward per step':>15s}   lost the reference")
@@ -1546,6 +1547,10 @@ for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk p
     print(f"{float(tempo['period']):.2f} s   {tempo['qvel'][:, 0].mean():11.2f} m/s   "
           f"{distance.sum() / (steps.sum() * env.dt):8.2f} m/s   {tempo_landing:>21s}   {tempo_stride:>6s}   "
           f"{reward.sum() / steps.sum():15.2f}   {lost:>13d} of {tempo_n}")
+    tempo_unmeasured = tempo_unmeasured or not tempo_periods
+if tempo_unmeasured:                                         # only when the run is cut short (fast mode)
+    print(f"(none): in these runs of {tempo_steps} control steps ({tempo_steps * env.dt:.2f} s, less than a cycle) no foot "
+          "lands twice,\n        so there is no time between landings to print, and no stride; fast mode shortens the run")
 """))
 
 CELLS.append(md(r"""

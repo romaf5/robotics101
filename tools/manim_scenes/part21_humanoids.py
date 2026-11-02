@@ -36,6 +36,7 @@ torch.set_num_threads(1)
 
 # ---- the G1: facts, a picture, and the push thresholds of the notebook's 21.4
 G1, _G1_DATA = load_g1()
+G1.light_castshadow[:] = False      # the software renderer draws stray shadow-map streaks; no shadows in any picture
 G1_FACTS = g1_info(G1)
 ZC = G1_FACTS["com_height"]
 OMEGA = np.sqrt(9.81 / ZC)
@@ -98,11 +99,29 @@ assert round(PD_PUSH) == 5 and round(DAMPED_PUSH) == 9                    # "sur
 
 # the rebound: a shove a little above the largest survived, filmed by the camera that follows the robot
 REBOUND_J, REBOUND_FPS = 5.5, 12
-REBOUND = stand(G1, g1_fresh(), 5.5, 300.0, 5.0, push=(0.5, [REBOUND_J, 0.0, 0.0]), record_fps=REBOUND_FPS)
-REBOUND_FRAME_DT = round(1 / (REBOUND_FPS * G1.opt.timestep)) * G1.opt.timestep   # s of simulation per frame
+_rebound = g1_fresh()
+REBOUND = stand(G1, _rebound, 5.5, 300.0, 5.0, push=(0.5, [REBOUND_J, 0.0, 0.0]), record_fps=REBOUND_FPS)
+_every = round(1 / (REBOUND_FPS * G1.opt.timestep))                      # simulation steps per film frame
+REBOUND_FRAME_DT = _every * G1.opt.timestep                               # s of simulation per frame
 _torso_x = REBOUND["xy"][:, 0] - REBOUND["xy"][0, 0]
 assert PD_PUSH < REBOUND_J and REBOUND["fell"]                            # just above what it survives, it falls
 assert _torso_x.max() > 0.03 and _torso_x[-1] < 0                         # "springs back and falls backwards"
+# stand() stops at its fall criterion (the torso below 60 % of its height), with the body in mid-air; the same joint
+# PD runs on, filmed at the same rate, until the body lies still on the floor
+_joints = G1.actuator_trnid[:, 0]
+_qadr, _vadr = G1.jnt_qposadr[_joints], G1.jnt_dofadr[_joints]
+_q_hold = g1_fresh().qpos[_qadr].copy()
+REBOUND_FRAMES = list(REBOUND["frames"])
+_k_stop = len(REBOUND["t"]) - 1                                           # the step at which stand() stopped
+for _k in range(_k_stop, _k_stop + round(2.0 / G1.opt.timestep)):
+    if _k % _every == 0 and _k > _k_stop:                                 # stand() filmed the steps before
+        REBOUND_FRAMES.append(render(G1, _rebound, "track", PIC_W, PIC_H))
+        if np.abs(_rebound.qvel).max() < 0.05:
+            break
+    _tau = 300.0 * (_q_hold - _rebound.qpos[_qadr]) - 5.0 * _rebound.qvel[_vadr]
+    _rebound.ctrl[:] = np.clip(_tau, G1.actuator_ctrlrange[:, 0], G1.actuator_ctrlrange[:, 1])
+    mujoco.mj_step(G1, _rebound)
+assert np.abs(_rebound.qvel).max() < 0.05 and _rebound.xpos[G1.body("torso_link").id, 2] < 0.15   # lying still
 
 # ---- act 1: the pendulum
 T_FALL = np.arccosh(0.2 / 0.01) / OMEGA
@@ -326,9 +345,9 @@ def p1(x, z=0.0):
     return np.array([X1 + S1 * x, FLOOR_1 + S1 * z, 0.0])
 
 
-def pendulum(x, p, xi=None, v=0.0):
+def pendulum(x, p, xi=None, v=0.0, body=1.0, marker=1.0):
     """The COM at x over the ZMP at p (metres, along x), moving at v (m/s), with the capture point xi drawn when
-    given."""
+    given; body and marker are the opacities of the moving body (strut, push, COM, speed) and of the marker."""
     com, zmp = p1(x, ZC), p1(p)
     strut = Line(zmp, com, color=INK, stroke_width=4)
     push = Arrow(zmp, zmp + 0.42 * (com - zmp) / np.linalg.norm(com - zmp), buff=0, color=F_C, stroke_width=6,
@@ -339,7 +358,15 @@ def pendulum(x, p, xi=None, v=0.0):
     speed = Arrow(com + 0.16 * RIGHT, com + (0.16 + max(length, 0.05)) * RIGHT, buff=0, color=INK, stroke_width=5,
                   max_tip_length_to_length_ratio=0.35)
     speed.set_opacity(1.0 if length > 0.08 else 0.0)
-    return VGroup(strut, push, Dot(com, radius=0.16, color=INK), Dot(zmp, radius=0.1, color=F_C), mark, speed)
+    com_dot = Dot(com, radius=0.16, color=INK)
+    if body < 1.0:
+        strut.set_stroke(opacity=body)
+        for m in (push, com_dot):
+            m.set_opacity(body)
+        speed.set_opacity(body if length > 0.08 else 0.0)
+    if marker < 1.0:
+        mark.set_opacity(marker if xi is not None else 0.0)
+    return VGroup(strut, push, com_dot, Dot(zmp, radius=0.1, color=F_C), mark, speed)
 
 
 S3, FLOOR_3, X3 = 2.9, -2.8, -3.5                                         # act 3: the walker's scale and place
@@ -369,12 +396,13 @@ def reach_drawing(fig, x_base):
                 stroke_width=10)
     body = VGroup(*[Line(at(j[k]), at(j[k + 1]), color=INK, stroke_width=6) for k in (0, 1, 2, 3, 4)])
     head = Circle(radius=0.07 * S_R, color=INK, stroke_width=6).move_to(at(fig["head"]))
-    outside = not fig["sole"][0] <= fig["com"][0] <= fig["sole"][1]
-    com = Dot(at(fig["com"]), radius=0.12, color=F_C if outside else INK)
-    plumb = DashedVMobject(Line(at(fig["com"]), at([fig["com"][0], 0.0])), num_dashes=14).set_stroke(
-        F_C if outside else INK, width=3)
-    foot_of = Dot(at([fig["com"][0], 0.0]), radius=0.07, color=F_C if outside else INK)
-    return VGroup(sole, body, head, plumb, foot_of, com)
+    com = Dot(at(fig["com"]), radius=0.12, color=INK)
+    plumb = DashedVMobject(Line(at(fig["com"]), at([fig["com"][0], 0.0])), num_dashes=14).set_stroke(INK, width=3)
+    foot_of = Dot(at([fig["com"][0], 0.0]), radius=0.07, color=INK)
+    past = max(fig["sole"][0] - fig["com"][0], fig["com"][0] - fig["sole"][1], 0.0)   # m outside the sole
+    ring = Circle(radius=0.17, color=EMPH, stroke_width=4).move_to(foot_of)  # lit as the COM leaves the sole
+    ring.set_stroke(opacity=min(1.0, past / 0.03))
+    return VGroup(sole, body, head, plumb, foot_of, com, ring)
 
 
 class Part21(R101Scene):
@@ -500,12 +528,18 @@ class Part21(R101Scene):
             self.play(FadeIn(xi_tag), Indicate(rest[4], color=X_C, scale_factor=1.6), run_time=1.2)
 
         def shove(ratio, zmp_from=TOE):
+            """A shove's motion; a runaway fades out as it leaves the stage (the marker past 0.7 m, the body from
+            0.35 m) and ends where the body reaches 0.7 m."""
             x_path, v_path = SHOVES[ratio]
+            xi_path = capture_point(x_path, v_path, ZC)
+            last = min(len(SHOVE_T) - 1, int(np.searchsorted(x_path, 0.7)))
 
             def build(alpha):
-                k = int(alpha * (len(SHOVE_T) - 1))
-                return pendulum(min(x_path[k], 0.7), zmp_from,
-                                xi=min(capture_point(x_path[k], v_path[k], ZC), 0.7), v=min(v_path[k], 1.2))
+                k = int(alpha * last)
+                return pendulum(x_path[k], zmp_from, xi=xi_path[k], v=min(v_path[k], 1.2),
+                                body=np.clip((0.7 - x_path[k]) / 0.35, 0.0, 1.0),
+                                marker=np.clip((xi_path[last] - xi_path[k]) / (xi_path[last] - 0.7), 0.0, 1.0)
+                                if xi_path[last] > 0.7 else 1.0)
             return build
 
         start_1 = shove(1.0)(0.0)
@@ -543,7 +577,7 @@ class Part21(R101Scene):
                             label(f"{value:.1f} N·s", size=26, color=INK).next_to(bar, RIGHT, buff=0.15)))
         heading = label("largest forward shove: bound and measured", size=28, color=INK).move_to([2.6, 2.3, 0])
         film = ImageMobject(G1_PICTURE).scale_to_fit_height(3.0).move_to([-4.25, -0.45, 0])
-        rgba = [np.dstack([f, np.full(f.shape[:2], 255, np.uint8)]) for f in REBOUND["frames"]]
+        rgba = [np.dstack([f, np.full(f.shape[:2], 255, np.uint8)]) for f in REBOUND_FRAMES]
         torso = on_picture(film, TORSO_PIXEL)
         push_arrow = Arrow(torso + 1.1 * LEFT, torso + 0.15 * LEFT, buff=0, color=F_C, stroke_width=7,
                            max_tip_length_to_length_ratio=0.3).set_opacity(0.0)
@@ -648,7 +682,7 @@ class Part21(R101Scene):
         titles = VGroup(label("hands only", size=28, color=INK).move_to([bases[False] + 0.5, 2.1, 0]),
                         label("centre of mass first, then hands", size=28, color=INK).move_to([bases[True] + 0.5, 2.1, 0]))
         goal_tag = label("hands' target", size=26, color=X_C).next_to(goals[0], RIGHT, buff=0.2)
-        past = label(f"centre of mass {100 * REACH_PAST_TOES:.0f} cm past the toes", size=26, color=F_C)
+        past = label(f"centre of mass {100 * REACH_PAST_TOES:.0f} cm past the toes", size=26, color=EMPH)
         past.move_to([bases[False] + 0.7, FLOOR_R - 0.55, 0])
         over = label("centre of mass over the feet", size=26, color=INK).move_to([bases[True] + 0.5, FLOOR_R - 0.55, 0])
         with self.say("The same rule decides how a humanoid reaches. Ask only for the hands, and the body leans "
