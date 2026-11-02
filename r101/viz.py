@@ -141,6 +141,21 @@ def render(model, data, camera=None, width=480, height=360):
     return r.render().copy()
 
 
+def render_with_ghost(model, data, ghost, camera=None, width=480, height=360, rgba=(0.95, 0.95, 0.95, 0.4)):
+    """Render data as render() does, with the moving bodies of a second state of the same model, ghost (an MjData
+    whose positions are computed), drawn into the same picture in one translucent colour rgba: a reference motion
+    over the robot that follows it. The camera follows data, not the ghost."""
+    import mujoco
+    r = _renderer(model, width, height)
+    r.update_scene(data, camera=-1 if camera is None else camera)  # starts the scene afresh
+    first = r.scene.ngeom
+    mujoco.mjv_addGeoms(model, ghost, mujoco.MjvOption(), mujoco.MjvPerturb(), mujoco.mjtCatBit.mjCAT_DYNAMIC,
+                        r.scene)
+    for g in range(first, r.scene.ngeom):
+        r.scene.geoms[g].rgba[:] = rgba
+    return r.render().copy()
+
+
 def render_depth(model, data, camera=None, width=480, height=360):
     """Depth image as (H, W) float32 metres along the camera's viewing axis; np.inf where nothing is in view."""
     r = _renderer(model, width, height, depth=True)

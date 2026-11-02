@@ -548,3 +548,225 @@ def gait_measures(rec, skip=125, min_air=8):
     out["no_fall"] = 1.0 - rec["fell"].mean()
     out["return"] = rec["reward"].sum(0).mean()
     return {k: float(v) for k, v in out.items()}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Motion tracking (notebook 5, Part 21): instead of describing a gait with a reward of many terms, show the robot
+# one and pay it for following. record_reference turns a walking policy's gait into a reference motion (one gait
+# cycle as a function of the clock's phase, played slower); TrackingWalker pays a walker tracking_reward for being
+# where the reference is, starts its episodes in the reference's own states at random phases, ends them when the
+# pose drifts too far, and draws the reference as a ghost over the walker.
+#
+# Pasting into a notebook: _periodic_interp, record_reference, tracking_reward, TrackingWalker and
+# make_tracking_walker need, besides what VecWalker needs, VecWalker itself; TrackingWalker.render imports
+# r101.viz.render_with_ghost.
+# ---------------------------------------------------------------------------------------------------------------
+__all__ += ["record_reference", "tracking_reward", "TrackingWalker", "make_tracking_walker"]
+
+
+def _periodic_interp(samples, stride, phase):
+    """samples (K, D) of one cycle at the phases k / K, read at phase (any shape, in cycles, wrapped into [0, 1)) by
+    linear interpolation, (..., D); between the last sample and the next cycle's first, column 0 (the distance x
+    since phase 0) runs on to one stride instead of jumping back to 0."""
+    K = len(samples)
+    after = samples[:1].copy()
+    after[0, 0] = stride  # the next cycle's first sample, a stride further on
+    extended = np.concatenate([samples, after])
+    position = np.mod(np.asarray(phase, dtype=np.float64), 1.0) * K
+    k = np.minimum(np.floor(position).astype(np.int64), K - 1)  # (a phase of -1e-20 wraps to exactly 1.0)
+    w = (position - k)[..., None]
+    return (1.0 - w) * extended[k] + w * extended[k + 1]
+
+
+def record_reference(policy, steps=1000, slow=1.5, env=None, skip=250):
+    """A reference motion for TrackingWalker: the gait of `policy` (observations (N, obs_dim) -> actions (N, 6)) as
+    one gait cycle, played `slow` times slower.
+
+    The policy runs for `steps` control steps in each walker of env (a VecWalker with a gait clock; by default 8
+    nominal walkers with the default clock, seed 0), and every whole gait cycle after the first `skip` steps (2 s by
+    default: the walk has settled) of every walker, up to its first fall or time limit, is read off at the phases
+    j / K0 of the clock (K0 = gait_period / dt samples per cycle, by linear interpolation in time) and averaged:
+    a walk locked to its clock repeats each cycle closely, and the mean is one smooth cycle (the little by which it
+    misses closing on itself is spread evenly over it). That cycle is then resampled at K = gait_period · slow / dt
+    phases, one per control step of the slowed motion.
+
+    Returns a dict:
+      phase (K,): k / K, the phases of the samples;
+      qpos (K, 9): [x, z, pitch, right hip, knee, ankle, left hip, knee, ankle] at each phase, x being the distance
+        (m) travelled since phase 0, z the torso height (m), the rest in rad;
+      qvel (K, 9): their rates (m/s, rad/s), divided by slow;
+      joints (K, 6), height (K,), pitch (K,) and speed (K,): the same numbers by name (speed = qvel[:, 0], the
+        torso's forward speed);
+      period (s): the slowed cycle's duration, source_period · slow; source_period (s): the clock's period in env;
+      slow; dt (s): the control step; stride (m): the distance covered in one cycle, the same at any speed of
+      playing; cycles: the number of cycles averaged.
+    Playing slower keeps every pose at its phase and divides every rate by slow. The slowed motion is then the same
+    sequence of poses, not a motion recorded from a slower walker: the tracking policy has to find the torques that
+    produce it. For a walk with a foot always on the floor that is possible (more time over each stance foot); a
+    flight phase played slower would ask the robot to stay in the air longer than gravity allows.
+    """
+    env = VecWalker(8, seed=0) if env is None else env
+    if not env.gait_period:
+        raise ValueError("record_reference needs a walker with a gait clock: the reference's phase is the clock's")
+    obs = env.reset()
+    phase0, rate = env.phase.copy(), env.dt / env.gait_period  # the clock advances by rate each step
+    ended_at = np.full(env.n_envs, steps)  # the step at which each walker's first episode ended
+    states = []
+    for t in range(steps):
+        obs, _, terminated, truncated, _ = env.step(np.clip(np.asarray(policy(obs), dtype=np.float64), -1.0, 1.0))
+        ended_at = np.where((terminated | truncated) & (ended_at == steps), t, ended_at)
+        states.append(env._state(range(env.n_envs)))  # [qpos, qvel] after step t (a new episode where one ended)
+    states = np.array(states)  # (steps, N, 18)
+    K0 = int(round(env.gait_period / env.dt))
+    cycles = []
+    for i in range(env.n_envs):
+        n = ended_at[i]  # rows 0 .. n - 1 belong to the first episode
+        if n <= skip:
+            continue
+        u = phase0[i] + rate * (np.arange(n) + 1)  # the unwrapped phase each row reached
+        first, last = np.ceil(u[skip]), np.floor(u[n - 1])  # whole cycles only
+        C = int(last - first)
+        if C < 1:
+            continue
+        grid = first + np.arange(C * K0 + 1) / K0
+        s = np.stack([np.interp(grid, u[:n], states[:n, i, j]) for j in range(18)], axis=1)
+        c = s[np.arange(C)[:, None] * K0 + np.arange(K0 + 1)]  # (C, K0 + 1, 18): each with the next one's start
+        c[..., 0] -= c[:, :1, 0]  # x since each cycle's start
+        cycles.append(c)
+    if not cycles:
+        raise ValueError(f"no walker completed a whole gait cycle after the first {skip} steps without falling")
+    mean = np.concatenate(cycles).mean(axis=0)  # (K0 + 1, 18); its last row is the mean start of the next cycle
+    stride = float(mean[K0, 0])
+    # The cycles vary a little, so their mean ends a little away from where it starts: spread that gap evenly over
+    # the cycle (a few mm or mrad), and the cycle closes on itself.
+    gap = mean[K0] - mean[0]
+    gap[0] = 0.0  # x ends a stride on, as it should
+    mean = mean[:K0] - gap * (np.arange(K0) / K0)[:, None]
+    K = int(round(env.gait_period * slow / env.dt))
+    phase = np.arange(K) / K
+    state = _periodic_interp(mean, stride, phase)
+    qpos, qvel = state[:, :9], state[:, 9:] / slow
+    return {"phase": phase, "qpos": qpos, "qvel": qvel, "joints": qpos[:, 3:], "height": qpos[:, 1],
+            "pitch": qpos[:, 2], "speed": qvel[:, 0], "period": env.gait_period * slow,
+            "source_period": env.gait_period, "slow": slow, "dt": env.dt, "stride": stride,
+            "cycles": int(sum(len(c) for c in cycles))}
+
+
+def tracking_reward(q, q_ref, v, v_ref, z, z_ref, q_dot, q_dot_ref):
+    """The tracking reward (N,) and its weighted terms {name: (N,)}: how closely each walker is where the reference
+    motion is. Each term is its weight times exp(−scale · squared error): exactly its weight with no error, smaller
+    the larger the error, and never negative. The sum lies in [0, 1] and is 1 only for a perfect match; since every
+    step earns something, ending an episode early never pays.
+    q, q_ref (N, 7): the torso's pitch and the six joint angles (rad), the walker's and the reference's (the pitch is
+    the pose of the body the legs hang from); v, v_ref (N,): forward speed (m/s); z, z_ref (N,): torso height (m);
+    q_dot, q_dot_ref (N, 7): the rates of q (rad/s)."""
+    terms = {
+        # the pose, most of the reward: halved by 0.35 rad² of squared error (0.22 rad on each of the seven angles)
+        "pose": 0.6 * np.exp(-2.0 * ((q - q_ref) ** 2).sum(-1)),
+        # the forward speed: halved 0.26 m/s off
+        "speed": 0.2 * np.exp(-10.0 * (v - v_ref) ** 2),
+        # the torso height: halved 0.13 m off
+        "height": 0.1 * np.exp(-40.0 * (z - z_ref) ** 2),
+        # the angles' rates: halved by 6.9 (rad/s)² of squared error (1 rad/s on each of the seven)
+        "rates": 0.1 * np.exp(-0.1 * ((q_dot - q_dot_ref) ** 2).sum(-1)),
+    }
+    return sum(terms.values()), terms
+
+
+class TrackingWalker(VecWalker):
+    """n_envs planar walkers paid for following a reference motion (record_reference's dict, or the arrays of a
+    file it was saved to: 0-d arrays are read as numbers).
+
+    Observation: VecWalker's 19 numbers, with the gait clock driven by the reference: its period is the reference's
+    (1.2 s for walker_nominal's walk played 1.5 times slower) and its phase the reference's phase, so the policy
+    knows where in the motion it should be. There is no second phase input: the existing clock is that phase. This
+    keeps VecWalker.mirror_obs valid (it moves the clock half a period on and swaps the legs, and half a cycle on
+    the reference's left leg does what its right leg did) and with it ppo_train's symmetry loss.
+    Reward per step: tracking_reward of the state the step reached against the reference at the phase it reached,
+    in [0, 1]; VecWalker's walking reward (reward_weights) is not used. last_terms holds the four weighted terms.
+    Early termination: besides leaving VecWalker's healthy range, an episode ends (terminated) when the pose error
+    Σ (q − q_ref)² over the pitch and the six joint angles reaches max_pose_error (rad²; 1.0 by default, where the
+    pose term has fallen to 0.6 e⁻² = 0.08): the walker has lost the reference and what follows teaches nothing.
+    After each step pose_error (N,) holds that error, and lost (N,) is True where an episode ended only because of
+    it (the walker was still in the healthy range).
+    Reference-state initialisation: each episode starts at a random phase of the reference (uniform over the cycle,
+    the clock's own draw), in the reference's state at that phase (positions and velocities, x = 0), every number
+    perturbed uniformly by up to ±INIT_NOISE. The policy thus meets every part of the motion from the first episode
+    on, instead of learning the cycle from one starting pose.
+    render() draws the reference's pose as a translucent ghost over the walker.
+    """
+
+    MAX_POSE_ERROR = 1.0  # rad²: Σ (q − q_ref)² at which an episode ends
+
+    def __init__(self, n_envs, reference, params=None, frame_skip=4, episode_steps=1000, action_mode="torque",
+                 max_pose_error=MAX_POSE_ERROR, seed=0):
+        self.reference = {k: np.asarray(v).item() if np.ndim(v) == 0 else np.asarray(v) for k, v in reference.items()}
+        self._samples = np.concatenate([self.reference["qpos"], self.reference["qvel"]], axis=1)  # (K, 18)
+        self.max_pose_error = max_pose_error
+        self.pose_error, self.lost = np.zeros(n_envs), np.zeros(n_envs, bool)
+        super().__init__(n_envs, params=params, frame_skip=frame_skip, episode_steps=episode_steps,
+                         action_mode=action_mode, gait_period=self.reference["period"], seed=seed)
+        self.reward_weights = None  # VecWalker's walking reward is replaced: see reward()
+
+    def reference_state(self, phase):
+        """[qpos, qvel] (..., 18) of the reference at phase (a number or an array, in cycles), linearly interpolated
+        between its samples; qpos[0] is the distance x travelled since phase 0."""
+        return _periodic_interp(self._samples, self.reference["stride"], phase)
+
+    def reference_pose(self, phase):
+        """qpos (9,) of the reference at a phase, or (N, 9) at an array of N phases: the pose to draw as a ghost."""
+        return self.reference_state(phase)[..., :9]
+
+    def _reached(self, phase):
+        """The clock's phase one control step after phase (as VecWalker.step advances it)."""
+        return (phase + self.dt / self.gait_period) % 1.0
+
+    def _reset(self, i):
+        """VecWalker's reset of environment i (new parameters if drawn, bookkeeping, a random phase of the clock),
+        then reference-state initialisation: the reference's state at that phase, with a little noise."""
+        super()._reset(i)
+        m, d, rng = self.models[i], self.datas[i], self.start_rngs[i]
+        start = self.reference_state(self.phase[i])
+        start[0] = 0.0  # every episode starts at x = 0
+        d.qpos[:] = start[:9] + rng.uniform(-self.INIT_NOISE, self.INIT_NOISE, m.nq)
+        d.qvel[:] = start[9:] + rng.uniform(-self.INIT_NOISE, self.INIT_NOISE, m.nv)
+        mujoco.mj_forward(m, d)
+
+    def _healthy(self, state):
+        """VecWalker's healthy range, and the pose within max_pose_error of the reference's at the phase reached;
+        sets pose_error and lost."""
+        reference = self.reference_state(self._reached(self.phase))
+        self.pose_error = ((state[:, 2:9] - reference[:, 2:9]) ** 2).sum(axis=1)
+        healthy = super()._healthy(state)
+        self.lost = healthy & (self.pose_error >= self.max_pose_error)
+        return healthy & ~self.lost
+
+    def reward(self, speed, healthy, pitch, torque, contact, phase):
+        """Reward (N,) and its weighted terms: tracking_reward of the state each walker reached against the reference
+        at the phase it reached. VecWalker.step passes the forward speed over the step and the clock's phase at the
+        step's start; the walking reward's other inputs (healthy, pitch, torque, contact) are not used."""
+        ref = self.reference_state(self._reached(phase))
+        state = np.nan_to_num(self._state(range(self.n_envs)), nan=0.0, posinf=0.0, neginf=0.0)
+        return tracking_reward(state[:, 2:9], ref[:, 2:9], speed, ref[:, 9], state[:, 1], ref[:, 1],
+                               state[:, 11:18], ref[:, 11:18])
+
+    def render(self, index=0, width=480, height=360, ghost=True):
+        """(height, width, 3) uint8 image of walker `index` from the tracking camera. With ghost, the reference's
+        pose at the walker's phase is drawn over it, translucent, with its torso at the walker's own forward position:
+        wherever the two differ, the ghost shows where the limbs should be."""
+        if not ghost:
+            return super().render(index, width, height)
+        from r101.viz import render_with_ghost  # (the module's own imports give only render)
+        m, d = self.models[index], self.datas[index]
+        g = mujoco.MjData(m)
+        g.qpos[:] = self.reference_pose(self.phase[index])
+        g.qpos[0] = d.qpos[0]
+        mujoco.mj_kinematics(m, g)
+        return render_with_ghost(m, d, g, "track", width, height)
+
+
+def make_tracking_walker(config, reference, n_envs, seed=0, params=None):
+    """A TrackingWalker built from a checkpoint's config and its reference: the settings the config names among
+    action_mode, frame_skip, episode_steps and max_pose_error; TrackingWalker's own defaults for the others."""
+    names = ("action_mode", "frame_skip", "episode_steps", "max_pose_error")
+    return TrackingWalker(n_envs, reference, params=params, seed=seed, **{k: config[k] for k in names if k in config})
