@@ -121,8 +121,8 @@ once standing on the floor.
 CELLS.append(code(r"""
 def g1_swing_legs(lift):
     '''Swing both hips forward (0.8 rad) and bend both knees (0.8 rad) and back, over 0.4 s, with joint PD, starting
-    `lift` metres above the standing pose. Returns the pelvis's and the COM's displacement at every step, and the
-    largest number of contacts seen.'''
+    `lift` metres above the standing pose. Returns the pelvis's and the COM's displacement read after every step, the
+    largest number of contacts seen, and how far the COM dropped by the end.'''
     data = g1_fresh()
     data.qpos[2] += lift
     mujoco.mj_forward(g1_model, data)
@@ -139,22 +139,32 @@ def g1_swing_legs(lift):
         mujoco.mj_step(g1_model, data)
         pelvis.append(data.xpos[pelvis_id] - pelvis0); com.append(data.subtree_com[pelvis_id] - com0)
         contacts = max(contacts, data.ncon)
-    return np.array(pelvis), np.array(com), contacts
+    mujoco.mj_forward(g1_model, data)        # mj_step filled subtree_com before its last step: bring it up to date
+    return np.array(pelvis), np.array(com), contacts, com0[2] - data.subtree_com[pelvis_id, 2]
 
 for lift, where in [(2.0, "in the air"), (0.0, "on the floor")]:
-    pelvis, com, contacts = g1_swing_legs(lift)
+    pelvis, com, contacts, drop = g1_swing_legs(lift)
     print(f"{where:12s}: contacts {contacts}; along x the pelvis moved between {1000 * pelvis[:, 0].min():+6.1f} and "
           f"{1000 * pelvis[:, 0].max():+5.1f} mm, the COM between {1000 * com[:, 0].min():+6.2f} and {1000 * com[:, 0].max():+6.2f} mm")
     if lift > 0:
-        print(f"{'':12s}  the COM dropped {-com[-1, 2]:.3f} m in 0.4 s; a stone dropped from rest falls ½ g t² = "
-              f"{0.5 * 9.81 * 0.4**2:.3f} m")
+        print(f"{'':12s}  the COM dropped {drop:.4f} m in 0.4 s (read straight after the last mj_step: {-com[-1, 2]:.4f} m)")
+        print(f"{'':12s}  a stone dropped from rest falls ½ g t² = {0.5 * 9.81 * 0.4**2:.4f} m; stepped by semi-implicit "
+              f"Euler with dt = {1000 * g1_model.opt.timestep:.0f} ms, ½ g t² + ½ g t dt = "
+              f"{0.5 * 9.81 * 0.4 * (0.4 + g1_model.opt.timestep):.4f} m")
 """))
 
 CELLS.append(md(r"""
 **What to notice.** In the air the pelvis moves by centimetres (the legs swing forward, so the pelvis goes back), yet
-the COM moves by a few hundredths of a millimetre, and drops like a stone (the few millimetres between the two printed
-drops come from the simulator's 2 ms time step). No contact, no way to move the COM. On the floor the same leg motion
-moves the COM by about ten centimetres: the feet pushed on the floor and the floor pushed back.
+the COM moves by a few hundredths of a millimetre, and drops like a stone. No contact, no way to move the COM. On the
+floor the same leg motion moves the COM by about ten centimetres: the feet pushed on the floor and the floor pushed
+back.
+
+Two habits of the simulator show in the drop. MuJoCo steps by **semi-implicit Euler**: each 2 ms step first updates
+the velocity, then moves the position with that new velocity, which adds $\tfrac12 g\,t\,dt$ to a free fall: the
+measured drop matches that sum to a fraction of a millimetre, not $\tfrac12 g t^2$ alone. And `mj_step` computes the
+quantities derived from the positions (`xpos`, `subtree_com`, contacts) at its start, from the state before it
+integrates, so a value read straight after `mj_step` is one step old (the reading in brackets); `mj_forward` brings
+them up to date.
 
 Where does the floor push? A foot touches the floor at several points (the G1's soles have four small contact
 spheres each), and the floor pushes up at each. Their total acts at one point on the floor, the **centre of
@@ -308,8 +318,9 @@ for k, ratio in enumerate([0.8, 1.0, 1.2]):
     print(f"push speed {v0:.3f} m/s, capture point {100 * xi:5.2f} cm ahead (toes at {100 * G1_TOE_AHEAD:.2f} cm): the COM {outcome}")
 ax.axhline(100 * G1_TOE_AHEAD, color=MUTED, ls="--", lw=1, label="tip of the toes")
 ax.set_ylim(-10, 30)
-finish(ax, "After a push forward: the ZMP held at the toes", "time (s)", "COM ahead of where it started (cm)")
-ax.legend(loc="upper left")
+finish(ax, "After a push forward: the ZMP held at the toes", "time (s)", "COM ahead of where it started (cm)",
+       legend=False)
+ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
 plt.show()
 """))
 
@@ -360,7 +371,8 @@ CELLS += exercise_cells("21.1",
 ### Exercise 21.1 · Where the floor must push
 
 Implement `zmp_from_com(com, dt, z_c, g=9.81)`. `com` is an array `(T, 2)` of the COM's horizontal position $(x, y)$
-in metres, sampled every `dt` seconds; `z_c` is the COM's height. Return the ZMP $(p_x, p_y)$ of the linear inverted
+in metres, sampled every `dt` seconds; `z_c` is the COM's height and `g` the acceleration of gravity (m/s²; the
+tests also try another planet's). Return the ZMP $(p_x, p_y)$ of the linear inverted
 pendulum at the samples that have a neighbour on both sides, an array `(T - 2, 2)`: row `k` of your result belongs to
 sample `k + 1` of `com`.
 
@@ -413,6 +425,18 @@ def _tests(fn):
                              "one at the ends of an array)")
     assert np.allclose(got, p, atol=2e-4), (
         "a COM falling away from a fixed ZMP p should give back p at every sample (here p = [0.04, -0.03]); "
+        f"your largest error is {np.abs(got - p).max():.4f} m")
+
+    # the same fall under Mars's gravity: g is an argument, and the ZMP depends on it
+    g_mars = 3.71
+    x, _ = lipm_exact(x0, v0, p, z_c, t, g=g_mars)
+    got = np.asarray(fn(x, dt, z_c, g=g_mars), dtype=float)
+    acc = (x[2:] - 2 * x[1:-1] + x[:-2]) / dt**2
+    if got.shape == acc.shape and np.allclose(got, x[1:-1] - z_c / 9.81 * acc, atol=2e-4):
+        raise AssertionError("use the g you are given: called with g = 3.71 (on Mars), your ZMP is the one for the "
+                             "Earth's g, about 9.8; the ZMP is p = x - (z_c / g) a with the argument g")
+    assert np.allclose(got, p, atol=2e-4), (
+        "with g = 3.71 (on Mars) a COM falling away from a fixed ZMP p should still give back p at every sample; "
         f"your largest error is {np.abs(got - p).max():.4f} m")
 """,
     r"""
@@ -701,15 +725,24 @@ print(f"forward : survives {g1_threshold_forward[0]:.3f} N·s, falls at {g1_thre
 """))
 
 CELLS.append(md(r"""
-Then backward, and sideways (towards the robot's left):
+Then backward:
 """))
 
 CELLS.append(code(r"""
-print(f"{2 * G1_BISECT} simulations of 5.5 s of the G1: about 5 s on a laptop CPU")
-g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_largest_push([-1, 0, 0]),
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on a laptop CPU")
+g1_threshold_backward = g1_largest_push([-1, 0, 0])
+print(f"backward: survives {g1_threshold_backward[0]:.3f} N·s, falls at {g1_threshold_backward[1]:.3f} N·s")
+"""))
+
+CELLS.append(md(r"""
+And sideways (towards the robot's left):
+"""))
+
+CELLS.append(code(r"""
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on a laptop CPU")
+g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_threshold_backward,
                  "sideways": g1_largest_push([0, 1, 0])}
-for name in ("backward", "sideways"):
-    print(f"{name:8s}: survives {g1_thresholds[name][0]:.3f} N·s, falls at {g1_thresholds[name][1]:.3f} N·s")
+print(f"sideways: survives {g1_thresholds['sideways'][0]:.3f} N·s, falls at {g1_thresholds['sideways'][1]:.3f} N·s")
 """))
 
 CELLS.append(md(r"""
@@ -847,13 +880,13 @@ quaternion included). Two details matter in practice:
 * **Joint limits are not tasks**, and the projector knows nothing about them. A joint that sits on its limit and that
   the step would push further is frozen for that step: its column is taken out of every Jacobian and the step is
   solved again with the joints that can still move. (Clipping the angles alone is not enough: the clipped joint then
-  breaks task 1 behind the projector's back, and the soles drift.)
+  breaks task 1 behind the projector's back. A cell below measures what that does to the soles.)
 * **The second pseudo-inverse is damped more** ($\lambda$ = 0.05, the damping of Part 4's `ik_dls`). When the wrists'
   goals conflict with task 1, $J_2 N_1$ becomes nearly singular, and an almost undamped inverse would ask for
   enormous steps in the directions task 1 barely leaves free.
 
 The robot starts with its knees bent a little, as humanoids usually stand: in the keyframe they are straight, within
-0.09 rad of their limit.
+a tenth of a radian of their limit (printed below).
 """))
 
 CELLS.append(code(r"""
@@ -882,9 +915,10 @@ def wbc_damped_pinv(J, damping=1e-3):
     '''Jᵀ (J Jᵀ + λ² I)⁻¹ with λ = damping: the pseudo-inverse of Part 4, kept finite near singular configurations.'''
     return J.T @ np.linalg.inv(J @ J.T + damping**2 * np.eye(len(J)))
 
-def wbc_reach(wrist_goals, balance, steps=200, k_posture=0.05):
+def wbc_reach(wrist_goals, balance, steps=200, k_posture=0.05, freeze=True):
     '''Move the G1 kinematically (no physics) from g1_ready() until its wrists reach wrist_goals ((2, 3), world),
-    soles fixed and, with balance, the COM held over its start. Returns the data in the final pose.'''
+    soles fixed and, with balance, the COM held over its start. Returns the data in the final pose. With
+    freeze=False, joints on a limit are only clipped, never frozen (to see why freezing is needed).'''
     data, nv = g1_ready(), g1_model.nv
     q, q_start = data.qpos.copy(), data.qpos.copy()
     low, high = g1_model.jnt_range[1:].T                                          # the 29 hinges' limits
@@ -919,7 +953,7 @@ def wbc_reach(wrist_goals, balance, steps=200, k_posture=0.05):
             N12 = nullspace_projector(np.vstack([A1, A2]), np.eye(nv))            # then the posture, in what is left
             dq += N12 @ (free * posture)
             pushed = np.r_[np.zeros(6, bool), ((q[7:] <= low) & (dq[6:] < 0)) | ((q[7:] >= high) & (dq[6:] > 0))]
-            if not pushed.any():
+            if not (freeze and pushed.any()):
                 break
             free[pushed] = 0.0                                # on its limit and pushed further: freeze, solve again
         mujoco.mj_integratePos(g1_model, q, dq, 1.0)
@@ -927,6 +961,11 @@ def wbc_reach(wrist_goals, balance, steps=200, k_posture=0.05):
     data.qpos[:] = q
     mujoco.mj_forward(g1_model, data)
     return data
+
+g1_knee = g1_model.joint("left_knee_joint").id
+print(f"the knee's range: {g1_model.jnt_range[g1_knee, 0]:+.4f} to {g1_model.jnt_range[g1_knee, 1]:+.4f} rad; in the "
+      f"keyframe the knees are at {g1_fresh().qpos[g1_model.jnt_qposadr[g1_knee]]:+.4f} rad, in g1_ready() at "
+      f"{g1_ready().qpos[g1_model.jnt_qposadr[g1_knee]]:+.4f} rad")
 """))
 
 CELLS.append(md(r"""
@@ -971,7 +1010,7 @@ for k, (balance, data) in enumerate(wbc_poses.items()):
     ax.plot(*data.subtree_com[1, :2], "o", color=PALETTE[1 - k], ms=9, label="COM, balance " + ("on" if balance else "off"))
 ax.plot(*WBC_GOALS[:, :2].T, "+", color=INK, ms=10, mew=2, label="wrist goals")
 ax.set_aspect("equal")
-finish(ax, "Seen from above", "x, forward (m)", "y (m)", legend=False)
+finish(ax, "Seen from above", "x, forward (m)", "y, left (m)", legend=False)
 ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8)
 plt.tight_layout(); plt.show()
 """))
@@ -1005,8 +1044,18 @@ CELLS.append(md(r"""
   torso's weight (21.4). Nobody told the hips to go back. It is what the null space of "COM stays" contains, and it is
   what people do when they reach forward.
 * With the COM held, the knees straighten all the way, onto their limit (printed): pushing the hips back is easiest
-  with straight legs. Without the freezing of joints on their limits, those two joints would have pulled the soles
-  off their places.
+  with straight legs. That is where the freezing of joints on their limits matters. Solve the same reach once more
+  with the limits only clipped:
+"""))
+
+CELLS.append(code(r"""
+print(f"balance on, limits only clipped: {wbc_report(wbc_reach(WBC_GOALS, True, freeze=False), WBC_GOALS)}")
+"""))
+
+CELLS.append(md(r"""
+With clipping alone the soles slide by almost a centimetre (the printed figure against the 0.00 mm above): each
+step's solution asked the knees to go past their limit, the clipping silently refused, and the soles, whose task
+assumed that the knees had moved, paid for it.
 
 **When tasks conflict**, the priority decides who gives way. Ask for wrists 0.7 m ahead instead, too far to reach with
 the COM held over the feet:
@@ -1070,10 +1119,10 @@ CELLS += quiz_cells("21.3",
 CELLS.append(md(r"""
 ## 21.6 Learning it: tracking a reference motion
 
-Everything so far was derived: a model of balance, a plan for the ZMP, a solver over tasks. Most of the humanoids that
+Everything so far was derived: a model of balance, a plan for the ZMP, a solver over tasks. Many of the humanoids that
 run, dance and get up from the floor today (21.8) are driven by a policy learned with reinforcement learning instead,
-and most of those policies learned one thing: to **follow a reference motion**. The recipe (DeepMimic, Peng et al.,
-2018) has four ingredients:
+and many of today's learned controllers learn one thing: to **follow a reference motion** (others are trained on
+commanded velocities, with no reference at all). The recipe (DeepMimic, Peng et al., 2018) has four ingredients:
 
 1. a **reference**: one motion, given as a function of a phase that runs from 0 to 1 and starts again;
 2. a **tracking reward**: high when the robot is where the reference is at the current phase;
@@ -1273,8 +1322,8 @@ that knows nothing loses the reference within a few control steps (under a tenth
 it could fall: early termination keeps such a policy's experience on the motion, and every episode is short until the
 policy learns to stay on it.
 
-**Training.** PPO as in Part 14, with notebook 4's walker settings (printed below from the file), for 5,000,000
-steps. That is too long for this notebook, so the policy ships in `checkpoints/walker_track.pt`; `TRAIN = True`
+**Training.** PPO as in Part 14, with notebook 4's walker settings and a smaller learning rate (1e-4 instead of 3e-4;
+the settings are printed below from the file), for 5,000,000 steps. That is too long for this notebook, so the policy ships in `checkpoints/walker_track.pt`; `TRAIN = True`
 retrains it with the same settings and seed.
 """))
 
@@ -1307,8 +1356,8 @@ print(f"  episodes run to their end: {100 * m['no_fall']:.0f} %; fell {100 * m['
       f"{100 * m['lost']:.0f} %")
 print("  RMS error: " + ", ".join(f"{name.replace('_', ' ')} {value:.3f}" for name, value in m["rms_error"].items())
       + "  (rad; height in m)")
-print(f"  a landing every {m['gait']['period']:.2f} s; mirror errors (each joint against the other leg's half a cycle "
-      f"later) hip {m['gait']['mirror_hip']:.3f}, knee {m['gait']['mirror_knee']:.3f}, ankle {m['gait']['mirror_ankle']:.3f} rad")
+print(f"  each foot lands every {m['gait']['period']:.2f} s (one gait cycle); mirror errors (each joint against the other "
+      f"leg's half a cycle later) hip {m['gait']['mirror_hip']:.3f}, knee {m['gait']['mirror_knee']:.3f}, ankle {m['gait']['mirror_ankle']:.3f} rad")
 
 meets = lambda r, s, n: r >= 0.6 and 0.8 <= s <= 1.2 and n >= 0.8    # the acceptance bars of tools/train/nb5_walker.py
 for lr, runs in m["candidates"].items():
@@ -1336,11 +1385,13 @@ CELLS.append(md(r"""
   legs alike because the walker it was recorded from was trained with that loss.
 * **It works harder** than the walk it imitates (the effort column: the mean of Σ (τ / limit)² over the joints): the
   slowed motion asks more of the motors, and the tracking reward has no term for effort.
-* **The learning rate mattered**, and the file records it. At Part 14's 3e-4, every seed reached the motion early,
-  but later updates kept wrecking it, and the final policy met the acceptance bars (reward per step at least 0.6,
-  speed within 20 %, 80 % of episodes run to the end) on one seed of four. At 1e-4 all four met them. A smaller
-  learning rate makes such a collapse rarer, not impossible, and a rerun may land differently. The shipped policy
-  is a 1e-4 seed, chosen by a rule fixed before the runs were measured.
+* **The learning rate mattered**, and the file records it (the two rows of candidates). At Part 14's 3e-4 the final
+  policy met the acceptance bars (reward per step at least 0.6, speed within 20 %, 80 % of episodes run to the end)
+  on one seed of four: two of the others ran none of their acceptance episodes to the end. At 1e-4 all four met them.
+  The training logs, summarised in `tools/train/README.md`, add that a smaller learning rate makes such a collapse
+  rarer, not impossible: one 1e-4 seed lost the reference in most of its training episodes for a while late in
+  training and then recovered, so a rerun may land differently. The shipped policy is the 1e-4 seed printed above,
+  chosen (the README says) by a rule fixed before the candidates were measured.
 
 Now watch it walk, with the reference drawn as the ghost: the reference's pose at the walker's phase, its torso put
 at the walker's own forward position, so the ghost shows errors of pose, not of position. Two gait cycles, after four
@@ -1375,6 +1426,20 @@ show_video(frames, fps=16, width=480)                        # 16 frames per sec
 """))
 
 CELLS.append(code(r"""
+def track_landings(down, min_air=8):
+    '''The control steps at which a foot lands, from down (T,) bool (the foot on the floor after each step), cleaned
+    as gait_measures does: first gaps shorter than min_air steps are filled (a foot that bounces as it lands), then
+    touches shorter than min_air are removed (a foot that brushes the floor as it swings).'''
+    down = np.array(down, dtype=bool)
+    for brief in (False, True):                                # the short gaps first, then the short touches
+        start = 0
+        for k in range(1, len(down) + 1):
+            if k == len(down) or down[k] != down[start]:       # a run of equal values ends at k
+                if down[start] == brief and k - start < min_air:
+                    down[start:k] = not brief
+                start = k
+    return np.flatnonzero(down[1:] & ~down[:-1]) + 1
+
 t = track_ref["dt"] * np.arange(1, 301)                        # the 300 control steps of the clip
 fig, (a, b) = plt.subplots(1, 2, figsize=(12, 3.3))
 for k, (column, name) in enumerate([(2, "right knee"), (1, "right hip")]):   # q: pitch, right hip, knee, ankle, left ...
@@ -1385,7 +1450,7 @@ a.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8)
 for k, (name, weight) in enumerate([("pose", 0.6), ("speed", 0.2), ("height", 0.1), ("rates", 0.1)]):
     b.plot(t, track_log["terms"][:, k], color=PALETTE[k], label=name)
     b.axhline(weight, color=PALETTE[k], ls=":", lw=1)
-landed = np.flatnonzero((track_log["contact"][1:] & ~track_log["contact"][:-1]).any(axis=1)) + 1   # a foot touches down
+landed = np.sort(np.concatenate([track_landings(track_log["contact"][:, foot]) for foot in (0, 1)]))
 for k in landed:
     b.axvline(t[k], color=MUTED, lw=1, ls="--", label="a foot lands" if k == landed[0] else None)
 finish(b, "The reward's terms, each against its weight (dotted)", "time (s)", "reward per step", legend=False)
@@ -1397,8 +1462,8 @@ CELLS.append(md(r"""
 **What to notice.** In the clip the see-through ghost and the walker move as one, so closely that the walker
 mostly shows through it, paler; it shows where a limb is slightly off, for instance the right knee folding a little further than the reference's at the top of its swing (in the plot,
 the solid knee curve peaks above the dashed one). Otherwise the walker's knee and hip lie on the reference's dashed
-curves, and the reward's terms stay close to their weights. The rates term dips in short spikes, each where a foot
-lands (the dashed lines): an impact makes the joint velocities jump.
+curves, and the reward's terms stay close to their weights. The rates term dips in short spikes, the deepest each
+where a foot lands (the dashed lines, every 0.6 s: the two feet in turn): an impact makes the joint velocities jump.
 
 **What it has not learned.** Every training episode started *inside* the motion, in the reference's own state. Start
 the walkers from Part 14's standing pose instead (at a random phase of the clock), with the termination on a lost
@@ -1451,13 +1516,16 @@ of 1.2) and ask it to follow:
 """))
 
 CELLS.append(code(r"""
-tempo_steps = scaled(500, 50)
-print(f"5 tempos × 16 walkers × {tempo_steps} control steps: a few seconds")
+tempo_steps, tempo_n = scaled(500, 50), 8
+print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: a few seconds")
+print(f"{'cycle':6s}   {'reference speed':>15s}   {'policy speed':>12s}   {'each foot lands every':>21s}   {'stride':>6s}   "
+      f"{'reward per step':>15s}   lost the reference")
 for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk played this many times slower
     tempo = dict(track_ref, period=track_ref["source_period"] * slow, qvel=track_ref["qvel"] * track_ref["slow"] / slow)
-    env = make_tracking_walker(track_config, tempo, 16, seed=4242)
-    obs, alive = env.reset(), np.ones(16, dtype=bool)
-    reward, distance, steps, lost = np.zeros(16), np.zeros(16), np.zeros(16), 0
+    env = make_tracking_walker(track_config, tempo, tempo_n, seed=4242)
+    obs, alive = env.reset(), np.ones(tempo_n, dtype=bool)
+    reward, distance, steps, lost = np.zeros(tempo_n), np.zeros(tempo_n), np.zeros(tempo_n, dtype=int), 0
+    tempo_contacts, tempo_x = [], []                         # each step's foot contacts and torso x
     for _ in range(tempo_steps):
         x_before = env.x_position()
         obs, r, terminated, truncated, info = env.step(track_act(obs))
@@ -1466,16 +1534,28 @@ for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk p
         steps += alive
         lost += int((env.lost & alive).sum())
         alive &= ~(terminated | truncated)
-    print(f"cycle {float(tempo['period']):.2f} s: reference speed {tempo['qvel'][:, 0].mean():.2f} m/s, the policy's "
-          f"{distance.sum() / (steps.sum() * env.dt):.2f} m/s; reward per step {reward.sum() / steps.sum():.2f}; "
-          f"{lost} of 16 walkers lost the reference")
+        tempo_contacts.append(env.foot_contacts()); tempo_x.append(env.x_position())
+    tempo_contacts, tempo_x = np.array(tempo_contacts), np.array(tempo_x)
+    tempo_periods, tempo_strides = [], []                    # same foot, landing to landing, while alive
+    for i in range(tempo_n):
+        for foot in (0, 1):
+            landed = track_landings(tempo_contacts[:steps[i], i, foot])
+            tempo_periods += list(env.dt * np.diff(landed)); tempo_strides += list(np.diff(tempo_x[landed, i]))
+    tempo_landing = f"{np.median(tempo_periods):.2f} s" if tempo_periods else "(none)"   # fast mode: no whole cycle
+    tempo_stride = f"{np.median(tempo_strides):.2f} m" if tempo_strides else "(none)"
+    print(f"{float(tempo['period']):.2f} s   {tempo['qvel'][:, 0].mean():11.2f} m/s   "
+          f"{distance.sum() / (steps.sum() * env.dt):8.2f} m/s   {tempo_landing:>21s}   {tempo_stride:>6s}   "
+          f"{reward.sum() / steps.sum():15.2f}   {lost:>13d} of {tempo_n}")
 """))
 
 CELLS.append(md(r"""
-**What to notice.** The policy steps in time with any of these clocks, but walks at about the speed it learned: given
-a faster clock it takes shorter steps, given a slower one longer steps, and its reward falls the further the tempo is
-from 1.2 s. At 1.6 s per cycle it loses the reference altogether. One reference gives one motion. The systems of 21.8
-train on thousands of clips, so that a single policy can follow motions it has never seen.
+**What to notice.** The policy steps in time with each clock: each foot lands once per cycle, at every tempo (at the
+slowest a little early, every 1.58 s against the clock's 1.60). But it keeps walking at about the speed it learned,
+about 0.8 to 0.9 m/s, whatever the reference's speed: so given a faster clock it takes shorter strides, given a
+slower one longer strides (the stride column, the distance its torso travels in one cycle), and its reward falls the
+further the tempo is from 1.2 s. At 1.6 s per cycle every walker loses the reference. One reference gives one
+motion. The systems of 21.8 train on thousands of clips, so that a single policy can follow motions it has never
+seen.
 
 **The same recipe, at full scale.** Every step of this section has a counterpart on real humanoids:
 
@@ -1485,7 +1565,7 @@ train on thousands of clips, so that a single policy can follow motions it has n
   onto the robot's skeleton first (H2O by inverse kinematics, as in Part 4), and clips the robot cannot follow are
   dropped (H2O kept only those its simulated tracker could follow).
 * **Domain randomisation** (Part 15): masses, frictions, motor strengths and delays drawn at random in simulation, so
-  that the real robot is just one more variation. H2O calls it the key source of its policy's robustness.
+  that the real robot is just one more variation. H2O, citing earlier work, calls it the key source of robustness.
 * **A real robot**: H2O's policy ran on a Unitree H1 without any real-world training; ASAP's policies on a Unitree G1,
   after learning a correction for the difference between the simulator's and the real robot's response to its
   actions.
@@ -1506,8 +1586,9 @@ CELLS += quiz_cells("21.4",
      "exponential term is almost flat",
      "The reward per step can now exceed 1 near a match, so the critic's values diverge and PPO's updates become "
      "unstable"], "A",
-    "With 0.6 − 1.2 e a step whose pose error is above 0.5 rad² earns less than nothing, and early in training most "
-    "steps are like that. A return is a sum over the steps alive, so the policy that ends its episodes soonest "
+    "With 0.6 − 1.2 e the pose term of a step whose pose error is above 0.5 rad² earns less than nothing, and with "
+    "the other terms small when the pose is far off, so does the step; early in training most steps are like that. "
+    "A return is a sum over the steps alive, so the policy that ends its episodes soonest "
     "(here, by losing the reference on purpose) collects the least negative return: early termination turns from "
     "a help into a reward for failing. The exponential term is never negative, so every step alive adds something "
     "and this cannot happen. The two terms do agree near e = 0, but the policy only gets there if it survives the "
@@ -1580,8 +1661,8 @@ tenth of the margin. Its token head decodes the chunk's numbers one at a time, a
 for each, and costs about a quarter on the CPU and more on the GPU (with a batch of one, the build machine's GPU was
 slower than one CPU thread for that). The models that understand open-ended scenes are thousands of times larger
 (Helix's slow model has 7 billion parameters) and answer 7 to 10 times a second: at those rates the robot could catch
-only 60 to 70 % of the push it could otherwise survive. And a robot that plays a whole chunk before asking again
-reacts only once per chunk, later still. The pendulum agrees with the formula: just under the 7 Hz limit, the capture
+only about 58 to 69 % of the push it could otherwise survive (the 7 Hz and 10 Hz rows). And a robot that plays a
+whole chunk before asking again reacts only once per chunk, later still. The pendulum agrees with the formula: just under the 7 Hz limit, the capture
 point is still behind the toes when the controller first acts; just over it, it has passed them. The exponential of
 21.2 makes speed the one thing a balance controller cannot do without.
 
