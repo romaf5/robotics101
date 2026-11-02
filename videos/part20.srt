@@ -1,10 +1,10 @@
 1
-00:00:03,100 --> 00:00:05,891
+00:00:03,100 --> 00:00:05,998
 Every cart-pole in this course came with its
 
 2
-00:00:05,991 --> 00:00:08,520
-equations, derived by hand in Part five.
+00:00:06,098 --> 00:00:08,520
+equations, derived by hand in Part 5.
 
 3
 00:00:08,633 --> 00:00:12,520
@@ -83,15 +83,15 @@ two hundred times the error of a single step. Small errors
 in speed pile up in the angle, step after step.
 
 22
-00:01:21,133 --> 00:01:24,847
-Planning is Part nine's method, unchanged. At every step,
+00:01:21,133 --> 00:01:24,719
+Planning is Part 9's method, unchanged. At every step,
 
 23
-00:01:24,947 --> 00:01:28,059
+00:01:24,819 --> 00:01:27,996
 sample a few hundred pushes for the next moment,
 
 24
-00:01:28,159 --> 00:01:31,137
+00:01:28,096 --> 00:01:31,137
 and imagine each one inside the learned model.
 
 25
@@ -191,11 +191,11 @@ plan goes. Its data fix that. After six hundred real steps, twelve seconds
 of the robot's life, the pole swings up and stays up.
 
 49
-00:03:05,666 --> 00:03:10,671
-Model-free reinforcement learning, the method of Part fourteen, needed about
+00:03:05,666 --> 00:03:10,497
+Model-free reinforcement learning, the method of Part 14, needed about
 
 50
-00:03:10,771 --> 00:03:14,230
+00:03:10,597 --> 00:03:14,230
 a million real steps: three orders of magnitude more.
 
 51
@@ -215,46 +215,46 @@ That is the trade. A model turns real interactions into computation: worth
 it when interactions are expensive, as they are on real hardware.
 
 55
-00:03:33,147 --> 00:03:36,060
+00:03:33,166 --> 00:03:36,080
 The same idea works from a camera. Encode two
 
 56
-00:03:36,160 --> 00:03:40,011
+00:03:36,180 --> 00:03:40,031
 frames into thirty two numbers, step those numbers forward,
 
 57
-00:03:40,111 --> 00:03:42,623
+00:03:40,131 --> 00:03:42,642
 and draw what the model expects to see.
 
 58
-00:03:42,747 --> 00:03:46,271
+00:03:42,766 --> 00:03:46,290
 Next to the real frames, the dreamed pole is blurred.
 
 59
-00:03:47,380 --> 00:03:50,588
+00:03:47,400 --> 00:03:50,607
 Over a hundred test sequences, it stays close to the
 
 60
-00:03:50,688 --> 00:03:53,832
+00:03:50,707 --> 00:03:53,852
 right angle for about a second, and then it drifts.
 
 61
-00:03:55,747 --> 00:03:58,864
+00:03:55,766 --> 00:03:58,883
 A robot can practise inside a model it learned,
 
 62
-00:03:58,964 --> 00:04:01,191
+00:03:58,983 --> 00:04:01,210
 as long as it stays near its data.
 
 63
-00:04:02,091 --> 00:04:04,589
+00:04:02,100 --> 00:04:04,598
 A world model fills the model box of
 
 64
-00:04:04,689 --> 00:04:07,981
+00:04:04,698 --> 00:04:07,990
 the loop, learned from data instead of derived.
 
 65
-00:04:08,081 --> 00:04:12,095
+00:04:08,090 --> 00:04:12,104
 Next, robots with legs: humanoids and whole-body control.
 
