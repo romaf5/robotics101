@@ -1037,7 +1037,7 @@ normal and motion along the surface, is called hybrid force/motion control.)
 """))
 
 CELLS.append(code(r"""
-# 4 s simulated, with a clip: about 15 to 16 s on the build machine's CPU, under load (a laptop may differ)
+# 4 s simulated, with a clip: about 14 to 16 s on the build machine's CPU, under load (a laptop may differ)
 F_PRESS = 10.0                                                     # the force target along the normal (N)
 
 def wipe(model, data, t):
