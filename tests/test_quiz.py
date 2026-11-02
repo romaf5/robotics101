@@ -359,6 +359,27 @@ def test_builds_on_leaves_an_untouched_step_not_implemented(earlier_task_checked
         Q.builds_on("M9.1", lambda x: x, _later_step_untouched)
 
 
+def _later_step_untouched_closure(path):
+    def follow(t):
+        raise NotImplementedError
+    return follow
+
+
+def _later_step_done_closure(path):
+    def follow(t):
+        return path[t]
+    return follow
+
+
+def test_builds_on_sees_a_starter_that_raises_inside_a_function_it_returns(earlier_task_checked):
+    # A starter that builds a closure names NotImplementedError only in the nested function's code: still untouched.
+    for earlier in (lambda x: x, _earlier_untouched, None):
+        with pytest.raises(NotImplementedError):
+            Q.builds_on("M1.1", earlier, _later_step_untouched_closure)
+    with pytest.raises(AssertionError, match="which does not pass its own tests yet"):
+        Q.builds_on("M1.1", lambda x: x, _later_step_done_closure)
+
+
 def test_check_of_a_later_step_reports_the_earlier_step_it_builds_on(earlier_task_checked, capsys):
     earlier = {"fn": lambda x: x}                                     # M1.1 as the learner left it: wrong
 

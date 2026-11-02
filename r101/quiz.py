@@ -197,13 +197,23 @@ def hint(eid=None, level=None):
     _show(f"Hint {level} of {n} for {eid}:\n\n{_dec(h['hints'][level - 1])}\n\n({after})")
 
 
+def _raises_not_implemented(code):
+    """Whether a starter's code object names NotImplementedError, in its own body or in a function defined inside it
+    (a starter that returns a closure, `def make_follower(path): def follow(...): raise NotImplementedError`).  No
+    code object (a builtin, a callable instance) counts as untouched, as before."""
+    if code is None:
+        return True
+    return "NotImplementedError" in code.co_names or any(
+        _raises_not_implemented(c) for c in code.co_consts if hasattr(c, "co_names"))
+
+
 def builds_on(eid, earlier_fn, fn):
     """The first line of the tests of a step that builds on the earlier task `eid` (a mini-project's M1.2 on M1.1):
     run that task's tests, silently, against `earlier_fn`, the learner's current function of that task.  If they do
     not pass, the step's own tests would blame the step's code for a mistake made earlier; instead this raises an
     AssertionError that names the earlier task.  While `fn`, the step's own function, is still its starter (it still
     raises NotImplementedError), the step reports "not implemented yet" instead, as an untouched task does."""
-    untouched = "NotImplementedError" in getattr(getattr(fn, "__code__", None), "co_names", ("NotImplementedError",))
+    untouched = _raises_not_implemented(getattr(fn, "__code__", None))
     tests = _CHECKED.get(eid)
     if tests is None:
         if untouched:
