@@ -455,9 +455,10 @@ VAE of chunks with plain MLPs on the demonstrations and returns a chunk policy.
 
 Everything else is yours: the chunks (`make_chunks` is fine to use), the normalisation, the sizes of the encoder,
 the decoder and the latent, the loss and its KL weight, the training loop. Train in under 90 s on a laptop's CPU (two
-threads; the reference takes about 15 s). The tests run your plans open loop (each of its 16 actions, then a new plan) for 100 episodes: at least
-75% must reach the goal, at least 20% on each side. The library's ACT and its training (`ACT`, `act_train`,
-`act_loss`, `act_chunk_fn`, `ChunkMLP`) and Part 18's generative policies are switched off while your function runs.
+threads; the reference takes about 15 s). The tests run your plans open loop (each of its 16 actions, then a new
+plan) for 100 episodes: at least 75% must reach the goal, at least 20% on each side. The library's ACT and its
+training (`ACT`, `act_train`, `act_loss`, `act_chunk_fn`, `ChunkMLP`) and Part 18's generative policies are switched
+off while your function runs.
 """,
     r"""
 def train_cvae(obs, actions, episode, horizon):

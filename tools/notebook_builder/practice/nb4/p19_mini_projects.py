@@ -309,8 +309,8 @@ simulated in one batched environment. Why should every candidate of an iteration
      r"""One `BatchedCartPole(P * M)`, stepped 250 times; after `reset()`, copy the first $M$ starts to every block of
 $M$ (`env.state = env.state[:M].repeat(P, 1)`) and repeat each candidate $M$ times
 (`repeat_interleave`). Return = the number of steps the pole stayed up (count while not yet terminated; ignore
-what happens after, the environment resets itself). One iteration: $N$ directions $\delta_j \sim \mathcal N(0, I)$; returns $r^+_j,
-r^-_j$ of $\theta \pm \nu\delta_j$; keep the $b$ directions with the largest $\max(r^+_j, r^-_j)$;
+what happens after, the environment resets itself). One iteration: $N$ directions $\delta_j \sim \mathcal N(0, I)$;
+returns $r^+_j, r^-_j$ of $\theta \pm \nu\delta_j$; keep the $b$ directions with the largest $\max(r^+_j, r^-_j)$;
 $\theta \leftarrow \theta + \frac{\alpha}{b\,\sigma_r}\sum_{\text{kept}} (r^+_j - r^-_j)\,\delta_j$, with
 $\sigma_r$ the standard deviation of the kept returns.""",
      r"""$N = 16$ directions, $b = 8$ kept, $\nu = 0.05$, $\alpha = 0.05$, 16 starts per candidate, 40 iterations:

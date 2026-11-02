@@ -461,8 +461,8 @@ def identify(states, commands):
 CELLS += practice_cells("P15.5", "One gain for every robot", 3, "implement",
     r"""
 `K_NOM` balances the nominal cart-pole but, as P15.2 measured, not a robot whose motor is two steps late at its full
-strength, nor one three steps late at any strength. Write `robust_gain(family)`, which returns one gain $K$ $(1, 4)$ with which the linear controller
-$a = -K x$ balances **every** robot of a family.
+strength, nor one three steps late at any strength. Write `robust_gain(family)`, which returns one gain $K$ $(1, 4)$
+with which the linear controller $a = -K x$ balances **every** robot of a family.
 
 * **Receives** `family`, a dict of ranges in the format of `TEST_RANGE`: `"l"`, `"mp"` and `"gain"` as
   `(low, high)`, `"delay"` as integers `(low, high)`, both ends included.
