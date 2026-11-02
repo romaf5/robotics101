@@ -141,9 +141,10 @@ def render(model, data, camera=None, width=480, height=360):
     return r.render().copy()
 
 
-def render_with_ghost(model, data, ghost, camera=None, width=480, height=360, rgba=(0.95, 0.95, 0.95, 0.4)):
+def render_with_ghost(model, data, ghost, camera=None, width=480, height=360, rgba=(0.2, 0.85, 0.35, 0.45)):
     """Render data as render() does, with the moving bodies of a second state of the same model, ghost (an MjData
-    whose positions are computed), drawn into the same picture in one translucent colour rgba: a reference motion
+    whose positions are computed), drawn into the same picture in one translucent colour rgba (green by default:
+    where the two coincide it tints the robot, where they part it shows as a limb of its own): a reference motion
     over the robot that follows it. The camera follows data, not the ghost."""
     import mujoco
     r = _renderer(model, width, height)

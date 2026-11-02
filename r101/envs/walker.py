@@ -693,7 +693,7 @@ class TrackingWalker(VecWalker):
     the clock's own draw), in the reference's state at that phase (positions and velocities, x = 0), every number
     perturbed uniformly by up to ±INIT_NOISE. The policy thus meets every part of the motion from the first episode
     on, instead of learning the cycle from one starting pose.
-    render() draws the reference's pose as a translucent ghost over the walker.
+    render() draws the reference's pose as a translucent green ghost over the walker.
     """
 
     MAX_POSE_ERROR = 1.0  # rad²: Σ (q − q_ref)² at which an episode ends
@@ -752,8 +752,9 @@ class TrackingWalker(VecWalker):
 
     def render(self, index=0, width=480, height=360, ghost=True):
         """(height, width, 3) uint8 image of walker `index` from the tracking camera. With ghost, the reference's
-        pose at the walker's phase is drawn over it, translucent, with its torso at the walker's own forward position:
-        wherever the two differ, the ghost shows where the limbs should be."""
+        pose at the walker's phase is drawn over it in translucent green, with its torso at the walker's own forward
+        position: where the two coincide the walker looks tinted, and where they differ the ghost shows where the
+        limbs should be."""
         if not ghost:
             return super().render(index, width, height)
         from r101.viz import render_with_ghost  # (the module's own imports give only render)
