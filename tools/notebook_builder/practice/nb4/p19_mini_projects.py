@@ -1,6 +1,6 @@
 """Practice · mini-projects: two ways round the disc from scratch (a chunk regressor that averages, then a flow policy
 that chooses), and random search on a thousand cart-poles (a linear balance on one robot, then on a family of robots
-up to three steps late)."""
+up to four steps late)."""
 from common import md, code, practice_cells
 
 PART = "M"
@@ -19,7 +19,7 @@ Both train, so their check cells take up to about half a minute.
   of your own, which must take both ways.
 * **M2 · Random search on a thousand cart-poles** (Parts 14 and 15): reinforcement learning without gradients, all
   candidates simulated at once: a linear policy that balances the cart-pole, then one searched on randomised robots
-  that balances a family of them with motors up to three control steps late.
+  that balances a family of them with motors up to four control steps late.
 """))
 
 CELLS.append(code(r"""
@@ -356,10 +356,11 @@ with $\theta - \nu\delta$ is still fair. Write `ars_robust(family, seed)`, which
 for the same policy $a = \operatorname{clip}(\theta \cdot x, -1, 1)$, searched on robots drawn from `family` (a
 dict of ranges as Part 15's `TEST_RANGE`; the delay as integers, both ends included).
 
-The tests use a family wider than Part 15's test range: motors from 0.5 to 1.3 times their nominal strength and
-delays of 0 to **3** control steps, past the cliff of P15.2 where `K_NOM` has no stable gain at all. Your policy must
-hold the pole on at least 90% of 1000 robots drawn from it, after at most 25 million environment steps and 120 s of
-search; the tests print what your M2.1 policy does on the same robots.
+The tests use a family far wider than Part 15's test range: motors from 0.3 to 1.5 times their nominal strength and
+delays of 0 to **4** control steps, past the cliff of P15.2 where `K_NOM` has no stable gain at all. Your policy must
+hold the pole on at least 93% of 1000 robots drawn from it, after at most 40 million environment steps and 120 s of
+search; the tests print what your M2.1 policy does on the same robots. (A search on Part 15's test range instead
+holds about 90% of them.)
 """,
     r"""
 def ars_robust(family, seed=0):
@@ -371,7 +372,7 @@ def _tests(fn):
     builds_on("M2.1", globals().get("ars_balance"), fn)
 """ + _JUDGE_M2 + r"""
     why = "LQR, the planners and PPO are switched off in this mini-project: the policy must come from the search"
-    family = {"l": (0.3, 0.9), "mp": (0.05, 0.3), "gain": (0.5, 1.3), "delay": (0, 3)}
+    family = {"l": (0.3, 0.9), "mp": (0.05, 0.3), "gain": (0.3, 1.5), "delay": (0, 4)}
     saved = dict(family)
     with switched_off(""" + _OFF_M2 + r""", why):
         nominal_theta = ars_balance(0)
@@ -384,13 +385,14 @@ def _tests(fn):
     assert theta is not None, "return theta, (4,)"
     theta = np.asarray(theta, dtype=float).reshape(-1)
     assert theta.shape == (4,) and np.all(np.isfinite(theta)), f"theta is 4 finite numbers, got {theta}"
-    assert Counted.steps <= 25_000_000, f"the search took {Counted.steps:,} environment steps, more than 25 million"
+    assert Counted.steps <= 40_000_000, f"the search took {Counted.steps:,} environment steps, more than 40 million"
     assert seconds <= 120, f"the search took {seconds:.0f} s, more than the 120 s allowed"
     assert family == saved, "the family dict was changed; leave the caller's dict as it was"
     share, share_nominal = held(theta, family, 1000, 4242), held(nominal_theta, family, 1000, 4242)
-    assert share >= 0.9, (f"your policy held the pole on {share:.1%} of 1000 robots of the family (your M2.1 policy: "
-                          f"{share_nominal:.1%}); expected at least 90%. If your search sometimes finds a good policy "
-                          "and sometimes not, its comparisons are noisy: score each candidate on more robots")
+    assert share >= 0.93, (f"your policy held the pole on {share:.1%} of 1000 robots of the family (your M2.1 policy: "
+                           f"{share_nominal:.1%}); expected at least 93%. Are the robots drawn from the family you "
+                           "were given? If your search sometimes finds a good policy and sometimes not, its "
+                           "comparisons are noisy: score each candidate on more robots")
 """,
     [r"""One change to M2.1's search: the robots. What must stay the same between the candidates of one iteration,
 and what should change from one iteration to the next?""",
@@ -398,10 +400,10 @@ and what should change from one iteration to the next?""",
 `params` and `delay` to the big environment, repeated for each candidate (`.repeat(P)`), as you copy the starts. New
 robots every iteration, so that the search cannot tune itself to a few of them. The task is harder than M2.1's: more
 iterations, and more robots per candidate.""",
-     r"""M2.1's settings with 100 iterations and 24 robots per candidate: 32 × 24 × 250 × 100 = 19.2 million steps,
+     r"""M2.1's settings with 120 iterations and 32 robots per candidate: 32 × 32 × 250 × 120 = 30.7 million steps,
 about 25 s."""],
     r"""
-def ars_robust(family, seed=0, iterations=100, directions=16, keep=8, step=0.05, nu=0.05, robots=24):
+def ars_robust(family, seed=0, iterations=120, directions=16, keep=8, step=0.05, nu=0.05, robots=32):
     draws = np.random.default_rng(seed)
 
     @torch.no_grad()
