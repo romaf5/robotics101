@@ -307,16 +307,17 @@ class Stopped(Exception):
         self.signum = signum
 
 
-_STOPPING = []                   # the first signal's status once a shutdown has begun
+_STOPPING = []                   # the status (128 + the number) of every SIGTERM and SIGHUP, in the order handled
 
 
 def _stop(signum, frame):
-    if _STOPPING:                                      # a second signal that landed before the handlers below were set
-        _stop_again(_STOPPING[0])
+    """SIGTERM or SIGHUP: note it, and exit at once if it is the second.  The main thread's wait (_wait_for) raises
+    Stopped for the first.  The handler itself raises nothing: CPython can run a second signal's handler nested at
+    the very entry of the first one's, before its first line, and an exception from the inner call would abort the
+    outer one unrecorded; the two signals would then count as one, and the shutdown would wait for the workers."""
     _STOPPING.append(128 + signum)
-    for s in (signal.SIGTERM, signal.SIGHUP):          # a second signal must not interrupt the clean-up below
-        signal.signal(s, lambda *_: _stop_again(_STOPPING[0]))
-    raise Stopped(signum)
+    if len(_STOPPING) > 1:
+        _stop_again(_STOPPING[0])
 
 
 def _stop_again(code):
@@ -346,11 +347,16 @@ def kill_all():
             pass
 
 
-def _wait_for(futures, tick=0.2):
-    """Wait until every future is done, in short steps.  A signal can be delivered to any thread, and Python runs its
-    handler only in the main thread, which is not woken from an untimed wait (Future.result, Thread.join) by a signal
-    that landed elsewhere; a timed wait gives the pending handler its turn within `tick` seconds."""
-    while not all(f.done() for f in futures):
+def _wait_for(futures, tick=0.2, stop=True):
+    """Wait until every future is done, in short steps; with `stop`, raise Stopped as soon as a SIGTERM or SIGHUP has
+    been handled.  A signal can be delivered to any thread, and Python runs its handler only in the main thread, which
+    is not woken from an untimed wait (Future.result, Thread.join) by a signal that landed elsewhere; a timed wait
+    gives the pending handler its turn within `tick` seconds."""
+    while True:
+        if stop and _STOPPING:
+            raise Stopped(_STOPPING[0] - 128)
+        if all(f.done() for f in futures):
+            return
         time.sleep(tick)
 
 
@@ -379,7 +385,7 @@ def run_all(nums, job, jobs):
             kill_all()
             print(f"render.py: stopped by {e}; killed the running Manim jobs", file=sys.stderr, flush=True)
             exit_code = 128 + e.signum
-            _wait_for(futures)             # the running workers return and report first
+            _wait_for(futures, stop=False)     # the running workers return and report first
     finally:
         ex.shutdown(wait=False)
     sys.exit(exit_code)

@@ -512,9 +512,6 @@ render.run_all([1], job, 2)
 '''
 
 
-@pytest.mark.xfail(strict=True, reason="render.py's _stop raises Stopped, so a second signal's handler run nested at "
-                   "its entry aborts it unrecorded: the two signals count as one and render.py waits for its workers "
-                   "(the fix, a handler that only records, is proposed in the notebook 4 integration report)")
 @pytest.mark.parametrize("first, second", [("SIGHUP", "SIGTERM"), ("SIGTERM", "SIGHUP")])
 def test_a_second_signal_whose_handler_runs_at_the_entry_of_the_first_still_counts(tmp_path, first, second):
     """The second signal's handler runs before the first one's has done anything: render.py must still see two
