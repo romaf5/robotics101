@@ -882,6 +882,7 @@ class Part17(R101Scene):
         inside(terms)
         assert terms.get_left()[0] > blocks.get_right()[0] + 0.5                   # clear of the table
         terms_tag = label("ACT against cloning", size=26).next_to(terms, UP, buff=0.35)
+        terms_tag.align_to(table_tag, UP)
         with self.say("And the latent is not what helps here: with the paper's weight, the collapsed ACT does at "
                       "least as well. ACT also succeeds more often than cloning usually does, but it is a bigger "
                       "network, trained for longer, and its motion is jerkier.") as tr:

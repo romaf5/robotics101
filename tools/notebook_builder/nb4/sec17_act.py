@@ -288,8 +288,8 @@ L1 loss over the unpadded places). To run a chunk policy one step at a time, `Ch
 the current plan and hands out its actions; with `mode="receding", execute=16` it runs each 16-step plan to its
 end, **open loop**, before it plans again.
 
-These networks are tiny, so everything here runs on the CPU, where they train faster than on a GPU; the thread
-count is set to 2, which was the fastest on the machine that built the checkpoints.
+These networks are tiny, so everything here runs on the CPU, as the checkpoints were built (each file stores its
+`device`); the thread count is set to 2, the setting every checkpoint was built with (each file stores `threads`).
 """))
 
 CELLS.append(code(r"""
@@ -864,7 +864,7 @@ class P17HeldZExecutor(ChunkExecutor):
 
 
 p17_threads = torch.get_num_threads()
-torch.set_num_threads(1)                    # one small network call per step: one thread is the fastest (about 5 s)
+torch.set_num_threads(1)                    # one small network call per step: one thread: each network call is a single small step
 try:
     p17_held = {name: rollout(P17HeldZExecutor(P17HeldZ(p17_act, p17_act_norms, seed=12345), 16, **p17_modes[name]),
                               p17_n, seed=12345) for name in ("open loop (16 of 16)", "temporal ensembling")}
