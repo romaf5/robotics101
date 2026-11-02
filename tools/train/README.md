@@ -231,15 +231,17 @@ another student: trained on the test range by stage A's loop (no aggregation, th
 latest guess), on one seed and another evaluation seed; that number is in no file and does not describe the student
 shipped now. Why DAgger's data make no measurable difference here is not measured.
 
-## What trains live on a laptop
+## What trains live in the notebook
 
-The notebook's rule: under about two minutes of laptop CPU trains live. On this machine, 2 threads, wall time of the
-training call: the swing-up (and so the nominal policy) 32-45 s at load 14-25 and 83 s at load 55-60; the randomised
-policy of step one (4,000,000 steps) 85-115 s at load 14-25, 122 s at load 35-45 and 219 s at load 55-60: it can
-train live on a lightly loaded CPU, and Part 15 should say "about two minutes on a fast CPU". Everything of step two
-loads a checkpoint (`TRAIN = False`): the wide randomised policy (8,000,000 steps, 265 s at load 35-45, 488 s at
-55-60), the teacher (107-327 s) and the student (205-412 s on top of a teacher, which it must be paired with). A
-MacBook was not measured.
+The notebook's rule: a training that takes under about two minutes on this machine's CPU trains live. No laptop
+was measured; a laptop may differ. On this machine, 2 threads, wall time of the training call: the swing-up (and so
+the nominal policy) 32-45 s at load 14-25 and 83 s at load 55-60; the randomised policy of step one (4,000,000
+steps) 85-115 s at load 14-25, 122 s at load 35-45 and 219 s at load 55-60, so it trains live, and Part 15's cell
+quotes the time measured here under load ("about a minute on the build machine's CPU, under load (a laptop may
+differ)"; it took 61 s at load 4-6 when notebook 4 was first committed and 74 s at load 8-18 in its rebuild of
+2026-11-02) beside the shipped run's stored 122 s. Everything of step two loads
+a checkpoint (`TRAIN = False`): the wide randomised policy (8,000,000 steps, 265 s at load 35-45, 488 s at 55-60),
+the teacher (107-327 s) and the student (205-412 s on top of a teacher, which it must be paired with).
 
 ## Adding an entry (stage B)
 
@@ -360,7 +362,7 @@ recorded (below), to `reach_chunk.pt`, `reach_act.pt` and `pick_act.pt` (and to 
 nothing: every tensor and every other stored value is unchanged (a hash over every tensor and a comparison of every
 stored value with the files before), and a rebuild stores the same `seed_runs`.
 
-### The reaching task (Parts 16-18): all seeds
+### The reaching task (Parts 17 and 18): all seeds
 
 Success (collision) on 100 episodes; sides are shares of all episodes. Seeds 0 / 1 / 2, shipped seed in bold. Every
 `reach_chunk` and `reach_act` row is stored for all three seeds in the entry's file, `metrics["seed_runs"]`: one value

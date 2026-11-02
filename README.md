@@ -98,10 +98,10 @@ The committed `01_geometry.ipynb` already shows every output, figure and clip, s
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
 other work; about half of that time goes to rendering its clips, and the four slowest cells are the Panda's
-clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 18 seconds on the CPU of the same computer
-(8 threads, at a load average of 4 to 6 from other work); its slowest cells train policies live, the longest Part
-15's randomised cart-pole (about a minute). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not
-measured.
+clips, drawn by MuJoCo's software renderer. Notebook 4 took 7 minutes 19 seconds on the CPU of the same computer
+(8 threads, at a load average of 8 to 18 from other work; 6 minutes 18 seconds at a load of 4 to 6 when it was
+first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61 to 74
+seconds in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
 Notebook 5 took 6 minutes 3 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 16 from
 other work): Part 19 about a minute and a half, Part 20 the same, Part 21 about 40 seconds and Part 22 a little over
@@ -259,11 +259,14 @@ The narration uses the Kokoro voice `af_heart`. Samples of about fifteen seconds
 
 ## Licences of the vendored models
 
-The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoCo Menagerie; each folder's
-`SOURCE.md` names the upstream commit and its `LICENSE` file holds the licence.
+Two of the robot models in `assets/` are copied unmodified from Google DeepMind's MuJoCo Menagerie; each of their
+folders has a `SOURCE.md` that names the upstream commit and a `LICENSE` file that holds the licence.
 
 * `assets/franka_emika_panda/`: the Franka Emika Panda, Apache License 2.0.
 * `assets/unitree_g1/`: the Unitree G1 humanoid, BSD 3-Clause licence (Unitree Robotics).
+
+The third, `assets/walker2d.xml` (the planar walker of Parts 14 and 15), is not vendored: it was written for this
+course.
 
 ## Layout
 
@@ -274,7 +277,7 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 04_learning_to_act.ipynb           notebook 4, executed (TRAIN = False: it loads checkpoints/)
 05_the_frontier.ipynb              notebook 5, executed (TRAIN = False: it loads checkpoints/)
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
-assets/                            robot models (MJCF) with their licences
+assets/                            robot models (MJCF): two from MuJoCo Menagerie with their licences, the course's walker
 checkpoints/                       small pre-trained weights and demonstration sets, with their measurements
 videos/                            partNN.mp4 with .srt and .vtt captions
 tools/notebook_builder/            one section file per Part, assemble.py and run_nb.py
