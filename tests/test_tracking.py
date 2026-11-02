@@ -431,15 +431,16 @@ def test_the_bars_are_the_briefs(script):
     assert script.EVAL_EPISODES == 100
 
 
-def test_a_fast_run_never_writes_into_checkpoints(script, tmp_path):
+def test_a_trial_is_written_only_to_out_and_never_into_checkpoints(script, tmp_path):
     assert script.destination(None, fast=True) is None  # nothing written
     assert script.destination(tmp_path, fast=True) == tmp_path
     for inside in (ROOT / "checkpoints", ROOT / "checkpoints" / "sub"):
-        with pytest.raises(SystemExit, match="checkpoints"):
-            script.destination(inside, fast=True)
-        with pytest.raises(SystemExit, match="checkpoints"):  # nor does a run written below the bars
-            script.destination(inside, fast=False, force=True)
-    assert script.destination(None, fast=False) == ROOT / "checkpoints"
+        for fast, force in ((True, False), (False, True), (False, False)):  # the registry nb5.py writes checkpoints/
+            with pytest.raises(SystemExit, match="python tools/train/nb5.py walker_track"):
+                script.destination(inside, fast=fast, force=force)
+    with pytest.raises(SystemExit, match="needs --out.*python tools/train/nb5.py walker_track"):
+        script.destination(None, fast=False)
+    assert script.destination(tmp_path, fast=False) == tmp_path
     assert script.destination(tmp_path, fast=False, force=True) == tmp_path
 
 
@@ -459,6 +460,35 @@ def test_the_script_runs_fast_into_out_and_writes_files_that_load(tmp_path):
     _, _, config, metrics = load_policy(tmp_path / "walker_track.pt")
     assert metrics["fast"] is True and metrics["episodes"] == 4 and config["total_steps"] == 20_000
     assert sorted((p.name, p.stat().st_mtime_ns) for p in (ROOT / "checkpoints").iterdir()) == before
+
+
+def test_a_trial_below_the_bars_is_written_only_with_force(script, tmp_path, monkeypatch, capsys):
+    from r101.learn.ppo import ActorCritic, RunningNorm, load_policy
+    ref = synthetic_reference()
+
+    def fake_train(track_reward):  # train's result without training: an untrained policy and these measures
+        def train(*args, **kwargs):
+            metrics = {"episodes": 100, "seed": 777777, "track_reward": track_reward, "track_return": track_reward,
+                       "speed": 0.5, "reference_speed": 0.5, "speed_ratio": 1.0, "no_fall": 0.9, "fell": 0.0,
+                       "lost": 0.1, "no_fall_free": 1.0, "terms": {}, "rms_error": {}, "gait": {}}
+            return (ActorCritic(19, 6), RunningNorm(19), {"name": "walker_track"}, metrics,
+                    (ref, {"source": "walker_nominal.pt"}, {"fingerprint": script.fingerprint(ref)}))
+        return train
+    threads = torch.get_num_threads()
+    try:
+        for name, track_reward, extra, code, written in (("below", 0.5, [], 1, False),
+                                                        ("forced", 0.5, ["--force"], 0, True),
+                                                        ("met", 0.9, [], 0, True)):
+            monkeypatch.setattr(script, "train", fake_train(track_reward))
+            out = tmp_path / name
+            assert script.main(["walker_track", "--out", str(out), *extra]) == code, name
+            files = sorted(p.name for p in out.iterdir()) if out.exists() else []
+            assert files == (["walker_reference.npz", "walker_track.pt"] if written else []), name
+            if written:
+                assert load_policy(out / "walker_track.pt")[3]["threshold_met"] is (track_reward >= 0.6), name
+    finally:
+        torch.set_num_threads(threads)
+    assert "not written (--force writes it anyway)" in capsys.readouterr().out
 
 
 def test_the_written_files_load_safely_even_from_numpy_numbers(script, tmp_path):

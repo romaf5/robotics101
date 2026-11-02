@@ -301,7 +301,8 @@ def load_policy(path, device="cpu"):
     from pathlib import Path
     path = Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing; regenerate it with: python tools/train/nb4.py {path.stem}")
+        from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
+        raise FileNotFoundError(f"{path} is missing; regenerate it with: {rebuild_command(path.name)}")
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     config = checkpoint["config"]
     model = ActorCritic(config["obs_dim"] + config["extra_dim"], config["act_dim"], tuple(config["hidden"]))

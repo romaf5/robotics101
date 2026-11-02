@@ -1,4 +1,6 @@
-"""The shipped files of notebook 4 against the training registry tools/train/nb4.py, and the registry's mechanism."""
+"""The shipped files of notebooks 4 and 5 against their training registries, tools/train/nb4.py and
+tools/train/nb5.py, and the registries' mechanisms."""
+import hashlib
 import importlib.util
 import os
 import subprocess
@@ -505,3 +507,450 @@ def test_the_walker_trials_are_never_written_under_checkpoints(capsys):
         with pytest.raises(SystemExit):
             walker.main(argv)
         assert "python tools/train/nb4.py walker_" in capsys.readouterr().err
+
+
+# ================================================================================ notebook 5: tools/train/nb5.py
+
+_spec5 = importlib.util.spec_from_file_location("nb5_registry", ROOT / "tools" / "train" / "nb5.py")
+nb5 = importlib.util.module_from_spec(_spec5)
+_spec5.loader.exec_module(nb5)
+REGISTRY5 = nb5.REGISTRY
+vla5, wm5, walker5 = nb5.vla, nb5.worldmodel, nb5.walker  # the three scripts whose training functions it calls
+NB5_FILES = [(name, output) for name, e in REGISTRY5.items() for output in e.outputs]
+TINYVLA = ["tinyvla_flow", "tinyvla_tokens"]
+
+
+def _sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_nb5_has_one_entry_per_shipped_file_or_pair_in_the_order_of_the_parts():
+    assert list(REGISTRY5) == ["tinyvla_flow", "tinyvla_tokens", "latent_cartpole", "walker_track"]
+    assert [o for _, o in NB5_FILES] == ["tinyvla_flow.pt", "tinyvla_tokens.pt", "latent_cartpole.pt",
+                                        "walker_track.pt", "walker_reference.npz"]
+    for name, e in REGISTRY5.items():
+        assert e.name == name and e.outputs[0] == name + ".pt" and e.metric and callable(e.train)
+        assert all(op in (">=", "<=", "<", ">") for _, op, _ in e.thresholds)
+        assert e.thresholds or e.bar  # a threshold, or what the entry's bar is instead
+
+
+@pytest.mark.parametrize("name,output", NB5_FILES)
+def test_nb5_file_exists_loads_safely_is_under_its_size_limit_and_meets_its_thresholds(name, output):
+    entry = REGISTRY5[name]
+    path = hub.require(output)
+    # P5-R13: the two TinyVLA files may hold up to 25 MB each; every other file stays under 5 MB
+    assert entry.size_limit == (25e6 if name in TINYVLA else 5e6)
+    assert path.stat().st_size < entry.size_limit, f"{output}: {path.stat().st_size / 1e6:.2f} MB"
+    config, metrics = nb5.read_file(path)  # weights_only=True for .pt, allow_pickle=False for .npz
+    assert config and metrics
+    if path.suffix == ".pt":
+        checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+        assert set(checkpoint) == {"state_dict", "config", "metrics"}
+        assert all(isinstance(v, torch.Tensor) and v.device.type == "cpu" for v in checkpoint["state_dict"].values())
+    else:  # every array read in full, with allow_pickle=False
+        arrays, loaded_config, _ = hub.load_demos(output)
+        assert loaded_config == config and arrays and all(a.dtype != object for a in arrays.values())
+    if output != entry.outputs[0]:
+        return  # an entry's measures, and so its thresholds, are those of its first file
+    if "build" in metrics:  # a registry build, and not a --fast one
+        assert metrics["build"]["entry"] == name and metrics["build"]["fast"] is False
+    # (every shipped file of notebook 5 was written by its script before the registry existed: no build record)
+    rows = nb5.check(entry, metrics)
+    for key, op, value, bound, ok in rows:
+        assert ok, f"{name}: {key} = {value} misses {op} {bound}"
+    if name == "tinyvla_tokens":  # P5-R12: reported, not required
+        assert rows == [] and entry.bar == "reported, not required" and 0.0 <= metrics["success"] <= 1.0
+        assert metrics["bar_ruling"]["means"] == entry.bar
+
+
+def test_nb5_thresholds_are_those_the_scripts_apply():
+    assert vla5.head_bar("flow") == 0.6 and vla5.head_bar("tokens") is None
+    assert REGISTRY5["tinyvla_flow"].thresholds == [("success", ">=", 0.6)]
+    assert REGISTRY5["tinyvla_tokens"].thresholds == []
+    assert REGISTRY5["latent_cartpole"].thresholds == [
+        ("vs_repeat", "<=", 0.8), ("vs_no_dynamics", "<=", 0.8), ("angle_ratio", "<=", 0.5),
+        ("angle_sequences", ">=", 20)]
+    assert REGISTRY5["latent_cartpole"].thresholds == [
+        *((k, "<=", v) for k, v in wm5.THRESHOLDS.items()), ("angle_sequences", ">=", wm5.MIN_ANGLE_SEQUENCES)]
+    assert REGISTRY5["walker_track"].thresholds == [
+        ("track_reward", ">=", 0.6), ("speed_ratio", ">=", 0.8), ("speed_ratio", "<=", 1.2), ("no_fall", ">=", 0.8)]
+    # each threshold refuses what its script refuses (wm5.missed, walker5.check)
+    good = {"vs_repeat": 0.8, "vs_no_dynamics": 0.8, "angle_ratio": 0.5, "angle_sequences": 20}
+    for key, value in (("vs_repeat", 0.81), ("vs_no_dynamics", 0.81), ("angle_ratio", 0.51), ("angle_sequences", 19)):
+        bad = {**good, key: value}
+        assert wm5.missed(bad) == [key]
+        assert [k for k, *_, ok in nb5.check(REGISTRY5["latent_cartpole"], bad) if not ok] == [key]
+    assert wm5.missed(good) == [] and all(ok for *_, ok in nb5.check(REGISTRY5["latent_cartpole"], good))
+    for value in (0.79, 1.21):
+        bad = {"track_reward": 0.6, "speed_ratio": value, "no_fall": 0.8}
+        assert not all(met for _, met in walker5.check(bad).values())
+        assert not all(ok for *_, ok in nb5.check(REGISTRY5["walker_track"], bad))
+
+
+def test_nb5_each_entrys_defaults_are_the_settings_of_its_shipped_file():
+    for name in TINYVLA:
+        _, m = nb5.read_file(hub.require(f"{name}.pt"))
+        settings = {"steps": vla5.STEPS[m["head"]], "lr": vla5.LR, "batch_size": 128, "weight_decay": 1e-4,
+                    **nb5.TINYVLA}  # nb5_vla's defaults, and the registry's settings of the shipped runs
+        assert m["seed"] == REGISTRY5[name].seed == 0 and m["head"] == name.split("_")[1]
+        assert (m["demonstrations"], m["labels"], m["shift"], m["eval_workers"]) == (
+            settings["demos"], settings["labels"], settings["shift"], settings["workers"])
+        assert (m["steps"], m["lr"], m["batch_size"], m["weight_decay"]) == (
+            settings["steps"], settings["lr"], settings["batch_size"], settings["weight_decay"])
+        assert m["threads"] == REGISTRY5[name].threads == 4 and m["deterministic"] is True
+        assert m["eval_seed"] == 0 and m["eval_seed_kind"] == "final" and m["episodes_per_task"] == 20
+        assert m["forced"] is False
+    _, latent = nb5.read_file(hub.require("latent_cartpole.pt"))
+    assert latent["seed"] == REGISTRY5["latent_cartpole"].seed == 0 and latent["steps"] == wm5.STEPS == 3000
+    assert latent["device"] == "cuda" and REGISTRY5["latent_cartpole"].device is None  # pick_device: CUDA if any
+    # written before the "always hanging" guess (world models fix round 2): its angle ratio is against the start
+    # angle alone; tests/test_worldmodel.py checks the shipped weights against the current criterion
+    assert "angle_error_hanging" not in latent
+    assert latent["angle_ratio"] == latent["angle_error_model"] / latent["angle_error_start"]
+    config, track = nb5.read_file(hub.require("walker_track.pt"))
+    assert config["seed"] == REGISTRY5["walker_track"].seed == walker5.ENTRY["seed"] == 1
+    assert config["total_steps"] == walker5.ENTRY["steps"] and track["fast"] is False and "validation" in track
+    assert REGISTRY5["walker_track"].device == "cpu" and REGISTRY5["walker_track"].threads == 1
+    assert track["train_seconds"] == walker5.SHIPPED_TRAIN_SECONDS  # the time the script prints, from the file
+
+
+# ---- the recorded values of the two TinyVLA files
+
+@pytest.mark.parametrize("name", TINYVLA)
+def test_nb5_the_recorded_values_are_the_metrics_the_gpu_session_added_key_for_key(name):
+    entry = REGISTRY5[name]
+    checkpoint = torch.load(hub.require(f"{name}.pt"), map_location="cpu", weights_only=True)
+    metrics = checkpoint["metrics"]
+    added = [*metrics["metrics_added"]["keys"], "metrics_added"]
+    assert list(entry.recorded) == [k for k in metrics if k in added]  # all of them, in the file's order
+    for key, value in entry.recorded.items():
+        assert hub.plain(value) == metrics[key], key
+        assert key in nb5.RECORDED_SOURCES  # where each comes from, printed beside it
+    # the weights the recorded statements about "this model" describe are the shipped file's
+    assert nb5.weights_fingerprint(checkpoint["state_dict"]) == entry.recorded["metrics_added"]["weights_fingerprint"]
+    assert not REGISTRY5["latent_cartpole"].recorded and not REGISTRY5["walker_track"].recorded
+
+
+def test_nb5_record_on_the_shipped_files_changes_nothing(tmp_path, capsys):
+    for name in TINYVLA:
+        (tmp_path / f"{name}.pt").write_bytes(hub.require(f"{name}.pt").read_bytes())
+    before = {p.name: _sha256(p) for p in tmp_path.iterdir()}
+    assert before == {f"{n}.pt": _sha256(hub.require(f"{n}.pt")) for n in TINYVLA}
+    assert nb5.main(["all", "--record", "--out", str(tmp_path)]) == 0
+    assert {p.name: _sha256(p) for p in tmp_path.iterdir()} == before  # bit for bit, and no file added
+    out = capsys.readouterr().out
+    assert out.count("nothing to add: the file already holds them") == 2
+    assert out.count("nothing recorded for this entry") == 2
+    assert out.count("this file's weights are the shipped file's") == 2 and "NOT written" not in out
+
+
+def test_nb5_record_restores_the_recorded_values_of_a_file_that_lost_them(tmp_path, capsys):
+    entry, shipped_path = REGISTRY5["tinyvla_tokens"], hub.require("tinyvla_tokens.pt")
+    shipped = torch.load(shipped_path, map_location="cpu", weights_only=True)
+    lost = {k: v for k, v in shipped["metrics"].items() if k not in entry.recorded}
+    torch.save({**shipped, "metrics": lost}, tmp_path / "tinyvla_tokens.pt")
+    assert nb5.record_entry(entry, tmp_path) is True
+    after = torch.load(tmp_path / "tinyvla_tokens.pt", map_location="cpu", weights_only=True)
+    assert after["config"] == shipped["config"] and list(after["metrics"]) == list(shipped["metrics"])
+    assert after["metrics"] == shipped["metrics"]
+    assert list(after["state_dict"]) == list(shipped["state_dict"])
+    assert all(torch.equal(after["state_dict"][k], v) and after["state_dict"][k].dtype == v.dtype
+               for k, v in shipped["state_dict"].items())
+    assert [p.name for p in tmp_path.iterdir()] == ["tinyvla_tokens.pt"]  # no partial file left behind
+    out = capsys.readouterr().out
+    assert f"added metrics {', '.join(map(repr, entry.recorded))}" in out
+
+
+def _fake_state():
+    return {"w": torch.arange(6, dtype=torch.float32).reshape(2, 3), "b": torch.ones(3, dtype=torch.int64)}
+
+
+def _writer(state=None):
+    """write(paths, config, metrics) of a fake entry: every one of its files as a .pt holding config and metrics."""
+    def write(paths, config, metrics):
+        for path in paths.values():
+            torch.save({"state_dict": state or {}, "config": config, "metrics": metrics}, path)
+    return write
+
+
+def _fake5(metrics, outputs=("fake.pt",), thresholds=(("score", ">=", 0.9),), recorded=None, state=None, **kwargs):
+    return nb5.Entry("fake", tuple(outputs), "a number", list(thresholds),
+                     lambda ctx: nb5.Built({"k": 1}, dict(metrics), _writer(state), state=state), recorded=recorded,
+                     **kwargs)
+
+
+def test_nb5_an_entry_that_passes_writes_every_file_with_the_scripts_config_and_a_build_record(tmp_path):
+    entry = _fake5({"score": 0.95, "seed": 777}, outputs=("fake.pt", "fake_pair.pt"), seed=3)
+    assert nb5.run_entry(entry, out=tmp_path) is True
+    config, metrics = nb5.read_file(tmp_path / "fake.pt")
+    assert config == {"k": 1}  # the script's own config, as it is: load_vla and load_worldmodel rebuild models from it
+    assert metrics["score"] == 0.95 and metrics["seed"] == 777  # the script's own measures, as they are
+    build = metrics["build"]
+    assert build["entry"] == "fake" and build["seed"] == 3 and build["fast"] is False
+    assert {"command", "device", "threads", "wall_seconds", "cpu_seconds", "torch"} <= set(build)
+    assert build["command"] == "python tools/train/nb5.py fake"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["fake.pt", "fake_pair.pt"]  # no partial file left behind
+
+
+def test_nb5_an_entry_that_misses_its_threshold_writes_nothing_and_says_by_how_much(tmp_path, capsys):
+    entry = _fake5({"score": 0.75, "cost": 0.5}, thresholds=[("score", ">=", 0.9), ("cost", "<=", 1.0)])
+    assert nb5.run_entry(entry, out=tmp_path) is False
+    assert "NOT written: score 0.75 is 0.15 below the threshold 0.9" in capsys.readouterr().out
+    assert not any(tmp_path.iterdir())
+
+
+def test_nb5_an_entry_without_a_threshold_says_what_its_bar_is_and_writes(tmp_path, capsys):
+    entry = _fake5({"success": 0.1}, thresholds=[], bar="reported, not required")
+    assert nb5.run_entry(entry, out=tmp_path) is True
+    out = capsys.readouterr().out
+    assert "no threshold: reported, not required" in out and (tmp_path / "fake.pt").is_file()
+
+
+def test_nb5_an_entry_is_written_whole_or_not_at_all(tmp_path, capsys):
+    def write(paths, config, metrics):  # the second file over the limit
+        for i, path in enumerate(paths.values()):
+            path.write_bytes(b"x" * (10 if i == 0 else 200))
+    entry = nb5.Entry("fake", ("fake.pt", "fake_pair.npz"), "a number", [("score", ">=", 0.9)],
+                      lambda ctx: nb5.Built({}, {"score": 1.0}, write), size_limit=100)
+    assert nb5.run_entry(entry, out=tmp_path) is False
+    assert "NOT written: fake_pair.npz is over the limit" in capsys.readouterr().out
+    assert not any(tmp_path.iterdir())  # neither file, and no partial file
+
+
+def test_nb5_fast_checks_no_threshold_and_never_writes_under_checkpoints(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path / "checkpoints")
+    seen = []
+
+    def train(ctx):
+        seen.append(ctx.fast)
+        return nb5.Built({}, {"score": 0.1}, _writer())
+    entry = nb5.Entry("fake", ("fake.pt",), "a number", [("score", ">=", 0.9)], train)
+    assert nb5.run_entry(entry, fast=True, out=tmp_path / "checkpoints" / "tmp") is True
+    assert seen == [True] and not (tmp_path / "checkpoints").exists()
+    assert nb5.run_entry(entry, fast=True) is True and not (tmp_path / "checkpoints").exists()
+    assert nb5.run_entry(entry, fast=True, out=tmp_path / "smoke") is True
+    out = capsys.readouterr().out
+    assert "(not checked)" in out and "MISSED" not in out and "NOT written" not in out
+    assert nb5.read_file(tmp_path / "smoke" / "fake.pt")[1]["build"]["fast"] is True
+
+
+RECORDED5 = {"other_runs": {"score": [0.5, 0.25], "source": "Recorded constants: two other runs"},
+             "metrics_added": {"keys": ["other_runs"], "weights_fingerprint": nb5.weights_fingerprint(_fake_state())}}
+
+
+def test_nb5_a_build_stores_the_recorded_values_and_says_whether_its_weights_are_those_they_describe(
+        tmp_path, capsys, monkeypatch):
+    monkeypatch.setitem(nb5.RECORDED_SOURCES, "other_runs", "two other runs, from their logs")
+    entry = _fake5({"score": 0.95}, recorded=RECORDED5, state=_fake_state())
+    assert nb5.run_entry(entry, out=tmp_path) is True
+    _, metrics = nb5.read_file(tmp_path / "fake.pt")
+    assert metrics["other_runs"] == RECORDED5["other_runs"] and metrics["metrics_added"] == RECORDED5["metrics_added"]
+    assert list(metrics)[:3] == ["score", "other_runs", "metrics_added"] and list(metrics)[-1] == "build"
+    out = capsys.readouterr().out
+    assert "recorded metrics['other_runs'], not measured by this build: two other runs, from their logs" in out
+    assert "this build's weights are the shipped file's" in out
+    other = {**_fake_state(), "w": torch.zeros(2, 3)}
+    assert nb5.run_entry(_fake5({"score": 0.95}, recorded=RECORDED5, state=other), out=tmp_path) is True
+    out = capsys.readouterr().out
+    assert "this build's weights are not the shipped file's" in out and "describe the shipped weights" in out
+
+
+def test_nb5_recorded_values_never_replace_what_a_build_measured(tmp_path):
+    with pytest.raises(ValueError, match="'other_runs'.*would replace values this build measured"):
+        nb5.run_entry(_fake5({"score": 0.95, "other_runs": 1}, recorded=RECORDED5), out=tmp_path)
+    assert not any(tmp_path.iterdir())
+
+
+def test_nb5_record_never_changes_a_stored_value_and_needs_the_file(tmp_path, capsys):
+    entry = _fake5({}, recorded=RECORDED5)
+    torch.save({"state_dict": _fake_state(), "config": {}, "metrics": {"other_runs": {"score": [0.9]}}},
+               tmp_path / "fake.pt")
+    before = (tmp_path / "fake.pt").read_bytes()
+    assert nb5.record_entry(entry, tmp_path) is False
+    assert "NOT written: the file already holds other values under 'other_runs'" in capsys.readouterr().out
+    assert (tmp_path / "fake.pt").read_bytes() == before
+    assert nb5.record_entry(entry, tmp_path / "empty") is False
+    assert "is missing; build it first: python tools/train/nb5.py fake" in capsys.readouterr().out
+
+
+def test_nb5_record_trains_nothing_so_takes_no_training_option(capsys):
+    for extra in (["--fast"], ["--seed", "1"], ["--device", "cpu"], ["--threads", "2"]):
+        with pytest.raises(SystemExit):
+            nb5.main(["tinyvla_flow", "--record", *extra])
+        assert "--record trains nothing" in capsys.readouterr().err
+
+
+def test_nb5_listing_names_every_entry_and_its_files():
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb5.py")], env=_cpu_env(),
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and all(o in result.stdout for _, o in NB5_FILES)
+    assert "reported, not required" in result.stdout
+
+
+# ---- the rebuild command a missing file names
+
+def test_the_missing_file_message_names_the_registry_of_the_files_notebook(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path)  # every file missing
+    for name, command in (("cartpole_dr.pt", "nb4.py cartpole_dr"), ("walker_nominal.pt", "nb4.py walker_nominal"),
+                          ("tinyvla_flow.pt", "nb5.py tinyvla_flow"), ("walker_track.pt", "nb5.py walker_track"),
+                          ("walker_reference.npz", "nb5.py walker_track")):  # the pair is one entry
+        with pytest.raises(FileNotFoundError) as e:
+            hub.require(name)
+        assert str(e.value) == f"checkpoints/{name} is missing; rebuild it with: python tools/train/{command}"
+    with pytest.raises(ValueError, match=r"rebuild it with: python tools/train/nb5\.py latent_cartpole$"):
+        hub.check_config({"latent": 32}, {"latent": 16}, "latent_cartpole.pt")
+
+
+def test_hub_knows_the_entry_of_every_notebook_5_file():
+    assert hub.NOTEBOOK5_ENTRIES == {output: name for name, output in NB5_FILES}
+    assert hub._rebuild is hub.rebuild_command  # the earlier name, which r101.envs.walker.load_tracking calls
+
+
+def test_every_shipped_file_names_a_rebuild_command_whose_entry_writes_it():
+    files = sorted(p.name for p in hub.CHECKPOINTS.iterdir() if p.is_file())
+    assert len(files) >= 31 and set(o for _, o in NB5_FILES) <= set(files)
+    for name in files:
+        python, script, entry = hub.rebuild_command(name).split()
+        assert python == "python" and script in ("tools/train/nb4.py", "tools/train/nb5.py"), name
+        if script == "tools/train/nb4.py":
+            assert entry in REGISTRY and REGISTRY[entry].output == name, name
+        else:
+            assert entry in REGISTRY5 and name in REGISTRY5[entry].outputs, name
+
+
+def test_load_policy_names_the_registry_entry_of_a_missing_policy(tmp_path):
+    from r101.learn.ppo import load_policy
+    for name, command in (("walker_track.pt", "nb5.py walker_track"), ("walker_nominal.pt", "nb4.py walker_nominal")):
+        with pytest.raises(FileNotFoundError) as e:
+            load_policy(tmp_path / name)
+        assert str(e.value).endswith(f"is missing; regenerate it with: python tools/train/{command}")
+
+
+def _below_the_bars(track_reward=0.5):
+    """A fake nb5_walker.train: an untrained policy, the synthetic reference of tests/test_tracking.py's kind, and
+    measures below the tracking reward's bar (unless track_reward says otherwise)."""
+    from r101.learn.ppo import ActorCritic, RunningNorm
+    import numpy as np
+    phase = np.arange(150) / 150
+    reference = {"phase": phase, "qpos": np.zeros((150, 9)), "qvel": np.zeros((150, 9)), "period": 1.2}
+    metrics = {"episodes": 100, "seed": 777777, "track_reward": track_reward, "track_return": track_reward,
+               "speed": 0.8, "reference_speed": 0.8, "speed_ratio": 1.0, "no_fall": 0.9, "fell": 0.0, "lost": 0.1,
+               "no_fall_free": 1.0, "terms": {}, "rms_error": {}, "gait": {}}
+
+    def train(*args, **kwargs):
+        return (ActorCritic(19, 6), RunningNorm(19), {"name": "walker_track", "seed": 1}, dict(metrics),
+                (reference, {"source": "walker_nominal.pt"}, {"fingerprint": walker5.fingerprint(reference)}))
+    return train
+
+
+def test_the_tracking_walker_below_its_bars_is_refused_by_the_registry(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(walker5, "train", _below_the_bars())
+    monkeypatch.setattr(walker5, "validation", lambda *args: {"track_reward": 0.5})  # (no episodes run)
+    threads = torch.get_num_threads()
+    try:
+        assert nb5.run_entry(REGISTRY5["walker_track"], out=tmp_path) is False
+        assert "NOT written: track_reward 0.5 is 0.1 below the threshold 0.6" in capsys.readouterr().out
+        assert not any(tmp_path.iterdir())  # neither file
+        monkeypatch.setattr(walker5, "train", _below_the_bars(track_reward=0.9))
+        assert nb5.run_entry(REGISTRY5["walker_track"], out=tmp_path) is True
+    finally:
+        torch.set_num_threads(threads)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["walker_reference.npz", "walker_track.pt"]
+    config, metrics = nb5.read_file(tmp_path / "walker_track.pt")
+    assert metrics["threshold_met"] is True and metrics["validation"] == {"track_reward": 0.5}
+
+
+# ---- the scripts: trials only, never into checkpoints/; the registry calls their functions
+
+def test_the_world_model_script_writes_a_trial_only_to_out_and_never_into_checkpoints(capsys):
+    for argv in ([], ["--out", str(hub.CHECKPOINTS / "latent_cartpole.pt")],
+                 ["--out", str(hub.CHECKPOINTS / "trials" / "a.pt")]):
+        with pytest.raises(SystemExit):
+            wm5.main(argv)
+        assert "python tools/train/nb5.py latent_cartpole" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("name", ["latent_cartpole", "walker_track"])
+def test_nb5_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path, name):
+    entry, before, out = REGISTRY5[name], _snapshot(hub.CHECKPOINTS), tmp_path / "out"
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb5.py"), "--fast", name,
+                             "--out", str(out)], env=_cpu_env(), capture_output=True, text=True, timeout=600)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "thresholds not checked" in result.stdout
+    assert sorted(p.name for p in out.iterdir()) == sorted(entry.outputs)
+    config, metrics = nb5.read_file(out / entry.outputs[0])
+    assert metrics["build"]["fast"] is True and metrics["build"]["entry"] == name
+    assert metrics["build"]["threads"] == (1 if name == "walker_track" else 2)  # the walker: one, as shipped
+    shipped_config, shipped_metrics = nb5.read_file(hub.require(entry.outputs[0]))
+    # the shipped latent model predates the "always hanging" guess (world models fix round 2): it lacks that error
+    newer = {"angle_error_hanging"} if name == "latent_cartpole" else set()
+    assert set(config) == set(shipped_config) and set(metrics) == set(shipped_metrics) | {"build"} | newer
+    assert {k for k in config if config[k] != shipped_config[k]} <= {"total_steps"}  # --fast: fewer steps only
+    if name == "walker_track":  # the pair belongs together, as the shipped pair does
+        _, reference = nb5.read_file(out / "walker_reference.npz")
+        assert config["reference_fingerprint"] == reference["fingerprint"] == shipped_config["reference_fingerprint"]
+    assert _snapshot(hub.CHECKPOINTS) == before
+
+
+def _tiny_vla_cache(directory):
+    """A data directory holding a cache file in nb5_vla's format: 4 demonstrations of 16 random 32-pixel frames, one
+    per training task (as tests/test_vla.py's tiny_cache)."""
+    import numpy as np
+    from r101.envs.tabletop import CUBE_COLOURS, ZONE_COLOURS
+    rng = np.random.default_rng(0)
+    tasks = [[CUBE_COLOURS.index(cube), ZONE_COLOURS.index(zone)] for cube, zone in vla5.TRAIN_TASKS]
+    m = 16 * len(tasks)
+    action = rng.uniform(-1, 1, size=(m, 4)).astype(np.float32)
+    data = {"image": rng.integers(0, 256, size=(m, 32, 32, 3), dtype=np.uint8),
+            "proprio": rng.uniform(0, 0.5, size=(m, 4)).astype(np.float32), "action": action, "expert": action,
+            "perturbed": np.zeros(m, bool), "episode": np.repeat(np.arange(len(tasks)), 16),
+            "task": np.repeat(tasks, 16, axis=0), "seed": np.arange(len(tasks)),
+            "state": np.zeros((m, 15), np.float32), "layout": np.zeros((len(tasks), 5, 3))}
+    directory.mkdir()
+    np.savez(directory / vla5.cache_name(len(tasks), 0, 32, vla5.NOISE, vla5.TRAIN_TASKS), **data)
+    return directory
+
+
+def test_nb5_vlas_worker_processes_find_its_functions():
+    # nb5_vla.py renders the demonstrations (and may evaluate) in spawned processes, which look its functions up by
+    # module name: the registry's copy of the script must be the one they find
+    import multiprocessing
+    import pickle
+    assert sys.modules["nb5_vla"] is vla5 and pickle.loads(pickle.dumps(vla5.shard_sizes)) is vla5.shard_sizes
+    with multiprocessing.get_context("spawn").Pool(1) as pool:
+        assert pool.map(vla5.shard_sizes, [16]) == [vla5.shard_sizes(16)]
+
+
+TINY_VLA = {"image_size": 32, "patch": 8, "d_model": 32, "n_layers": 2, "n_heads": 2, "demos": 4, "batch_size": 8,
+            "steps": 2, "workers": 1, "episodes": 1, "max_steps": 3, "scenes": 1}
+
+
+def test_nb5_a_tinyvla_entry_trains_and_evaluates_through_nb5_vla_and_writes_through_the_registry(
+        tmp_path, monkeypatch, capsys):
+    # the registry's TinyVLA path end to end with a tiny model on a tiny cache, in seconds (no VLA is trained here)
+    monkeypatch.setattr(nb5, "TINYVLA", TINY_VLA)
+    monkeypatch.setattr(nb5, "VLA_DATA", _tiny_vla_cache(tmp_path / "data"))
+    monkeypatch.setattr(nb5, "VLA_RUNS", tmp_path / "runs")
+    before, out = _snapshot(hub.CHECKPOINTS), tmp_path / "out"
+    threads = torch.get_num_threads()
+    try:
+        # the token head has no bar (P5-R12): written whatever its success, with the recorded values
+        assert nb5.run_entry(REGISTRY5["tinyvla_tokens"], device="cpu", out=out, threads=1) is True
+        written = torch.load(out / "tinyvla_tokens.pt", map_location="cpu", weights_only=True)
+        run = next((tmp_path / "runs").iterdir())
+        trained = torch.load(run / "model.pt", map_location="cpu", weights_only=True)
+        assert all(torch.equal(written["state_dict"][k], v) for k, v in trained["state_dict"].items())
+        metrics = written["metrics"]
+        assert metrics["eval_seed_kind"] == "final" and metrics["forced"] is False and metrics["steps"] == 2
+        assert all(metrics[k] == hub.plain(v) for k, v in REGISTRY5["tinyvla_tokens"].recorded.items())
+        assert metrics["build"]["entry"] == "tinyvla_tokens" and metrics["build"]["device"] == "cpu"
+        assert "python tools/train/nb5.py tinyvla_tokens" in (run / "train.log").read_text()
+        printed = capsys.readouterr().out
+        assert "no threshold: reported, not required" in printed and "weights are not the shipped file's" in printed
+        # the flow head below its bar: nothing written, and by how much
+        assert nb5.run_entry(REGISTRY5["tinyvla_flow"], device="cpu", out=out, threads=1) is False
+        assert "NOT written: success" in capsys.readouterr().out and not (out / "tinyvla_flow.pt").exists()
+    finally:
+        torch.set_num_threads(threads)
+        vla5.set_determinism(False)
+    assert _snapshot(hub.CHECKPOINTS) == before

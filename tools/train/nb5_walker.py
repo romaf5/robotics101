@@ -1,22 +1,26 @@
-"""Train notebook 5's motion-tracking walker (Part 21) with the course's PPO; a later task folds this entry into the
-registry tools/train/nb5.py.
+"""Notebook 5's motion-tracking walker (Part 21): its settings, its training with the course's PPO, its measures and
+its bars. The registry tools/train/nb5.py builds the shipped pair of files with these functions:
 
-    python tools/train/nb5_walker.py walker_track [--fast] [--seed S] [--out DIR]
-                                                  [--steps N] [--ppo KEY=VALUE] [--max-pose-error E] [--force]
+    python tools/train/nb5.py walker_track     # checkpoints/walker_track.pt and walker_reference.npz, or neither
 
-The entry records the reference motion from checkpoints/walker_nominal.pt (r101.envs.walker.record_reference: the
-policy's walk in 8 walkers for 1,000 control steps, every whole gait cycle after the first 250 steps averaged, played
-1.5 times slower), trains a policy on TrackingWalker with ppo_train on the CPU (deterministic for a seed), and
-measures the deterministic policy over 100 episodes of 1,000 control steps with an evaluation seed that no training
-run and no seed selection uses. The bars (the brief's): a mean tracking reward per step of at least 0.6, a forward
-speed within 20 % of the reference's, and at least 80 % of the episodes run to their time limit, without a fall and
-without losing the reference. DIR/walker_reference.npz and DIR/walker_track.pt (DIR = checkpoints/ by default) are
-written only when every bar is met; --force writes a run below them, but never into checkpoints/. --fast trains
-20,000 steps and measures 4 episodes, a check that the entry runs: its bars are not checked, and it writes only with
---out, never into checkpoints/. Without options the entry reproduces its shipped files: the same seed, steps and PPO
-settings (ENTRY), and the reference recorded the same way (training and recording are deterministic on the CPU). The
-shipped files were written with --validate, which adds the measures on the validation episodes the seed was chosen
-on (metrics["validation"]); the measures of the candidate runs are stored as recorded constants (RECORDED).
+and this script runs trials, which it writes only elsewhere, never under checkpoints/:
+
+    python tools/train/nb5_walker.py walker_track --out DIR [--fast] [--seed S] [--steps N] [--ppo KEY=VALUE]
+                                                  [--max-pose-error E] [--validate] [--force]
+
+The entry records the reference motion from walker_nominal.pt (r101.envs.walker.record_reference: the policy's walk
+in 8 walkers for 1,000 control steps, every whole gait cycle after the first 250 steps averaged, played 1.5 times
+slower), trains a policy on TrackingWalker with ppo_train on the CPU (deterministic for a seed), and measures the
+deterministic policy over 100 episodes of 1,000 control steps with an evaluation seed that no training run and no
+seed selection uses. The bars (the brief's): a mean tracking reward per step of at least 0.6, a forward speed within
+20 % of the reference's, and at least 80 % of the episodes run to their time limit, without a fall and without
+losing the reference. A trial writes DIR/walker_reference.npz and DIR/walker_track.pt only when every bar is met, or
+with --force. --fast trains 20,000 steps and measures 4 episodes, a check that the entry runs: its bars are not
+checked, and it writes only with --out. The registry's build reproduces the shipped files: the same seed, steps and
+PPO settings (ENTRY), and the reference recorded the same way (training and recording are deterministic on the CPU).
+The shipped files were written with --validate, which adds the measures on the validation episodes the seed was
+chosen on (metrics["validation"]; the registry's build always adds them); the measures of the candidate runs are
+stored as recorded constants (RECORDED).
 """
 import argparse
 import hashlib
@@ -36,7 +40,6 @@ from r101.envs.walker import (TorchEnv, gait_measures, make_tracking_walker, mak
 from r101.learn import hub  # noqa: E402
 from r101.learn.ppo import load_policy, ppo_train, save_policy  # noqa: E402
 
-CHECKPOINTS = ROOT / "checkpoints"
 EVAL_SEED = 777_777  # the acceptance episodes' seed; training seeds are small integers
 VALIDATION_SEED = 555_555  # the episodes the shipped seed was chosen on (ENTRY)
 EVAL_EPISODES = 100
@@ -54,10 +57,13 @@ PPO = dict(n_steps=64, gamma=0.99, lam=0.95, lr=3e-4, hidden=(64, 64), epochs=10
 # 0.8M steps, but as the exploration noise shrank (to a standard deviation of about 0.04) single updates began to
 # wreck the policy (approximate KL up to 5.5) and training swung between tracking and losing the reference in up to
 # 98 % of episodes; the policy left by the last update met the bars on 1 seed of 4 (RECORDED). At 1e-4 learning is
-# slower (no lost episodes from about 1.5M steps) and every seed of 4 met the bars. The seed was chosen by a rule
-# fixed before these runs were measured: the configuration meeting every bar on the validation episodes on the most
-# seeds, then its seed with the highest validation track_reward.
+# slower and steadier: three seeds of four lost no training episode after about 1.5M steps; the fourth (seed 3)
+# collapsed for a while at 4.8M steps (82 % of its training episodes lost the reference) and had recovered by 5M; the
+# final policies of all four met the bars. The collapse is slowed, not cured. The seed was chosen by a rule fixed
+# before these runs were measured: the configuration meeting every bar on the validation episodes on the most seeds,
+# then its seed with the highest validation track_reward.
 ENTRY = dict(steps=5_000_000, seed=1, max_pose_error=1.0, ppo=dict(lr=1e-4))
+SHIPPED_TRAIN_SECONDS = 1580  # walker_track.pt's metrics["train_seconds"]: wall time on the build machine, under load
 RECORDED = {
     "source": "Recorded constants, not measured by the run that wrote this file: the candidate runs of 5,000,000 "
               "steps the shipped seed was chosen from, each measured on 100 validation episodes (seed 555555) and "
@@ -118,14 +124,16 @@ def fingerprint(reference):
     return h.hexdigest()[:16]
 
 
-def make_reference():
-    """(reference, config, metrics): walker_nominal's walk recorded as REFERENCE says."""
-    model, obs_norm, nominal_config, _ = load_policy(CHECKPOINTS / REFERENCE["source"])
+def make_reference(source=None):
+    """(reference, config, metrics): walker_nominal's walk recorded as REFERENCE says, from the file source (default:
+    the shipped one, checkpoints/walker_nominal.pt; missing, the error names the command that builds it)."""
+    source = hub.require(REFERENCE["source"]) if source is None else source
+    model, obs_norm, nominal_config, _ = load_policy(source)
     env = make_walker(nominal_config, REFERENCE["envs"], seed=REFERENCE["seed"])
     with torch.no_grad():
         reference = record_reference(policy_of(model, obs_norm), REFERENCE["steps"], REFERENCE["slow"], env,
                                      REFERENCE["skip"])
-    state = torch.load(CHECKPOINTS / REFERENCE["source"], map_location="cpu", weights_only=True)["state_dict"]
+    state = torch.load(source, map_location="cpu", weights_only=True)["state_dict"]
     config = {**REFERENCE, "source_fingerprint": hub.fingerprint(state)}
     metrics = {"fingerprint": fingerprint(reference), "period": reference["period"], "stride": reference["stride"],
                "mean_speed": float(reference["speed"].mean()), "cycles": reference["cycles"],
@@ -174,8 +182,9 @@ def measure(model, obs_norm, config, reference, episodes=EVAL_EPISODES, seed=EVA
     the steps after an episode ended counted as 0), the shares that fell and that lost the reference, each term's
     mean per step, the RMS error of each tracked angle and of the height, the gait (gait_measures, after the first
     second), and no_fall_free: the share without a fall when losing the reference does not end an episode."""
-    policy, T, dt = policy_of(model, obs_norm), config["episode_steps"], 0.002 * config["frame_skip"]
-    run = run_episodes(make_tracking_walker(config, reference, episodes, seed=seed), policy, T)
+    policy, T = policy_of(model, obs_norm), config["episode_steps"]
+    env = make_tracking_walker(config, reference, episodes, seed=seed)
+    run, dt = run_episodes(env, policy, T), env.dt  # dt: the control step (the physics step times frame_skip)
     total = run["steps"].sum()
     m = {"track_reward": float(run["reward"].sum() / total),
          "track_return": float(run["reward"].sum() / (episodes * T)),
@@ -209,26 +218,29 @@ def check(metrics):
 
 
 def destination(out, fast, force=False):
-    """The directory to write into: checkpoints/ unless out says otherwise; None (nothing written) for a fast run
-    without out. A fast or forced run is refused if out lies inside checkpoints/."""
+    """The directory a trial is written into: out; None (nothing written) for a fast run without out. A trial needs
+    out otherwise (force or not), and out never lies inside checkpoints/, which only the registry writes."""
+    rebuild = "the shipped files are built by: python tools/train/nb5.py walker_track"
     if out is None:
-        return None if fast else CHECKPOINTS
+        if fast:
+            return None
+        raise SystemExit(f"a trial needs --out DIR; {rebuild}")
     out = pathlib.Path(out).resolve()
-    if (fast or force) and (out == CHECKPOINTS.resolve() or CHECKPOINTS.resolve() in out.parents):
-        raise SystemExit(f"{'--fast' if fast else '--force'} never writes into checkpoints/ ({out}): pass another "
-                         f"--out")
+    if out.is_relative_to(hub.CHECKPOINTS.resolve()):
+        raise SystemExit(f"a trial is never written into checkpoints/ ({out}): pass another --out; {rebuild}")
     return out
 
 
-def train(seed=None, steps=None, fast=False, ppo_overrides=None, max_pose_error=None):
-    """Record the reference, train the tracking policy and measure it; returns (model, obs_norm, config, metrics,
-    (reference, reference_config, reference_metrics))."""
+def train(seed=None, steps=None, fast=False, ppo_overrides=None, max_pose_error=None, source=None):
+    """Record the reference (from source, the walker_nominal.pt to record it from: make_reference's), train the
+    tracking policy and measure it; returns (model, obs_norm, config, metrics, (reference, reference_config,
+    reference_metrics))."""
     torch.set_num_threads(1)
     ppo = {**PPO, **ENTRY["ppo"], **(ppo_overrides or {})}
     steps = FAST_STEPS if fast else steps or ENTRY["steps"]
     seed = ENTRY["seed"] if seed is None else seed
     start = time.time()
-    reference, ref_config, ref_metrics = make_reference()
+    reference, ref_config, ref_metrics = make_reference(source)
     print(f"reference: {ref_metrics['cycles']} cycles of {REFERENCE['source']} averaged, played {REFERENCE['slow']} "
           f"times slower: period {reference['period']:.2f} s, {ref_metrics['samples']} samples, stride "
           f"{reference['stride']:.3f} m, mean speed {ref_metrics['mean_speed']:.3f} m/s "
@@ -241,8 +253,9 @@ def train(seed=None, steps=None, fast=False, ppo_overrides=None, max_pose_error=
               "ppo": {k: list(v) if isinstance(v, tuple) else v for k, v in ppo.items()}}
     env = Training(make_tracking_walker(config, reference, N_ENVS, seed=seed))
     print(f"walker_track: {steps:,} steps, seed {seed}, {N_ENVS} environments, max pose error "
-          f"{config['max_pose_error']} rad², PPO {config['ppo']} (about {steps / 2900 / 60:.0f} minutes on one "
-          f"thread: 5,000,000 steps took 1,700 s here with eight such runs side by side)", flush=True)
+          f"{config['max_pose_error']} rad², PPO {config['ppo']} (the shipped run's {ENTRY['steps']:,} steps took "
+          f"{SHIPPED_TRAIN_SECONDS:,} s of wall time on one thread, measured on the build machine under load)",
+          flush=True)
     start, cpu = time.time(), time.process_time()
     model, obs_norm, log = ppo_train(env, steps, seed=seed, **ppo)
     wall, cpu = time.time() - start, time.process_time() - cpu
@@ -272,14 +285,23 @@ def _write(path, save):
     print(f"wrote {path} ({path.stat().st_size / 1e3:.0f} kB)", flush=True)
 
 
+def save_reference(path, reference, ref_config, ref_metrics):
+    """The reference as walker_reference.npz holds it: hub.save_demos (plain arrays, config and metrics as JSON)."""
+    hub.save_demos(path, {k: np.asarray(v) for k, v in reference.items()}, ref_config, ref_metrics)
+
+
+def save_track(path, model, obs_norm, config, metrics):
+    """The policy as walker_track.pt holds it: save_policy, config and metrics as plain Python numbers and containers
+    so that the file loads with weights_only=True."""
+    save_policy(path, model, obs_norm, hub.plain(config), hub.plain(metrics))
+
+
 def write_files(out, model, obs_norm, config, metrics, reference, ref_config, ref_metrics):
-    """DIR/walker_reference.npz (hub.save_demos: plain arrays, config and metrics as JSON) and DIR/walker_track.pt
-    (save_policy), config and metrics as plain Python numbers and containers so that the file loads with
-    weights_only=True."""
+    """A trial's DIR/walker_reference.npz (save_reference) and DIR/walker_track.pt (save_track), each saved under a
+    temporary name and then renamed into place."""
     out.mkdir(parents=True, exist_ok=True)
-    arrays = {k: np.asarray(v) for k, v in reference.items()}
-    _write(out / "walker_reference.npz", lambda p: hub.save_demos(p, arrays, ref_config, ref_metrics))
-    _write(out / "walker_track.pt", lambda p: save_policy(p, model, obs_norm, hub.plain(config), hub.plain(metrics)))
+    _write(out / "walker_reference.npz", lambda p: save_reference(p, reference, ref_config, ref_metrics))
+    _write(out / "walker_track.pt", lambda p: save_track(p, model, obs_norm, config, metrics))
 
 
 def report(metrics):
@@ -294,28 +316,36 @@ def report(metrics):
     print("  gait: " + ", ".join(f"{k} {v:.3g}" for k, v in metrics["gait"].items()), flush=True)
 
 
+def validation(model, obs_norm, config, reference, episodes):
+    """The measures on the validation episodes the shipped seed was chosen on (VALIDATION_SEED), printed."""
+    measures = measure(model, obs_norm, config, reference, episodes, VALIDATION_SEED)
+    print("validation:", end=" ")
+    report(measures)
+    return measures
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("name", choices=["walker_track"])
     parser.add_argument("--fast", action="store_true", help="20,000 steps and 4 episodes: checks that the entry runs")
     parser.add_argument("--seed", type=int, default=None, help="default: the seed of the shipped checkpoint")
-    parser.add_argument("--out", type=pathlib.Path, default=None, help="directory to write into (default checkpoints/)")
+    parser.add_argument("--out", type=pathlib.Path, default=None,
+                        help="the trial's directory (needed unless --fast; never under checkpoints/, which nb5.py "
+                             "writes)")
     parser.add_argument("--steps", type=int, default=None, help="default: the shipped run's steps")
     parser.add_argument("--ppo", action="append", default=[], metavar="KEY=VALUE",
-                        help="override a PPO setting, e.g. --ppo lr=1e-4 (recorded in the checkpoint's config)")
+                        help="override a PPO setting, e.g. --ppo lr=1e-4 (recorded in the trial's config)")
     parser.add_argument("--max-pose-error", type=float, default=None, help="rad², default the shipped run's")
     parser.add_argument("--validate", action="store_true",
                         help=f"also measure on the validation episodes (seed {VALIDATION_SEED})")
-    parser.add_argument("--force", action="store_true", help="write a run below the bars (never into checkpoints/)")
+    parser.add_argument("--force", action="store_true", help="write the trial even below the bars")
     args = parser.parse_args(argv)
     out = destination(args.out, args.fast, args.force)
     model, obs_norm, config, metrics, (reference, ref_config, ref_metrics) = train(
         args.seed, args.steps, args.fast, _overrides(args.ppo, parser), args.max_pose_error)
     report(metrics)
     if args.validate:
-        metrics["validation"] = measure(model, obs_norm, config, reference, metrics["episodes"], VALIDATION_SEED)
-        print("validation:", end=" ")
-        report(metrics["validation"])
+        metrics["validation"] = validation(model, obs_norm, config, reference, metrics["episodes"])
     bars = check(metrics)
     passed = all(met for _, met in bars.values())
     for bar, (value, met) in bars.items():
@@ -323,10 +353,10 @@ def main(argv=None):
     if not args.fast:
         print(f"acceptance {'met' if passed else 'MISSED'}", flush=True)
     if out is None:
-        print("--fast: not written (a smoke test never writes into checkpoints/; pass --out to keep it)")
+        print("--fast: not written (pass --out to keep it)")
         return 0
     if not (passed or args.fast or args.force):
-        print("not written (--force writes it, elsewhere than checkpoints/)")
+        print("not written (--force writes it anyway)")
         return 1
     write_files(out, model, obs_norm, config, {**metrics, "threshold_met": passed}, reference, ref_config,
                 ref_metrics)

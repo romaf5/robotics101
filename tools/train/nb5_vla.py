@@ -36,14 +36,16 @@ other) development seeds. Development work passes --eval-seed 1, and every print
 names the kind. The baseline numbers of the task report (600 demonstrations, clean labels, development seeds) come
 from `python tools/train/nb5_vla.py --baseline --eval-seed 1`.
 
-Writing rule: checkpoints/tinyvla_<head>.pt is written only by an evaluation on the final seeds, only without --out,
-and only when the head reaches its bar (head_bar): for the flow head a mean success on the training tasks of
-THRESHOLD; the token head's bar is "reported, not required", so a final-seed evaluation writes it whatever its success
-(ruling P5-R12: the plan's threshold asks that at least one head reach THRESHOLD, and the token head ships as Part 19's
-comparison of actions as words with actions as a flow, its numbers stored and printed whatever they are). --out PATH
-(never inside checkpoints/) receives the model when it reaches its head's bar on any seeds, or below it with --force,
-which needs --out. The written metrics record the seed kind and whether the write was forced. Otherwise nothing is
-written: the result is only reported.
+Writing rule: this script never writes into checkpoints/. The shipped checkpoints/tinyvla_<head>.pt are built by the
+registry, `python tools/train/nb5.py tinyvla_<head>`, which trains and evaluates through this script's functions
+(train_run, evaluate) on the final seeds and writes the file when the head reaches its bar (head_bar): for the flow
+head a mean success on the training tasks of THRESHOLD; the token head's bar is "reported, not required", so it is
+written whatever its success (ruling P5-R12: the plan's threshold asks that at least one head reach THRESHOLD, and the
+token head ships as Part 19's comparison of actions as words with actions as a flow, its numbers stored and printed
+whatever they are). Here, --out PATH (never inside checkpoints/) receives the model when it reaches its head's bar on
+any seeds, or below it with --force, which needs --out. The written metrics record the seed kind and whether the
+write was forced. Otherwise nothing is written: the result is only reported (a run on the final seeds without --out
+says so before it trains).
 
 The baselines are small MLPs trained on the same demonstrations and labels, on simulator state instead of images.
 What each one sees is in BASELINES and is printed with its results: the target-state baseline is handed the
@@ -76,7 +78,7 @@ from r101.learn.vla import render_episodes, save_vla, tokenize, vla_train  # noq
 HELD_OUT = [("red", "purple"), ("blue", "yellow")]
 TRAIN_TASKS = [task for task in TASKS if task not in HELD_OUT]
 THRESHOLD = 0.6  # mean success on the training tasks, on the final evaluation seeds: the flow head's bar (head_bar)
-CHECKPOINTS = os.path.join(ROOT, "checkpoints")  # written only by a final-seed evaluation at the bar
+CHECKPOINTS = os.path.join(ROOT, "checkpoints")  # never written here: tools/train/nb5.py is its only writer
 SNAPSHOT_EVERY = 2000
 ATTENTION_MEASURES = ("shares of the read-out token's last-layer attention on the image (mean over heads, renormalised "
                       "over the image patches), not of all its attention")
@@ -285,25 +287,33 @@ def describe_bar(head):
     return "reported, not required" if bar is None else f"{bar}"
 
 
-def destination(head, eval_seed, success, force, out):
+def at_bar(head, success):
+    """Whether a mean success on the training tasks reaches the head's bar (head_bar); a head without a bar always
+    does."""
+    bar = head_bar(head)
+    return bar is None or success >= bar
+
+
+def destination(head, success, force, out):
     """(where to write the model or None, whether the write is forced): the head's success bar alone decides.
 
-    Without --out only an evaluation on the final seeds at the head's bar (head_bar) writes, to
-    checkpoints/tinyvla_<head>.pt. With --out the model goes there at the bar on any seeds, or below it with --force.
-    Never into checkpoints/ otherwise. A head without a bar (the token head) is at its bar whatever its success.
+    With --out the model goes there at the head's bar (head_bar) on any seeds, or below it with --force. Without
+    --out nothing is written, and never anything into checkpoints/: the registry tools/train/nb5.py writes the
+    shipped files. A head without a bar (the token head) is at its bar whatever its success.
     """
     if force and not out:
         raise ValueError("--force needs --out: a model below the bar never goes into checkpoints/")
     if out and inside_checkpoints(out):
-        raise ValueError(f"--out may not point into {CHECKPOINTS}: only a final-seed evaluation at the bar "
-                         f"writes there")
-    bar = head_bar(head)
-    at_bar = bar is None or success >= bar
+        raise ValueError(f"--out may not point into {CHECKPOINTS}: tools/train/nb5.py is its only writer")
+    reached = at_bar(head, success)
     if out:
-        return (out, not at_bar) if at_bar or force else (None, False)
-    if seed_kind(eval_seed) == "final" and at_bar:
-        return os.path.join(CHECKPOINTS, f"tinyvla_{head}.pt"), False
+        return (out, not reached) if reached or force else (None, False)
     return None, False
+
+
+def registry_command(head):
+    """The command that builds the shipped checkpoints/tinyvla_<head>.pt."""
+    return f"python tools/train/nb5.py tinyvla_{head}"
 
 
 def describe_success(per_task, episodes, eval_seed):
@@ -940,10 +950,13 @@ def thread_history(args, resume, device):
     return {"run_threads": run_threads, "threads_per_session": [*earlier, actual], "exact_resume": exact}
 
 
-def train_and_evaluate(args, notes=()):
-    """Train (or go on training) in args.run_dir, save the model there, then evaluate it as --evaluate does.
+def train_run(args, notes=()):
+    """Train (or go on training) in args.run_dir and save the model there: (exit code, the saved model's path,
+    device). The code is 0 when the model is saved and may be evaluated; otherwise the run stopped (a signal, or no
+    snapshot to go on from) and the path may be None.
 
-    The caller holds the run directory's lock. On resume the snapshot is chosen, and checked, before the data load.
+    The caller holds the run directory's lock (run_session). On resume the snapshot is chosen, and checked, before the
+    data load.
     """
     set_determinism(args.deterministic)  # before anything touches CUDA
     device = pick_device(args.device)
@@ -956,7 +969,7 @@ def train_and_evaluate(args, notes=()):
             resume, latest = choose_snapshot(args.run_dir)
         except ValueError as error:
             print(f"{error}. Move them away to start the run again from step 0, or start a new run.", flush=True)
-            return 1
+            return 1, None, device
         if latest is None:
             print("resuming: no snapshot yet, so from step 0")
         else:
@@ -983,12 +996,12 @@ def train_and_evaluate(args, notes=()):
     except KeyboardInterrupt:
         print(f"interrupted in the middle of a step, where no snapshot can be trusted; the latest is "
               f"{latest_snapshot(args.run_dir)}. Go on with: python tools/train/nb5_vla.py --resume {args.run_dir}")
-        return 128 + signal.SIGINT
+        return 128 + signal.SIGINT, None, device
     done = len(log["loss"])
     if done < args.steps:
         print(f"stopped after step {done} ({signal.Signals(stop.signal).name}); its snapshot is in {args.run_dir}. "
               f"Go on with: python tools/train/nb5_vla.py --resume {args.run_dir}", flush=True)
-        return 128 + stop.signal
+        return 128 + stop.signal, None, device
     metrics = training_metrics(args, data, model, log, device, history)
     path = os.path.join(args.run_dir, "model.pt")
     write_atomic(lambda p: save_vla(model, p, metrics), path)
@@ -999,8 +1012,15 @@ def train_and_evaluate(args, notes=()):
     if stop.signal is not None:
         print(f"{signal.Signals(stop.signal).name} after the last step: evaluate the saved model with "
               f"python tools/train/nb5_vla.py --evaluate {path}")
-        return 128 + stop.signal
-    return evaluate_saved(path, args, device)
+        return 128 + stop.signal, path, device
+    return 0, path, device
+
+
+def train_and_evaluate(args, notes=()):
+    """Train (or go on training) in args.run_dir, save the model there (train_run), then evaluate it as --evaluate
+    does. The caller holds the run directory's lock."""
+    code, path, device = train_run(args, notes)
+    return evaluate_saved(path, args, device) if code == 0 else code
 
 
 # Every key an evaluation of this script has ever written into a model's metrics (this round's and earlier ones'):
@@ -1011,10 +1031,11 @@ EVALUATION_KEYS = {"success", "held_out_success", "per_task", "attention_on_imag
                    "attention", "attention_differs", "inference_seconds", "eval_threads"}  # those of earlier rounds
 
 
-def evaluate_saved(path, args, device):
-    """Evaluate a saved model on the seeds of args.eval_seed and apply the writing rule; returns the exit code.
+def evaluate(path, args, device):
+    """Evaluate the saved model at path on the seeds of args.eval_seed and print the results: (model, metrics).
 
-    1 when a write was asked for (final seeds, or --out) and the model missed the bar; 0 otherwise.
+    metrics are those a written model keeps: its training metrics as they were, then this evaluation's (success per
+    task, attention, inference time, ...); "forced" is added by whoever writes it. Nothing is written here.
     """
     model, trained = load_vla(path, device)
     kind = seed_kind(args.eval_seed)
@@ -1047,28 +1068,64 @@ def evaluate_saved(path, args, device):
                "eval_max_steps": args.max_steps, "eval_workers": result["workers"],
                "eval_threads_per_worker": result["threads_per_worker"], "inference": times,
                "evaluated": os.path.abspath(path)}
+    return model, metrics
+
+
+def evaluate_saved(path, args, device):
+    """Evaluate a saved model on the seeds of args.eval_seed (evaluate) and apply the writing rule; returns the exit
+    code: 1 when the model missed its head's bar on the final seeds, or on any seeds with --out; 0 otherwise."""
+    model, metrics = evaluate(path, args, device)
     if args.fast:
         print("fast mode: nothing is written outside the run directory")
         return 0
-    target, forced = destination(model.head, args.eval_seed, success, args.force, args.out)
+    success, kind, head = metrics["success"], seed_kind(args.eval_seed), model.head
+    target, forced = destination(head, success, args.force, args.out)
     if target is not None:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         write_atomic(lambda p: save_vla(model, p, {**metrics, "forced": forced}), target)
-        note = f"; FORCED: below the bar of {head_bar(model.head)}" if forced else ""
-        if head_bar(model.head) is None:
-            note += f"; the {model.head} head's bar: {describe_bar(model.head)}"
+        note = f"; FORCED: below the bar of {head_bar(head)}" if forced else ""
+        if head_bar(head) is None:
+            note += f"; the {head} head's bar: {describe_bar(head)}"
         print(f"wrote {target} ({os.path.getsize(target) / 2**20:.1f} MB; {seed_words(args.eval_seed)}, "
               f"training-task success {success:.3f}{note})")
         return 0
     if args.out:
-        why = (f"success {success:.3f} on the {seed_words(args.eval_seed)} is below {head_bar(model.head)}; "
-               f"--force writes it")
+        why = f"success {success:.3f} on the {seed_words(args.eval_seed)} is below {head_bar(head)}; --force writes it"
+    elif kind == "final" and not at_bar(head, success):
+        why = f"success {success:.3f} on the final evaluation seeds is below {head_bar(head)}"
     elif kind == "final":
-        why = f"success {success:.3f} on the final evaluation seeds is below {head_bar(model.head)}"
+        why = (f"checkpoints/tinyvla_{head}.pt is built by {registry_command(head)}, never by this script "
+               f"(--out PATH would keep this model there)")
     else:
         why = "an evaluation on development seeds only reports (--out PATH would keep the model there)"
     print(f"NOT written: {why}")
-    return 1 if args.out or kind == "final" else 0
+    return 1 if args.out or (kind == "final" and not at_bar(head, success)) else 0
+
+
+@contextlib.contextmanager
+def run_session(args, command):
+    """This process's session in the run directory args.run_dir: its lock held throughout, run.json written for a
+    fresh run (which args.run_dir must not hold yet; args.threads becomes the thread count in use), and everything
+    printed also appended to the run's train.log, starting with a line naming command (the command line that runs).
+    """
+    lock = lock_run_dir(args.run_dir)  # one process at a time in a run directory, for the life of this one
+    try:
+        if args.resume:
+            refuse_if_another_writer(args.run_dir)  # before anything is removed or written
+        else:
+            if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
+                    os.path.exists(os.path.join(args.run_dir, "model.pt")):
+                build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume "
+                                     f"{args.run_dir}, or choose another --run-dir")
+            args.threads = torch.get_num_threads()  # the count in use, not the flag: a resume applies it again
+            write_atomic(lambda p: save_json(vars(args), p), os.path.join(args.run_dir, "run.json"))
+        with open(os.path.join(args.run_dir, "train.log"), "a", buffering=1) as log_file, \
+                contextlib.redirect_stdout(Tee(sys.stdout, log_file)):
+            print(f"== {time.strftime('%Y-%m-%d %H:%M:%S')}: {'resuming' if args.resume else 'starting'} the run in "
+                  f"{args.run_dir} ({command})")
+            yield
+    finally:
+        unlock_run_dir(lock)
 
 
 def main(argv=None):
@@ -1097,25 +1154,12 @@ def main(argv=None):
         return 0
     if args.threads:
         torch.set_num_threads(args.threads)
-    lock = lock_run_dir(args.run_dir)  # one process at a time in a run directory, for the life of this one
-    try:
-        if args.resume:
-            refuse_if_another_writer(args.run_dir)  # before anything is removed or written
-        else:
-            if os.path.exists(os.path.join(args.run_dir, "run.json")) or latest_snapshot(args.run_dir) or \
-                    os.path.exists(os.path.join(args.run_dir, "model.pt")):
-                build_parser().error(f"{args.run_dir} already holds a run: go on with it with --resume "
-                                     f"{args.run_dir}, or choose another --run-dir")
-            args.threads = torch.get_num_threads()  # the count in use, not the flag: a resume applies it again
-            write_atomic(lambda p: save_json(vars(args), p), os.path.join(args.run_dir, "run.json"))
-        with open(os.path.join(args.run_dir, "train.log"), "a", buffering=1) as log_file, \
-                contextlib.redirect_stdout(Tee(sys.stdout, log_file)):
-            print(f"== {time.strftime('%Y-%m-%d %H:%M:%S')}: {'resuming' if args.resume else 'starting'} the run in "
-                  f"{args.run_dir} (python tools/train/nb5_vla.py "
-                  f"{' '.join(argv if argv is not None else sys.argv[1:])})")
-            return train_and_evaluate(args, notes)
-    finally:
-        unlock_run_dir(lock)
+    command = f"python tools/train/nb5_vla.py {' '.join(argv if argv is not None else sys.argv[1:])}"
+    with run_session(args, command):
+        if seed_kind(args.eval_seed) == "final" and not args.out and not args.fast:
+            print(f"note: this run writes nothing into checkpoints/: checkpoints/tinyvla_{args.head}.pt is built by "
+                  f"{registry_command(args.head)} (--out PATH keeps this run's model there)", flush=True)
+        return train_and_evaluate(args, notes)
 
 
 if __name__ == "__main__":

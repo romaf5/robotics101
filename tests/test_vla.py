@@ -687,54 +687,58 @@ def test_attention_on_cubes_reports_shares_on_the_named_and_the_other_cubes():
 
 # ---- the training script ----
 
-def test_only_a_final_seed_evaluation_at_the_bar_writes_into_checkpoints(script, tmp_path):
+def test_the_script_writes_a_model_only_to_out_and_never_into_checkpoints(script, tmp_path):
     bar, below, out = script.THRESHOLD, script.THRESHOLD - 0.01, str(tmp_path / "model.pt")
-    course = os.path.join(script.CHECKPOINTS, "tinyvla_flow.pt")
     assert script.CHECKPOINTS == os.path.join(script.ROOT, "checkpoints")
-    # (where to write, whether the write is forced): the success bar alone decides, never the attention
-    assert script.destination("flow", 0, bar, force=False, out=None) == (course, False)
-    assert script.destination("flow", 0, below, force=False, out=None) == (None, False)
-    assert script.destination("flow", 1, bar, force=False, out=None) == (None, False)  # development: report only
-    assert script.destination("flow", 1, 1.0, force=False, out=out) == (out, False)
-    assert script.destination("flow", 0, bar, force=False, out=out) == (out, False)  # --out wins: never checkpoints/
-    assert script.destination("flow", 1, below, force=False, out=out) == (None, False)
-    assert script.destination("flow", 1, below, force=True, out=out) == (out, True)
-    assert script.destination("flow", 0, below, force=True, out=out) == (out, True)
+    # (where to write, whether the write is forced): the success bar alone decides, never the attention; without
+    # --out nothing is written, whatever the seeds: the registry tools/train/nb5.py writes checkpoints/
+    assert script.destination("flow", bar, force=False, out=None) == (None, False)
+    assert script.destination("flow", below, force=False, out=None) == (None, False)
+    assert script.destination("flow", 1.0, force=False, out=out) == (out, False)
+    assert script.destination("flow", bar, force=False, out=out) == (out, False)
+    assert script.destination("flow", below, force=False, out=out) == (None, False)
+    assert script.destination("flow", below, force=True, out=out) == (out, True)
     with pytest.raises(ValueError, match="--out"):
-        script.destination("flow", 0, below, force=True, out=None)
+        script.destination("flow", below, force=True, out=None)
+    with pytest.raises(ValueError, match="checkpoints"):
+        script.destination("flow", 1.0, force=False, out=os.path.join(script.CHECKPOINTS, "tinyvla_flow.pt"))
     assert not hasattr(script, "ATTENTION_THRESHOLD") and not hasattr(script, "may_write")
 
 
 def test_the_token_heads_bar_is_reported_not_required(script, tmp_path):
     # P5-R12: THRESHOLD is the flow head's bar (and the plan's, for the pair: at least one head reaches it); the token
-    # head ships as Part 19's comparison whatever its success, so a final-seed evaluation writes it at any success
-    course, out = os.path.join(script.CHECKPOINTS, "tinyvla_tokens.pt"), str(tmp_path / "model.pt")
+    # head ships as Part 19's comparison whatever its success, so --out keeps it at any success, never "forced"
+    out = str(tmp_path / "model.pt")
     assert script.head_bar("flow") == script.THRESHOLD and script.head_bar("tokens") is None
     for success in (0.0, 0.3375, 1.0):
-        assert script.destination("tokens", 0, success, force=False, out=None) == (course, False)
-        assert script.destination("tokens", 1, success, force=False, out=None) == (None, False)  # development: report
-        assert script.destination("tokens", 1, success, force=False, out=out) == (out, False)  # never "forced"
-        assert script.destination("tokens", 0, success, force=False, out=out) == (out, False)  # --out wins
+        assert script.destination("tokens", success, force=False, out=None) == (None, False)  # the registry writes
+        assert script.destination("tokens", success, force=False, out=out) == (out, False)
     with pytest.raises(ValueError, match="--out"):
-        script.destination("tokens", 0, 0.0, force=True, out=None)
+        script.destination("tokens", 0.0, force=True, out=None)
     below = script.THRESHOLD - 0.01  # the flow head's rule is unchanged
-    assert script.destination("flow", 0, below, force=False, out=None) == (None, False)
+    assert script.destination("flow", below, force=False, out=out) == (None, False)
     with pytest.raises(KeyError):
         script.head_bar("words")
 
 
-def test_a_token_head_below_the_flow_heads_bar_is_written_from_the_final_seeds_and_says_why(
+def test_a_final_seed_run_writes_nothing_into_checkpoints_and_names_the_registry_before_and_after(
         script, tiny_cache, run_script, tmp_path, capsys):
     run = tmp_path / "run"
     assert run_script(["--head", "tokens", "--steps", "2", "--data-dir", tiny_cache[0], "--run-dir", run, *TINY]) == 0
-    written, metrics = load_saved(tmp_path / "checkpoints" / "tinyvla_tokens.pt")
+    out = capsys.readouterr().out
+    # said before training (so that nobody trains for an hour by mistake) and after the evaluation
+    assert out.count("python tools/train/nb5.py tinyvla_tokens") == 2 and "NOT written" in out
+    assert out.index("nb5.py tinyvla_tokens") < out.index("training head") and not (tmp_path / "checkpoints").exists()
+    # the token head has no bar (P5-R12): --out keeps the model whatever its success, and it is not "forced"
+    assert run_script(["--evaluate", run / "model.pt", "--out", tmp_path / "kept.pt", *TINY]) == 0
+    written, metrics = load_saved(tmp_path / "kept.pt")
     state, _ = load_saved(run / "model.pt")
     assert all(torch.equal(a, b) for a, b in zip(written.values(), state.values()))  # the saved run's weights
     assert metrics["success"] < script.THRESHOLD and metrics["eval_seed_kind"] == "final"
     assert metrics["forced"] is False and metrics["steps"] == 2
     out = capsys.readouterr().out
-    assert "wrote" in out and "tinyvla_tokens.pt" in out and "reported, not required" in out
-    assert "NOT written" not in out and not (tmp_path / "checkpoints" / "tinyvla_flow.pt").exists()
+    assert "wrote" in out and "kept.pt" in out and "reported, not required" in out and "NOT written" not in out
+    assert not (tmp_path / "checkpoints").exists()
     # development seeds still only report, also for the token head
     assert run_script(["--evaluate", run / "model.pt", "--eval-seed", "1", *TINY]) == 0
     assert "an evaluation on development seeds only reports" in capsys.readouterr().out
@@ -846,7 +850,7 @@ def load_saved(path):
     return saved["state_dict"], saved["metrics"]
 
 
-def test_a_run_always_saves_its_model_and_writes_checkpoints_only_from_final_seeds_at_the_bar(
+def test_a_run_always_saves_its_model_and_writes_it_elsewhere_only_to_out_at_the_bar(
         script, tiny_cache, run_script, tmp_path, monkeypatch, capsys):
     data_dir, data = tiny_cache
     run = tmp_path / "run"
@@ -890,8 +894,13 @@ def test_a_run_always_saves_its_model_and_writes_checkpoints_only_from_final_see
     assert run_script(["--evaluate", run / "model.pt", "--eval-seed", "1", "--out", tmp_path / "dev.pt", *TINY]) == 0
     _, dev = load_saved(tmp_path / "dev.pt")
     assert dev["eval_seed_kind"] == "development" and dev["eval_seed"] == 1 and dev["forced"] is False
-    assert run_script(["--evaluate", run / "model.pt", *TINY]) == 0
-    written, final = load_saved(tmp_path / "checkpoints" / "tinyvla_flow.pt")
+    capsys.readouterr()
+    assert run_script(["--evaluate", run / "model.pt", *TINY]) == 0  # the final seeds, at the bar: nothing written
+    assert not (tmp_path / "checkpoints").exists()
+    assert "NOT written: checkpoints/tinyvla_flow.pt is built by python tools/train/nb5.py tinyvla_flow" in \
+        capsys.readouterr().out
+    assert run_script(["--evaluate", run / "model.pt", "--out", tmp_path / "final.pt", *TINY]) == 0
+    written, final = load_saved(tmp_path / "final.pt")
     assert final["eval_seed_kind"] == "final" and final["forced"] is False and final["steps"] == 6
     assert set(final["attention_on_image"]) >= {"named", "other", "uniform", "scenes", "share", "measures"}
     assert final["threads"] == 2 and final["inference"]["cpu"]["threads"] == 1

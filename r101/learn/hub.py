@@ -1,9 +1,11 @@
 """The shipped checkpoints and demonstration sets: where they are, how to load them safely, how to rebuild them."""
 # ---------------------------------------------------------------------------------------------------------------
-# Every file in checkpoints/ is written by one entry of tools/train/nb4.py, named after the file (cartpole_dr.pt is
-# written by the entry cartpole_dr). A file may be missing (a fresh clone, or a git-lfs placeholder in its place) or
-# stale (written by an older configuration). Loading through this module turns both into one clear error that names
-# the file and the command that rebuilds it, instead of a pickle error or a silently different policy.
+# Every file in checkpoints/ is written by one entry of a training registry: notebook 4's by the entry of
+# tools/train/nb4.py named after the file (cartpole_dr.pt is written by the entry cartpole_dr), notebook 5's by the
+# entry of tools/train/nb5.py that NOTEBOOK5_ENTRIES names (walker_track writes walker_track.pt and
+# walker_reference.npz). A file may be missing (a fresh clone, or a git-lfs placeholder in its place) or stale
+# (written by an older configuration). Loading through this module turns both into one clear error that names the
+# file and the command that rebuilds it, instead of a pickle error or a silently different policy.
 #
 # A .pt file holds {"state_dict", "config", "metrics"}: tensors and plain Python containers only, so that it loads
 # with weights_only=True. A .npz demonstration set holds plain arrays only (it loads with allow_pickle=False); its
@@ -16,17 +18,30 @@ from pathlib import Path
 import numpy as np
 import torch
 
-__all__ = ["ROOT", "CHECKPOINTS", "checkpoint_path", "require", "check_config", "load_checkpoint", "load_ppo",
-           "load_student", "save_demos", "load_demos", "fingerprint", "policy_fingerprint", "plain"]
+__all__ = ["ROOT", "CHECKPOINTS", "NOTEBOOK5_ENTRIES", "rebuild_command", "checkpoint_path", "require",
+           "check_config", "load_checkpoint", "load_ppo", "load_student", "save_demos", "load_demos", "fingerprint",
+           "policy_fingerprint", "plain"]
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECKPOINTS = ROOT / "checkpoints"
 _LFS_POINTER = b"version https://git-lfs"
+# Notebook 5's files and the entries of tools/train/nb5.py that write them (tests/test_checkpoints.py checks this
+# against that registry); every other file is notebook 4's.
+NOTEBOOK5_ENTRIES = {"tinyvla_flow.pt": "tinyvla_flow", "tinyvla_tokens.pt": "tinyvla_tokens",
+                     "latent_cartpole.pt": "latent_cartpole", "walker_track.pt": "walker_track",
+                     "walker_reference.npz": "walker_track"}
 
 
-def _rebuild(name):
-    """The command that rebuilds checkpoints/<name>: the training entry is the file name without its suffix."""
+def rebuild_command(name):
+    """The command that rebuilds checkpoints/<name>: tools/train/nb5.py's entry for a file of notebook 5
+    (NOTEBOOK5_ENTRIES), else tools/train/nb4.py's entry named after the file without its suffix."""
+    name = Path(name).name
+    if name in NOTEBOOK5_ENTRIES:
+        return f"python tools/train/nb5.py {NOTEBOOK5_ENTRIES[name]}"
     return f"python tools/train/nb4.py {Path(name).stem}"
+
+
+_rebuild = rebuild_command  # its earlier name, which r101.envs.walker.load_tracking and its tests call
 
 
 def checkpoint_path(name):
@@ -41,7 +56,7 @@ def require(name):
         with open(path, "rb") as f:
             if not f.read(len(_LFS_POINTER)).startswith(_LFS_POINTER):
                 return path
-    raise FileNotFoundError(f"checkpoints/{name} is missing; rebuild it with: {_rebuild(name)}")
+    raise FileNotFoundError(f"checkpoints/{name} is missing; rebuild it with: {rebuild_command(name)}")
 
 
 def plain(value):
@@ -60,7 +75,7 @@ def check_config(config, expected, name=None):
         details = "; ".join(f"{k!r}: expected {expected[k]!r}, the file has "
                             f"{repr(config[k]) if k in config else 'nothing'}" for k in differing)
         where = f"checkpoints/{name}" if name else "the checkpoint"
-        hint = f"; rebuild it with: {_rebuild(name)}" if name else ""
+        hint = f"; rebuild it with: {rebuild_command(name)}" if name else ""
         raise ValueError(f"{where} was written with a different configuration ({details}){hint}")
 
 
@@ -71,7 +86,7 @@ def load_checkpoint(name, expected=None):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as e:  # truncated, damaged or not a checkpoint at all
         raise RuntimeError(f"checkpoints/{name} cannot be read ({type(e).__name__}); "
-                           f"rebuild it with: {_rebuild(name)}") from e
+                           f"rebuild it with: {rebuild_command(name)}") from e
     check_config(checkpoint["config"], expected or {}, name)
     return checkpoint
 
@@ -123,7 +138,7 @@ def load_demos(name, expected=None):
             arrays = {k: data[k] for k in data.files}
     except Exception as e:
         raise RuntimeError(f"checkpoints/{name} cannot be read ({type(e).__name__}); "
-                           f"rebuild it with: {_rebuild(name)}") from e
+                           f"rebuild it with: {rebuild_command(name)}") from e
     config, metrics = (json.loads(str(arrays.pop(k))) for k in ("config", "metrics"))
     check_config(config, expected or {}, name)
     return arrays, config, metrics
