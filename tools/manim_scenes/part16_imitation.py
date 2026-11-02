@@ -15,6 +15,7 @@ rendered by MuJoCo, the learners run in the simulator, the curves and logs are r
 The facts the narration states in words are asserted below.
 """
 from style import *
+import re
 from r101.envs.tabletop import ACTION_STEP, CUBE_COLOURS, TASKS, ZONE_COLOURS, PickPlace
 from r101.expert import PickPlaceExpert, relabel
 from r101.learn import hub
@@ -64,7 +65,8 @@ OBS_ALL, ACT_ALL = pick_dataset(DEMOS)
 assert OBS_ALL.shape[1] == 21 and ACT_ALL.shape[1] == 4                 # "twenty one numbers", "four numbers"
 
 # ---- Act 1: success against the number of demonstrations (pick_bc_curve.pt), and 300 on every seed the file holds
-CURVE = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
+_curve_file = hub.load_checkpoint("pick_bc_curve.pt")
+CURVE, CURVE_CONFIG = _curve_file["metrics"], _curve_file["config"]
 SIZES, SUCCESS = np.array(CURVE["sizes"]), np.array(CURVE["success"])
 MEAN = SUCCESS.mean(1)
 _more = CURVE.get("more_seeds_300")
@@ -86,6 +88,9 @@ _all_tube = np.concatenate(TUBE)
 # the cube (within 1 cm sideways) and only then goes below 5 cm
 _d0 = TUBE[0]
 assert _d0[0, 1] > 15 and _d0[np.argmax(_d0[:, 1] < 5.0), 0] < 1.0
+GRASP0 = int(np.argmax(np.asarray(ACTIONS0)[:, 3] > 0))                 # the step at which demonstration 0 closes
+TRACE0 = _d0[:GRASP0 + 1]                                               # the traced part: in, over the cube, down
+assert TRACE0[-1, 0] < 1.0 and TRACE0[-1, 1] < 4.0 and np.all(np.diff(TRACE0[-15:, 1]) <= 0.05)   # ends on the cube
 
 
 def gap(path):
@@ -126,6 +131,16 @@ _high = _high[(_high[:, 1] >= 7.0) & (_high[:, 0] > 2.0)]
 assert np.mean(_high[:, 2] < 0) > 0.5                                   # "then move over": higher up, towards the cube
 _, _, _, DAGGER_CONFIG, DAGGER = load_bc(hub.require("pick_dagger.pt"), device="cpu")
 LOG, MATCHED = DAGGER["log"], DAGGER["matched"]
+# Which layouts each number comes from: dagger scores every round on layouts of its own training seed; the final
+# policy, cloning trained as long and the cloning curve are all scored on the same layouts.
+_rounds_on = re.fullmatch(r"eval_seeds\((\d+), (\d+)\).*", DAGGER["log_evaluation"])
+ROUND_N = int(_rounds_on.group(1))                                       # "DAgger's own evaluation ... 100 layouts"
+assert _rounds_on.group(2) == str(DAGGER_CONFIG["seed"])
+COMMON_N = DAGGER["episodes"]                                           # "on the same 100 layouts"
+_common = f"eval_seeds({COMMON_N}, {EVAL_SEED})"
+assert DAGGER_CONFIG["evaluation"]["layouts"] == CURVE_CONFIG["evaluation"]["layouts"] == _common
+assert MATCHED["episodes"] == COMMON_N and DAGGER_CONFIG["seed"] != EVAL_SEED
+assert MATCHED["adam_steps"] == DAGGER["adam_steps"]                    # "cloning trained just as long"
 ROUND0_STEPS = DAGGER_CONFIG["epochs"] * -(-LOG["dataset_size"][0] // DAGGER_CONFIG["batch_size"])
 assert ROUND0_STEPS * 5 < MATCHED["adam_steps"]                          # round 0 is cloning trained far less
 SEED_RUNS = DAGGER["seed_runs"]
@@ -392,12 +407,11 @@ class Part16(R101Scene):
         reward = VGroup(T("a reward:", size=32), T("hard to write", size=32, color=MUTED)).arrange(RIGHT, buff=0.2)
         demo = VGroup(T("a demonstration:", size=32), T("easy to show", size=32, color=MUTED)).arrange(RIGHT, buff=0.2)
         VGroup(reward, demo).arrange(DOWN, buff=0.3, aligned_edge=LEFT).move_to([3.3, 0.3, 0])
-        cross = Line(reward[1].get_left(), reward[1].get_right(), color=EMPH, stroke_width=4)
         question = fit(T("Can a network learn the task by copying?", size=38, color=LIT_C), 6.0).move_to([3.3, -1.6, 0])
         with self.say("Writing this task as a reward is hard. Showing it is easy. So can a network learn the task "
                       "just by copying the demonstrations?") as tr:
             self.play(FadeIn(reward, shift=0.2 * DOWN), run_time=0.8)
-            self.play(Create(cross), run_time=0.6)
+            self.play(Indicate(reward[1], color=EMPH, scale_factor=1.08), run_time=0.8)     # "is hard"
             self.until(tr, 0.3)
             self.play(FadeIn(demo, shift=0.2 * DOWN), run_time=0.8)
             self.play(Indicate(caption[0], color=EMPH, scale_factor=1.06), run_time=1.0)
@@ -518,8 +532,8 @@ class Part16(R101Scene):
             self.until(tr, 0.75)
             self.play(GrowArrow(up), FadeIn(up_tag), run_time=1.0)
         demos = VGroup(*[path_on(axes, p, REF_C, 2.5, 0.55) for p in TUBE])
-        first = path_on(axes, TUBE[0], REF_C, 4, 1.0)
-        ghost = Dot(axes.at(TUBE[0][0]), radius=0.09, color=REF_C)
+        first = path_on(axes, TRACE0, REF_C, 4, 1.0)                     # demonstration 0 up to its grasp
+        ghost = Dot(axes.at(TRACE0[0]), radius=0.09, color=REF_C)
         tube_tag = label("20 demonstrations", size=28, color=REF_C).move_to([3.9, 2.4, 0])
         tag_line = Line(tube_tag.get_left() + 0.1 * LEFT, axes.at([15, 22]), color=MUTED, stroke_width=2)
         with self.say("Every demonstration comes in from above, lines up over the cube, and drops straight onto "
@@ -528,8 +542,8 @@ class Part16(R101Scene):
             self.play(Create(first), MoveAlongPath(ghost, first.copy()), rate_func=linear,
                       run_time=max(2.0, tr.get_remaining_duration() - 0.2))
         with self.say("Together they form a narrow tube."):
-            self.play(LaggedStart(*[Create(d) for d in demos[1:]], lag_ratio=0.08), FadeOut(ghost),
-                      first.animate.set_stroke(width=2.5, opacity=0.55), run_time=1.8)
+            self.play(LaggedStart(*[Create(d) for d in demos], lag_ratio=0.08), FadeOut(ghost), FadeOut(first),
+                      run_time=1.8)                                       # all 20, whole: grasp, lift and place too
             self.play(FadeIn(tube_tag), Create(tag_line), run_time=0.6)
 
         k = PARKED[0]
@@ -618,16 +632,17 @@ class Part16(R101Scene):
             self.play(Circumscribe(steps, color=EMPH, run_time=1.0))
         closed = VGroup(*[Dot(axes.at(p), radius=0.06, color=EMPH) for p in CLOSED_LOW])
         hand = gripper(0.0, EMPH, [1.6, -1.75, 0])
+        opened = gripper(1.0, EMPH, [1.6, -1.75, 0])                     # the glyph once its fingers are open
         open_tag = VGroup(label("fingers closed on nothing:", size=26, color=EMPH),
                           label("open them", size=26, color=EMPH)).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
-        open_tag.next_to(hand, RIGHT, buff=0.3)
+        open_tag.next_to(opened, RIGHT, buff=0.3)                          # placed against the open glyph's width
         rise = [a for a, p, v in zip(arrows, starts, vecs) if p[1] < 7.0 and p[0] > 2.0 and v[1] > 0]
         over = [a for a, p, v in zip(arrows, starts, vecs) if p[1] >= 7.0 and p[0] > 2.0 and v[0] < 0]
         inside(open_tag)
         with self.say("Low and beside the cube, the teacher says: open the fingers, rise first, then move over. "
                       "Those are exactly the pairs the demonstrations lacked.") as tr:
             self.play(FadeIn(closed), FadeIn(hand), FadeIn(open_tag), run_time=1.0)
-            self.play(hand.animate.become(gripper(1.0, EMPH, hand[0].get_center())), run_time=0.8)   # "open the fingers"
+            self.play(hand.animate.become(opened), run_time=0.8)                                 # "open the fingers"
             self.until(tr, 0.45)
             self.play(LaggedStart(*[Indicate(a, color=EMPH, scale_factor=1.3) for a in rise], lag_ratio=0.05),
                       run_time=1.2)                                                       # "rise first"
@@ -636,7 +651,8 @@ class Part16(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 0.3))
         end_act(self)
 
-        # DAgger against cloning trained just as long: over the cube per round, and parked on the same layouts
+        # Left: DAgger's own evaluation after each round (layouts of its training seed).  Right: on the same layouts,
+        # DAgger against cloning trained just as long (over the cube, parked), then success against fresh demonstrations.
         rounds = len(LOG["above"])
         ax = Axes(x_range=[0, rounds - 1, 1], y_range=[0, 1, 0.5], x_length=5.6, y_length=3.3, tips=False,
                   axis_config={"color": MUTED, "stroke_width": 2, "include_ticks": False}).move_to([-2.6, -0.33, 0])
@@ -645,57 +661,64 @@ class Part16(R101Scene):
         x_tag = label("round of DAgger", size=28).next_to(r0, DOWN, buff=0.12).set_x(ax.get_center()[0])
         y_ticks = VGroup(*[T(f"{v:.0%}".replace("%", " %"), size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.2)
                            for v in (0.5, 1.0)])
-        title = label("hand passed over the cube", size=28, color=LEARN_C).next_to(ax, UP, buff=0.3).align_to(ax, LEFT)
+        title = VGroup(label("hand passed over the cube", size=28, color=LEARN_C),
+                       label("DAgger's own evaluation", size=26),
+                       label(f"after each round, {ROUND_N} layouts", size=26)).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
+        title.next_to(ax, UP, buff=0.3).align_to(ax, LEFT)
         above = polyline([ax.c2p(r, LOG["above"][r]) for r in range(rounds)], LEARN_C, 5)
         above_dots = VGroup(*[Dot(ax.c2p(r, LOG["above"][r]), radius=0.07, color=LEARN_C) for r in range(rounds)])
-        ref = DashedLine(ax.c2p(0, MATCHED["above"]), ax.c2p(rounds - 1, MATCHED["above"]), color=REF_C,
-                         stroke_width=3, dash_length=0.12)
-        ref_tag = label(f"cloning, {MATCHED['adam_steps']:,} steps: {pct(MATCHED['above'])}", size=26, color=REF_C)
-        ref_tag.next_to(ax.c2p(rounds - 1, MATCHED["above"]), DOWN, buff=0.12).align_to(ax.c2p(rounds - 1, 0), RIGHT)
-        dag_tag = label(f"DAgger: {pct(DAGGER['above'])}", size=26, color=LEARN_C)
-        dag_tag.next_to(ax.c2p(rounds - 1, LOG["above"][-1]), DOWN, buff=0.25).align_to(ax.c2p(rounds - 1, 0), RIGHT)
         success_line = polyline([ax.c2p(r, LOG["success"][r]) for r in range(rounds)], INK, 4)
         success_tag = label("success", size=26, color=INK).next_to(ax.c2p(rounds - 1, LOG["success"][-1]), UP,
                                                                   buff=0.15).align_to(ax.c2p(rounds - 1, 0), RIGHT)
-        # parked, on the same 100 layouts, as two bars
-        bar_w = 3.2
-        head = label("parked beside the cube,", size=26).move_to([0.8, 1.2, 0], aligned_edge=LEFT)
-        head2 = label("the same 100 layouts", size=26).next_to(head, DOWN, buff=0.1, aligned_edge=LEFT)
-        bars = VGroup()
-        for i, (name, v, c) in enumerate([("cloning", MATCHED["parked"], REF_C), ("DAgger", DAGGER["parked"], LEARN_C)]):
-            y = 0.0 - 0.75 * i
-            nm = label(name, size=26, color=c).move_to([0.8, y, 0], aligned_edge=LEFT)
-            bar = Rectangle(width=max(0.05, bar_w * v), height=0.36).set_fill(c, 0.6).set_stroke(c, 1.5)
-            bar.move_to([2.4, y, 0], aligned_edge=LEFT)
-            val = label(pct(v), size=26, color=c).next_to(bar, RIGHT, buff=0.15)
-            bars.add(VGroup(nm, bar, val))
+        x0, bar_w = 0.8, 3.2
+        assert title.get_right()[0] <= x0 - 1.0                          # the two panels' texts stay well apart
+        common = label(f"on the same {COMMON_N} layouts", size=28, color=INK).move_to([x0, 2.9, 0], aligned_edge=LEFT)
+        matched_tag = label(f"cloning trained as long: {MATCHED['adam_steps']:,} steps", size=26)
+        matched_tag.next_to(common, DOWN, buff=0.15, aligned_edge=LEFT)
+
+        def pair(name, values, y):
+            """A tag at height y and two bars below it: cloning trained as long, and DAgger, on the same layouts."""
+            out = VGroup(label(name, size=26, color=INK).move_to([x0, y, 0], aligned_edge=LEFT))
+            for i, (who, v, c) in enumerate(zip(("cloning", "DAgger"), values, (REF_C, LEARN_C))):
+                row_y = y - 0.55 - 0.5 * i
+                bar = Rectangle(width=max(0.05, bar_w * v), height=0.32).set_fill(c, 0.6).set_stroke(c, 1.5)
+                bar.move_to([2.4, row_y, 0], aligned_edge=LEFT)
+                out.add(VGroup(label(who, size=26, color=c).move_to([x0, row_y, 0], aligned_edge=LEFT), bar,
+                               label(pct(v), size=26, color=c).next_to(bar, RIGHT, buff=0.15)))
+            return out
+        over = pair("hand passed over the cube", (MATCHED["above"], DAGGER["above"]), 1.75)
+        parked = pair("parked beside the cube", (MATCHED["parked"], DAGGER["parked"]), 0.05)
         seeds = VGroup(label("3 training seeds: DAgger parks", size=26),
                        label(f"{100 * min(SEED_RUNS['parked_drop']):.0f} to {100 * max(SEED_RUNS['parked_drop']):.0f}"
                              " points less often", size=26)).arrange(DOWN, buff=0.1, aligned_edge=LEFT)
-        seeds.next_to(bars, DOWN, buff=0.35, aligned_edge=LEFT)
-        inside(r0, x_tag, ref_tag, dag_tag, head, head2, bars, seeds, title)
+        seeds.next_to(parked, DOWN, buff=0.3, aligned_edge=LEFT)
+        i100 = list(SIZES).index(100)
+        compare = VGroup(
+            VGroup(T("DAgger:", size=30, color=LEARN_C),
+                   T(f"{LOG['dataset_size'][-1]:,} labels, success {pct(DAGGER['success'])}", size=30)),
+            VGroup(T("100 fresh demonstrations:", size=30),
+                   T(f"{CURVE['rows'][i100]:,} labels, success {pct(MEAN[i100])}", size=30)))
+        for c in compare:
+            c.arrange(DOWN, buff=0.12, aligned_edge=LEFT)
+        compare.arrange(DOWN, buff=0.5, aligned_edge=LEFT).next_to(common, DOWN, buff=0.45, aligned_edge=LEFT)
+        inside(r0, x_tag, title, success_tag, common, matched_tag, over, parked, seeds, compare)
         with self.say("With the teacher's labels the hand comes to pass over the cube in most episodes, far more "
                       "often than cloning trained just as long.") as tr:
             self.play(Create(ax), FadeIn(ticks), FadeIn(r0), FadeIn(x_tag), FadeIn(y_ticks), FadeIn(title),
                       run_time=1.0)
             self.play(Create(above), FadeIn(above_dots), run_time=2.0)
-            self.play(FadeIn(dag_tag), run_time=0.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.4))
-            self.play(Create(ref), FadeIn(ref_tag), run_time=1.4)
+            self.wait(max(0.1, tr.get_remaining_duration() - 1.8))
+            self.play(FadeIn(common), FadeIn(matched_tag), FadeIn(over[0]), FadeIn(over[1]), run_time=0.9)
+            self.play(FadeIn(over[2]), run_time=0.9)                         # "far more often than cloning"
         with self.say("It also parks beside the cube less often than that cloning.") as tr:
-            self.play(FadeIn(head), FadeIn(head2), FadeIn(bars[0]), run_time=0.8)
-            self.play(FadeIn(bars[1]), run_time=0.8)
+            self.play(FadeIn(parked[0]), FadeIn(parked[1]), run_time=0.8)
+            self.play(FadeIn(parked[2]), run_time=0.8)
             self.play(FadeIn(seeds), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration()))
-        i100 = list(SIZES).index(100)
-        compare = VGroup(T(f"DAgger: {LOG['dataset_size'][-1]:,} labels, success {pct(DAGGER['success'])}", size=30),
-                         T(f"100 fresh demonstrations: {CURVE['rows'][i100]:,} labels, success {pct(MEAN[i100])}",
-                           size=30)).arrange(DOWN, buff=0.2, aligned_edge=LEFT)
-        fit(compare, 12.6).move_to([0, 2.75, 0])
-        inside(compare)
         with self.say("But it still does not grasp. Success stays near zero, while a hundred fresh demonstrations, "
                       "with fewer labels than DAgger collected, already succeed about four times in ten.") as tr:
-            self.play(Create(success_line), FadeIn(success_tag), run_time=1.5)
+            self.play(Create(success_line), FadeIn(success_tag), FadeOut(VGroup(matched_tag, over, parked, seeds)),
+                      run_time=1.5)
             self.play(FadeIn(compare[0], shift=0.2 * DOWN), run_time=1.0)
             self.until(tr, 0.55)
             self.play(FadeIn(compare[1], shift=0.2 * DOWN), run_time=1.0)

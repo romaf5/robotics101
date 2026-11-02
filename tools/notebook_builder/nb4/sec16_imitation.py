@@ -2,7 +2,7 @@
 
 The scripted pick-and-place expert (Part 4's inverse kinematics as the teacher), the demonstration set and why it is
 split by episode, behaviour cloning as supervised regression trained live, success against the number of
-demonstrations, the learner leaving the demonstrations (20 of them), the stall short of the cube (300 of them) and
+demonstrations, the learner leaving the demonstrations (20 of them), the stall over the cube (300 of them) and
 the hybrid test that locates it in the motion, DAgger and what its labels did and did not buy, and what the action
 means (deltas against absolute targets).
 """
@@ -142,7 +142,7 @@ CELLS.append(md(r"""
 * In free space the largest component sits near this episode's top speed (each episode draws a speed between
   0.7 and 1), and the noise roughens the moves. Then the expert **slows down as it arrives**: its displacement is a
   fixed fraction (0.3) of the remaining distance, so `dz` shrinks to zero just before the fingers close, and again
-  just before they open. Keep that in mind: it is what the stall of 16.5 is made of.
+  just before they open. Keep that in mind: 16.5 comes back to it.
 * The grip is a switch: open until the hand is around the cube, closed while carrying, open at the end. Right after
   closing, the hand rises straight up (`dx` and `dy` zero, `dz` positive) before it carries the cube sideways.
 * The episode ends the moment the cube rests in the zone with the fingers open: there is no retreat afterwards.
@@ -306,6 +306,11 @@ def _tests(fn):
     picks = {tuple(sorted(set(fn(data, 0.36, np.random.default_rng(s))[1]["episode"].tolist()))) for s in range(8)}
     assert len(picks) > 1, ("every rng gives the same test episodes: choose them at random with rng "
                             "(rng.permutation or rng.choice), not by position")
+    for s in range(5):
+        a, b = (sorted(set(fn(data, 0.36, np.random.default_rng(s))[1]["episode"].tolist())) for _ in range(2))
+        assert a == b, (f"two calls with generators of the same seed ({s}) chose test episodes {a} and {b}: you drew "
+                        "with another random source (Python's random, np.random), which ignores rng. Draw with "
+                        "rng.permutation or rng.choice, so that the same rng always gives the same split")
 """,
     r"""
 def split_by_episode(data, fraction, rng):
@@ -634,7 +639,7 @@ else:
 
 # ------------------------------------------------------------------------------------------------------ 16.5
 CELLS.append(md(r"""
-## 16.5 Just short of the cube: 300 of them
+## 16.5 Stalled over the cube: 300 of them
 
 With 300 demonstrations the hand no longer parks (the stored parked share in 16.3 is 0.00). The failures left are
 mostly **stalls**, as defined in 16.3. The next cell runs the shipped `pick_bc_300.pt` on 20 new layouts and
@@ -841,9 +846,10 @@ learner's motion stops, its own grip would close a few millimetres lower, so the
 but rests at a fixed point just above where its grip would take over. Why the fixed point sits there (the
 rounded-off step above) is a reading too.
 
-And nothing in the demonstrations says what to do from such a state: the expert never stopped a few millimetres
-too high, so the data hold no "go down the rest of the way" from there. One low stall and its push, as a clip
-(every step, at half speed):
+The demonstrations are not silent at those heights, though: a centimetre or so above the cube's centre, the
+teacher's labels in the figure above still say "descend, slowly" (its dots left of zero). Why the network's motion
+is zero there all the same is what the rounded-off step would explain; that is the reading, and it is not tested
+here. One low stall and its push, as a clip (every step, at half speed):
 """))
 
 CELLS.append(code(r"""
@@ -949,8 +955,9 @@ def _tests(fn):
         f"the expert acted in {share:.2f} of the calls with beta = 0.3: that is probability 1 - beta. "
         "The expert acts with probability beta")
     assert abs(share - 0.3) < 0.05, f"the expert acted in {share:.2f} of the calls with beta = 0.3; expected about 0.3"
-    a = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(7))[0], expert) for _ in range(5)]
-    assert len(set(a)) == 1, "the result must depend only on rng: use rng.random(), not another random source"
+    a = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(7))[0], expert) for _ in range(40)]
+    assert len(set(a)) == 1, ("generators of the same seed gave different results: the result must depend only on "
+                              "rng. Use rng.random(), not another random source (Python's random, np.random)")
     coins = np.random.default_rng(2).random(len(results)) < 0.3          # one rng.random() per call, in order
     acted = np.array([np.allclose(e, expert) for e, _ in results])
     assert np.array_equal(acted, coins), (
@@ -979,10 +986,13 @@ or down).
 """))
 
 CELLS.append(code(r"""
+n_labelled = scaled(6, 2)
+print(f"{n_labelled} episodes of the 20-demonstration learner, the expert labelling every state: about "
+      f"{0.8 * n_labelled:.0f} seconds")
 rng = np.random.default_rng(0)
 env = PickPlace()
 labelled = []
-for e, s in enumerate(eval_seeds(scaled(6, 2), EVAL_SEED)):     # the first 6 layouts of the evaluation above
+for e, s in enumerate(eval_seeds(n_labelled, EVAL_SEED)):       # the first 6 layouts of the evaluation above
     features, labels, _ = dagger_episode(env, relabel, policy_20, 0.0, rng, int(s), TASKS[e % len(TASKS)])
     labelled.append((features[:, :STATE_DIM], labels))
 
@@ -1309,8 +1319,8 @@ CELLS.append(md(r"""
   Part 14 were.
 
 **Next: Part 17, action chunking and ACT.** Every policy here decides one small step at a time, from the current
-state alone, and its trouble is a resting point just above the cube, where the expert slowed down. What if the policy
-predicted a whole stretch of motion at once, a chunk of the next 16 actions, and executed it before deciding
-again? Part 17 measures whether that gets the hand past the stall, and what new problem chunks bring when the
+state alone, and the trouble left in the best of them, cloned from 300 demonstrations, is the stall over the cube,
+open fingers around it. What if the policy predicted a whole stretch of motion at once, a chunk of the next 16
+actions, and executed it before deciding again? Part 17 measures whether that gets the hand past the stall, and what new problem chunks bring when the
 demonstrations disagree.
 """))
