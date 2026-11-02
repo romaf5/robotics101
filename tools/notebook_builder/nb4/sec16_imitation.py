@@ -44,9 +44,10 @@ they are the subject of the second half.
   that buys on this task.
 
 **Notation.** A demonstration is a sequence of pairs $(o_t, a_t)$: the observation and the expert's action at step
-$t$. A policy $\pi_\theta(o) \approx a$ is a network with parameters $\theta$. Positions are in metres in the
-world frame of Part 13: the table surface is $z = 0$, the robot's base is at the origin and $x$ points away from it
-across the table.
+$t$. A policy $\pi_\theta(o) \approx a$ is a network with parameters $\theta$: from here on $\theta$ names a
+network's weights, the usual convention (in Parts 14 and 15 it was the pole's angle, and the weights had no letter).
+Positions are in metres in the world frame of Part 13: the table surface is $z = 0$, the robot's base is at the
+origin and $x$ points away from it across the table.
 """))
 
 CELLS.append(video(16))
@@ -57,7 +58,7 @@ from r101.learn import hub                                   # the shipped check
 from r101.envs.tabletop import PickPlace, TASKS, CUBE_COLOURS, ZONE_COLOURS, STATE_DIM, ACTION_STEP
 from r101.expert import PickPlaceExpert, relabel
 from r101.learn.bc import load_bc, dagger_log
-torch.set_num_threads(2)     # small networks train fastest on few threads, and the shipped files were trained with 2
+torch.set_num_threads(2)     # 2 threads, the setting the shipped files were trained with (each stores `threads`)
 """))
 
 # ------------------------------------------------------------------------------------------------------ 16.1
@@ -71,7 +72,7 @@ that state belongs to:
 
 | Stage | When | Action |
 |---|---|---|
-| above the cube | fingers open, hand not yet over the cube | move towards a point 11 cm above the cube |
+| above the cube | fingers open, hand not yet over the cube | move towards a point over the cube, 11 cm above the table (9 cm above the cube's centre) |
 | down | hand within 6 mm of the cube sideways | descend to the cube's mid-height |
 | close | fingers around the cube | close, and wait until they stop moving |
 | lift and carry | holding the cube | rise to 13 cm, move so the cube is over the zone |
@@ -84,6 +85,11 @@ down, posture pulled towards the home pose), and the Panda's joint position serv
 the joints there. So the stack under every policy of this Part is:
 
 **policy → hand displacement → inverse kinematics (Part 4) → joint targets → PD servos (Part 6) → physics.**
+
+The servos at the bottom are the **PD underneath** of the course's loop: they act at every physics step of 2 ms, 25
+times for each 50 ms action, and keep the arm stiff between two decisions of the policy. At the top, every policy of
+Parts 16 to 18 is placed as Part 14's were: it is handed the simulator's true state as numbers (16.2 lists them), so
+it senses and estimates nothing. Policies that read camera images come in Part 19.
 
 Note what the expert does *not* use: no camera, no perception, no motion planner. It cheats by reading the
 simulator's true state, which is exactly what makes it a cheap teacher. With `noise > 0` each episode draws its own
@@ -153,9 +159,9 @@ CELLS.append(md(r"""
 ## 16.2 The dataset
 
 A demonstration set is a table with one row per control step. Each row holds what the policy will be shown and
-what the expert did. The policy does not see a camera image in this notebook (that comes in Part 19): it sees
-**21 numbers**, the 15-number state of the environment followed by the task as a one-hot vector of six (three
-cube colours times two zone colours). The 300 episodes cycle through the six tasks, and their layouts are random.
+what the expert did. The policy sees **21 numbers**: the 15-number state of the environment followed by the task as
+a one-hot vector of six (three cube colours times two zone colours). The 300 episodes cycle through the six tasks,
+and their layouts are random.
 """))
 
 CELLS.append(src("learn.bc", "pick_features", "pick_dataset"))
@@ -214,29 +220,8 @@ CELLS.append(md(r"""
 **Split by episode, not by step.** To measure how well a network fits, hold some data out. The obvious way, a
 random 20% of the rows, is wrong here: consecutive rows of one episode are nearly the same row (the hand moves
 at most 2 cm per step), so a held-out row almost always has its twin in the training set, and the score measures
-memory. The next cell trains the same network twice on 60 demonstrations, once with a random split by step and
-once with whole episodes held out, and compares the error on the held-out part.
-"""))
-
-CELLS.append(code(r"""
-print("two trainings on 60 demonstrations: 6 to 8 seconds on a laptop CPU")
-obs60, act60 = pick_dataset(demos, episodes=60)
-episode60 = demos["episode"][demos["episode"] < 60]
-rng = np.random.default_rng(0)
-splits = {"by step (20% of rows)": rng.random(len(obs60)) < 0.2,
-          "by episode (12 of 60 episodes)": np.isin(episode60, rng.permutation(60)[:12])}
-for name, held in splits.items():
-    fit_fn, *_ = bc_train(obs60[~held], act60[~held], scaled(60, 2), device=DEVICE, seed=0)
-    train_error = np.mean((fit_fn(obs60[~held]) - act60[~held]) ** 2)
-    held_error = np.mean((fit_fn(obs60[held]) - act60[held]) ** 2)
-    print(f"split {name:31s}: error on training rows {train_error:.3f}, on held-out rows {held_error:.3f}")
-"""))
-
-CELLS.append(md(r"""
-**What to notice.** Both networks fit their training rows about equally well. The split by step reports a
-held-out error close to its training error; the split by episode reports a clearly larger one. The second is the
-honest number: a policy at test time meets a whole new layout, not a row it has seen the neighbours of. In the
-next exercise you write the split in general.
+memory. Hold out whole episodes instead. The next exercise asks you to write that split; the cell after it measures
+how much the leak flatters the score.
 """))
 
 CELLS += exercise_cells("16.1",
@@ -278,9 +263,9 @@ def _tests(fn):
     test_episodes = sorted(set(test["episode"].tolist()))
     assert test_episodes, "the test set is empty: it should hold round(fraction * E) whole episodes"
     assert not (len(test_episodes) < 4 and max(test_episodes) < len(lengths)), (
-        f"the test set holds only episodes {test_episodes}: you drew ids from 0, 1, ..., E - 1 (as the leak cell "
-        "above may, because its ids are 0 to 59), but the ids here are " + str(sorted(lengths)) + ". Draw among "
-        "np.unique(data['episode'])")
+        f"the test set holds only episodes {test_episodes}: you drew ids from 0, 1, ..., E - 1, as if the episodes "
+        "were numbered from 0 (the demonstration sets of this Part are), but the ids here are "
+        + str(sorted(lengths)) + ". Draw among np.unique(data['episode'])")
     counts = [len(set(fn(data, 0.36, np.random.default_rng(s))[1]["episode"].tolist())) for s in range(12)]
     assert len(set(counts)) == 1 or max(counts) > 4, (
         f"with different rngs the test set holds {sorted(set(counts))} episodes: some episode was drawn twice. "
@@ -321,6 +306,33 @@ def split_by_episode(data, fraction, rng):
 """, "split_by_episode")
 
 CELLS.append(md(r"""
+The leak, measured. The next cell trains the same network twice on 60 demonstrations, once with a random 20% of the
+rows held out and once with 12 of the 60 episodes held out whole, and compares the error on the held-out part.
+"""))
+
+CELLS.append(code(r"""
+print("two trainings on 60 demonstrations: "
+      + ("about 3 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a second or two (fast mode)"))
+obs60, act60 = pick_dataset(demos, episodes=60)
+episode60 = demos["episode"][demos["episode"] < 60]
+rng = np.random.default_rng(0)
+splits = {"by step (20% of rows)": rng.random(len(obs60)) < 0.2,
+          "by episode (12 of 60 episodes)": np.isin(episode60, rng.permutation(60)[:12])}
+for name, held in splits.items():
+    fit_fn, *_ = bc_train(obs60[~held], act60[~held], scaled(60, 2), device=DEVICE, seed=0)
+    train_error = np.mean((fit_fn(obs60[~held]) - act60[~held]) ** 2)
+    held_error = np.mean((fit_fn(obs60[held]) - act60[held]) ** 2)
+    print(f"split {name:31s}: error on training rows {train_error:.3f}, on held-out rows {held_error:.3f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** Both networks fit their training rows about equally well. The split by step reports a
+held-out error close to its training error; the split by episode reports a clearly larger one. The second is the
+honest number: a policy at test time meets a whole new layout, not a row it has seen the neighbours of.
+"""))
+
+CELLS.append(md(r"""
 To score a policy, run it. `evaluate_pick` plays episodes on layouts no demonstration used (seeds at or above
 $2^{31}$; the demonstrations drew theirs below), cycling through the six tasks, and records which **stages** each
 episode reached, read from the simulator's true state: the hand *above* the cube (within 2 cm sideways), the cube
@@ -338,7 +350,9 @@ evaluation on 100 layouts can be printed beside a quick live one on 10.
 
 CELLS.append(code(r"""
 epochs = scaled(99, 2)                                             # 99 passes over 20,689 rows: about 8,000 Adam steps
-print(f"training on {len(obs_all):,} rows for {epochs} epochs on {DEVICE}; this takes 30 s to a minute on a laptop CPU")
+print(f"training on {len(obs_all):,} rows for {epochs} epochs on {DEVICE}: "
+      + ("about 15 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a few seconds (fast mode)"))
 start = time.perf_counter()
 policy_300, model_300, norms_300, fit_300 = bc_train(obs_all, act_all, epochs, seed=2, device=DEVICE)
 print(f"done in {time.perf_counter() - start:.0f} s; training loss {fit_300['loss'][0]:.3f} after the first epoch, "
@@ -382,10 +396,10 @@ def stalled(run):
 """))
 
 CELLS.append(md(r"""
-How much does success depend on having 300 demonstrations? Training one network per point takes half a minute,
-so the curve below comes from the file `pick_bc_curve.pt`: the same training function at 10, 20, 50, 100 and 300
-demonstrations, each trained for about 8,000 Adam steps whatever the size (so a small set is not under-trained),
-three training seeds each, scored on the same 100 layouts. With `TRAIN = True` the cell retrains all of it.
+How much does success depend on having 300 demonstrations? Every point of the curve below is a network trained and
+then run on 100 layouts, far more than a cell should run, so the curve comes from the file `pick_bc_curve.pt`: the
+same training function at 10, 20, 50, 100 and 300 demonstrations, each trained for about 8,000 Adam steps whatever
+the size (so a small set is not under-trained), three training seeds each, scored on the same 100 layouts. With `TRAIN = True` the cell retrains all of it.
 """))
 
 CELLS.append(code(r"""
@@ -488,8 +502,9 @@ CELLS.append(md(r"""
 
 Look at the task from the side. Two numbers say most of what matters while the hand goes for the cube: how far
 the hand is from the cube **sideways** (horizontally, in any direction) and how **high** the hand is. In that
-plane every demonstration draws the same shape: in from high up and to the side, along a slope, to a point about
-10 cm above the cube; then straight down onto it, and up again with the cube in the fingers (sideways distance 0).
+plane every demonstration draws the same shape: in from high up and to the side, along a slope, to a point over the
+cube about 11 cm above the table (each demonstration draws its own height, between 9 and 14 cm); then straight down
+onto it, and up again with the cube in the fingers (sideways distance 0).
 The 20 demonstrations of `pick_bc_20.pt` form a narrow **tube** in this picture. Below, the learner cloned from
 them runs on 12 new layouts.
 """))
@@ -549,9 +564,9 @@ left.legend(loc="lower right", fontsize=8)
 
 def plot_tube_distance(ax, groups, legend_outside=False):
     '''For each (runs, colour, name): the median over its episodes of the distance to the nearest state of the 20
-    demonstrations at every step (line) and the middle half of the episodes (shading); prints the first and last
-    10 steps.'''
-    steps = np.arange(200)
+    demonstrations at every step (line) and the middle half of the episodes (shading, edged by thin lines); a band
+    that runs past the top of the plot says how high it goes. Prints the first and last 10 steps.'''
+    steps, top = np.arange(200), 6.3
     for runs, colour, name in groups:
         gaps = np.full((len(runs), len(steps)), np.nan)
         for i, r in enumerate(runs):
@@ -559,12 +574,19 @@ def plot_tube_distance(ax, groups, legend_outside=False):
             gaps[i, :len(gap)] = gap[:len(steps)]
         alive = np.sum(~np.isnan(gaps), axis=0) >= min(3, len(runs))     # plot a step only while 3 or more episodes run
         gaps = gaps[:, alive]
+        low, high = np.nanpercentile(gaps, [25, 75], axis=0)
         ax.plot(steps[alive], np.nanmedian(gaps, 0), color=colour, lw=2, label=name + ", median")
-        ax.fill_between(steps[alive], *np.nanpercentile(gaps, [25, 75], axis=0), color=colour, alpha=0.2)
-    ax.plot([], [], color=MUTED, lw=8, alpha=0.2, label="shading: the middle half of the episodes")
+        ax.fill_between(steps[alive], low, high, color=colour, alpha=0.12, lw=0)
+        for edge in (low, high):
+            ax.plot(steps[alive], edge, color=colour, lw=0.7, alpha=0.6)
+        if high.max() > top:                                            # say where the band goes beyond the plot
+            first = steps[alive][np.argmax(high > top)]
+            ax.text(first + 3, top - 0.15, f"↑ this band reaches {high.max():.0f} cm", color=colour, fontsize=8,
+                    va="top")
+    ax.plot([], [], color=MUTED, lw=8, alpha=0.12, label="shading: the middle half of the episodes")
     finish(ax, "How far each run is from the nearest demonstrated state", "step", "distance in the side view (cm)",
            legend=False)
-    ax.set_ylim(0, 6.3)
+    ax.set_ylim(0, top)
     ax.legend(**({"loc": "upper left", "bbox_to_anchor": (1.01, 1.0)} if legend_outside else {"loc": "upper right"}),
               fontsize=8)
     for runs, _, name in groups:
@@ -905,82 +927,203 @@ needs: an expert that can be **queried in any state**, including states it would
 that is free: `relabel(env)` runs the scripted expert on the simulator's current true state, whatever brought it
 there. With a person as the expert it is the expensive part.
 
-Before the code, the one step that decides what is executed and what is recorded:
+Before the code, write one rollout of step 2 yourself.
 """))
 
 CELLS += exercise_cells("16.2",
     r"""
-### Exercise 16.2 · One DAgger step: what to execute, what to record
+### Exercise 16.2 · One DAgger rollout: what to execute, what to record
 
-Implement `dagger_mixture(expert_action, learner_action, beta, rng)`. It returns a pair `(executed, label)`:
+Implement `my_dagger_episode(env, expert, policy_fn, beta, rng, seed, task)`: one episode of step 2 above. It
+returns `(features, labels, success)`.
 
-* `executed` is the expert's action with probability `beta` and the learner's action otherwise, decided by **one**
-  draw `rng.random() < beta` per call (the whole action comes from one of the two, never a blend or a mix of
-  components);
-* `label` is what goes into the dataset for this state.
+* Start the episode with `env.reset(seed=seed, task=task)`. It returns the first observation, a dict from which
+  `pick_features(obs)` makes the 21 numbers a policy reads (16.2).
+* Then, step after step until `env.step(action)` says the episode is `done`, decide what is **executed** and what
+  is **recorded**. `expert(env)` gives the expert's action for the environment's current state (here it is
+  `relabel`, which reads the simulator), and `policy_fn(features)` the learner's action from the 21 numbers. The
+  expert's action is executed with probability `beta`, the learner's otherwise, decided by **one** draw
+  `rng.random() < beta` per step: the whole action comes from one of the two, never a blend or a mix of components.
+  `env.step(action)` returns `(obs, reward, done, info)`.
+* `features` is an array `(T, 21)`: a row for every step of the episode, the 21 numbers of the state that step's
+  action was chosen in. `labels` is an array `(T, 4)`: what DAgger adds to its dataset for each of those states.
+  `success` is `info["success"]` after the last step.
 
-Both are NumPy arrays of the same shape as the inputs.
+The tests run your function on a small stand-in for `PickPlace` with the same interface (a made-up expert and
+learner, episodes of a few steps), then once on the real task.
 """,
     r"""
-def dagger_mixture(expert_action, learner_action, beta, rng):
+def my_dagger_episode(env, expert, policy_fn, beta, rng, seed, task):
     # YOUR CODE HERE
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    expert, learner = np.array([0.5, -0.2, 0.9, 1.0]), np.array([-0.3, 0.4, 0.1, -1.0])
-    out = fn(expert, learner, 0.5, np.random.default_rng(0))
-    assert isinstance(out, tuple) and len(out) == 2, "return a pair (executed, label)"
-    assert all(isinstance(x, np.ndarray) for x in out), (
-        f"return NumPy arrays (np.array(...)), not {type(out[0]).__name__} and {type(out[1]).__name__}")
-    for beta, want, who in [(1.0, expert, "the expert"), (0.0, learner, "the learner")]:
-        executed, _ = fn(expert, learner, beta, np.random.default_rng(1))
-        assert np.shape(executed) == (4,), f"executed should have shape (4,), got {np.shape(executed)}"
-        assert np.allclose(executed, want), f"with beta = {beta} {who} must always act (the expert acts with probability beta)"
-    rng = np.random.default_rng(2)
-    results = [fn(expert, learner, 0.3, rng) for _ in range(4000)]
-    for executed, label in results[:50]:
-        assert not np.allclose(executed, 0.3 * expert + 0.7 * learner), (
-            "executed is a blend (beta * expert + (1 - beta) * learner); execute one policy's whole action")
-        assert np.allclose(executed, expert) or np.allclose(executed, learner), (
-            "executed mixes components of the two actions; draw one coin per call, not one per component")
-    by_seed = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(s))[0], expert) for s in range(20)]
-    assert len(set(by_seed)) > 1, (
-        f"every rng gives the same choice (with beta = 0.5, generators of 20 different seeds all let "
-        f"{'the expert' if by_seed[0] else 'the learner'} act): you ignored rng. Draw rng.random() < beta from the "
-        "rng you are given; a generator made inside the function, such as np.random.default_rng(0), draws the same "
-        "number on every call")
-    labels = np.array([label for _, label in results])
-    assert not np.allclose(labels, np.array([e for e, _ in results])), (
-        "the label is the executed action; it must be the expert's action whoever acted, since that is the whole "
-        "point of DAgger: the expert says what it would have done in the learner's state")
-    assert not np.allclose(labels, learner), ("the label is the learner's own action: training on it teaches the "
-                                              "learner nothing new. Record the expert's action")
-    assert np.allclose(labels, expert), "the label must always be the expert's action"
-    share = np.mean([np.allclose(e, expert) for e, _ in results])
-    assert not abs(share - 0.7) < 0.05, (
-        f"the expert acted in {share:.2f} of the calls with beta = 0.3: that is probability 1 - beta. "
-        "The expert acts with probability beta")
-    assert abs(share - 0.3) < 0.05, f"the expert acted in {share:.2f} of the calls with beta = 0.3; expected about 0.3"
-    a = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(7))[0], expert) for _ in range(40)]
-    assert len(set(a)) == 1, ("generators of the same seed gave different results: the result must depend only on "
-                              "rng. Use rng.random(), not another random source (Python's random, np.random)")
-    coins = np.random.default_rng(2).random(len(results)) < 0.3          # one rng.random() per call, in order
-    acted = np.array([np.allclose(e, expert) for e, _ in results])
-    assert np.array_equal(acted, coins), (
-        "the right share, but not the coins of rng.random() < beta drawn once per call: draw exactly one number "
-        "per call (no second draw)")
+    from types import SimpleNamespace
+
+    class StandIn:
+        '''A stand-in for PickPlace, with its interface: the hand (state[:3]) moves 2 cm per unit of action, the
+        fingers (state[3]) follow the grip, and an episode ends after `length` steps; it succeeds if the hand ends
+        further along x than it started. It keeps every action it executed and every reset.'''
+        def __init__(self, length):
+            self.length, self.executed, self.resets = length, [], []
+
+        def reset(self, seed=None, task=None):
+            self.resets.append((seed, task))
+            assert seed is not None and task is not None, (
+                "start the episode with env.reset(seed=seed, task=task): the layout and the task are the caller's")
+            self.state = np.random.default_rng(seed).uniform(-0.3, 0.3, 15).astype(np.float32)
+            self.start, self.task, self.steps = float(self.state[0]), task, 0
+            return {"state": self.state.copy(), "task": task}
+
+        def step(self, action):
+            action = np.asarray(action, dtype=np.float32)
+            assert action.shape == (4,), (
+                f"env.step takes one action of four numbers, not an array of shape {action.shape}")
+            assert self.steps < self.length, "env.step was called after the episode had ended: stop when done is True"
+            self.executed.append(action.copy())
+            self.state[:3] += 0.02 * action[:3]
+            self.state[3] = 0.04 * (1.0 - action[3])
+            self.steps += 1
+            done = self.steps == self.length
+            return ({"state": self.state.copy(), "task": self.task}, 0.0, done,
+                    {"success": bool(done and self.state[0] > self.start)})
+
+    goal = np.array([0.17, -0.23, 0.11])
+    def expert(env):                         # made up: head for a goal, close the fingers when low
+        s = env.state
+        return np.append(np.tanh(4.0 * (goal - s[:3])), np.tanh(9.0 * (0.05 - s[2]))).astype(np.float32)
+
+    W = np.random.default_rng(5).normal(0.0, 0.4, (4, 21))
+    def learner(features):                   # made up: a fixed linear map of the 21 numbers
+        assert not isinstance(features, dict), (
+            "policy_fn was given the observation dict: it takes pick_features(obs), the 21 numbers")
+        features = np.asarray(features, dtype=float)
+        assert features.shape == (21,), (
+            f"policy_fn takes the 21 numbers of one state, pick_features(obs), not an array of shape {features.shape}")
+        return np.tanh(W @ features).astype(np.float32)
+
+    def replay(seed, task, executed):
+        '''The observations (T + 1) a fresh stand-in passes through under the executed actions, and its last info.'''
+        env = StandIn(len(executed))
+        seen, info = [env.reset(seed=seed, task=task)], None
+        for a in executed:
+            obs, _, _, info = env.step(a)
+            seen.append(obs)
+        return seen, info
+
+    # beta = 0: the learner acts at every step; what is recorded?
+    env = StandIn(7)
+    out = fn(env, expert, learner, 0.0, np.random.default_rng(0), 11, TASKS[4])
+    assert isinstance(out, tuple) and len(out) == 3, "return three things: (features, labels, success)"
+    features, labels, success = out
+    assert isinstance(features, np.ndarray) and isinstance(labels, np.ndarray), (
+        f"return features and labels as NumPy arrays (np.array of the list of rows), not {type(features).__name__} "
+        f"and {type(labels).__name__}")
+    assert env.resets[:1] == [(11, TASKS[4])], (
+        "start the episode with env.reset(seed=seed, task=task): the layout and the task are the caller's")
+    assert len(env.resets) == 1, (
+        f"reset the environment once, at the start of the episode (you reset it {len(env.resets)} times)")
+    assert len(env.executed) == 7, (f"the episode ended after {len(env.executed)} steps instead of its 7: step until "
+                                    "env.step returns done = True")
+    seen, last_info = replay(11, TASKS[4], env.executed)
+    here = np.array([pick_features(o) for o in seen[:-1]])          # the state each step's action was chosen in
+    after = np.array([pick_features(o) for o in seen[1:]])          # the state each step's action led to
+    assert not (features.ndim == 2 and features.shape[1] == 15), (
+        "a row of features has 15 numbers, the state alone: a policy reads pick_features(obs), the state and the task "
+        "as a one-hot, 21 numbers")
+    assert len(features) != 8, (
+        "features has a row for the state after the last step too: no action is chosen there, so it is not recorded. "
+        "One row per step, the state before that step's action")
+    assert features.shape == (7, 21), f"features should have shape (steps, 21) = (7, 21), got {features.shape}"
+    assert labels.shape == (7, 4), f"labels should have shape (steps, 4) = (7, 4), got {labels.shape}"
+    assert not np.allclose(features, after, atol=1e-6), (
+        "features[t] is the state after step t's action: record each state before you step, the state its action and "
+        "its label belong to")
+    assert np.allclose(features, here, atol=1e-6), (
+        "features[t] should be pick_features of the observation step t's action was chosen in")
+    expert_here = np.array([expert(SimpleNamespace(state=o["state"])) for o in seen[:-1]])
+    expert_after = np.array([expert(SimpleNamespace(state=o["state"])) for o in seen[1:]])
+    learner_here = np.tanh(here @ W.T)
+    assert not np.allclose(labels, learner_here, atol=1e-5), (
+        "the labels are the actions executed, here the learner's own (with beta = 0 it acts at every step): training "
+        "on them teaches the learner nothing new. The label is the expert's action, expert(env), whoever acted")
+    assert not np.allclose(labels, expert_after, atol=1e-5), (
+        "labels[t] is the expert's action in the state after step t: you asked the expert after env.step. Ask before "
+        "you step, in the state of features[t]")
+    assert np.allclose(labels, expert_here, atol=1e-5), (
+        "labels[t] should be the expert's action, expert(env), in the state of features[t]")
+    assert not np.allclose(np.array(env.executed), expert_here, atol=1e-5), (
+        "with beta = 0 the expert acted at every step: it acts with probability beta, so with beta = 0 never")
+    assert np.allclose(np.array(env.executed), learner_here, atol=1e-5), (
+        "with beta = 0 the learner acts at every step: execute policy_fn(features) of the current state")
+    assert bool(success) == last_info["success"], (
+        "success is info['success'] as env.step returned it after the last step")
+
+    # beta = 1: the expert acts at every step
+    env = StandIn(6)
+    _, labels, _ = fn(env, expert, learner, 1.0, np.random.default_rng(1), 3, TASKS[1])
+    assert np.allclose(np.array(env.executed), labels, atol=1e-5), (
+        "with beta = 1 the expert acts at every step: it acts with probability beta")
+
+    # beta = 0.3 over a long episode: one coin per step, from rng
+    env = StandIn(300)
+    features, labels, _ = fn(env, expert, learner, 0.3, np.random.default_rng(2), 5, TASKS[2])
+    executed, mine = np.array(env.executed), np.tanh(np.asarray(features, dtype=float) @ W.T)
+    assert not np.allclose(executed, 0.3 * labels + 0.7 * mine, atol=1e-5), (
+        "the executed action is a blend, beta * expert + (1 - beta) * learner: execute one whole action, the expert's "
+        "or the learner's")
+    by_expert = np.all(np.isclose(executed, labels, atol=1e-5), axis=1)
+    by_learner = np.all(np.isclose(executed, mine, atol=1e-5), axis=1)
+    assert np.all(by_expert | by_learner), (
+        "some executed actions mix components of the expert's action and the learner's: draw one coin per step, not "
+        "one per component")
+    def choices(seed):
+        env = StandIn(10)
+        fn(env, expert, learner, 0.5, np.random.default_rng(seed), 5, TASKS[2])
+        return np.array(env.executed).round(5).tobytes()
+    assert len({choices(s) for s in range(12)}) > 1, (
+        "generators of 12 different seeds all chose the same actions: you ignored rng. Draw rng.random() < beta from "
+        "the rng you are given")
+    assert choices(7) == choices(7), (
+        "two runs with generators of the same seed chose differently: you drew with another random source (Python's "
+        "random, np.random), which ignores rng. Draw with rng.random()")
+    share = by_expert.mean()
+    assert not abs(share - 0.7) < 0.08, (f"the expert acted in {share:.2f} of the steps with beta = 0.3: that is "
+                                         "probability 1 - beta. The expert acts with probability beta")
+    assert abs(share - 0.3) < 0.08, f"the expert acted in {share:.2f} of the steps with beta = 0.3; expected about 0.3"
+    coins = np.random.default_rng(2).random(300) < 0.3                  # one rng.random() per step, in order
+    assert np.array_equal(by_expert, coins), (
+        "the right share, but not the coins of rng.random() < beta drawn once per step, in order: draw exactly one "
+        "number per step (no second draw)")
+
+    # the real task, once
+    print("one episode of pick-and-place, the 20-demonstration learner acting half the time: about a second")
+    layout, real_task = int(eval_seeds(1, EVAL_SEED)[0]), TASKS[0]
+    features, labels, success = fn(PickPlace(), relabel, policy_20, 0.5, np.random.default_rng(0), layout, real_task)
+    first_env = PickPlace()
+    first = first_env.reset(seed=layout, task=real_task)
+    assert features.shape == (len(features), 21) and labels.shape == (len(features), 4), (
+        f"on the real task: features {features.shape} and labels {labels.shape}, expected (T, 21) and (T, 4)")
+    assert np.allclose(features[0], pick_features(first)) and np.allclose(labels[0], relabel(first_env), atol=1e-6), (
+        "on the real task the first row should be the state env.reset returned, and the expert's action there")
+    assert success in (True, False), f"success should be True or False, not {success!r}"
 """,
     r"""
-def dagger_mixture(expert_action, learner_action, beta, rng):
-    executed = expert_action if rng.random() < beta else learner_action
-    return np.array(executed), np.array(expert_action)       # the label is the expert's, whoever acted
-""", "dagger_mixture")
+def my_dagger_episode(env, expert, policy_fn, beta, rng, seed, task):
+    obs, done, features, labels = env.reset(seed=seed, task=task), False, [], []
+    while not done:
+        features.append(pick_features(obs))                        # the state this step's action is chosen in
+        labels.append(np.asarray(expert(env), dtype=np.float32))   # the expert's answer there, whoever acts
+        action = labels[-1] if rng.random() < beta else policy_fn(features[-1])    # one coin per step
+        obs, _, done, info = env.step(action)
+    return np.array(features), np.array(labels), info["success"]
+""", "my_dagger_episode")
 
 CELLS.append(md(r"""
-The library's version is the same coin inside the rollout loop, followed by the aggregation and the retraining.
-`dagger` lowers $\beta$ from its starting value in round 1 to 0 in the last round, so the final rounds collect
-labels on the learner's own states only.
+The library's `dagger_episode` is the rollout you wrote, and `dagger` runs it for every rollout of a round, then
+aggregates and retrains. `dagger` lowers $\beta$ from its starting value in round 1 to 0 in the last round, so the
+final rounds collect labels on the learner's own states only.
 """))
 
 CELLS.append(src("learn.bc", "dagger_episode", "dagger"))
@@ -1041,11 +1184,11 @@ the fingers do not sweep the table". Where the learner has closed its fingers on
 is "open them" with no motion at all, so those states carry no arrow. Both are exactly the pairs the
 demonstrations lack.
 
-Running the full algorithm takes several minutes (four rounds of 20 rollouts, five trainings, and after each
-training an evaluation on 100 layouts), so it was run ahead of time; `pick_dagger.pt` holds the final policy and
-every round's log. The fair comparison is cloning from the same 20 demonstrations **trained for as many Adam
-steps** as DAgger's final network, also stored in the file; against cloning trained for fewer steps DAgger would
-look better than it is. With `TRAIN = True` the cell runs both again.
+The full algorithm is four rounds of 20 rollouts, five trainings and, after each training, an evaluation on 100
+layouts: far more than a cell should run, so it was run ahead of time (with `TRAIN = True` the cell prints how long
+the shipped run took). `pick_dagger.pt` holds the final policy and every round's log. The fair comparison is
+cloning from the same 20 demonstrations **trained for as many Adam steps** as DAgger's final network, also stored in
+the file; against cloning trained for fewer steps DAgger would look better than it is. With `TRAIN = True` the cell runs both again.
 """))
 
 CELLS.append(code(r"""
@@ -1295,12 +1438,11 @@ CELLS.append(md(r"""
 > Gaussian noise on free moves) and store the executed, noisy actions as labels; whether that noise helps cloning
 > here, against clean demonstrations of the same size, was not measured, so this Part makes no claim about it.
 >
-> **What the policy sees.** These policies read the simulator's true state: positions to a fraction of a
-> millimetre. A real robot gets them from perception (Part 13) with errors of millimetres to centimetres, or skips
-> them and reads camera images directly, which is what the policies of Part 19 do.
+> **What the policy sees.** The true state these policies are handed (16.1), positions to a fraction of a
+> millimetre, comes on a real robot from perception (Part 13), with errors of millimetres to centimetres; or the
+> policy skips it and reads camera images directly, as the policies of Part 19 do.
 >
-> **Underneath.** The policy commands hand displacements at 20 Hz; inverse kinematics and joint servos at a much
-> higher rate do the rest. That split (a learned policy at a few tens of hertz over a fast classical controller) is
+> **Underneath.** The stack of 16.1, a learned policy at a few tens of hertz over a fast classical controller, is
 > how most learned manipulation policies are deployed.
 """))
 
@@ -1320,9 +1462,8 @@ CELLS.append(md(r"""
   most such stalls finish on their own. The hybrid test (expert motion, learner grip) puts the blame on the motion.
   Two readings, not measurements: that the learner's own grip would close a few millimetres lower, and that the
   regression rounds off the expert's "descend, then stop and close".
-* In the loop of Part 1, this policy replaces **plan** and **control**: it decides where the hand goes next and
-  commands it. It does not sense or estimate; it is handed the true state by the simulator, as the RL policies of
-  Part 14 were.
+* In the loop of Part 1, this policy fills **plan** and **control**: it decides where the hand goes next and
+  commands it, handed the true state (16.1).
 
 **Next: Part 17, action chunking and ACT.** Every policy here decides one small step at a time, from the current
 state alone, and the trouble left in the best of them, cloned from 300 demonstrations, is the stall over the cube,

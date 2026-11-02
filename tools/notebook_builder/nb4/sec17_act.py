@@ -12,20 +12,22 @@ CELLS.append(md(r"""
 # Part 17 · Action chunking and ACT
 
 Part 16 ended on a cloned policy that does most of pick-and-place and then, in most of its failures, **stalls**:
-the hand hangs still a centimetre or two from the cube, gripper open, until the episode times out.
-The policy acts one step at a time. Why it hangs there, at the moment it should commit to closing the gripper, was
-not measured; one reading is that its single predicted action is not decisive enough to carry it on.
+the hand comes to rest over the cube with its open fingers already around it, about a centimetre above where the
+teacher closes them, until the episode times out. Part 16 located the failure in the motion, not in the grip: with
+the expert deciding the grip the learner does no better (0.71 against 0.77), with the expert moving the hand it
+succeeds every time (1.00), and pushed down 1 cm once, 21 of 26 low stalls close and finish on their own. The
+motion stops; the learner's own grip would close a few millimetres lower. The policy acts one step at a time, and
+why its motion stops there is not measured.
 
 This Part changes one thing about the policy: instead of the next action, it predicts the next $H$ actions, a
 **chunk**, and executes several of them before it looks again. That is what ACT (Action Chunking with
 Transformers) does, the policy behind the low-cost bimanual robot ALOHA. Executing chunks removes the stall
-(17.6 measures it). Chunks also create a new failure, which the 2-D reaching task of Part 16 shows in a picture:
+(17.6 measures it). Chunks also create a new failure, which a small 2-D reaching task (17.1) shows in a picture:
 when the demonstrations go two ways round an obstacle, a chunk predicted by regression is a plan *between* the two
 ways, straight into the obstacle. ACT's answer is a latent variable that picks the plan.
 
-**What the policies see.** Like Part 16's cloned policy, every policy in this Part is handed the simulator's state:
-a short vector of numbers (positions, the goal, on pick-and-place the cube and the zone), not a camera image.
-Policies that see through a camera come in Part 19.
+**What the policies see.** As in Part 16, the simulator's state, handed over as numbers (16.1); cameras come in
+Part 19.
 
 **What you build**
 
@@ -39,9 +41,9 @@ Policies that see through a camera come in Part 19.
 
 **Notation.** $o_t$ is the observation at step $t$, $a_t$ the action, $H$ the chunk length (the **horizon**,
 16 here), $a_{t:t+H}$ the chunk $a_t, \dots, a_{t+H-1}$. $z$ is the latent, $q(z \mid o, a_{t:t+H})$ the encoder's
-posterior, $\mathcal N(0, I)$ the prior, $\beta$ the weight of the KL term. On the reaching task an action is a
-velocity in the unit square (one step lasts 0.05 s); on pick-and-place it is the hand displacement and the grip,
-as in Part 16.
+posterior, $\mathcal N(0, I)$ the prior, $\beta$ the weight of the KL term (the usual letter for it; it is not
+DAgger's mixing probability of 16.6). On the reaching task an action is a velocity in the unit square (one step
+lasts 0.05 s); on pick-and-place it is the hand displacement and the grip, as in Part 16.
 """))
 
 CELLS.append(video(17))
@@ -68,6 +70,7 @@ p17_first = np.flatnonzero(np.diff(p17_demos["episode"], prepend=-1))   # the fi
 p17_t = np.arange(len(p17_demos["episode"])) - p17_first[p17_demos["episode"]]   # each row's step in its episode
 p17_side = p17_demos["side"][p17_demos["episode"]]                      # each row's side: -1 left, +1 right
 P17_LEFT, P17_RIGHT = PALETTE[0], PALETTE[1]                             # blue: passes left; orange: passes right
+P17_BETWEEN = INK                     # black: between the two ways (an average of them, a collision, z = 0)
 
 p17_decide = p17_t == 8                                                 # the rows of the decision step
 p17_left_a = p17_demos["action"][p17_decide & (p17_side == -1)].mean(0)
@@ -89,7 +92,7 @@ ax.legend(loc="lower left")
 for side, colour in ((-1, P17_LEFT), (1, P17_RIGHT)):
     a = p17_demos["action"][p17_decide & (p17_side == side)]
     bx.scatter(*a.T, s=12, color=colour, alpha=0.6, label="left" if side < 0 else "right")
-bx.scatter(*((p17_left_a + p17_right_a) / 2), marker="x", s=90, color=INK, label="their average")
+bx.scatter(*((p17_left_a + p17_right_a) / 2), marker="x", s=90, color=P17_BETWEEN, label="their average")
 bx.set(xlim=(-1.1, 1.1), ylim=(-0.2, 1.1), aspect="equal")
 finish(bx, "The actions at the decision step", "vx", "vy")
 plt.tight_layout(); plt.show()
@@ -103,8 +106,8 @@ error that is the average; with the absolute error (L1, used later in this Part)
 with two equal clusters can sit anywhere between them. Either way the prediction goes **straight up**, which is
 neither demonstrated action.
 
-Part 16's single-step cloning policy was trained exactly this way, on these demonstrations. Train it again (it
-takes seconds), ask it what to do at the decision step, and then let it drive.
+Single-step cloning, as in Part 16, trained on these demonstrations, is such a network. Train it (it takes
+seconds), ask it what to do at the decision step, and then let it drive.
 """))
 
 CELLS.append(code(r"""
@@ -112,8 +115,9 @@ from r101.learn.bc import bc_train
 
 torch.set_num_threads(2)
 p17_n = scaled(100, 5)                                                  # evaluation episodes (5 in fast mode)
-print(f"training single-step cloning as Part 16 did (an MLP, {scaled(60, 2)} epochs, mean squared error, "
-      "training seed 1): about 5-15 s on a laptop CPU ...")
+print(f"training single-step cloning as in Part 16 (an MLP, {scaled(60, 2)} epochs, mean squared error, "
+      "training seed 1): " + ("about 3 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+                              else "a second or two (fast mode) ..."))
 p17_bc, _, _, p17_bc_log = bc_train(p17_demos["obs"], p17_demos["action"], scaled(60, 2), 256, 1e-3, (256, 256),
                                     "cpu", seed=1, loss="mse")         # the settings of the shipped reach_bc.pt
 print(f"done in {p17_bc_log['seconds']:.0f} s")
@@ -298,7 +302,9 @@ from r101.learn.act import act_train, act_chunk_fn, ChunkExecutor    # sources i
 torch.set_num_threads(2)
 P17_H = 16
 p17_epochs = scaled(100, 2)                                             # 2 in fast mode
-print(f"training a ChunkMLP on both sides ({p17_epochs} epochs): about 10-20 s on a laptop CPU ...")
+print(f"training a ChunkMLP on both sides ({p17_epochs} epochs): "
+      + ("about 6 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+         else "a second or two (fast mode) ..."))
 p17_chunk_mlp, p17_chunk_norms, p17_chunk_log = act_train(
     p17_demos["obs"], p17_demos["action"], p17_demos["episode"], P17_H, epochs=p17_epochs, use_latent=False,
     device="cpu", seed=0)
@@ -321,7 +327,8 @@ from r101.envs.reach2d import collect_reach_demos
 
 p17_left_demos = collect_reach_demos(scaled(200, 10), seed=0, sides=(-1,))   # 200 demonstrations, all on the left
 print(f"training a ChunkMLP on {len(p17_left_demos['side'])} demonstrations, all on the left ({p17_epochs} epochs): "
-      "about 10-20 s ...")
+      + ("about 7 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+         else "a second or two (fast mode) ..."))
 p17_left_mlp, p17_left_norms, _ = act_train(p17_left_demos["obs"], p17_left_demos["action"],
                                             p17_left_demos["episode"], P17_H, epochs=p17_epochs,
                                             use_latent=False, device="cpu", seed=0)
@@ -350,7 +357,7 @@ def p17_open_loop(plan_fn, start=START):
 p17_clip_runs = [p17_open_loop(p17_chunk_plan), p17_open_loop(p17_left_plan)]
 fig, axes = plt.subplots(1, 2, figsize=(6.4, 3.4), dpi=75)       # one figure for the whole clip
 artists = []
-for ax, title, colour in zip(axes, ["trained on both sides", "trained on the left only"], [PALETTE[7], P17_LEFT]):
+for ax, title, colour in zip(axes, ["trained on both sides", "trained on the left only"], [P17_BETWEEN, P17_LEFT]):
     draw(ax); ax.set_title(title, fontsize=10)
     ghost, = ax.plot([], [], "o", ms=3, color=colour, alpha=0.35)       # the plan being executed, step by step
     trail, = ax.plot([], [], color=colour, lw=2)
@@ -388,7 +395,9 @@ chunks (1, 2, 4 and 8 steps, each run open loop to its end).
 """))
 
 CELLS.append(code(r"""
-print(f"training four more ChunkMLPs (chunks of 1, 2, 4 and 8 steps, {p17_epochs} epochs each): about 40-60 s ...")
+print(f"training four more ChunkMLPs (chunks of 1, 2, 4 and 8 steps, {p17_epochs} epochs each): "
+      + ("about 25 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+         else "a few seconds (fast mode) ..."))
 p17_by_h = {}
 for h in (1, 2, 4, 8):
     model, norms, _ = act_train(p17_demos["obs"], p17_demos["action"], p17_demos["episode"], h, epochs=p17_epochs,
@@ -401,8 +410,8 @@ for h, r in p17_by_h.items():
 
 fig, ax = plt.subplots(figsize=(6, 3.4))
 hs = list(p17_by_h)
-ax.plot(hs, [p17_by_h[h]["success"] for h in hs], "o-", label="success")
-ax.plot(hs, [p17_by_h[h]["collision"] for h in hs], "s-", color=PALETTE[7], label="collision")
+ax.plot(hs, [p17_by_h[h]["success"] for h in hs], "o-", color=PALETTE[2], label="success")
+ax.plot(hs, [p17_by_h[h]["collision"] for h in hs], "s-", color=P17_BETWEEN, label="collision")
 ax.set_xscale("log", base=2); ax.set_xticks(hs, [str(h) for h in hs]); ax.set_ylim(-0.03, 1.03)
 finish(ax, "Chunk regression on two-sided data, each chunk run open loop", "chunk length H (steps)",
        f"share of {p17_n} episodes")
@@ -473,9 +482,9 @@ CELLS.append(src("learn.act", "act_loss", "act_train", "act_chunk_fn"))
 
 CELLS.append(md(r"""
 `act_loss` has no default for `beta`, deliberately: the right weight depends on the task, as you will see. The
-shipped `reach_act` uses $\beta = 0.01$, `d_model` 32 and 40 epochs; training it takes two to three minutes on a
-CPU, so by default the checkpoint is loaded (`hub.load_checkpoint` first checks that the file is there and was
-written with these settings).
+shipped `reach_act` uses $\beta = 0.01$, `d_model` 32 and 40 epochs. Its training is longer than a cell should
+run (with `TRAIN = True` the cell prints how long the shipped run took), so by default the checkpoint is loaded
+(`hub.load_checkpoint` first checks that the file is there and was written with these settings).
 """))
 
 CELLS.append(code(r"""
@@ -485,8 +494,10 @@ from r101.learn.bc import Normalizer          # act_train above standardises wit
 p17_act_settings = {"horizon": 16, "epochs": 40, "beta": 0.01, "d_model": 32}
 if TRAIN:
     p17_act_epochs = scaled(40, 2)                                      # 2 in fast mode
-    print(f"training ACT on the reaching task ({p17_act_epochs} epochs, beta 0.01): about 2-3 minutes on a laptop "
-          "CPU for 40 epochs ...")
+    p17_act_shipped = hub.load_checkpoint("reach_act.pt")["metrics"]
+    print(f"training ACT on the reaching task ({p17_act_epochs} epochs, beta 0.01); the shipped run's 40 epochs took "
+          f"{p17_act_shipped['train_wall_seconds']:.0f} s of wall time on {p17_act_shipped['threads']} threads of the "
+          "build machine, under load (a laptop may differ) ...")
     torch.set_num_threads(2)
     p17_act, p17_act_norms, p17_act_log = act_train(
         p17_demos["obs"], p17_demos["action"], p17_demos["episode"], 16, p17_act_epochs, beta=0.01, d_model=32,
@@ -544,8 +555,11 @@ Now the decoder. From the start observation, decode the plan for $z = s\,u$ with
 """))
 
 CELLS.append(code(r"""
+from matplotlib.colors import LinearSegmentedColormap
+
 p17_x0 = torch.as_tensor(p17_act_norms["obs"](np.concatenate([START, GOAL])[None]))
 p17_sweep = np.linspace(-2, 2, 21)
+p17_s_colours = LinearSegmentedColormap.from_list("left_to_right", [P17_LEFT, MUTED, P17_RIGHT])   # s < 0 .. s > 0
 fig, ax = plt.subplots(figsize=(5.2, 4.6))
 draw(ax)
 p17_sweep_ends = []
@@ -558,12 +572,13 @@ for s in p17_sweep:
         if done:
             break
     p17_sweep_ends.append((s, env.pos[0], hit))
-    colour = INK if abs(s) < 1e-9 else plt.cm.coolwarm((s + 2) / 4)       # s = 0 in black: coolwarm's middle is pale
+    colour = INK if abs(s) < 1e-9 else p17_s_colours((s + 2) / 4)        # s = 0, the prior's mean, in black
     ax.plot(*np.array(path).T, color=colour, lw=2.5 if abs(s) < 1e-9 else 1.5)
-    ax.plot(*path[-1], "X" if hit else "o", ms=9 if hit else 6, color=colour, mec=INK, mew=0.8)
-fig.colorbar(plt.cm.ScalarMappable(cmap="coolwarm", norm=plt.Normalize(-2, 2)), ax=ax, label="s, where z = s u",
+    ax.plot(*path[-1], "X" if hit else "o", ms=9 if hit else 6, color=P17_BETWEEN if hit else colour, mec=INK,
+            mew=0.8)
+fig.colorbar(plt.cm.ScalarMappable(cmap=p17_s_colours, norm=plt.Normalize(-2, 2)), ax=ax, label="s, where z = s u",
              shrink=0.8)
-finish(ax, "Plans from the start, z = s u (black: s = 0)")
+finish(ax, "Plans from the start, z = s u (black: s = 0; X: a collision)")
 plt.show()
 print("s:        ", " ".join(f"{s:+.1f}" for s, _, _ in p17_sweep_ends))
 print("plan ends:", " ".join("  hit" if hit else (" left" if x < 0.5 else "right") for _, x, hit in p17_sweep_ends))
@@ -597,7 +612,8 @@ for name, r in (("z sampled for every chunk", p17_act_sampled), ("z = 0 (the pap
 fig, axes = plt.subplots(1, 2, figsize=(8.4, 4.4))
 for ax, (title, r) in zip(axes, (("z sampled per chunk", p17_act_sampled), ("z = 0", p17_act_zero))):
     draw(ax)
-    for side, colour, name in ((-1, P17_LEFT, "passed left"), (1, P17_RIGHT, "passed right"), (0, INK, "collided")):
+    for side, colour, name in ((-1, P17_LEFT, "passed left"), (1, P17_RIGHT, "passed right"),
+                               (0, P17_BETWEEN, "collided")):
         draw_paths(ax, [p for p, s in zip(r["paths"], r["sides"]) if s == side][:20], color=colour, label=name)
     finish(ax, title)
     ax.legend(loc="lower left", fontsize=8)
@@ -659,8 +675,10 @@ if p17_act_metrics is not None:
     for key in ("success", "left", "right"):
         print(f"   {key:8s}", "  ".join(f"{v:.2f}" for v in p17_c8_seeds[key]))
 else:
-    print("TRAIN = True: the beta = 10 control is not retrained here; run python tools/train/nb4.py reach_act "
-          "for it (about 5 minutes)")
+    print("TRAIN = True: the beta = 10 control is not retrained here; run python tools/train/nb4.py reach_act for "
+          f"it (the shipped file's run, with its evaluations, took "
+          f"{hub.load_checkpoint('reach_act.pt')['metrics']['wall_seconds'] / 60:.0f} minutes of wall time on the "
+          "build machine, under load; a laptop may differ)")
 """))
 
 CELLS.append(md(r"""
@@ -821,8 +839,8 @@ for made, plan in p17_at9:
     ahead = p17_where[made] + 0.05 * np.cumsum(np.clip(plan, -1, 1), axis=0)   # where this plan would go
     goes_right = ahead[-1, 0] > OBSTACLE[0]
     ax.plot(*np.vstack([p17_where[made], ahead]).T, color=P17_RIGHT if goes_right else P17_LEFT, lw=1, alpha=0.8)
-ax.plot(*p17_where.T, color=PALETTE[7], lw=2.5, label="executed: the weighted average")
-ax.plot(*p17_where[-1], "X", ms=10, color=PALETTE[7])
+ax.plot(*p17_where.T, color=P17_BETWEEN, lw=2.5, label="executed: the weighted average")
+ax.plot(*p17_where[-1], "X", ms=10, color=P17_BETWEEN)
 ax.plot([], [], color=P17_LEFT, label="plans going left"); ax.plot([], [], color=P17_RIGHT, label="plans going right")
 ax.legend(loc="lower left", fontsize=8)
 finish(ax, "Temporal ensembling with z sampled per plan: step 9")
@@ -942,7 +960,7 @@ shipped file's stored control, evaluated on the same 100 episodes).
 """))
 
 CELLS.append(code(r"""
-p17_table = [("single step (cloning, Part 16)", p17_bc_run["success"]),
+p17_table = [("single step (cloning, as in Part 16)", p17_bc_run["success"]),
              ("chunk regression, open loop", p17_exec["ChunkMLP", "open loop (16 of 16)"]["success"]),
              ("chunk regression, ensembling", p17_exec["ChunkMLP", "temporal ensembling"]["success"]),
              ("chunk regression, left side only", p17_left_run["success"]),
@@ -981,15 +999,15 @@ CELLS.append(md(r"""
 ## 17.6 Back to pick-and-place: what chunks cure
 
 Pick-and-place has no fork of the reaching task's kind: which cube, which zone and where they are all appear in
-the 21-number observation. That observation is the simulator's state and the task, handed to the policy as numbers,
-as for every policy of this Part and of Part 16; there is no camera, and no estimating, until Part 19.
+the 21-number observation of 16.2.
 
-Part 16's cloning policy (300 demonstrations) fails there mostly by **stalling** next to the cube. The shipped
+Part 16's cloning policy (300 demonstrations) fails there mostly by **stalling** over the cube (16.5). The shipped
 `pick_act` is ACT trained on the same 300 demonstrations (with the reaching task's small KL weight, $\beta = 0.01$,
-not the paper's), `d_model` 64, 30 epochs, $z$ sampled per plan, executing 8 of each 16-step plan. Training it
-takes about 15 minutes on a CPU, so it is loaded. Retraining the cloning policy takes under a minute, but what this
-section compares is each policy's evaluation on the same 100 held-out layouts, which the two files carry and which
-takes about two minutes per policy to repeat; so both are loaded unless `TRAIN = True`.
+not the paper's), `d_model` 64, 30 epochs, $z$ sampled per plan, executing 8 of each 16-step plan. Its training is
+far longer than a cell should run (the table of terms below prints the stored wall time), so it is loaded. The
+cloning policy trains live in Part 16, but what this section compares is each policy's evaluation on the same 100
+held-out layouts, which the two files carry and which takes 100 episodes per policy to repeat; so both are loaded
+unless `TRAIN = True`.
 """))
 
 CELLS.append(code(r"""
@@ -1005,17 +1023,20 @@ if TRAIN:
     p17_pick_data, _, _ = hub.load_demos("pick_demos.npz")
     p17_pick_x, p17_pick_y = pick_dataset(p17_pick_data)
     p17_bc_epochs, p17_pick_epochs = scaled(99, 1), scaled(30, 1)        # 1 and 1 in fast mode
-    print(f"training cloning as Part 16 did (300 demonstrations, {p17_bc_epochs} epochs = "
-          f"{p17_bc_epochs * -(-len(p17_pick_x) // 256):,} Adam steps, training seed 2): about 30-60 s on a laptop "
-          "CPU for 99 epochs ...")
+    p17_epochs_word = lambda n: f"{n} epoch" + ("s" if n != 1 else "")
+    print(f"training cloning as in Part 16 (300 demonstrations, {p17_epochs_word(p17_bc_epochs)} = "
+          f"{p17_bc_epochs * -(-len(p17_pick_x) // 256):,} Adam steps, training seed 2); the shipped run's 99 epochs "
+          f"took {p17_pick_bc_m['train_wall_seconds']:.0f} s of wall time on {p17_pick_bc_m['threads']} threads of the "
+          "build machine, under load (a laptop may differ) ...")
     p17_pick_bc, p17_pick_bc_model, _, _ = bc_train(p17_pick_x, p17_pick_y, p17_bc_epochs, 256, 1e-3, (256, 256),
                                                     "cpu", seed=2, loss="mse")
-    print(f"training ACT on 300 pick-and-place demonstrations ({p17_pick_epochs} epochs): about 15 minutes on a "
-          "laptop CPU for 30 epochs ...")
+    print(f"training ACT on 300 pick-and-place demonstrations ({p17_epochs_word(p17_pick_epochs)}); the shipped "
+          f"run's 30 epochs took {p17_pick_m['train_wall_seconds'] / 60:.0f} minutes of wall time on "
+          f"{p17_pick_m['threads']} threads of the build machine, under load (a laptop may differ) ...")
     p17_pick_act, p17_pick_norms, _ = act_train(p17_pick_x, p17_pick_y, p17_pick_data["episode"], 16, p17_pick_epochs,
                                                 beta=0.01, d_model=64, device="cpu", seed=0)
-    print("the comparison below still reads the shipped files' stored evaluations (100 layouts, about 2 minutes "
-          "per policy to repeat with r101.learn.bc.evaluate_pick)")
+    print("the comparison below still reads the shipped files' stored evaluations (100 layouts per policy, which "
+          "r101.learn.bc.evaluate_pick repeats)")
 else:
     p17_pick_act, p17_pick_norms, _, _ = load_act(hub.require("pick_act.pt"), device="cpu")
     p17_pick_bc, p17_pick_bc_model, *_ = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
@@ -1058,9 +1079,15 @@ print(f"{'(100 held-out layouts)':48s} success  stalled  lifted")
 for name, m in p17_controls:
     print(f"{name:48s} {m['success']:7.2f}  {m['stalled']:7.2f}  {m['lifted']:6.2f}")
 print(f"\nACT's KL: {p17_pick_m['kl']:.2f} nats;  with beta = 10: {p17_pick_m['collapsed']['kl']:.5f} nats")
-print("reconstruction loss, as pick_act.pt stores it: ACT", hub.load_checkpoint("pick_act.pt")["config"]["recon"],
-      "| ACT with beta = 10", p17_pick_m["collapsed"]["settings"]["recon"],
-      "| ChunkMLP", p17_pick_m["chunk_mlp"]["settings"]["recon"])
+p17_recon = {"ACT": hub.load_checkpoint("pick_act.pt")["config"]["recon"],
+             "ACT with beta = 10": p17_pick_m["collapsed"]["settings"]["recon"],
+             "ChunkMLP": p17_pick_m["chunk_mlp"]["settings"]["recon"]}             # the loss's name, as stored
+if len(set(p17_recon.values())) == 1:
+    print(f"reconstruction loss, as pick_act.pt stores it: {next(iter(p17_recon.values())).upper()} for all three "
+          f"({', '.join(p17_recon)})")
+else:
+    print("reconstruction loss, as pick_act.pt stores it: "
+          + "; ".join(f"{k}: {v.upper()}" for k, v in p17_recon.items()))
 """))
 
 CELLS.append(md(r"""
@@ -1072,10 +1099,11 @@ CELLS.append(md(r"""
   the regressor in every episode here, almost never lifting the cube, the collapsed ACT in about a quarter of them
   (over three training seeds, printed below: the regressor 0.99 to 1.00, the collapsed ACT 0.11 to 0.24). ACT
   with sampled $z$ re-planning every step does not stall but mostly fails at the grasp or after it (it lifts the
-  cube in most episodes and finishes few). Why the per-step action stalls is not measured here; a plausible reading is
-  that near the cube the demonstrations close the gripper at slightly different moments, and the per-step
-  prediction there is an average of "still open" and "closing" that never commits, while a plan carries the
-  closing through.
+  cube in most episodes and finishes few). Where the per-step action fails, Part 16 measured: in the motion, not in
+  the grip (16.5). Its hand stops over the cube a little above where its own grip would close, and a push of a
+  centimetre down lets most such stalls finish. Why a plan gets the hand past that point is not measured here; a
+  reading that fits: a plan executed for several steps keeps the hand moving down through the height where the
+  per-step motion comes to rest.
 * **The latent is not what helps here.** With $\beta = 10$ the latent collapses (KL near zero), and ACT executing 8
   of 16 does at least as well as the shipped one. A reading that fits 17.3, not a measurement: the observation names
   the task, so there is no hidden choice of the reaching task's kind for $z$ to carry. The shipped ACT's $z$ does
@@ -1084,7 +1112,7 @@ CELLS.append(md(r"""
   $z = 0$, so the plans it averages are deterministic) works well for the shipped network and fails completely
   for the collapsed one, which lifts the cube in every episode and succeeds in none: whether ensembling helps
   depends on the trained network, not only on the method.
-* **Getting past the cube is not the whole task.** The chunk regressor lifts the cube in nearly every episode but
+* **Getting past the stall is not the whole task.** The chunk regressor lifts the cube in nearly every episode but
   fails to place it far more often than ACT. Both are trained with L1, so the loss is not the difference; what is
   (the transformer, its capacity, the training budget) is not separated by these runs.
 
@@ -1197,8 +1225,8 @@ arithmetic in training: on any one machine, a longer training.
 
 CELLS.append(md(r"""
 One of the 100 layouts where cloning stalls, played with both policies (seen from in front of the table, every
-fourth step; the clip renders about 75 frames, about 10 seconds in MuJoCo's software renderer on Linux and
-quicker on a Mac).
+fourth step; the clip renders about 75 frames, about 5 s on the build machine's CPU, under load, with MuJoCo's
+software renderer; a laptop may differ).
 """))
 
 CELLS.append(code(r"""
@@ -1278,10 +1306,11 @@ print("     the cube's centre there, height (cm):", [round(100 * float(s[6]), 1)
 CELLS.append(md(r"""
 **What to notice**
 
-* Cloning brings the hand down over the cube and then hovers a centimetre or two above the cube's centre, still
-  to the millimetre, with its vertical command at zero. Its grip command creeps up from fully open and stops
-  half-way, never crossing zero, the sign that would close the gripper. That is what the reading of the stall
-  above (a per-step prediction that never commits) would look like; the trace shows it, it does not prove it.
+* Cloning brings the hand down over the cube and then stops, its open fingers around the cube and the hand about
+  a centimetre and a half above the cube's centre, still to the millimetre: its vertical command is zero. Its grip
+  command creeps up from fully open and stops half-way, short of zero, the sign that would close the gripper. That
+  is the stall Part 16 measured (16.5): the motion stops at a height where the grip still says "open", a few
+  millimetres above where it would close.
 * ACT's grip command flips from open to fully closed within a step or two, at each of its decisions. In this
   episode it is not a clean run: it lowers the cube and lets go of it short of the zone (the second sign change:
   the cube almost down on the table, more than the success radius of 4 cm from the zone's centre), grasps it
@@ -1410,10 +1439,8 @@ CELLS.append(md(r"""
 > starkest form.
 >
 > **PD underneath.** Neither policy here commands a motor, and neither does ALOHA's: its joint targets are
-> tracked by the arms' own PID loops. Here each action moves the hand's target by up to 2 cm; inverse kinematics
-> turns the target into joint angles, and position servos (Part 6's PD) track them through the 25 physics steps
-> of 2 ms that each 50 ms action lasts. A chunk is a plan for that lower loop, which keeps the arm stiff and safe
-> between decisions.
+> tracked by the arms' own PID loops, as the stack of 16.1 tracks the hand targets here. A chunk is a plan for that
+> lower loop, which keeps the arm stiff and safe between decisions.
 >
 > **Choosing H and the executor.** The chunk should be long enough to cover a decision the observation does not
 > settle and short enough that the world does not change much while it runs blind. Receding horizon with half the
@@ -1444,9 +1471,9 @@ CELLS.append(md(r"""
   the posterior's clusters. At this fork, sample $z$: $z = 0$ lies between the two clusters.
 * **Execution matters.** Open loop and receding horizon keep a plan's commitment; temporal ensembling averages
   plans again, which undoes a $z$ sampled for every plan (held for the episode, it worked).
-* On pick-and-place, executing a plan is what removed Part 16's stall (why the per-step policy stalls is a reading,
-  not a measurement). A collapsed latent did at least as well as a used one there; the reading is that the
-  observation names everything the task needs.
+* On pick-and-place, executing a plan is what removed Part 16's stall over the cube, which Part 16 located in the
+  motion (why a plan gets past it is a reading, not a measurement). A collapsed latent did at least as well as a
+  used one there; the reading is that the observation names everything the task needs.
 
 **Next: Part 18, diffusion and flow-matching policies.** ACT represents several answers with one latent that a
 small Gaussian prior must cover, and needed care with $\beta$ and $z$. Diffusion and flow policies take another

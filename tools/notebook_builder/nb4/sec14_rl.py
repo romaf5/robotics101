@@ -96,7 +96,7 @@ $$r = 0.04 + 0.96 \cdot \frac{1 + \cos\theta}{2} \cdot \max\!\Big(0,\ 1 - \big(\
 \cdot \big(1 - 0.001\,a^2\big).$$
 
 The three factors after 0.96 are "how upright" (1 upright, 0 hanging), "how central" (1 at the middle of the rail,
-0 at its ends) and "how gentle" (a full push costs a tenth of a per cent). Each lies between 0 and 1, so every step
+0 at its ends) and "how gentle" (a full push costs 0.1%). Each lies between 0 and 1, so every step
 earns between 0.04 and 1, and the best possible return is 250.
 
 Here are two cart-poles with fixed commands, stepped together: one is left alone, the other is pushed to the right
@@ -178,7 +178,7 @@ every behaviour that stays on the rail: a crash that first swings the pole high 
 hanging still collects in five seconds. 14.4 shows PPO finding exactly such a behaviour, early in its training,
 before it finds something better.
 
-**Where the policy sits.** In the loop of Part 1, a policy trained here takes over **plan** and **control**: from the
+**Where the policy sits.** In the loop of Part 1, a policy trained here fills **plan** and **control**: from the
 state it decides the force directly, with no plan at run time. It does not sense or estimate anything: it is handed
 the simulator's true state, as every policy of this notebook is (policies that read camera images come in Part 19).
 On this cart-pole the action is the force itself, what Part 8's LQR computed. Most learned policies on real robots
@@ -648,7 +648,8 @@ def balance14_run(seed):
 
 torch.set_num_threads(2)                     # a seeded run's numbers depend a little on the thread count
 print(f"balance: {scaled(200_000):,} steps of 256 cart-poles on the CPU, for each of three training seeds; "
-      + ("5 to 10 s each on a laptop" if not FAST else "a second or two each (fast mode)"))
+      + ("about 3 to 5 s each on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a second or two each (fast mode)"))
 balance14 = [balance14_run(seed) for seed in range(3)]           # (network, normaliser, log) of each training seed
 """))
 
@@ -698,7 +699,8 @@ CELLS.append(code(r"""
 torch.set_num_threads(2)                     # a seeded run's numbers depend a little on the thread count
 swing14_steps = scaled(1_500_000)
 print(f"swing-up: {swing14_steps:,} steps of 256 cart-poles on the CPU; "
-      + ("30 seconds to a minute on a laptop" if not FAST else "a few seconds (fast mode)"))
+      + ("about 20 to 30 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a few seconds (fast mode)"))
 seed_everything(0)
 swing14_model, swing14_norm = ActorCritic(5, 1), RunningNorm(5)
 swing14_env = PolicySnapshots(BatchedCartPole(256, task="swingup", seed=0), swing14_model, swing14_norm,
@@ -1003,7 +1005,7 @@ rows14 = [  # (controller, task, model steps before acting, model steps per deci
 CELLS.append(code(r"""
 mppi14_samples, mppi14_episodes = scaled(256, 32), scaled(2, 1)
 print(f"MPPI: {mppi14_episodes} episodes, {mppi14_samples} sampled futures of 50 steps per decision; "
-      + ("5 to 10 seconds" if not FAST else "a second (fast mode)"))
+      + ("about 4 seconds" if not FAST else "a second (fast mode)"))
 cart14.count, start = 0, time.perf_counter()
 mppi14_result = run14(lambda: mppi14_decider(mppi14_samples), mppi14_episodes)
 mppi14_per_decision = cart14.count / (mppi14_episodes * scaled(250, 25))
@@ -1317,7 +1319,7 @@ CELLS.append(md(r"""
 * **The walking reward alone: a limp.** It keeps the commanded speed and does not fall, with a foot always down,
   but one leg does the stepping. One foot's steps are about three times as long as the other's (the step ratio),
   the left foot never gets ahead of the hip (its reach is negative), and the two knees move differently (a mirror
-  error more than ten times the walk's). Yet its return is within a few per cent of the symmetric walk's (the lines
+  error more than ten times the walk's). Yet its return is only about 2% below the symmetric walk's (the lines
   under the table): the reward hardly tells the two gaits apart.
 * **The walking reward and the symmetry loss: the walk of 14.6.** The commanded speed, a foot always down, equal
   steps, both feet ahead of the hip in turn, a mirror error of a few hundredths of a radian, and a sixth of the
@@ -1382,7 +1384,7 @@ CELLS.append(md(r"""
 * Two thirds of the walk's return is the speed term: close to its best of 2 per step, because the walker holds the
   commanded speed. Staying up pays its 0.5 at every step. The clock is the mean over the two feet of +1, 0 or −1, so
   it can pay from −0.5 to +0.5 per step, and the walk earns nearly all of the +0.5.
-* The three penalties together cost about one per cent of the return (effort the most). A small share at the end of
+* The three penalties together cost about 1% of the return (effort the most). A small share at the end of
   training does not tell how much a term mattered during training: a penalty the final policy hardly pays may be one
   it learned to avoid. Only training without it can say, as the comparison with and without the symmetry loss did.
 """))
@@ -1694,8 +1696,8 @@ CELLS += quiz_cells("14.5",
     "Each term measures what it measures. The clock looks at contacts: is each foot on the floor in its own half of "
     "the cycle, and off it in the middle of its swing? A leg that only shuffles, or stays straight and pivots, can "
     "meet that timing while the other leg does the stepping, and the speed, effort, posture and flight terms do not "
-    "care which leg carries the motion. So the limp and the symmetric walk earn about the same (14.7's returns are "
-    "within a few per cent), and the return gives PPO hardly any reason to prefer one. The legs are not built differently: the model is mirror-symmetric, which is exactly "
+    "care which leg carries the motion. So the limp and the symmetric walk earn about the same (14.7's returns "
+    "differ by about 2%), and the return gives PPO hardly any reason to prefer one. The legs are not built differently: the model is mirror-symmetric, which is exactly "
     "what the symmetry loss uses. The observation lists the right and the left leg's angles and rates separately. "
     "And the clip limits how far one update moves the policy, not where many updates can take it; what the symmetric "
     "walk needed was not more updates but something that prefers it, the symmetry loss.",
@@ -1716,9 +1718,10 @@ $$q_{\text{target}} = q_{\text{centre}} + s \cdot a, \qquad
 with $K_p$ = 200, 200, 150 N m/rad and $K_d$ = 10, 10, 5 N m s/rad for hip, knee and ankle. MuJoCo evaluates the PD
 law at every physics step (500 times a second); the policy sets the targets 125 times a second. The centre
 $q_{\text{centre}}$ is a slight crouch with the feet flat, and the scale $s$ keeps every target inside its joint's
-range: the knee's target, for example, can go from −0.08 to 0.88 rad. This is the **PD underneath** of the course's
-loop: from here on the learned policy plans and the PD controller of Part 6 controls. `walker_pd.pt` was trained with
-the same reward, symmetry loss and PPO as `walker_nominal.pt`, in PD mode. The stored measures side by side:
+range: the knee's target, for example, can go from −0.08 to 0.88 rad. In this mode the policy plans joint targets
+and the PD controller of Part 6 controls; the cart-pole and the torque walkers have no PD layer. `walker_pd.pt` was
+trained with the same reward, symmetry loss and PPO as `walker_nominal.pt`, in PD mode. The stored measures side by
+side:
 """))
 
 CELLS.append(code(r"""
@@ -1797,9 +1800,9 @@ CELLS.append(md(r"""
 > are trained in simulation, today often on GPU simulators that step thousands of robots at once (the right-hand
 > end of 14.2's plot), and then moved to the robot. Whether the move works is Part 15's question.
 >
-> **PD underneath, at a higher rate.** Learned locomotion policies typically run at a few tens of hertz and send
-> joint targets; each motor's driver closes a PD loop around its target hundreds or thousands of times a second.
-> 14.8's mode is that split, at 125 Hz over 500 Hz.
+> **PD underneath, at a higher rate.** On real legged robots the split of 14.8 is the usual one: the policy sends
+> joint targets a few tens of times a second, and each motor's driver closes its PD loop hundreds or thousands of
+> times a second (here 125 Hz over 500 Hz).
 >
 > **Rewards with many terms.** Real locomotion rewards hold many terms: tracking a commanded velocity, torque or
 > energy, how fast the commands change, foot clearance, joint limits, the body's orientation. Each term is a line of
@@ -1807,9 +1810,9 @@ CELLS.append(md(r"""
 > that are not rewards (a mirror-symmetry loss, a box of joint targets, a gait clock) carry part of the specification
 > too.
 >
-> **The state is not handed over.** Every policy here read the simulator's true state. A real robot estimates it
-> from joint encoders and an inertial sensor (Part 11), with noise and delay, and the next Part asks what that does
-> to a policy.
+> **The state is not handed over.** A real robot estimates the state these policies were handed (14.1) from joint
+> encoders and an inertial sensor (Part 11), with noise and delay, and the next Part asks what that does to a
+> policy.
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways
@@ -1829,7 +1832,7 @@ CELLS.append(md(r"""
   on a stiff leg. The walk needed the walking reward and a symmetry loss.
 * **Torques or PD targets**: on this walker the PD policy walks more cheaply with lower feet, but by the measures
   here not more smoothly.
-* In the loop of Part 1, these policies take over **plan** and **control**, handed the simulator's true state.
+* In the loop of Part 1, these policies fill **plan** and **control**, handed the simulator's true state (14.1).
 
 **Next: Part 15, sim-to-real.** Every policy of this Part was tested on the very simulator it was trained in. A real
 robot is never that simulator: its pole is heavier than the model says, its motor weaker, its commands arrive late.

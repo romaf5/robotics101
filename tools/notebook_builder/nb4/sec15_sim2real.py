@@ -76,7 +76,7 @@ The swing-up policy of Part 14 ships as `cartpole_nominal.pt`. (It has the same 
 `cartpole_swingup.pt`; this file also stores the measurements of this Part. With `TRAIN = True` the cell below
 trains it again with the file's settings.) It was trained on the nominal
 physics only: a pole of 0.5 m carrying 0.1 kg, a motor that delivers what it is told, and no delay. The real robot
-differs in four ways at once: the pole is 0.8 m and 0.25 kg, the motor delivers 70 % of the commanded force, and
+differs in four ways at once: the pole is 0.8 m and 0.25 kg, the motor delivers 70% of the commanded force, and
 each command acts two steps (40 ms) late.
 
 A policy here is a function `policy(obs, env) -> action`; `ppo_policy` wraps a trained PPO network as one (its
@@ -130,7 +130,7 @@ if TRAIN:
     nominal_steps = scaled(nominal_config["total_steps"], 65_536)
     print(f"TRAIN: PPO on {nominal_steps:,} steps of {nominal_config['n_envs']} nominal cart-poles (the shipped run's "
           f"training: {nominal_metrics['train_wall_seconds']:.0f} s of wall time on {nominal_metrics['threads']} "
-          "threads, measured on the build machine under load; a laptop may take longer)")
+          "threads, measured on the build machine under load; a laptop may differ)")
     torch.set_num_threads(nominal_metrics["threads"])
     start = time.perf_counter()
     nominal_model, nominal_norm, _ = ppo_train(BatchedCartPole(nominal_config["n_envs"], seed=nominal_config["seed"]),
@@ -432,7 +432,7 @@ CELLS.append(src("learn.adapt", "Redrawn"))
 CELLS.append(md(r"""
 Training is Part 14's `ppo_train` unchanged, with the shipped file's settings: 256 environments, learning rate
 $10^{-3}$, 4,000,000 steps (against 1,500,000 for the nominal policy, since the randomised task is harder), seed 2.
-This is the longest cell of the Part: expect one to two minutes on a laptop CPU.
+This is the longest cell of the Part: about a minute on the build machine's CPU, under load (a laptop may differ).
 """))
 
 CELLS.append(code(r"""
@@ -440,9 +440,11 @@ dr_file = hub.load_checkpoint("cartpole_dr.pt")
 dr_config, dr_stored = dr_file["config"], dr_file["metrics"]
 dr_steps = scaled(dr_config["total_steps"], 65_536)
 torch.set_num_threads(2)
-print(f"PPO on {dr_steps:,} steps of 256 randomised cart-poles: expect one to two minutes on a laptop CPU "
-      f"(the shipped run's training: {dr_stored['train_wall_seconds']:.0f} s of wall time on 2 threads, measured on "
-      "the build machine under load)")
+print(f"PPO on {dr_steps:,} steps of 256 randomised cart-poles: "
+      + ("about a minute on the build machine's CPU, under load (a laptop may differ)" if not FAST
+         else "a few seconds (fast mode)")
+      + f"; the shipped run's training took {dr_stored['train_wall_seconds']:.0f} s of wall time there, on 2 threads, "
+        "under load")
 start = time.perf_counter()
 dr_model, dr_norm, dr_log = ppo_train(Redrawn(BatchedCartPole(dr_config["n_envs"], seed=dr_config["seed"]), TEST_RANGE),
                                       dr_steps, lr=dr_config["lr"], seed=dr_config["seed"])
@@ -822,7 +824,7 @@ quiet_angle = torch.atan2(torch.sin(quiet_states[:, 1]), torch.cos(quiet_states[
 print(f"the balanced segment: the pole stays within {quiet_angle:.2f} rad of upright; largest |command| "
       f"{quiet_commands.abs().max():.2f}")
 truth = torch.tensor([REAL_ROBOT["l"], REAL_ROBOT["mp"], REAL_ROBOT["gain"]])
-factors = torch.linspace(0.5, 1.5, 41)                                               # each parameter from 50 to 150 %
+factors = torch.linspace(0.5, 1.5, 41)                                               # each parameter from 50 to 150%
 logs = [("whirling (nominal policy, 5 s)", log_states, log_commands, PALETTE[0]),
         ("balanced (randomised policy, last 2.5 s)", quiet_states, quiet_commands, PALETTE[2])]
 fig, axes = plt.subplots(1, 3, figsize=(12, 3.3), sharey=True)
@@ -843,7 +845,7 @@ for name, states, commands, _ in logs:
         moved = truth.clone()
         moved[i] *= 1.2
         rise.append(one_step_error(moved[None], states, commands, true_delay).item() - at_truth)
-    print(f"{name:42s} rise of the error at +20 %:  l {rise[0]:.4f}   mp {rise[1]:.4f}   gain {rise[2]:.4f}")
+    print(f"{name:42s} rise of the error at +20%:  l {rise[0]:.4f}   mp {rise[1]:.4f}   gain {rise[2]:.4f}")
 quiet_fits = {d: fit_physics(quiet_states, quiet_commands, d) for d in range(MAX_DELAY + 1)}
 quiet_delay = min(quiet_fits, key=lambda d: quiet_fits[d][1])
 phi, error = quiet_fits[quiet_delay]
@@ -856,7 +858,7 @@ CELLS.append(md(r"""
 **What to notice**
 
 * On the whirling log the error has a clear minimum at the truth along every parameter. Along the pole mass it
-  rises least (the printed rises at +20 %): even here the mass is the parameter the data say least about. The
+  rises least (the printed rises at +20%): even here the mass is the parameter the data say least about. The
   pole's pull on the cart is small next to the inertia of the cart itself, four times heavier than this pole.
 * On the balanced log the curves are much flatter, and along the pole length the error does not even have its
   minimum at the truth: it keeps falling towards longer poles. A pole held upright with small pushes hardly reveals
@@ -1006,7 +1008,7 @@ if TRAIN:
                                   ("wide randomised", wide_config, wide_metrics)]:
         print(f"TRAIN: the {label}, {scaled(config['total_steps'], 65_536):,} steps (the shipped run's training: "
               f"{stored['train_wall_seconds'] / 60:.1f} minutes of wall time on 2 threads, measured on the build "
-              "machine under load; a laptop may take longer)")
+              "machine under load; a laptop may differ)")
     extra = lambda e: e.privileged()
     teacher_model, teacher_norm, _ = ppo_train(
         Redrawn(BatchedCartPole(teacher_config["n_envs"], seed=teacher_config["seed"]), WIDE_FAMILY),
@@ -1077,7 +1079,7 @@ if TRAIN:
     print(f"TRAIN: the student, {scaled(student_config['iterations'], 2)} iterations of 256 episodes, "
           "on the teacher above (the shipped run's training: "
           f"{student_stored['train_wall_seconds'] / 60:.1f} minutes of wall time on 2 threads, measured on the "
-          "build machine under load; a laptop may take longer)")
+          "build machine under load; a laptop may differ)")
     torch.set_num_threads(2)
     n_valid = scaled(student_config["validate_episodes"], 8)
     student_estimator, student_log = train_student(
@@ -1131,7 +1133,7 @@ them, train this way. What was measured here cannot tell which of the two your r
 
 CELLS.append(md(r"""
 Watch the student work out a robot from the wide family that the step-one policies never met: a 1 m pole of
-0.25 kg, a motor with 60 % of the nominal force, and two steps of delay. The next cell runs it in 100 episodes,
+0.25 kg, a motor with 60% of the nominal force, and two steps of delay. The next cell runs it in 100 episodes,
 records its guess at every step and the mean it acts on, and converts both from the scaled privileged numbers back
 to physical units.
 """))
@@ -1290,8 +1292,8 @@ CELLS += quiz_cells("15.3",
      "It reads neither from motion alone: only a sensor that measures each quantity directly, such as a scale or a "
      "thrust stand, can tell them"], "A",
     "A history can only reveal what changes the robot's response to its commands, in proportion to how much it "
-    "changes it. 30 g on 1.5 kg changes the drone's acceleration by about 2 %; a thrust gain between 0.6 and 1.4 "
-    "changes it by up to 40 % either way. The cart-pole's student read the motor gain within about a tenth of a second "
+    "changes it. 30 g on 1.5 kg changes the drone's acceleration by about 2%; a thrust gain between 0.6 and 1.4 "
+    "changes it by up to 40% either way. The cart-pole's student read the motor gain within about a tenth of a second "
     "and never the pole mass, whose pull on the cart is small next to the cart's own inertia. Being constant within a "
     "flight makes a quantity worth averaging, but averaging cannot reveal what the data do not contain. That a thrust "
     "gain also drifts with the battery's voltage is a reason to keep estimating it over a long flight; it does not "
@@ -1348,7 +1350,7 @@ if TRAIN:
     walker_dr_steps = scaled(walker_dr_config["total_steps"], 8_192)
     print(f"TRAIN: fine-tuning {walker_dr_config['init']} for {walker_dr_steps:,} steps of randomised walkers (the "
           f"shipped run's training: {walker_dr_metrics['train_seconds'] / 60:.0f} minutes of wall time on one thread, "
-          "measured on the build machine under load; a laptop may take longer)")
+          "measured on the build machine under load; a laptop may differ)")
     torch.set_num_threads(1)                                        # as the shipped walker files were trained
     start = time.perf_counter()
     tuned_model, tuned_norm, _, _ = hub.load_ppo(walker_dr_config["init"])   # a fresh copy: training changes it
@@ -1399,18 +1401,18 @@ CELLS.append(md(r"""
 **What to notice**
 
 * **The nominal world.** Neither policy falls and both walk at the commanded 1.20 m/s; the randomised one spends
-  about 10 % more energy per metre (cost of transport 0.548 against 0.500). That is what the randomisation cost.
-* **One change at a time** (a 15 % heavier body, friction 0.75, motors 10 % weaker, one step of delay): the nominal
-  policy already copes, falling in at most 1 % of the episodes. The randomised one falls in none, so on single
+  about 10% more energy per metre (cost of transport 0.548 against 0.500). That is what the randomisation cost.
+* **One change at a time** (a 15% heavier body, friction 0.75, motors 10% weaker, one step of delay): the nominal
+  policy already copes, falling in at most 1% of the episodes. The randomised one falls in none, so on single
   changes it bought next to nothing in falls (there was next to nothing to buy). It keeps its speed (1.20 to
   1.21 m/s, where the nominal policy speeds up to 1.25 to 1.29 under the heavier body, the weaker motors and the
   delay) and, with one step of delay, it spends far less energy (0.577 against 0.798).
-* **Two steps of delay** (16 ms): the nominal policy falls in 99 % of the episodes, the randomised one in none. This
+* **Two steps of delay** (16 ms): the nominal policy falls in 99% of the episodes, the randomised one in none. This
   is where randomisation made the difference, as the cart-pole's delay cliff in 15.2 would suggest.
 * **The three physical changes together** (heavier, slipperier, weaker): the nominal policy falls every time, the
-  randomised one in about half the episodes (47 %). It is better, but it does not walk this robot reliably, although
+  randomised one in about half the episodes (47%). It is better, but it does not walk this robot reliably, although
   every one of its values lies inside the ranges it was trained on. (With one step of delay added as well it falls
-  in 27 %: less, not more. That was measured, not explained, and it does not make that robot easier in general.)
+  in 27%: less, not more. That was measured, not explained, and it does not make that robot easier in general.)
 * **Beyond the ranges** (×1.3, friction 0.5, ×0.8) both policies fall every time.
 
 Why does a robot *inside* the training ranges still trip the randomised policy? Because uniform sampling almost
@@ -1626,11 +1628,11 @@ CELLS.append(md(r"""
   was trained with DAgger, as RMA trains its estimator; on these seeds plain regression on the teacher's own
   episodes did as well. It reads only what moves the robot: the gain and the delay within a tenth of a second, the
   length soon after, the pole mass never.
-* **On legs**, randomisation bought robustness to delay (two steps: 99 % falls against none) and to combinations of
-  changes (100 % against 47 %), next to nothing on single changes the nominal walker already survived, for about
-  10 % more energy per metre. A corner inside its own ranges, drawn about once in a thousand robots, still fells it
+* **On legs**, randomisation bought robustness to delay (two steps: 99% falls against none) and to combinations of
+  changes (100% against 47%), next to nothing on single changes the nominal walker already survived, for about
+  10% more energy per metre. A corner inside its own ranges, drawn about once in a thousand robots, still fells it
   in about half the episodes.
-* In the loop of Part 1 these policies fill **plan** and **control**, as in Part 14: they are handed the state.
+* In the loop of Part 1 these policies fill **plan** and **control**, as in Part 14: they are handed the state (14.1).
 
 **Next: Part 16, imitation learning.** Everything so far learned from a reward. Part 16 learns from demonstrations
 instead, with a scripted expert built on Part 4's inverse kinematics as the teacher, and meets on its home ground
