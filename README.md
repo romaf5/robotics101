@@ -93,7 +93,8 @@ status 1. Run it first whenever something looks wrong.
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
 * **Practice notebooks**: after a main notebook (or while you work through it), its companion
   `0N_<name>_practice.ipynb` has coding tasks only, five or six per Part and harder than the main exercises, plus
-  two mini-projects that combine the Parts. So far there is one, `01_geometry_practice.ipynb`, for Parts 1 to 4.
+  two mini-projects that combine the Parts. So far there are two: `01_geometry_practice.ipynb`, for Parts 1 to 4,
+  and `03_planning_and_estimation_practice.ipynb`, for Parts 10 to 13.
   Each task is marked ★ (warm-up) to ★★★ (hard), or ★★★★ for a step of a mini-project, and has a kind: implement,
   debug (a broken function to fix), extend, derive and verify (a formula on paper, checked numerically), or
   measure. Every Part opens with a reminder of what its main section taught and runs on its own after the setup
@@ -118,6 +119,9 @@ The committed `01_geometry.ipynb` already shows every output, figure and clip, s
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips. `01_geometry_practice.ipynb` takes 5 seconds as committed (every task
 reports "not implemented yet"), and its solutions variant, with all 30 tasks solved and checked, about 10 seconds.
+`03_planning_and_estimation_practice.ipynb` takes 5 seconds as committed, and its solutions variant, with all 29
+tasks solved and checked, about 30 seconds, nearly half of it in the last step of the first mini-project, whose
+tests drive the robot to its goal six times.
 Notebook 2 took 158 seconds on the same computer, while it was busy with other work; about half of that time goes
 to rendering its clips, and the four slowest cells are the Panda's clips, drawn by MuJoCo's software renderer.
 
@@ -267,7 +271,9 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 01_geometry.ipynb                  notebook 1, executed (notebooks 4 and 5 will sit beside these three)
 02_physics_and_control.ipynb       notebook 2, executed
 03_planning_and_estimation.ipynb   notebook 3, executed
-01_geometry_practice.ipynb         coding tasks for Parts 1 to 4, with hints (practice notebooks of 2 to 5 to follow)
+01_geometry_practice.ipynb         coding tasks for Parts 1 to 4, with hints (practice notebooks of 2, 4 and 5 to follow)
+03_planning_and_estimation_practice.ipynb
+                                   coding tasks for Parts 10 to 13, with hints
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
 assets/                            robot models (MJCF) with their licences
 checkpoints/                       small pre-trained weights
