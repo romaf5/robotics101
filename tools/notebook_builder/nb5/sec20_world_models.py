@@ -657,8 +657,7 @@ $$J_k^{\text{penalised}} = J_k + w \sum_{t} d_{k,t},$$
 where $d_{k,t}$ is the members' disagreement at step $t$ of sample $k$. Plans through regions the data do not
 cover now look expensive, and the planner prefers futures the model can vouch for. `model_step_fn(...,
 disagreement=seen)` appends the `(K,)` disagreement of every imagined step to the list `seen`, in time order, so
-after a rollout of H steps `seen` holds H arrays of K values. Getting the penalty into MPPI takes some care, because
-the planner hands its cost function the imagined states and forces, never the disagreements.
+after a rollout of H steps `seen` holds H arrays of K values. Getting them into the planner's cost takes some care.
 """))
 
 CELLS += exercise_cells("20.2",
