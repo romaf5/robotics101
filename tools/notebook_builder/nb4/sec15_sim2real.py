@@ -56,10 +56,11 @@ CELLS.append(code(r"""
 from r101.learn import hub                                   # the shipped checkpoints
 from r101.envs.cartpole import BatchedCartPole, NOMINAL, DEFAULT_RANGES, MAX_DELAY, cartpole_dynamics_torch
 from r101.learn.ppo import ppo_train
-torch.set_num_threads(2)     # 256 cart-poles train fastest on 2 threads of a CPU, and the shipped files used 2
+torch.set_num_threads(2)     # 2 threads, the setting every cart-pole checkpoint was built with (each stores `threads`)
 
-# Everything in this Part runs on the CPU. With 256 environments a step is a few small tensor operations, and Part
-# 14 measured that a GPU (CUDA or Apple's MPS) only pays off with tens of thousands of environments.
+# Everything in this Part runs on the CPU. With 256 environments a step is a few small tensor operations; Part 14's
+# throughput plot shows where a GPU starts to pay off (on the build machine's CUDA GPU, only at tens of thousands of
+# environments).
 REAL_ROBOT = {"l": 0.8, "mp": 0.25, "gain": 0.7, "delay": 2}                    # what we actually built
 TEST_RANGE = {"l": (0.3, 0.9), "mp": (0.05, 0.3), "gain": (0.6, 1.2), "delay": (0, 2)}   # contains the real robot
 POLE_SEED = 12345            # every evaluation draws its starting states (and any random physics) from this seed
@@ -72,7 +73,8 @@ CELLS.append(md(r"""
 ## 15.1 The reality gap, made concrete
 
 The swing-up policy of Part 14 ships as `cartpole_nominal.pt`. (It has the same weights as
-`cartpole_swingup.pt`; this file also stores the measurements of this Part.) It was trained on the nominal
+`cartpole_swingup.pt`; this file also stores the measurements of this Part. With `TRAIN = True` the cell below
+trains it again with the file's settings.) It was trained on the nominal
 physics only: a pole of 0.5 m carrying 0.1 kg, a motor that delivers what it is told, and no delay. The real robot
 differs in four ways at once: the pole is 0.8 m and 0.25 kg, the motor delivers 70 % of the commanded force, and
 each command acts two steps (40 ms) late.
@@ -123,10 +125,26 @@ def pole_rollout(policy, env, steps=None):
 
 
 nominal_model, nominal_norm, nominal_config, nominal_metrics = hub.load_ppo("cartpole_nominal.pt")
-nominal_policy = ppo_policy(nominal_model, nominal_norm)
 print("cartpole_nominal.pt:", {k: nominal_config[k] for k in ("n_envs", "total_steps", "lr", "seed")})
-print(f"stored (100 episodes each): upright share {nominal_metrics['upright']:.2f} on the nominal simulator, "
-      f"{nominal_metrics['real']:.2f} on the real robot\n")
+if TRAIN:
+    nominal_steps = scaled(nominal_config["total_steps"], 65_536)
+    print(f"TRAIN: PPO on {nominal_steps:,} steps of {nominal_config['n_envs']} nominal cart-poles (the shipped run's "
+          f"training: {nominal_metrics['train_wall_seconds']:.0f} s of wall time on {nominal_metrics['threads']} "
+          "threads, measured on the build machine under load; a laptop may take longer)")
+    torch.set_num_threads(nominal_metrics["threads"])
+    start = time.perf_counter()
+    nominal_model, nominal_norm, _ = ppo_train(BatchedCartPole(nominal_config["n_envs"], seed=nominal_config["seed"]),
+                                               nominal_steps, lr=nominal_config["lr"], seed=nominal_config["seed"])
+    same = (hub.policy_fingerprint(nominal_model, nominal_norm)
+            == hub.fingerprint(hub.load_checkpoint("cartpole_nominal.pt")["state_dict"]))
+    print(f"trained in {time.perf_counter() - start:.0f} s; " + (
+        f"a shortened run (fast mode: {nominal_steps:,} steps), so other weights than the shipped file's"
+        if nominal_steps != nominal_config["total_steps"] else "the weights are identical to the shipped file's"
+        if same else "the weights differ from the shipped file's (another machine, thread count or library build: "
+        "in effect another training seed)"))
+nominal_policy = ppo_policy(nominal_model, nominal_norm)
+print(f"stored in the shipped file (100 episodes each): upright share {nominal_metrics['upright']:.2f} on the "
+      f"nominal simulator, {nominal_metrics['real']:.2f} on the real robot\n")
 nominal_runs = {}
 for name, robot in [("nominal simulator", None), ("the real robot", REAL_ROBOT)]:
     states, commands = pole_rollout(nominal_policy, pole_envs(100, robot))
@@ -280,6 +298,22 @@ def _tests(fn):
     want_many = np.array([share({"gain": g}, BatchedCartPole(20, seed=3)) for g in (0.4, 0.6, 1.0)])
     assert np.allclose(many, want_many), (f"sweep of gain over [0.4, 0.6, 1.0] with seed 3: expected {want_many}, "
                                           f"got {many}; is `seed` passed on to the environments?")
+    delays = np.asarray(fn(nominal_policy, "delay", [1, 2], episodes=20, seed=7), dtype=float)
+    want_delays, undelayed = np.array([share({"delay": d}) for d in (1, 2)]), share({})
+    assert not (np.all(delays == undelayed) and not np.allclose(want_delays, undelayed)), (
+        f"both delays give {undelayed:.2f}, the share with no delay at all: the delay is not in env.params (it is "
+        "env.delay); set every parameter, the delay included, with env.set_params(delay=...)")
+
+    def drawn(d):                                                    # the value set through env.randomize instead
+        env = BatchedCartPole(20, seed=7)
+        env.randomize({"delay": (d, d)})
+        return upright_rate(env, nominal_policy).mean().item()
+
+    via_randomize = np.array([drawn(d) for d in (1, 2)])
+    assert not (np.allclose(delays, via_randomize) and not np.allclose(via_randomize, want_delays)), (
+        "env.randomize draws from the environment's generator, so the starting states are no longer those of a "
+        "cart-pole built with `seed`: set the swept value with env.set_params instead")
+    assert np.allclose(delays, want_delays), f"sweep of delay over [1, 2]: expected {want_delays}, got {delays}"
 """,
     r"""
 def sweep(policy, name, values, base=None, episodes=100, seed=POLE_SEED):
@@ -414,16 +448,20 @@ dr_model, dr_norm, dr_log = ppo_train(Redrawn(BatchedCartPole(dr_config["n_envs"
                                       dr_steps, lr=dr_config["lr"], seed=dr_config["seed"])
 print(f"trained in {time.perf_counter() - start:.0f} s")
 same = hub.policy_fingerprint(dr_model, dr_norm) == hub.fingerprint(dr_file["state_dict"])
-print("the weights are identical to the shipped cartpole_dr.pt" if same else
-      "the weights differ from the shipped cartpole_dr.pt (another machine, thread count or library build: in "
-      "effect another training seed)")
+if dr_steps != dr_config["total_steps"]:
+    print(f"a shortened run (fast mode: {dr_steps:,} steps), so other weights than the shipped cartpole_dr.pt")
+else:
+    print("the weights are identical to the shipped cartpole_dr.pt" if same else
+          "the weights differ from the shipped cartpole_dr.pt (another machine, thread count or library build: in "
+          "effect another training seed)")
 dr_policy = ppo_policy(dr_model, dr_norm)
 
 fig, ax = plt.subplots(figsize=(8, 3.2))
-ax.plot(nominal_metrics["training_steps"], nominal_metrics["training_return"], color=PALETTE[0],
+ax.plot(np.asarray(nominal_metrics["training_steps"]) / 1e6, nominal_metrics["training_return"], color=PALETTE[0],
         label="nominal policy (stored training log): the nominal robot only")
-ax.plot(dr_log["steps"], dr_log["return"], color=PALETTE[2], label="randomised (this run): a new robot every episode")
-finish(ax, "Training return per episode (at most 250)", "environment steps", "return")
+ax.plot(np.asarray(dr_log["steps"]) / 1e6, dr_log["return"], color=PALETTE[2],
+        label="randomised (this run): a new robot every episode")
+finish(ax, "Training return per episode (at most 250)", "environment steps (millions)", "return")
 plt.tight_layout(); plt.show()
 """))
 
@@ -508,8 +546,9 @@ cell prints them.
 
 CELLS.append(code(r"""
 for name, runs in [("nominal", nominal_metrics["seed_runs"]), ("randomised", dr_stored["seed_runs"])]:
-    print(f"{name:10s} seeds {runs['seeds']} (the file ships seed {runs['shipped']}; source: "
-          f"{runs['source'].split(': ', 1)[1].split(' (')[0]})")
+    command = runs["source"].split(": ", 1)[1].split(" (")[0].split("runs ", 1)[1]     # nb4.py <entry> --seed ...
+    print(f"{name:10s} seeds {runs['seeds']} (the file ships seed {runs['shipped']}; source: {command}, when the "
+          "checkpoints were built)")
     for key, label in [("real", "real robot"), ("range", "test range"), ("upright_time", "time to upright"),
                        ("effort", "effort")]:
         print(f"   {label:16s} {' / '.join(f'{v:g}' for v in runs[key])}   (mean {np.mean(runs[key]):.3g})")
@@ -878,7 +917,9 @@ the fit used one-step errors. And the identified simulator predicts the real rob
 the nominal simulator was wrong about the nominal policy.
 
 From here you could also train a policy in the identified simulator, for this robot alone (Part 14's swing-up with
-`set_params(**identified_robot)`); the quiz below asks when that is worth it. Identification and
+`set_params(**identified_robot)`). This Part does not test that, and it is no sure thing: a single fixed robot, here
+one with a long pole, a weak motor and a delay, can be a harder target to train for than a range of robots. The quiz
+below asks when identifying is the better plan. Identification and
 randomisation are not rivals: practice combines them, identifying what can be measured (Hwangbo and colleagues even
 learned a model of the real actuators from their logs: *Learning agile and dynamic motor skills for legged robots*,
 Science Robotics 2019) and randomising what cannot, around the identified values instead of around a datasheet.
@@ -897,8 +938,10 @@ CELLS += quiz_cells("15.2",
      "A robot that may only be logged while balancing, with small corrective pushes near upright, never swinging the "
      "pole far"], "A",
     "Identification pays when there is one set of physics to find, it stays put, and the data can reveal it: then a "
-    "policy can be trained for that robot instead of compromising across a range (15.3 showed what the compromise "
-    "costs). A fleet has many sets of physics; identifying each robot and training a policy for each is costly, and "
+    "policy can be checked, and tuned or trained, for that robot instead of compromising across a range (15.3 showed "
+    "what the compromise costs). Training for it is not guaranteed to be easy, though: a single fixed robot can be a "
+    "harder target than a range, and this Part does not test it. A fleet has many sets of physics; identifying each "
+    "robot and training a policy for each is costly, and "
     "one randomised policy covers them all. A payload that changes between tasks makes any identified value stale: "
     "that calls for randomisation, or for estimating the physics online (15.5). And a log of a balanced pole cannot "
     "pin the parameters down: in 15.4 the error hardly rose away from the true values on such a log, and the fit "
@@ -1000,7 +1043,7 @@ The student's pieces: `History` keeps the last 16 normalised observations, each 
 it; `Estimator` is a plain network from the flattened history to the five privileged numbers; `Student` puts the
 frozen teacher behind it. One design choice: the physics do not change within an episode, so every guess is
 evidence about the same five numbers, and once the history is full (16 steps, 0.32 s) the student acts on the
-**mean of its guesses** so far instead of the latest one. The library's reasoning: the latest guess moves with every
+**mean of its guesses** since then instead of the latest one. The library's reasoning: the latest guess moves with every
 wobble of the pole, the teacher's pushes move with the guess, and the history the next guess reads moves with the
 pushes, a loop that could keep a wobble going; the mean cuts it. Whether that matters for this student is measured
 below.
@@ -1179,7 +1222,7 @@ policies_15 = {"randomised over the test range": (dr_policy, dr_stored),
                "teacher (told the physics)": (teacher_policy, teacher_metrics),
                "student (infers them)": (None, student_stored)}
 fig, (left, right) = plt.subplots(1, 2, figsize=(13, 3.8), gridspec_kw={"width_ratios": [1.1, 1]})
-colours = [PALETTE[2], PALETTE[3], PALETTE[6], PALETTE[0]]
+colours = [PALETTE[2], PALETTE[3], PALETTE[6], PALETTE[4]]          # blue stays the nominal policy's colour
 for x, (name, colour) in enumerate(zip(policies_15, colours)):
     policy, stored = policies_15[name]
     live = upright_share(policy if policy is not None else student_policy(400), pole_envs(400, family=WIDE_FAMILY))
@@ -1202,7 +1245,7 @@ left.set_xticks(range(4), [n.replace(" (", "\n(").replace(" over", "\nover") for
 left.set_ylim(0, 1.02)
 finish(left, "400 robots of the wide family (bars: the policies above)", None, "success", legend=False)
 left.legend(fontsize=8, loc="lower left")
-right.axvspan(*TEST_RANGE["gain"], color=GRID, alpha=0.6, lw=0)
+right.axvspan(*TEST_RANGE["gain"], color=GRID, alpha=0.6, lw=0, label="shaded: the test range")
 right.set_ylim(-0.03, 1.03)
 finish(right, "Motor gain alone, the rest nominal (stored, 100 episodes each)", "motor gain", "success", legend=False)
 right.legend(fontsize=8, loc="lower right")
@@ -1266,17 +1309,59 @@ and sensor noise of standard deviation 0 to 0.02.
 
 How the two compare was measured when the files were built, on the same 100 starting states for every robot and
 both policies: 1,800 walks of 8 seconds, too many to repeat here, so the table is stored in `walker_dr.pt` and
-printed below (`python tools/train/nb4.py walker_dr` rebuilds the file and measures the table again).
+printed below (`python tools/train/nb4.py walker_dr` rebuilds the file and measures the table again). With
+`TRAIN = True` the next cell runs the fine-tune again, from `walker_nominal.pt` (Part 14's walker, loaded as shipped)
+with the settings stored in `walker_dr.pt`; the measurements printed below stay those of the shipped file.
 A **fall** is an episode that ends before its 8 seconds because the torso dropped or tipped too far; the cost of
 transport (energy per metre and per unit of weight) is that of the episodes that did not fall.
 """))
 
 CELLS.append(code(r"""
-from r101.envs.walker import make_walker, WalkerParams, DEFAULT_RANGES as WALKER_RANGES
+from r101.envs.walker import make_walker, WalkerParams, DEFAULT_RANGES as WALKER_RANGES, TorchEnv, VecWalker
 walker_files_15 = {who: hub.load_ppo(f"walker_{who}.pt") for who in ("nominal", "dr")}   # (model, norm, config, metrics)
 walker_dr_config, walker_dr_metrics = walker_files_15["dr"][2], walker_files_15["dr"][3]
 print("walker_dr.pt:", {k: walker_dr_config[k] for k in ("init", "total_steps", "redraw_every", "seed")})
 print("ranges:", walker_dr_config["ranges"])
+
+
+class RedrawnWalkers15(TorchEnv):
+    '''The walkers seen through tensors, with new physics drawn from `ranges` for every walker every `every` control
+    steps (each walker takes its draw at its next reset): the fine-tune's environment, as the registry trains it.'''
+
+    def __init__(self, env, ranges, every, seed):
+        super().__init__(env, "cpu")
+        self.ranges, self.every, self.rng, self.calls = ranges, every, np.random.default_rng(seed + 1), 0
+        env.randomize(ranges, self.rng)
+        env.reset()
+
+    def step(self, action):
+        out = super().step(action)
+        self.calls += 1
+        if self.calls % self.every == 0:
+            self.env.randomize(self.ranges, self.rng)
+        return out
+
+
+if TRAIN:
+    walker_dr_steps = scaled(walker_dr_config["total_steps"], 8_192)
+    print(f"TRAIN: fine-tuning {walker_dr_config['init']} for {walker_dr_steps:,} steps of randomised walkers (the "
+          f"shipped run's training: {walker_dr_metrics['train_seconds'] / 60:.0f} minutes of wall time on one thread, "
+          "measured on the build machine under load; a laptop may take longer)")
+    torch.set_num_threads(1)                                        # as the shipped walker files were trained
+    start = time.perf_counter()
+    tuned_model, tuned_norm, _, _ = hub.load_ppo(walker_dr_config["init"])   # a fresh copy: training changes it
+    with torch.no_grad():                                           # a trained policy's noise has shrunk: give it
+        tuned_model.log_std.fill_(float(np.log(walker_dr_config["init_std"])))   # room to explore again
+    tuned_model, tuned_norm, _ = ppo_train(
+        RedrawnWalkers15(make_walker(walker_dr_config, walker_dr_config["n_envs"], seed=walker_dr_config["seed"]),
+                         walker_dr_config["ranges"], walker_dr_config["redraw_every"], walker_dr_config["seed"]),
+        walker_dr_steps, seed=walker_dr_config["seed"], model=tuned_model, obs_norm=tuned_norm,
+        mirror=(VecWalker.mirror_obs, VecWalker.mirror_action) if walker_dr_config["ppo"]["mirror_coef"] else None,
+        **walker_dr_config["ppo"])
+    torch.set_num_threads(2)
+    walker_files_15["dr"] = (tuned_model, tuned_norm, walker_dr_config, walker_dr_metrics)
+    print(f"trained in {time.perf_counter() - start:.0f} s. The clip below runs this policy; every measurement printed "
+          "in this section (and the table) is the shipped walker_dr.pt's, measured on that file")
 for who, (_, _, _, m) in walker_files_15.items():
     print(f"walker_{who}.pt, nominal world (100 episodes): speed {m['speed']:.2f} m/s, no fall {m['no_fall']:.0%}, "
           f"cost of transport {m['cot']:.3f}")
@@ -1315,9 +1400,9 @@ CELLS.append(md(r"""
   about 10 % more energy per metre (cost of transport 0.548 against 0.500). That is what the randomisation cost.
 * **One change at a time** (a 15 % heavier body, friction 0.75, motors 10 % weaker, one step of delay): the nominal
   policy already copes, falling in at most 1 % of the episodes. The randomised one falls in none, so on single
-  changes it bought no fewer falls (there were almost none to buy). It keeps its speed (1.20 to 1.21 m/s, where the
-  nominal policy speeds up to 1.25 to 1.29 under the heavier body, the weaker motors and the delay) and, with one
-  step of delay, it spends far less energy (0.577 against 0.798).
+  changes it bought next to nothing in falls (there was next to nothing to buy). It keeps its speed (1.20 to
+  1.21 m/s, where the nominal policy speeds up to 1.25 to 1.29 under the heavier body, the weaker motors and the
+  delay) and, with one step of delay, it spends far less energy (0.577 against 0.798).
 * **Two steps of delay** (16 ms): the nominal policy falls in 99 % of the episodes, the randomised one in none. This
   is where randomisation made the difference, as the cart-pole's delay cliff in 15.2 would suggest.
 * **The three physical changes together** (heavier, slipperier, weaker): the nominal policy falls every time, the
@@ -1353,8 +1438,8 @@ what it *often* meets. Corners need wider ranges (whose own corner then needs co
 draws, or curricula that widen the ranges as the policy improves (OpenAI's automatic domain randomisation, below).
 
 A clip of the first of the table's 100 episodes, on two robots: two steps of delay, and the three physical changes
-together. Each panel says whether the walker fell; the cell also counts falls over the first 8 episodes, so that one
-episode is not read as the rule.
+together. A panel marks the moment its walker falls, if it falls while filmed; the cell also says how each filmed
+episode ended and counts falls over the first 8 episodes, so that one episode is not read as the rule.
 """))
 
 CELLS.append(code(r"""
@@ -1381,21 +1466,24 @@ def walk_15(who, params, n=8, steps=1000, film_steps=600, film_every=10, size=(2
 
 
 print("4 runs of 8 walkers for 8 s, 240 frames: about 15 seconds")
-panels = {}
+panels, panel_falls = {}, {}
 for robot, params in WALKER_ROBOTS_15.items():
     for who in ("nominal", "dr"):
-        fell_at, frames = walk_15(who, params, steps=scaled(1000, 100), film_steps=scaled(600, 100))
-        panels[robot, who] = frames
+        fell_at, frames = walk_15(who, params, steps=scaled(1000, 100), film_steps=scaled(600, 100), film_every=10)
+        panels[robot, who], panel_falls[robot, who] = frames, fell_at[0]
         name = "nominal" if who == "nominal" else "randomised"
         print(f"{robot:28s} {name:10s} policy: fell in {np.sum(fell_at >= 0)} of 8 episodes; episode 1 (filmed) "
               + (f"fell after {0.008 * (fell_at[0] + 1):.1f} s" if fell_at[0] >= 0 else "walked to the end"))
 
 fig, axes = plt.subplots(2, 2, figsize=(4.8, 3.9))
-images = {}
+images, fall_tags = {}, {}
 for (robot, who), ax in zip(panels, axes.flat):
     images[robot, who] = ax.imshow(panels[robot, who][0])
     ax.text(0.03, 0.95, robot, transform=ax.transAxes, va="top", fontsize=8, color="white",
             bbox=dict(facecolor="black", alpha=0.55, edgecolor="none", pad=2))   # the robot, inside its panel
+    fall_tags[robot, who] = ax.text(0.03, 0.05, f"fell after {0.008 * (panel_falls[robot, who] + 1):.1f} s",
+                                    transform=ax.transAxes, va="bottom", fontsize=8, color="white", visible=False,
+                                    bbox=dict(facecolor=PALETTE[7], alpha=0.8, edgecolor="none", pad=2))
     ax.axis("off")
 for ax, who in zip(axes[0], ("nominal policy", "randomised policy")):
     ax.set_title(who, fontsize=10)
@@ -1404,6 +1492,7 @@ clip_frames = []
 for t in range(len(panels[next(iter(panels))])):
     for key, image in images.items():
         image.set_data(panels[key][t])
+        fall_tags[key].set_visible(0 <= panel_falls[key] < 10 * t)        # frame t shows control step 10 t
     clip_frames.append(fig_to_frame(fig))
 plt.close(fig)
 show_video(clip_frames, fps=12, width=480)
@@ -1508,6 +1597,7 @@ CELLS.append(md(r"""
 > | 2020 | Lee et al., *Learning Quadrupedal Locomotion over Challenging Terrain* (Science Robotics) | a teacher told the terrain and contacts, a student that imitates it from proprioceptive history |
 > | 2021 | Kumar et al., *RMA: Rapid Motor Adaptation for Legged Robots* (RSS) | a compact estimate of the physics from the last half second, trained on the student's own rollouts |
 > | 2021 | Rudin et al., *Learning to Walk in Minutes Using Massively Parallel Deep Reinforcement Learning* (CoRL) | thousands of simulated robots on one GPU: a walking policy trained in minutes |
+> | 2022 | Miki et al., *Learning robust perceptive locomotion for quadrupedal robots in the wild* (Science Robotics) | a teacher and a student whose recurrent belief encoder weighs noisy terrain heights against proprioception; an hour-long hike in the Alps (ANYmal) |
 >
 > The common pattern: a simulator made as faithful as identification allows (especially the actuators and the
 > latency), randomisation over what remains unknown, often a teacher with privileged information distilled into a
@@ -1529,17 +1619,18 @@ CELLS.append(md(r"""
   the real robot's physics from five seconds of a failed run, and nothing much from a log of a balanced pole: what
   can be identified depends on how much the robot moved. A wrong model structure (the wrong delay) gives
   confident, wrong parameters; compare the errors.
-* **A teacher told the physics and a student that infers them** from its last 16 steps beat randomisation on a much
-  wider family on every seed trained, and far more consistently. The student was trained with DAgger, as RMA trains
-  its estimator; on these seeds plain regression on the teacher's own episodes did as well. It reads only what moves
-  the robot: the gain and the delay within a tenth of a second, the length soon after, the pole mass never.
+* **A teacher told the physics and a student that infers them** from its last 16 steps, on a much wider family of
+  robots, beat randomisation over that same family on every seed trained, and far more consistently. The student
+  was trained with DAgger, as RMA trains its estimator; on these seeds plain regression on the teacher's own
+  episodes did as well. It reads only what moves the robot: the gain and the delay within a tenth of a second, the
+  length soon after, the pole mass never.
 * **On legs**, randomisation bought robustness to delay (two steps: 99 % falls against none) and to combinations of
-  changes (100 % against 47 %), nothing on single changes the nominal walker already survived, for about 10 % more
-  energy per metre. A corner inside its own ranges, drawn about once in a thousand robots, still fells it in about
-  half the episodes.
+  changes (100 % against 47 %), next to nothing on single changes the nominal walker already survived, for about
+  10 % more energy per metre. A corner inside its own ranges, drawn about once in a thousand robots, still fells it
+  in about half the episodes.
 * In the loop of Part 1 these policies fill **plan** and **control**, as in Part 14: they are handed the state.
 
 **Next: Part 16, imitation learning.** Everything so far learned from a reward. Part 16 learns from demonstrations
-instead, with a scripted expert built on Part 4's inverse kinematics as the teacher, and meets in a new form the
-compounding error that forced the student here to learn from its own mistakes.
+instead, with a scripted expert built on Part 4's inverse kinematics as the teacher, and meets on its home ground
+the compounding error that DAgger, the student's training here, was built to guard against.
 """))

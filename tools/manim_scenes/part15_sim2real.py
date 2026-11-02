@@ -30,8 +30,8 @@ WIDE = {"l": (0.3, 1.2), "mp": (0.05, 0.3), "gain": (0.3, 1.5), "delay": (0, 2)}
 LONG_WEAK = {"l": 1.0, "mp": 0.25, "gain": 0.6, "delay": 2}
 
 
-def envs(n, robot=None, family=None, seed=POLE_SEED):
-    env = BatchedCartPole(n, seed=seed)
+def envs(n, robot=None, family=None, seed=POLE_SEED, episode_steps=250):
+    env = BatchedCartPole(n, seed=seed, episode_steps=episode_steps)
     if robot:
         env.set_params(**robot)
     if family:
@@ -49,10 +49,15 @@ def rollout(policy, env, steps=249):
     states, commands = [env.state[0].clone()], []
     for _ in range(steps):
         action = policy(obs, env)
-        obs, *_ = env.step(action)
+        obs, _, terminated, truncated, _ = env.step(action)
+        assert not (terminated[0] or truncated[0]), "the drawn rollout must not restart"
         states.append(env.state[0].clone())
         commands.append(float(action[0, 0].clamp(-1, 1)))
     return torch.stack(states).numpy(), np.array(commands)
+
+
+def wrapped(theta):
+    return np.arctan2(np.sin(theta), np.cos(theta))
 
 
 _nm, _nn, _, NOM_M = hub.load_ppo("cartpole_nominal.pt")
@@ -60,15 +65,30 @@ NOMINAL_POLICY = ppo_policy(_nm, _nn)
 _dm, _dn, _, DR_M = hub.load_ppo("cartpole_dr.pt")
 DR_POLICY = ppo_policy(_dm, _dn)
 
-# ---- Hook: the same policy in its simulator and on the real robot
-SIM_X, SIM_U = rollout(NOMINAL_POLICY, envs(1))
-REAL_X, REAL_U = rollout(NOMINAL_POLICY, envs(1, REAL))
-SIM_SHARE, REAL_SHARE = share(NOMINAL_POLICY, envs(100)), share(NOMINAL_POLICY, envs(100, REAL))
+# ---- Hook: the same policy in its simulator and on the real robot.  The two robots keep running while the hook is
+# spoken (about 15 s), so the drawn rollouts run on past the 5-s episodes that every score here measures.
+HOOK_STEPS, POLE_DT = 1000, 0.02
+SIM_X, SIM_U = rollout(NOMINAL_POLICY, envs(1, episode_steps=HOOK_STEPS + 1), HOOK_STEPS)
+REAL_X, REAL_U = rollout(NOMINAL_POLICY, envs(1, REAL, episode_steps=HOOK_STEPS + 1), HOOK_STEPS)
+HOOK_N = 100
+SIM_SHARE, REAL_SHARE = share(NOMINAL_POLICY, envs(HOOK_N)), share(NOMINAL_POLICY, envs(HOOK_N, REAL))
 assert SIM_SHARE == 1.0 and REAL_SHARE == 0.0                    # "in every episode", "in none"
 assert NOM_M["upright"] == 1.0 and NOM_M["real"] == 0.0           # the stored values agree
-REAL_TURNS = abs(REAL_X[-1, 1] - REAL_X[0, 1]) / (2 * np.pi)
+REAL_TURNS = abs(REAL_X[249, 1] - REAL_X[0, 1]) / (2 * np.pi)    # in the first five seconds
 assert REAL_TURNS > 3                                             # "the pole goes round and round"
-assert abs(np.arctan2(np.sin(SIM_X[-1, 1]), np.cos(SIM_X[-1, 1]))) < 0.2   # the simulated pole ends upright
+assert np.abs(wrapped(SIM_X[150:, 1])).max() < 0.2               # the simulated pole is up from 3 s on, and stays up
+assert abs(REAL_X[-1, 1] - REAL_X[249, 1]) > 4 * np.pi           # and the real one keeps whirling after that
+for _X, _l in ((SIM_X, NOMINAL["l"]), (REAL_X, REAL["l"])):      # cart, bar and pole stay left of the tags (x < 1.4)
+    _cx = -1.8 + 1.3 * _X[:, 0]
+    assert (_cx + 0.6).max() < 1.4 and (_cx - 1.3 * _l * np.sin(_X[:, 1]) + 0.08).max() < 1.4
+    assert (_cx - 0.6).min() > -6.6 and (_cx - 1.3 * _l * np.sin(_X[:, 1]) - 0.08).min() > -6.6
+
+
+def robot_words(robot):
+    """The tag lines of a cart-pole: its pole, and its motor and delay, written from its parameters."""
+    motor = "full motor" if robot["gain"] == 1 else f"motor at {100 * robot['gain']:.0f}%"
+    late = "no delay" if robot["delay"] == 0 else f"{robot['delay']} steps late"
+    return f"pole {robot['l']:g} m, {robot['mp']:g} kg", f"{motor}, {late}"
 
 # ---- Act 1: one parameter at a time
 L_VALUES = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
@@ -128,11 +148,16 @@ FOUND = FITS[BEST_DELAY][0].tolist()
 assert BEST_DELAY == REAL["delay"]                                # "the right delay gives the smallest error"
 assert all(abs(f - t) < 0.005 for f, t in zip(FOUND, (REAL["l"], REAL["mp"], REAL["gain"])))   # "a few thousandths"
 assert all(FITS[d][1] > 1.5 * FITS[BEST_DELAY][1] for d in FITS if d != BEST_DELAY)
+NEXT_BEST = min(e for d, (_, e) in FITS.items() if d != BEST_DELAY)
+assert 1.7 < NEXT_BEST / FITS[BEST_DELAY][1] < 2.5                # "clearly the smallest, about half the next one"
+LOG_SECONDS = POLE_DT * len(LOG_U)                                # the log's length: "five seconds"
+assert round(LOG_SECONDS) == 5
 
 # ---- Act 4: teacher and student on the wide family
 _tm, _tn, _, TEACHER_M = hub.load_ppo("cartpole_teacher.pt")
 _wm, _wn, _, WIDE_M = hub.load_ppo("cartpole_dr_wide.pt")
-_est, _, STUDENT_M = hub.load_student("cartpole_student.pt", "cartpole_teacher.pt")
+_est, STUDENT_CFG, STUDENT_M = hub.load_student("cartpole_student.pt", "cartpole_teacher.pt")
+assert STUDENT_CFG["horizon"] == 16                               # "reads the last sixteen steps"
 _mid = torch.tensor([(DEFAULT_RANGES[k][0] + DEFAULT_RANGES[k][1]) / 2 for k in ("mc", "mp", "l", "gain", "delay")])
 _half = torch.tensor([(DEFAULT_RANGES[k][1] - DEFAULT_RANGES[k][0]) / 2 for k in ("mc", "mp", "l", "gain", "delay")])
 with torch.no_grad():
@@ -164,17 +189,28 @@ assert max(TABLE[r]["nominal"]["falls"] for r in _single) <= 0.01  # "already co
 assert all(TABLE[r]["randomised"]["falls"] == 0 for r in _single)
 _d2 = TABLE["delay 2 steps"]
 assert _d2["nominal"]["falls"] == 0.99 and _d2["randomised"]["falls"] == 0   # "ninety nine in a hundred, none"
-_comb = TABLE["combined (mass x1.15, friction x0.75, motors x0.9)"]
+COMBINED = WalkerParams(mass_scale=1.15, friction=0.75, motor_scale=0.9)   # "the heavier, slipperier, weaker robot"
+_comb = TABLE[f"combined (mass x{COMBINED.mass_scale:g}, friction x{COMBINED.friction:g}, "
+              f"motors x{COMBINED.motor_scale:g})"]
 assert _comb["nominal"]["falls"] == 1.0 and 0.4 < _comb["randomised"]["falls"] < 0.55   # "every time, about half"
+TABLE_EPISODES = {r[w]["episodes"] for r in TABLE.values() for w in r}
+assert TABLE_EPISODES == {100}                                    # "over a hundred episodes each"
 _cot = TABLE["nominal world"]
 COT_RISE = _cot["randomised"]["cot_no_fall"] / _cot["nominal"]["cot_no_fall"] - 1
 assert 0.08 < COT_RISE < 0.12                                     # "about ten percent more energy per metre"
-CORNER = 0.1 ** 3                                                 # all three in the worst tenth of their ranges
+WALK_RANGES = WALKERS["dr"][2]["ranges"]                          # what the fine-tune drew from
+# the worst tenth of each physical range: heavier, slipperier, weaker
+WORST = {"mass_scale": "high", "friction": "low", "motor_scale": "low"}
+TENTH = {k: (hi - 0.1 * (hi - lo), hi) if WORST[k] == "high" else (lo, lo + 0.1 * (hi - lo))
+         for k, (lo, hi) in WALK_RANGES.items() if k in WORST}
+assert all(TENTH[k][0] <= getattr(COMBINED, k) <= TENTH[k][1] for k in WORST)   # "inside the ranges, in that corner"
+CORNER = 0.1 ** len(WORST)                                        # all three in the worst tenth of their ranges
+DELAY_2 = 1 / (WALK_RANGES["delay"][1] - WALK_RANGES["delay"][0] + 1)   # a delay of 2 drawn from 0, 1, 2
 _rng = np.random.default_rng(0)
-_draws = [WalkerParams.sample(_rng) for _ in range(100_000)]
-assert abs(np.mean([p.mass_scale >= 1.12 and p.friction <= 0.76 and p.motor_scale <= 0.92 for p in _draws])
+_draws = [WalkerParams.sample(_rng, WALK_RANGES) for _ in range(100_000)]
+assert abs(np.mean([all(TENTH[k][0] <= getattr(p, k) <= TENTH[k][1] for k in WORST) for p in _draws])
            - CORNER) < 0.0005                                     # "one draw in a thousand"
-assert abs(np.mean([p.delay == 2 for p in _draws]) - 1 / 3) < 0.01  # "delay 2: 1 in 3"
+assert abs(np.mean([p.delay == 2 for p in _draws]) - DELAY_2) < 0.01 and round(1 / DELAY_2) == 3   # "1 in 3"
 
 
 @torch.no_grad()
@@ -194,8 +230,11 @@ def film_walker(who, params, steps=600, every=10, size=(320, 240)):
     return frames, fell
 
 
-WALK_NOM, FELL_NOM = film_walker("nominal", WalkerParams(delay=2))
-WALK_DR, FELL_DR = film_walker("dr", WalkerParams(delay=2))
+FILMED = WalkerParams(delay=2)                                    # the filmed robot: two steps of delay
+WALK_NOM, FELL_NOM = film_walker("nominal", FILMED)
+WALK_DR, FELL_DR = film_walker("dr", FILMED)
+WALK_DT = make_walker(WALKERS["dr"][2], 1).dt                     # s per control step
+assert abs(1000 * FILMED.delay * WALK_DT - 16) < 1e-6             # "two steps (16 ms)"
 assert 0 <= FELL_NOM < 300 and FELL_DR == -1                      # the filmed nominal walker falls; the other walks
 
 
@@ -233,7 +272,9 @@ def picture(array, height):
 
 def block(text, color=INK, width=2.6, height=0.8, size=28):
     frame = RoundedRectangle(corner_radius=0.12, width=width, height=height).set_stroke(color, 3).set_fill(color, 0.12)
-    return VGroup(frame, fit(T(text, size=size, color=color), width - 0.3).move_to(frame))
+    words = T(text, size=size, color=color)
+    assert words.width <= width - 0.3, f"'{text}' needs a block {words.width + 0.3:.2f} wide, not {width}"   # unshrunk
+    return VGroup(frame, words.move_to(frame))
 
 
 def success_axes(x_range, x_length, title, centre, ticks, unit, shift=0.0):
@@ -269,7 +310,7 @@ class Part15(R101Scene):
         self.teacher_student()
         self.walker()
         end_act(self)
-        with self.say("A policy trained for one simulator fails on the robot it was not trained for. Train it for "
+        with self.say("A policy trained for one simulator can fail on a robot it was not trained for. Train it for "
                       "every robot it might meet, or let it find out which robot it is on.") as tr:
             takeaway(self, "Train for every robot it might meet, or find out which.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
@@ -283,53 +324,87 @@ class Part15(R101Scene):
         if fraction * tr.duration - elapsed > 0.05:
             self.wait(fraction * tr.duration - elapsed)
 
+    @staticmethod
+    def left_until(tr, fraction):
+        """Seconds from now until about `fraction` of the current narration line has been spoken (at least 0.1)."""
+        return max(0.1, fraction * tr.duration - (tr.duration - tr.get_remaining_duration()))
+
+    @staticmethod
+    def where(tr, phrase):
+        """The fraction of the current narration line spoken when `phrase` begins (by characters)."""
+        text = tr.data["input_text"]
+        assert phrase in text, (phrase, text)
+        return text.index(phrase) / len(text)
+
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
         sim_y, real_y = 1.35, -1.25
-        build = lambda X, U, y, length, alpha: cartpole(
-            X[min(int(alpha * (len(X) - 1)), len(X) - 1), 0], X[min(int(alpha * (len(X) - 1)), len(X) - 1), 1],
-            length, y, u=U[min(int(alpha * (len(U) - 1)), len(U) - 1)])
-        sim = build(SIM_X, SIM_U, sim_y, NOMINAL["l"], 0.0)
-        real = build(REAL_X, REAL_U, real_y, REAL["l"], 0.0)
-        sim_tag = VGroup(T("simulator", size=30), label("pole 0.5 m, 0.1 kg", size=26),
-                         label("full motor, no delay", size=26))
-        real_tag = VGroup(T("the real robot", size=30, color=EMPH), label("pole 0.8 m, 0.25 kg", size=26),
-                          label("motor at 70%, 2 steps late", size=26))
+        frame = lambda X, U, y, length, i: cartpole(X[i, 0], X[i, 1], length, y, u=U[min(i, len(U) - 1)])
+        sim = frame(SIM_X, SIM_U, sim_y, NOMINAL["l"], 0)
+        real = frame(REAL_X, REAL_U, real_y, REAL["l"], 0)
+        shown = [0]                                                  # the rollout step on screen
+
+        def roll(seconds, *also):
+            """Play both rollouts on at real time for `seconds`, with the animations `also` (as long)."""
+            i0, i1 = shown[0], shown[0] + max(1, int(round(seconds / POLE_DT)))
+            assert i1 < len(REAL_X), "the hook's rollouts are too short for its narration"
+            step = lambda a: int(round(i0 + a * (i1 - i0)))
+            self.play(rebuild(sim, lambda a: frame(SIM_X, SIM_U, sim_y, NOMINAL["l"], step(a))),
+                      rebuild(real, lambda a: frame(REAL_X, REAL_U, real_y, REAL["l"], step(a))),
+                      *also, run_time=seconds, rate_func=linear)
+            shown[0] = i1
+
+        sim_tag = VGroup(T("simulator", size=30), *[label(s, size=26) for s in robot_words(NOMINAL)])
+        real_tag = VGroup(T("the real robot", size=30, color=EMPH),
+                          label("a second simulator", size=26, color=EMPH),
+                          *[label(s, size=26) for s in robot_words(REAL)])
         for tag, y in ((sim_tag, sim_y), (real_tag, real_y)):
             tag.arrange(DOWN, aligned_edge=LEFT, buff=0.08)
             tag.move_to([1.6, y + 0.45, 0], aligned_edge=LEFT)
         policy = label("the same policy, trained in the simulator (Part 14)", size=28).move_to([-1.8, 2.75, 0])
+        sim_score = T(f"held: {round(HOOK_N * SIM_SHARE)} of {HOOK_N} episodes", size=28)
+        sim_score.next_to(sim_tag, DOWN, buff=0.2).align_to(sim_tag, LEFT)
+        real_score = T(f"held: {round(HOOK_N * REAL_SHARE)} of {HOOK_N} episodes", size=28, color=EMPH)
+        real_score.next_to(real_tag, DOWN, buff=0.2).align_to(real_tag, LEFT)
+        question = fit(T("Will a policy trained in simulation work on the robot?", size=36, color=LIT_C), 12.0)
+        question.move_to([0, -3.0, 0])
+        inside(sim, real, sim_tag, real_tag, question, policy, sim_score, real_score)
+        assert real_score.get_bottom()[1] > question.get_top()[1] + 0.2
         with self.say("Part fourteen trained this policy to swing the pole up and hold it, in a simulator. Here it "
                       "is twice: in that simulator, and on the real robot, whose pole is longer and heavier, whose "
                       "motor is weaker, and whose commands arrive two steps late.") as tr:
             self.play(FadeIn(sim), FadeIn(real), FadeIn(policy), run_time=1.0)
             self.play(FadeIn(sim_tag), run_time=0.8)
+            self.until(tr, self.where(tr, "in that simulator"))
+            self.play(Indicate(VGroup(sim, sim_tag), color=INK, scale_factor=1.05), run_time=1.0)
             self.until(tr, 0.45)
-            self.play(FadeIn(real_tag[0]), run_time=0.8)
+            self.play(FadeIn(real_tag[0]), FadeIn(real_tag[1]), run_time=0.8)
             self.until(tr, 0.6)
-            self.play(FadeIn(real_tag[1]), Indicate(real[2], color=EMPH, scale_factor=1.15), run_time=1.2)  # "pole"
+            self.play(FadeIn(real_tag[2]), Indicate(real[2], color=EMPH, scale_factor=1.15), run_time=1.2)  # "pole"
             self.until(tr, 0.75)
-            self.play(FadeIn(real_tag[2]), Indicate(real[4], color=EMPH, scale_factor=1.5), run_time=1.2)   # "motor"
+            self.play(FadeIn(real_tag[3]), Indicate(real[4], color=EMPH, scale_factor=1.5), run_time=1.2)   # "motor"
             self.wait(max(0.1, tr.get_remaining_duration()))
-        sim_score = T(f"held: {round(100 * SIM_SHARE)} of 100 episodes", size=28).next_to(sim_tag, DOWN, buff=0.2)
-        sim_score.align_to(sim_tag, LEFT)
-        real_score = T(f"held: {round(100 * REAL_SHARE)} of 100 episodes", size=28, color=EMPH)
-        real_score.next_to(real_tag, DOWN, buff=0.2).align_to(real_tag, LEFT)
+        with self.say("Here, the real robot is a second simulator, with physics the policy never saw, so that we "
+                      "know the truth about it.") as tr:
+            self.play(Indicate(real_tag[1], color=EMPH, scale_factor=1.12), run_time=1.0)
+            self.until(tr, self.where(tr, "so that we know"))
+            self.play(Indicate(real_tag[2:], color=EMPH, scale_factor=1.08), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration()))
+        # the two robots run on, at real time, through the rest of the hook
         with self.say("In the simulator it swings the pole up every time. On the real robot it never holds it: "
                       "the pole goes round and round.") as tr:
-            self.play(rebuild(sim, lambda a: build(SIM_X, SIM_U, sim_y, NOMINAL["l"], a)),
-                      rebuild(real, lambda a: build(REAL_X, REAL_U, real_y, REAL["l"], a)),
-                      run_time=5.0, rate_func=linear)
-            self.play(FadeIn(sim_score), FadeIn(real_score), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration()))
-        question = fit(T("Will a policy trained in simulation work on the robot?", size=36, color=LIT_C), 12.0)
-        question.move_to([0, -3.0, 0])
-        inside(sim, real, sim_tag, real_tag, question, policy)
+            roll(self.left_until(tr, self.where(tr, "up every time")))
+            roll(0.8, FadeIn(sim_score))
+            roll(self.left_until(tr, self.where(tr, "it never holds")))
+            roll(0.8, FadeIn(real_score))
+            roll(max(0.1, tr.get_remaining_duration()))
         with self.say("Every simulator is wrong about its robot in some way. When does that matter, and what can a "
                       "policy do about it?") as tr:
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.6))
-            self.play(Write(question), run_time=1.5)
-        self.wait(0.6)
+            roll(max(0.1, tr.get_remaining_duration() - 1.6))
+            roll(1.5, Write(question))
+            if tr.get_remaining_duration() > 0.05:
+                roll(tr.get_remaining_duration())
+        roll(0.6)
         end_act(self)
 
     # ------------------------------------------------------------------------------------- act 1: cliffs
@@ -427,22 +502,49 @@ class Part15(R101Scene):
             self.play(FadeIn(l_axes), FadeIn(nom_l), FadeIn(keys), run_time=1.0)
             self.until(tr, 0.45)
             self.play(Create(dr_l[0]), LaggedStart(*[FadeIn(d) for d in dr_l[1:]], lag_ratio=0.2), run_time=1.6)
-        # the cost on the nominal robot, over seeds: a row of dots per training
-        line = NumberLine(x_range=[40, 100, 10], length=4.6, color=MUTED, include_numbers=False)
-        line.move_to([3.6, -2.45, 0])
+        # the cost on the simulator's own robot: one row per kind of training, how hard the shipped policy pushes and,
+        # one dot per training seed, how long it takes to swing up
+        old = VGroup(plane, xt, yt, x_tag, y_tag, title, nominal, nominal_tag, real, real_tag, area, draws, l_axes,
+                     nom_l, dr_l, keys)
+        cost_title = T("the price, on the simulator's own robot", size=30).move_to([0, 2.4, 0])
+        rows_y = (0.45, -0.35)
+        row_tags = VGroup(label("trained in the simulator", size=26), label("randomised", size=26, color=LEARN_C))
+        for tag, y in zip(row_tags, rows_y):
+            tag.move_to([-2.5, y, 0], aligned_edge=RIGHT)
+        efforts = (NOM_M["effort"], DR_M["effort"])
+        push_bars = VGroup(*[Rectangle(width=1.6 * e / max(efforts), height=0.3).set_fill(c, 0.85).set_stroke(width=0)
+                             .move_to([-2.2, y, 0], aligned_edge=LEFT)
+                             for e, y, c in zip(efforts, rows_y, (MUTED, LEARN_C))])
+        push_values = VGroup(*[T(f"{e:.3f}", size=28, color=c).next_to(b, RIGHT, buff=0.15)
+                               for e, b, c in zip(efforts, push_bars, (MUTED, LEARN_C))])
+        push_head = VGroup(label("how hard it pushes", size=26), label("(the shipped policy)", size=26))
+        push_head.arrange(DOWN, buff=0.08).move_to([-1.15, 1.3, 0])
+        line = NumberLine(x_range=[40, 100, 10], length=4.8, color=MUTED, include_numbers=False)
+        line.move_to([3.6, rows_y[1] - 0.65, 0])
         nums = VGroup(*[T(f"{v}", size=26, color=MUTED).next_to(line.n2p(v), DOWN, buff=0.12) for v in (40, 60, 80, 100)])
-        cost_tag = label("steps to swing up, simulator's robot", size=26).next_to(nums, DOWN, buff=0.1)
-        nom_dots = VGroup(*[Dot(line.n2p(t) + 0.32 * UP, radius=0.08, color=MUTED) for t in NOM_TIMES])
-        dr_dots = VGroup(*[Dot(line.n2p(t) + 0.62 * UP, radius=0.08, color=LEARN_C) for t in DR_TIMES])
-        inside(line, nums, cost_tag, nom_dots, dr_dots)
+        steps_head = VGroup(label("steps to swing up", size=26), label("(one dot per training seed)", size=26))
+        steps_head.arrange(DOWN, buff=0.08).move_to([3.6, 1.3, 0])
+        nom_dots = VGroup(*[Dot(line.n2p(t) + (rows_y[0] - line.get_y()) * UP, radius=0.08, color=MUTED)
+                            for t in NOM_TIMES])
+        dr_dots = VGroup(*[Dot(line.n2p(t) + (rows_y[1] - line.get_y()) * UP, radius=0.08, color=LEARN_C)
+                           for t in DR_TIMES])
+        inside(cost_title, row_tags, push_bars, push_values, push_head, line, nums, steps_head, nom_dots, dr_dots)
+        assert push_values.get_right()[0] < steps_head.get_left()[0] - 0.3 and push_values.get_right()[0] < 1.0
+        assert push_head.get_right()[0] < steps_head.get_left()[0] - 0.3
+        assert NOM_TIMES.min() >= 40 and max(NOM_TIMES.max(), DR_TIMES.max()) <= 100
         with self.say("The price, on the simulator's own robot: the randomised policy pushes about half as hard, "
                       "and on average it swings up later. Not on every training seed, though: one was as fast as "
                       "the policies trained in the simulator.") as tr:
-            self.play(FadeIn(line), FadeIn(nums), FadeIn(cost_tag), run_time=1.0)
-            self.play(LaggedStart(*[FadeIn(d) for d in nom_dots], lag_ratio=0.2), run_time=1.0)
-            self.until(tr, 0.45)
-            self.play(LaggedStart(*[FadeIn(d) for d in dr_dots], lag_ratio=0.2), run_time=1.4)
-            self.until(tr, 0.78)
+            self.play(FadeOut(old), run_time=0.6)
+            self.remove(old)
+            self.play(FadeIn(cost_title), FadeIn(row_tags), FadeIn(push_head), FadeIn(steps_head), run_time=0.8)
+            self.until(tr, self.where(tr, "pushes about half"))
+            self.play(*[GrowFromEdge(b, LEFT) for b in push_bars], FadeIn(push_values), run_time=1.0)
+            self.until(tr, self.where(tr, "and on average"))
+            self.play(FadeIn(line), FadeIn(nums), LaggedStart(*[FadeIn(d) for d in nom_dots], lag_ratio=0.2),
+                      run_time=1.0)
+            self.play(LaggedStart(*[FadeIn(d) for d in dr_dots], lag_ratio=0.2), run_time=1.2)
+            self.until(tr, self.where(tr, "one was as fast"))
             fastest = dr_dots[int(np.argmin(DR_TIMES))]
             self.play(Indicate(fastest, color=EMPH, scale_factor=2.0), run_time=1.2)
         self.wait(1.0)
@@ -450,9 +552,11 @@ class Part15(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 3: identification
     def identify(self):
-        log = block("5 s of the failed run", EMPH, width=3.6, height=0.8).move_to([-4.3, 1.6, 0])
-        sim = block("simulator, guessed physics", INK, width=4.2, height=0.8).move_to([0.2, 1.6, 0])
-        err = block("one-step error", INK, width=3.0, height=0.8).move_to([4.6, 1.6, 0])
+        log = block(f"{LOG_SECONDS:.0f} s of the failed run", EMPH, width=3.7, height=0.8)
+        sim = block("simulator, guessed physics", INK, width=4.8, height=0.8)
+        err = block("one-step error", INK, width=3.0, height=0.8)
+        VGroup(log, sim, err).arrange(RIGHT, buff=0.7).move_to([0, 1.6, 0])
+        inside(log, sim, err)
         arrows = VGroup(Arrow(log.get_right(), sim.get_left(), buff=0.1, color=MUTED, stroke_width=3),
                         Arrow(sim.get_right(), err.get_left(), buff=0.1, color=MUTED, stroke_width=3))
         with self.say("The second remedy: measure the robot. Take five seconds of the failed run. From every logged "
@@ -481,7 +585,7 @@ class Part15(R101Scene):
                 ("delay", f"{BEST_DELAY} steps", f"{REAL['delay']} steps")]
         table = VGroup(*[VGroup(T(a, size=28), T(b, size=28, color=EST_C), T(c, size=28, color=REF_C))
                          for a, b, c in rows])
-        columns = (0.6, 4.05, 5.6)                                       # left edge of the names; centres of values
+        columns = (0.3, 3.75, 5.6)                                       # left edge of the names; centres of values
         for k, r in enumerate(table):
             y = -0.75 - 0.55 * k
             r[0].move_to([columns[0], y, 0], aligned_edge=LEFT)
@@ -489,15 +593,21 @@ class Part15(R101Scene):
             r[2].move_to([columns[2], y, 0])
         head = VGroup(T("found", size=26, color=EST_C).move_to([columns[1], -0.2, 0]),
                       T("true", size=26, color=REF_C).move_to([columns[2], -0.2, 0]))
-        assert table[0][0].get_right()[0] < table[0][1].get_left()[0] - 0.3      # names clear of the values
+        assert all(r[0].get_right()[0] < r[1].get_left()[0] - 0.3 for r in table)   # names clear of the values
+        assert all(r[1].get_right()[0] < r[2].get_left()[0] - 0.35 for r in table)  # found clear of true
+        assert table.get_left()[0] > base.get_right()[0] + 0.5                       # and of the bars
         inside(bars, ticks, bars_tag, bars_title, table, head)
-        with self.say("The delay is a whole number, so try each one. The right delay gives by far the smallest error, "
-                      "and with it the pole's length and mass and the motor's strength come back to within a few "
-                      "thousandths.") as tr:
+        with self.say("The delay is a whole number, so try each one. The right delay gives clearly the smallest "
+                      "error, about half the next one, and with it the pole's length and mass and the motor's "
+                      "strength come back to within a few thousandths.") as tr:
             self.play(FadeIn(base), FadeIn(bars_title), FadeIn(ticks), FadeIn(bars_tag),
                       LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars], lag_ratio=0.2), run_time=2.0)
+            self.until(tr, self.where(tr, "gives clearly"))
             self.play(Indicate(bars[BEST_DELAY], color=EMPH, scale_factor=1.2), run_time=1.0)
-            self.until(tr, 0.5)
+            self.until(tr, self.where(tr, "about half the next"))
+            next_delay = min((d for d in FITS if d != BEST_DELAY), key=lambda d: FITS[d][1])
+            self.play(Indicate(bars[next_delay], color=EMPH, scale_factor=1.1), run_time=1.0)
+            self.until(tr, self.where(tr, "and with it"))
             self.play(FadeIn(head), LaggedStart(*[FadeIn(r) for r in table], lag_ratio=0.3), run_time=2.0)
         self.wait(1.0)
         end_act(self)
@@ -506,13 +616,19 @@ class Part15(R101Scene):
     def teacher_student(self):
         hist = VGroup(*[Rectangle(width=1.4, height=0.12).set_fill(INK, 0.15 + 0.03 * k).set_stroke(MUTED, 1)
                         for k in range(16)]).arrange(DOWN, buff=0.03).move_to([-5.2, 0.6, 0])
-        hist_tag = VGroup(label("last 16 steps:", size=26), label("seen and sent", size=26))
+        hist_tag = VGroup(label(f"last {STUDENT_CFG['horizon']} steps:", size=26), label("seen and sent", size=26))
         hist_tag.arrange(DOWN, buff=0.08).next_to(hist, DOWN, buff=0.2)
-        student = block("student", LEARN_C, width=2.0, height=0.8).move_to([-2.6, 0.6, 0])
-        estimate = block("pole, motor, delay", EST_C, width=3.0, height=0.8).move_to([0.6, 0.6, 0])
-        teacher = block("teacher", LEARN_C, width=2.0, height=0.8).move_to([3.7, 0.6, 0])
-        push = block("push", F_C, width=1.3, height=0.8).move_to([5.75, 0.6, 0])
-        state = label("the state", size=26).move_to([3.7, 2.2, 0])
+        # the student estimates (EST_C, as its estimate); the teacher is told the truth (REF_C); purple stays the
+        # randomised policy's colour, as in acts 2 and 5
+        student = block("student", EST_C, width=1.8, height=0.8)
+        estimate = block("pole, motor, delay", EST_C, width=3.4, height=0.8)
+        teacher = block("teacher", REF_C, width=1.8, height=0.8)
+        push = block("push", F_C, width=1.2, height=0.8)
+        row = VGroup(student, estimate, teacher, push)
+        gap = (6.45 - hist.get_right()[0] - sum(b.width for b in row)) / 4
+        assert gap >= 0.6, gap
+        row.arrange(RIGHT, buff=gap).next_to(hist, RIGHT, buff=gap).set_y(0.6)
+        state = label("the state", size=26).move_to([teacher.get_x(), 2.2, 0])
         arrows = VGroup(Arrow(hist.get_right(), student.get_left(), buff=0.1, color=MUTED, stroke_width=3),
                         Arrow(student.get_right(), estimate.get_left(), buff=0.1, color=MUTED, stroke_width=3),
                         Arrow(estimate.get_right(), teacher.get_left(), buff=0.1, color=MUTED, stroke_width=3),
@@ -560,7 +676,8 @@ class Part15(R101Scene):
         # the wide family, over seeds
         ax = Axes(x_range=[0, 3, 1], y_range=[0, 1.0, 0.5], x_length=7.2, y_length=3.6, tips=False,
                   axis_config={"color": MUTED, "stroke_width": 2, "include_ticks": False}).move_to([-1.0, -0.4, 0])
-        groups = [("randomised", WIDE_SEEDS, MUTED), ("teacher", TEACHER_SEEDS, LEARN_C), ("student", STUDENT_SEEDS, EST_C)]
+        groups = [("randomised over this family", WIDE_SEEDS, LEARN_C), ("teacher", TEACHER_SEEDS, REF_C),
+                  ("student", STUDENT_SEEDS, EST_C)]
         bars = VGroup()
         for g, (name, values, colour) in enumerate(groups):
             for s, v in enumerate(values):
@@ -571,23 +688,55 @@ class Part15(R101Scene):
         seed_tags = VGroup(*[T(f"seed {s}", size=26, color=MUTED).next_to(ax.c2p(0.5 + s, 0), DOWN, buff=0.15)
                              for s in range(3)])
         y_ticks = VGroup(*[T(s, size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.12) for v, s in ((0, "0"), (1, "1"))])
-        keys = VGroup(*[VGroup(Square(0.25).set_fill(c, 0.85).set_stroke(width=0), label(n, size=26, color=c))
-                        .arrange(RIGHT, buff=0.15) for n, _, c in groups]).arrange(DOWN, aligned_edge=LEFT, buff=0.2)
-        keys.move_to([3.1, 0.6, 0], aligned_edge=LEFT)
+        keys = VGroup()
+        for n, _, c in groups:                                           # a long name goes on two lines
+            words = VGroup(*[label(line, size=26, color=c) for line in n.replace(" this", "\nthis").split("\n")])
+            words.arrange(DOWN, aligned_edge=LEFT, buff=0.06)
+            square = Square(0.25).set_fill(c, 0.85).set_stroke(width=0)
+            square.next_to(words[0], LEFT, buff=0.15)
+            keys.add(VGroup(square, words))
+        keys.arrange(DOWN, aligned_edge=LEFT, buff=0.2)
+        keys.move_to([bars.get_right()[0] + 0.45, 0.6, 0], aligned_edge=LEFT)
         title = T("success on 400 robots of a much wider family", size=30).next_to(ax, UP, buff=0.3)
-        family = VGroup(label("motors ×0.3 to ×1.5", size=26), label("poles 0.3 to 1.2 m", size=26))
+        family = VGroup(label(f"motors ×{WIDE['gain'][0]:g} to ×{WIDE['gain'][1]:g}", size=26),
+                        label(f"poles {WIDE['l'][0]:g} to {WIDE['l'][1]:g} m", size=26))
         family.arrange(DOWN, aligned_edge=LEFT, buff=0.1).next_to(keys, DOWN, buff=0.4).align_to(keys, LEFT)
-        inside(ax, bars, seed_tags, y_ticks, keys, title, family)
+        # the teacher's margin over randomisation on each seed: a bracket from the randomised bar's top up to the
+        # teacher's, and the margin in points above the pair
+        margins = VGroup()
+        for s, m in enumerate(MARGINS):
+            wide_bar, teacher_bar = bars[s], bars[3 + s]
+            top = teacher_bar.get_top()[1]
+            x = wide_bar.get_x()
+            bracket = VGroup(Line([x, wide_bar.get_top()[1], 0], [x, top, 0], color=EMPH, stroke_width=4),
+                             DashedLine([x - 0.11, top, 0], [teacher_bar.get_left()[0], top, 0], color=EMPH,
+                                        stroke_width=2, dash_length=0.06))
+            value = T(f"{100 * m:+.1f}", size=26, color=EMPH)
+            value.next_to(VGroup(wide_bar, teacher_bar), UP, buff=0.0).set_y(top + 0.28)
+            margins.add(VGroup(bracket, value))
+        assert margins.get_top()[1] < title.get_bottom()[1] - 0.1
+        inside(ax, bars, seed_tags, y_ticks, keys, title, family, margins)
         with self.say("On a much wider family of robots, three trainings of each: the teacher beat randomisation on "
                       "every seed, by seven and a half points on one and over forty on the other two, and the "
                       "student came within a few points of its teacher. Randomisation alone was a lottery.") as tr:
             self.play(FadeIn(ax), FadeIn(title), FadeIn(seed_tags), FadeIn(y_ticks), FadeIn(keys), FadeIn(family),
                       run_time=1.0)
+            self.until(tr, self.where(tr, "three trainings"))
+            self.play(Indicate(seed_tags, color=EMPH, scale_factor=1.1), run_time=1.0)
+            self.until(tr, self.where(tr, "the teacher beat"))
             self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars[3:6]], lag_ratio=0.2), run_time=1.0)
             self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars[0:3]], lag_ratio=0.2), run_time=1.0)
-            self.until(tr, 0.62)
+            small = int(np.argmin(MARGINS))                                  # "seven and a half points on one"
+            self.until(tr, self.where(tr, "by seven and a half"))
+            self.play(Create(margins[small][0]), FadeIn(margins[small][1]), run_time=0.8)
+            self.play(Indicate(VGroup(bars[small], bars[3 + small]), color=EMPH, scale_factor=1.05), run_time=1.0)
+            self.until(tr, self.where(tr, "and over forty"))                 # "over forty on the other two"
+            others = [s for s in range(3) if s != small]
+            self.play(*[Create(margins[s][0]) for s in others], *[FadeIn(margins[s][1]) for s in others],
+                      run_time=1.0)
+            self.until(tr, self.where(tr, "and the student"))
             self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in bars[6:9]], lag_ratio=0.2), run_time=1.0)
-            self.until(tr, 0.85)
+            self.until(tr, self.where(tr, "Randomisation alone"))
             self.play(Indicate(bars[0:3], color=EMPH, scale_factor=1.05), run_time=1.2)
         self.wait(1.0)
         end_act(self)
@@ -599,25 +748,30 @@ class Part15(R101Scene):
         right = picture(WALK_DR[0], height).move_to([3.3, 1.2, 0])
         left_tag = label("trained in the nominal world", size=26).next_to(left, UP, buff=0.12)
         right_tag = label("randomised", size=26, color=LEARN_C).next_to(right, UP, buff=0.12)
-        robot = label("both robots: commands two steps (16 ms) late", size=26).move_to([0, -0.35, 0])
-        ranges = VGroup(label("mass ×0.85 to ×1.15", size=26, color=LEARN_C),
-                        label("friction 0.7 to 1.3", size=26, color=LEARN_C),
-                        label("motors ×0.9 to ×1.1", size=26, color=LEARN_C),
-                        label("delay 0 to 2 steps", size=26, color=LEARN_C)).arrange(DOWN, buff=0.12)
+        robot = label(f"both robots: commands two steps ({1000 * FILMED.delay * WALK_DT:.0f} ms) late", size=26)
+        robot.move_to([0, -0.35, 0])
+        (m_lo, m_hi), (f_lo, f_hi), (s_lo, s_hi), (d_lo, d_hi), (n_lo, n_hi) = (
+            WALK_RANGES[k] for k in ("mass_scale", "friction", "motor_scale", "delay", "obs_noise"))
+        ranges = VGroup(label(f"mass ×{m_lo:g} to ×{m_hi:g}", size=26, color=LEARN_C),
+                        label(f"friction {f_lo:g} to {f_hi:g}", size=26, color=LEARN_C),
+                        label(f"motors ×{s_lo:g} to ×{s_hi:g}", size=26, color=LEARN_C),
+                        label(f"delay {d_lo} to {d_hi} steps", size=26, color=LEARN_C),
+                        label(f"sensor noise {n_lo:g} to {n_hi:g}", size=26, color=LEARN_C)).arrange(DOWN, buff=0.12)
         ranges.next_to(right, DOWN, buff=0.3)                            # under the randomised walker
         inside(left, right, left_tag, right_tag, robot, ranges)
         with self.say("The same story on legs. Part fourteen's walker was trained in the nominal world; a copy of it "
-                      "was trained further on randomised mass, friction, motors and delay. Give both two steps of "
-                      "delay.") as tr:
+                      "was trained further on randomised mass, friction, motors, delay and sensor noise. Give both "
+                      "two steps of delay.") as tr:
             self.play(FadeIn(left), FadeIn(left_tag), run_time=1.0)
-            self.until(tr, 0.35)                                         # "a copy of it was trained further"
+            self.until(tr, self.where(tr, "a copy of it"))
             self.play(FadeIn(right), FadeIn(right_tag), run_time=1.0)
-            self.play(LaggedStart(*[FadeIn(r, shift=0.1 * RIGHT) for r in ranges], lag_ratio=0.3), run_time=1.6)
-            self.until(tr, 0.8)
-            self.play(FadeOut(ranges), FadeIn(robot), run_time=0.8)
+            self.play(LaggedStart(*[FadeIn(r, shift=0.1 * RIGHT) for r in ranges], lag_ratio=0.3), run_time=2.0)
+            self.until(tr, self.where(tr, "Give both"))
+            self.play(FadeOut(ranges), run_time=0.5)                     # the ranges leave before the label comes
+            self.play(FadeIn(robot), run_time=0.6)
             self.wait(max(0.1, tr.get_remaining_duration()))
         frames = min(len(WALK_NOM), len(WALK_DR))
-        with self.say("The original stumbles and falls. The randomised one walks on.") as tr:
+        with self.say("The nominal one stumbles and falls. The randomised one walks on.") as tr:
             span = max(3.0, tr.get_remaining_duration())
             for k in range(1, frames):
                 new_left = picture(WALK_NOM[k], height).move_to(left)
@@ -640,34 +794,79 @@ class Part15(R101Scene):
             r[0].move_to([-6.2, y, 0], aligned_edge=LEFT)
             r[1].move_to([columns[0], y, 0])
             r[2].move_to([columns[1], y, 0])
-        head = VGroup(label("falls in 100 episodes", size=26).move_to([sum(columns) / 2, -0.85, 0]),
-                      label("original", size=26).move_to([columns[0], -1.25, 0]),
+        (episodes,) = TABLE_EPISODES
+        head = VGroup(label(f"falls in {episodes} episodes", size=26).move_to([sum(columns) / 2, -0.85, 0]),
+                      label("nominal", size=26).move_to([columns[0], -1.25, 0]),
                       label("randomised", size=26, color=LEARN_C).move_to([columns[1], -1.25, 0]))
+        head[2].align_to(head[1], DOWN)                                  # one baseline (neither has a descender)
         cost = VGroup(label("energy per metre", size=26, color=EMPH),
                       label(f"+{100 * COT_RISE:.0f}%", size=26, color=EMPH)).arrange(DOWN, buff=0.1)
         cost.move_to([3.85, -2.25, 0], aligned_edge=LEFT)
         inside(table, head, cost)
-        with self.say("Over a hundred episodes each: with two steps of delay the original falls in ninety nine, the "
-                      "randomised one in none. On the heavier, slipperier, weaker robot, every time against about "
-                      "half.") as tr:
-            self.play(FadeOut(robot), FadeIn(head), FadeIn(table[1]), run_time=1.0)
-            self.until(tr, 0.55)
-            self.play(FadeIn(table[2]), run_time=1.0)
-        with self.say("On any single change it bought nothing: the original already coped. The price was about ten "
-                      "percent more energy per metre.") as tr:
+        with self.say("Over a hundred episodes each: with two steps of delay the nominal one falls in ninety nine, "
+                      "the randomised one in none. On the heavier, slipperier, weaker robot, every time against "
+                      "about half.") as tr:
+            self.play(FadeOut(robot), FadeIn(head), FadeIn(table[1][0]), run_time=1.0)   # each number as it is said
+            self.until(tr, self.where(tr, "falls in ninety"))
+            self.play(FadeIn(table[1][1]), run_time=0.8)
+            self.until(tr, self.where(tr, "the randomised one in none"))
+            self.play(FadeIn(table[1][2]), run_time=0.8)
+            self.until(tr, self.where(tr, "On the heavier"))
+            self.play(FadeIn(table[2][0]), run_time=0.8)
+            self.until(tr, self.where(tr, "every time"))
+            self.play(FadeIn(table[2][1]), run_time=0.6)
+            self.until(tr, self.where(tr, "about half"))
+            self.play(FadeIn(table[2][2]), run_time=0.6)
+        with self.say("On any single change it bought next to nothing: the nominal one already coped. The price was "
+                      "about ten percent more energy per metre.") as tr:
             self.play(FadeIn(table[0]), run_time=1.0)
-            self.until(tr, 0.6)
+            self.until(tr, self.where(tr, "The price"))
             self.play(FadeIn(cost), run_time=1.0)
-        drawn = VGroup(label("drawn in training:", size=26), label("delay 2: 1 in 3", size=26, color=EMPH),
-                       label("corner: 1 in 1,000", size=26, color=EMPH)).arrange(DOWN, aligned_edge=LEFT, buff=0.1)
-        drawn.move_to([3.6, -2.25, 0], aligned_edge=LEFT)
-        inside(drawn)
+        # where the hard robot sits in the training ranges: each range drawn as a line, its worst tenth shaded, the
+        # robot a dot; and the delay range, whose two steps are drawn one time in three
+        x0, x1 = -2.1, 1.6
+        corner_title = T("the hard robot (dots) in the training ranges", size=28).move_to([0, 2.75, 0])
+        specs = [("mass", "mass_scale", "×"), ("friction", "friction", ""), ("motors", "motor_scale", "×")]
+        lines, ends, names, tenths, dots = VGroup(), VGroup(), VGroup(), VGroup(), VGroup()
+        for k, (name, key, sign) in enumerate(specs + [("delay", "delay", "")]):
+            lo, hi = WALK_RANGES[key]
+            y = 2.1 - 0.6 * k
+            at = lambda v: np.array([x0 + (x1 - x0) * (v - lo) / (hi - lo), y, 0])
+            lines.add(Line(at(lo), at(hi), color=LEARN_C, stroke_width=4))
+            names.add(label(name, size=26).move_to([-3.95, y, 0], aligned_edge=RIGHT))
+            high = f"{sign}{hi:g}" + (" steps" if key == "delay" else "")
+            ends.add(VGroup(label(f"{sign}{lo:g}", size=26).next_to(at(lo), LEFT, buff=0.32),
+                            label(high, size=26).next_to(at(hi), RIGHT, buff=0.32)))   # clear of a dot or ring
+            if key in TENTH:
+                tenths.add(Line(at(TENTH[key][0]), at(TENTH[key][1]), color=EMPH, stroke_width=14,
+                                stroke_opacity=0.0))                    # shown later, under the dots
+                dots.add(Dot(at(getattr(COMBINED, key)), radius=0.09, color=INK))
+            else:                                                        # the delay: whole steps, two marked
+                delay_dots = VGroup(*[Dot(at(d), radius=0.07, color=LEARN_C) for d in range(lo, hi + 1)])
+                delay_mark = Circle(radius=0.16, color=EMPH, stroke_width=3).move_to(at(FILMED.delay))
+        corner_text = VGroup(label("all three shaded:", size=26, color=EMPH),
+                             label(f"1 draw in {1 / CORNER:,.0f}", size=26, color=EMPH))
+        corner_text.arrange(DOWN, aligned_edge=LEFT, buff=0.1).move_to([3.3, lines[1].get_y(), 0], aligned_edge=LEFT)
+        delay_text = label(f"{FILMED.delay} steps: 1 draw in {1 / DELAY_2:.0f}", size=26, color=EMPH)
+        delay_text.move_to([3.3, lines[3].get_y(), 0], aligned_edge=LEFT)
+        three = VGroup(*[VGroup(names[k], lines[k], ends[k]) for k in range(3)])
+        delay_row = VGroup(names[3], lines[3], ends[3], delay_dots)
+        inside(corner_title, three, delay_row, tenths, dots, corner_text, delay_text)
+        assert ends.get_right()[0] < corner_text.get_left()[0] - 0.3          # the ends clear of the counts
+        assert ends[3][1].get_left()[0] > delay_mark.get_right()[0] + 0.1      # the ring clear of '2 steps'
+        assert delay_row.get_bottom()[1] > head.get_top()[1] + 0.3            # and the rows clear of the table
         with self.say("That hard robot lies inside the training ranges, but a random draw lands in that corner about "
                       "once in a thousand. Randomisation makes a policy robust to what it often meets.") as tr:
-            self.play(Indicate(table[2], color=EMPH, scale_factor=1.05), run_time=1.2)
-            self.play(FadeOut(cost), FadeIn(drawn[0]), FadeIn(drawn[2]), run_time=1.0)      # "once in a thousand"
-            self.until(tr, 0.7)                                                             # "what it often meets"
-            self.play(FadeIn(drawn[1]), Indicate(table[1], color=EMPH, scale_factor=1.05), run_time=1.2)
+            self.play(Indicate(table[2], color=EMPH, scale_factor=1.05),
+                      FadeOut(Group(left, right, left_tag, right_tag)), run_time=1.2)
+            self.remove(left, right, left_tag, right_tag)
+            self.add(tenths)                                                                # invisible, under the dots
+            self.play(FadeIn(corner_title), FadeIn(three), FadeIn(dots), run_time=1.0)   # "inside the training ranges"
+            self.until(tr, self.where(tr, "lands in that corner"))
+            self.play(tenths.animate.set_stroke(opacity=0.7), FadeIn(corner_text), run_time=1.0)   # "once in a thousand"
+            self.until(tr, self.where(tr, "robust to what"))
+            self.play(FadeIn(delay_row), Create(delay_mark), FadeIn(delay_text),
+                      Indicate(table[1], color=EMPH, scale_factor=1.05), run_time=1.2)   # "what it often meets"
             self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(0.6)
         end_act(self)
