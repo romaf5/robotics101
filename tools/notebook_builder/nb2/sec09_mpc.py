@@ -37,7 +37,9 @@ planner, run again at every step.
 $\theta = 0$ upright and $\theta = \pi$ hanging down, the control $u$ is the horizontal force on the cart in
 newtons, and time advances in steps of $\Delta t = 0.02$ s. A **plan** is a sequence of controls
 $U = (u_0, \dots, u_{H-1})$, stored as an array of shape `(H, m)` (here $m = 1$); $H$ is the **horizon**.
-$J(U)$ is the cost of the trajectory that $U$ produces. A batch of $N$ plans has shape `(N, H, m)`.
+$J(U)$ is the cost of the trajectory that $U$ produces. A batch of $N$ plans has shape `(N, H, m)`: in this Part
+$H$ counts the steps of a plan and $N$ counts plans (Part 8, and the docstring of `rollout`, wrote $N$ for the
+number of steps).
 """))
 
 CELLS.append(video(9))
@@ -61,8 +63,8 @@ CELLS.append(code(r"""
 from r101.dynamics import CartPoleParams, cartpole_dynamics
 from r101.optimal import discretize, linearize, lqr_infinite, rollout, quadratic_cost, state_error, ilqr
 
-# Part 8's TIME_STEP and FORCE_LIMIT under the shorter names that this Part's formulas use (`cartpole_step` below is
-# Part 8's `cartpole`)
+# Part 8's TIME_STEP and FORCE_LIMIT under the shorter names that this Part's formulas use
+# (`cartpole_step` below is Part 8's `cartpole`)
 DT, U_MAX = 0.02, 20.0                               # time step (s) and the largest force the motor can apply (N)
 _rk4 = discretize(cartpole_dynamics, DT)             # one RK4 step of the cart-pole (Part 5)
 
@@ -94,9 +96,9 @@ Compare the final angle printed below.
 """))
 
 CELLS.append(code(r"""
-N_PLAN = 100
+H_PLAN = 100
 Q_plan, R_plan, Qf_plan = np.diag([0.1, 0.1, 0.01, 0.01]), np.array([[0.01]]), np.diag([100.0, 500.0, 10.0, 10.0])
-U_init = 0.1 * np.random.default_rng(0).normal(size=(N_PLAN, 1))
+U_init = 0.1 * np.random.default_rng(0).normal(size=(H_PLAN, 1))
 X_plan, U_plan, info_plan = ilqr(cartpole_step, X_HANG, U_init, Q_plan, R_plan, Qf_plan, GOAL, angle_indices=(1,),
                                  iters=scaled(200, 8), u_limit=U_MAX)
 K_plan = info_plan["K"]                              # iLQR's feedback gains along the plan (used below)
@@ -132,7 +134,7 @@ def play_plan(world, feedback, steps=STEPS_91):
     '''Apply the iLQR plan to `world`. With `feedback`: iLQR's gains along the plan, then the LQR catch.'''
     x, xs = X_HANG.copy(), [X_HANG]
     for t in range(steps):
-        if t < N_PLAN:
+        if t < H_PLAN:
             u = U_plan[t] + (K_plan[t] @ state_error(x, X_plan[t], angle_indices=(1,)) if feedback else 0.0)
         else:
             u = -K_hold @ state_error(x, GOAL, angle_indices=(1,)) if feedback else np.zeros(1)
@@ -147,10 +149,10 @@ runs_91 = {"open loop, no push": play_plan(pushed_world(0.0), feedback=False),
 
 fig, ax = plt.subplots(figsize=(8.5, 3.6))
 ax.axvspan(40 * DT, 50 * DT, color=GRID, label="push")
-ax.axvline(N_PLAN * DT, color=MUTED, ls=":", label="the plan ends")
+ax.axvline(H_PLAN * DT, color=MUTED, ls=":", label="the plan ends")
 for (name, X), style in zip(runs_91.items(), ["-", "-", "--", "--"]):
     ax.plot(DT * np.arange(len(X)), angle_from_upright(X), style, label=name)
-    print(f"{name:27s} angle from upright when the plan ends: {angle_from_upright(X[N_PLAN]):.2f} rad,"
+    print(f"{name:27s} angle from upright when the plan ends: {angle_from_upright(X[H_PLAN]):.2f} rad,"
           f"  largest in the last 0.5 s: {angle_from_upright(X[-25:]).max():.2f} rad")
 finish(ax, "The same plan, played back four ways", "time (s)", "angle from upright (rad)", legend=False)
 ax.legend(loc="center left", bbox_to_anchor=(1.0, 0.5))
@@ -288,7 +290,12 @@ def cartpole_clip(runs, titles, push=(40, 50), every=2, l=CartPoleParams().l):
         bob, = ax.plot([], [], "o", color=PALETTE[0], ms=7)
         shove = ax.annotate("", xy=(0, 0), xytext=(0, 0), arrowprops=dict(arrowstyle="->", color=PALETTE[7], lw=2.5))
         artists.append((ax, cart, pole, bob, shove))
-    fig.tight_layout()
+    # Panels side by side are laid out at the views the frames show: laid out at the default view, these equal-aspect
+    # panels overlap once their views widen. w_pad leaves room between them for their tick labels.
+    if len(runs) > 1:
+        for ax, X in zip(axes[0], runs):
+            ax.set_xlim(X[0, 0] - 1.3, X[0, 0] + 1.3)
+    fig.tight_layout(w_pad=2.0)
     frames = []
     for t in range(0, max(len(X) for X in runs), every):
         for X, (ax, cart, pole, bob, shove) in zip(runs, artists):
@@ -1072,10 +1079,10 @@ J_end, J_hit = J_plan(U_gd), hit_cost(X_gd, U_gd)
 print(f"gradient descent with a line search: {accepted} steps taken, then "
       f"{'no step size lowered the cost' if stalled else 'the iteration limit'}")
 print(f"   cost {J_start:.0f} -> {J_end:.0f}, collision term {J_hit:.0f}: {int(collides(X_gd).sum())} of "
-      f"{len(X_gd)} steps in collision; the tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target, "
+      f"{len(X_gd)} steps in collision")
+print(f"   the tip ends {np.linalg.norm(tip_gd[-1] - TARGET):.2f} m from the target, "
       f"the arm {clearance:.4f} m from the obstacle")
-print("   largest entry of the collision term's gradient at each plan visited:",
-      ", ".join(f"{s:.0f}" for s in hit_slopes))
+print("   largest entry of the collision term's gradient, plan by plan:", ", ".join(f"{s:.0f}" for s in hit_slopes))
 
 # the plan where it stopped: where the last gradient leads, and where the slope of the cost without its collision
 # term would lead
@@ -1093,23 +1100,21 @@ for a in alphas:                                                                
     if not collides(rollout(arm_step, ARM_START, np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))).any():
         break
 gain = J_plan(U_gd) - J_plan(np.clip(U_gd - a * g_dist, -QD_MAX, QD_MAX))
-print(f"   at the last plan: {spiked.sum()} entries of the gradient are {g_last[spiked].min():.0f} to "
+print(f"   at the last plan: {spiked.sum()} gradient entries are {g_last[spiked].min():.0f} to "
       f"{g_last[spiked].max():.0f} (the spike), the other {(~spiked).sum()} at most "
       f"{np.abs(g_last[~spiked]).max():.1f}")
 print()
-rows = [("a step from the last plan along", "enters the obstacle", "the cost without its collision term"),
-        ("minus the gradient", f"no: at 1e-8 the arm is {out:.4f} m away",
-         f"rises at every size, by {min(rises):.4f} or more"),
-        ("minus that cost's own slope", f"at every size from {2 * a:.1e} up",
-         f"falls by {gain:.4f} at the largest size outside it")]
+rows = [("a step from the last plan", "enters the obstacle", "the cost without its collision term"),
+        ("along minus the gradient", f"no: at 1e-8, {out:.3f} m away", f"rises at every size, by {min(rises):.4f} or more"),
+        ("down that cost's slope", f"yes, from size {2 * a:.1e} up", f"falls by {gain:.4f} at the largest size outside")]
 for left, middle, right in rows:
-    print(f"   {left:33s}{middle:40s}{right}")
+    print(f"   {left:27s}{middle:27s}{right}")
 """))
 
 CELLS.append(md(r"""
 The line search does its job: the cost falls at every step taken, and the arm never touches the obstacle. Then
 the method stops, after a handful of steps, with the tip far from the target and the arm against the edge of
-the obstacle: read the second printed line. The third and fourth lines and the table say why. At every plan but
+the obstacle: read the third printed line. The fourth and fifth lines and the table say why. At every plan but
 the last, the gradient of the collision term is exactly zero: the obstacle gives no warning as the arm comes near.
 At the last plan the arm has reached the edge of the obstacle, so closely that the finite differences straddle
 it: of two perturbed plans $2\varepsilon$ apart, one puts the arm in contact and the other does not. The jump of

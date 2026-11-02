@@ -278,7 +278,8 @@ def mppi(F_batch, cost, x0, U_nominal, n_samples, sigma, lam, rng, u_limit=None)
     if u_limit is not None:
         U = np.clip(U, -u_limit, u_limit)
         eps = U - U_nominal  # the perturbations actually applied
-    X = rollout(F_batch, x0, U)  # 2. simulate all samples together
-    costs = cost(X, U)  # 3. score them
-    w = mppi_weights(costs, lam)  # 4. low cost, high weight
+    X = rollout(F_batch, x0, U)  # 2. simulate all samples together ...
+    costs = cost(X, U)  # ... and score them
+    w = mppi_weights(costs, lam)  # 3. low cost, high weight
+    # 4. move the plan by the weighted average of the noise
     return U_nominal + np.tensordot(w, eps, axes=1), {"costs": costs, "weights": w, "X": X, "U": U}

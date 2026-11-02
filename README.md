@@ -101,7 +101,7 @@ status 1. Run it first whenever something looks wrong.
 The committed `01_geometry.ipynb` already shows every output, figure and clip, so you can read before you run.
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
-other work; more than half of that time goes to rendering its clips, and the four slowest cells are the Panda's
+other work; about half of that time goes to rendering its clips, and the four slowest cells are the Panda's
 clips, drawn by MuJoCo's software renderer.
 
 ## On a MacBook

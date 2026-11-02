@@ -639,7 +639,7 @@ holding a comfortable pose for the next motion, and, on a humanoid (Part 21), st
 first, then balance, then hands, each in the null space of the ones before it.
 """))
 
-CELLS += quiz_cells("7.3",
+CELLS += quiz_cells("7.2",
     "The controller of 7.4, tau = tau_task + N @ tau_0, is moved to an arm with six joints that holds its hand at a "
     "full pose (position and orientation), away from singularities. The posture torque tau_0 is computed as before. "
     "What does the term N @ tau_0 do on this arm?",
@@ -653,7 +653,8 @@ CELLS += quiz_cells("7.3",
     "through. The rank of N is the number of joints minus the number of task directions: 1 on the Panda (the cell "
     "above printed it), 0 here. The posture is not followed more slowly, it is not followed at all; the hand is "
     "not disturbed, which is the point of N; and N is the identity only when there is no task (J with no rows). "
-    "Give the arm a smaller task, say position only (three rows), and three directions of the null space come back.")
+    "Give the arm a smaller task, say position only (three rows), and three directions of the null space come back.",
+    shuffle=7)
 
 # ------------------------------------------------------------------------------------------------------ 7.5
 CELLS.append(md(r"""
@@ -727,7 +728,7 @@ inertia (this law does not cancel it, 7.3), so the damping ratio differs somewha
 state does not depend on the inertia at all.
 """))
 
-CELLS += quiz_cells("7.2",
+CELLS += quiz_cells("7.3",
     "A robot believes a table top is at a height of 0.400 m; it really is at 0.405 m. The hand is commanded to "
     "rest exactly on the table as the robot believes it to be, once with a vertical stiffness of 200 N/m and once "
     "with 20 000 N/m (gravity is compensated in both). With how much force does the hand press on the table in "
@@ -739,7 +740,7 @@ CELLS += quiz_cells("7.2",
     "a large one. Zero force would need a target exactly on the real surface; a 5 mm error is small, but a "
     "stiff spring multiplies it. '100 N and 1 N' has it backwards: a stiff spring pushes harder for the same "
     "stretch. The arm's weight never reaches the table, because the bias term holds it up; without gravity "
-    "compensation it would.", shuffle=1)
+    "compensation it would.", shuffle=12)
 
 # ------------------------------------------------------------------------------------------------------ 7.6
 CELLS.append(md(r"""

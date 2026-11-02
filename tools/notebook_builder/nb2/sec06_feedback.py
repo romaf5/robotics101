@@ -962,10 +962,10 @@ for k, wn in enumerate([10.0, 20.0, 40.0]):
         shoulder, elbow = np.rad2deg(np.abs(log["e"]).max(axis=0))
         qd_ref = np.array([reference(t)[1] for t in log["t"]])
         lead = -np.sum(log["e"] * qd_ref) / np.sum(qd_ref**2)        # least squares fit of  e = -lead * (reference velocity)
-        print(f"natural frequency {wn:2.0f} rad/s (omega x delay = {wn * 0.02:.1f}): largest error {shoulder:.1f}° at the shoulder, "
+        print(f"natural frequency {wn:2.0f} rad/s (ω_n × delay = {wn * 0.02:.1f}): largest error {shoulder:.1f}° at the shoulder, "
               f"{elbow:.1f}° at the elbow; the arm runs {1000 * lead:.0f} ms ahead of the reference")
     else:
-        print(f"natural frequency {wn:2.0f} rad/s (omega x delay = {wn * 0.02:.1f}): unstable, stopped at t = {log['t'][-1]:.2f} s")
+        print(f"natural frequency {wn:2.0f} rad/s (ω_n × delay = {wn * 0.02:.1f}): unstable, stopped at t = {log['t'][-1]:.2f} s")
 ax.set_ylim(-25, 25)
 finish(ax, "Shoulder tracking error with a 20 ms delay", "time (s)", "error (degrees)")
 plt.show()
