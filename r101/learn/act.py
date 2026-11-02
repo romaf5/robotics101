@@ -274,7 +274,7 @@ def load_act(path, device=None):
     """Read a save_act checkpoint: (model, normalizers, config, metrics), the model on device in eval mode."""
     path = pathlib.Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"checkpoint {path} not found; create it with: python tools/train/nb4.py {path.stem}")
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `python tools/train/nb4.py {path.stem}`")
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     shape = dict(checkpoint["config"]["model"])
     kind = shape.pop("kind")

@@ -303,7 +303,7 @@ def load_policy(path, device="cpu"):
     path = Path(path)
     if not path.is_file():
         from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
-        raise FileNotFoundError(f"{path} is missing; regenerate it with: {rebuild_command(path.name)}")
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `{rebuild_command(path.name)}`")
     return policy_from_checkpoint(torch.load(path, map_location="cpu", weights_only=True), device)
 
 

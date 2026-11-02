@@ -131,7 +131,8 @@ def train_ensemble(model, data, epochs, batch_size=256, lr=1e-3, seed=0, device=
 
     The normalisation statistics are refitted to `data` on every call, so they follow the data as it spreads to new
     states. A warm-started model sees its inputs rescaled for a moment; the training that follows adapts the
-    weights. (Measured on the swing-up: as fast as or faster than fixed physical scales or a weight-rescaling refit.)
+    weights. (Measured on the swing-up over five seeds, in real steps until the pole is held: no slower than fixed
+    physical scales on 4 of the 5, and slower on seed 0, 600 against 400.)
     """
     device = pick_device(device)
     model.to(device)
@@ -204,7 +205,7 @@ def open_loop_error(model, x0, U, true_step):
 
 
 def swingup_cost(X, U, terminal=True):
-    """The swing-up cost of tests/test_optimal.py's MPPI: quadratic, angle wrapped, goal upright at the centre."""
+    """Part 9's swing-up cost (its Q_mpc, R_mpc and Qf_mpc): quadratic, angle wrapped, goal upright at the centre."""
     Q, R = np.diag([1.0, 10.0, 0.1, 0.1]), np.array([[0.01]])
     Qf = np.diag([10.0, 100.0, 1.0, 1.0]) if terminal else np.zeros((4, 4))
     return quadratic_cost(X, U, Q, R, Qf, np.zeros(4), (1,))
@@ -225,6 +226,8 @@ def mbrl_swingup(true_step, episodes, steps_per_episode=200, seed=0, uncertainty
     Stops early after an episode that ends with at least `stop_when_upright` steps upright, if that is set.
     Runs on the CPU by default: MPPI calls the small model once per imagined step and needs every answer back in
     NumPy at once, and on a GPU that host round trip per step costs more than the arithmetic it saves.
+    Seeds torch's global random generator with `seed` (torch.manual_seed), so that the ensemble's starting weights
+    are the seed's: code that runs after it and draws from that generator draws from the seed's sequence too.
     """
     settings = {"n_samples": 256, "sigma": 4.0, "lam": 1.0, "u_limit": 20.0, **mppi_kwargs}
     device, rng = torch.device(device), np.random.default_rng(seed)
@@ -496,7 +499,7 @@ def load_worldmodel(path):
         ckpt = torch.load(path, map_location="cpu", weights_only=True)
     except FileNotFoundError:
         from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
-        raise FileNotFoundError(f"checkpoint {path} not found; regenerate it with `{rebuild_command(path)}`") from None
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `{rebuild_command(path)}`") from None
     config = dict(ckpt["config"])
     model = {"ensemble": DynamicsEnsemble, "latent": LatentModel}[config.pop("kind")](**config)
     model.load_state_dict(ckpt["state_dict"])

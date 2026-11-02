@@ -295,7 +295,7 @@ def load_generative(path, device="cpu"):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except FileNotFoundError:
         name = str(path).replace("\\", "/").split("/")[-1].removesuffix(".pt")
-        raise FileNotFoundError(f"{path} is missing; rebuild it with:  python tools/train/nb4.py {name}") from None
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `python tools/train/nb4.py {name}`") from None
     config = checkpoint["config"]
     model = Denoiser(**{k: config[k] for k in ("x_dim", "cond_dim", "hidden", "n_blocks", "time_dim")})
     model.load_state_dict(checkpoint["state_dict"])

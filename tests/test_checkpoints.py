@@ -75,15 +75,15 @@ def test_every_entry_names_its_output_metric_thresholds_and_trainer():
 def test_require_on_a_missing_name_raises_the_rebuild_message():
     with pytest.raises(FileNotFoundError) as e:
         hub.require("cartpole_nowhere.pt")
-    assert str(e.value) == ("checkpoints/cartpole_nowhere.pt is missing; rebuild it with: "
-                            "python tools/train/nb4.py cartpole_nowhere")
+    assert str(e.value) == ("checkpoints/cartpole_nowhere.pt is missing; rebuild it with "
+                            "`python tools/train/nb4.py cartpole_nowhere`")
 
 
 def test_a_stale_checkpoint_is_reported_with_the_differing_keys():
     # Review Focus 2: a file from an older configuration is reported, not silently loaded
     config, _ = nb4.read_file(hub.require("cartpole_dr.pt"))
     hub.check_config(config, {"task": "swingup", "ranges": nb4.TEST_RANGE})
-    with pytest.raises(ValueError, match=r"'ranges'.*'lr'.*rebuild it with: python tools/train/nb4\.py cartpole_dr"):
+    with pytest.raises(ValueError, match=r"'ranges'.*'lr'.*rebuild it with `python tools/train/nb4\.py cartpole_dr`"):
         hub.check_config(config, {"ranges": {"l": (0.5, 0.5)}, "lr": 3e-4, "task": "swingup"}, "cartpole_dr.pt")
 
 
@@ -853,8 +853,8 @@ def test_the_missing_file_message_names_the_registry_of_the_files_notebook(tmp_p
                           ("walker_reference.npz", "nb5.py walker_track")):  # the pair is one entry
         with pytest.raises(FileNotFoundError) as e:
             hub.require(name)
-        assert str(e.value) == f"checkpoints/{name} is missing; rebuild it with: python tools/train/{command}"
-    with pytest.raises(ValueError, match=r"rebuild it with: python tools/train/nb5\.py latent_cartpole$"):
+        assert str(e.value) == f"checkpoints/{name} is missing; rebuild it with `python tools/train/{command}`"
+    with pytest.raises(ValueError, match=r"rebuild it with `python tools/train/nb5\.py latent_cartpole`$"):
         hub.check_config({"latent": 32}, {"latent": 16}, "latent_cartpole.pt")
 
 
@@ -879,7 +879,26 @@ def test_load_policy_names_the_registry_entry_of_a_missing_policy(tmp_path):
     for name, command in (("walker_track.pt", "nb5.py walker_track"), ("walker_nominal.pt", "nb4.py walker_nominal")):
         with pytest.raises(FileNotFoundError) as e:
             load_policy(tmp_path / name)
-        assert str(e.value).endswith(f"is missing; regenerate it with: python tools/train/{command}")
+        assert str(e.value).endswith(f"is missing; rebuild it with `python tools/train/{command}`")
+
+
+def test_every_loader_words_a_missing_checkpoint_the_same_way(tmp_path, monkeypatch):
+    # one wording across the library: "<file> is missing; rebuild it with `<the registry's command>`"
+    from r101.learn.act import load_act
+    from r101.learn.adapt import load_student
+    from r101.learn.bc import load_bc
+    from r101.learn.diffusion import load_generative
+    from r101.learn.ppo import load_policy
+    from r101.learn.vla import load_vla
+    from r101.learn.worldmodel import load_worldmodel
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path)  # every file missing
+    for load, name in ((hub.require, "pick_demos.npz"), (load_policy, "walker_track.pt"), (load_act, "pick_act.pt"),
+                       (load_bc, "pick_bc.pt"), (load_generative, "pick_flow.pt"), (load_student, "cartpole_student.pt"),
+                       (load_vla, "tinyvla_flow.pt"), (load_worldmodel, "latent_cartpole.pt")):
+        with pytest.raises(FileNotFoundError) as e:
+            load(name if load is hub.require else tmp_path / name)
+        assert str(e.value).endswith(f"{name} is missing; rebuild it with `{hub.rebuild_command(name)}`"), (
+            load.__module__, str(e.value))
 
 
 def _below_the_bars(track_reward=0.5):

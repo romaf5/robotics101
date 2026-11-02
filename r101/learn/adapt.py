@@ -270,7 +270,7 @@ def load_student(path, device="cpu"):
     placeholder in its place or a damaged file is reported with the command that rebuilds it. (Whether the student
     was trained for the teacher at hand is checked by r101.learn.hub.load_student.)"""
     path = pathlib.Path(path)
-    rebuild = f"rebuild it with: python tools/train/nb4.py {path.stem}"
+    rebuild = f"rebuild it with `python tools/train/nb4.py {path.stem}`"
     if not path.is_file() or path.read_bytes()[:23] == b"version https://git-lfs":
         raise FileNotFoundError(f"{path} is missing; {rebuild}")
     try:

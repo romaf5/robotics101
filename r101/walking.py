@@ -190,11 +190,13 @@ def preview_control(zmp_ref, z_c, dt, horizon=160, Qe=1.0, R=1e-6):
 
 
 def stand(model, data, duration, kp, kd, push=None, record_fps=None, camera="track", width=480, height=360):
-    """Hold the starting pose with joint PD torques; push = (time, impulse_xyz in N·s) on the torso for 0.1 s."""
-    # Logs the torso's height, tilt (rad from vertical) and horizontal position. The run stops when the torso drops
-    # below 60% of its starting height, or the simulation diverges (counted as a fall, with "diverged" set).
-    # A fall can come seconds after a push (the joints spring back and tip the robot over its heels), so to call a
-    # push survived, run until 5 s after it: duration = push time + 5 s.
+    """Hold the starting pose with joint PD torques; push = (time, impulse_xyz in N·s) on the torso for 0.1 s.
+
+    Logs the torso's height, tilt (rad from vertical) and horizontal position. The robot has fallen, and the run
+    stops, when the torso drops below 60% of its starting height or the simulation diverges ("diverged" is then set
+    too). A fall can come seconds after a push (the joints spring back and tip the robot over its heels), so a push
+    counts as survived only if the robot is still up 5 s after it: run with duration = push time + 5 s.
+    """
     joints = model.actuator_trnid[:, 0]  # actuator i drives joint joints[i]; ctrl is its torque (r101.robots.load_g1)
     qadr, vadr = model.jnt_qposadr[joints], model.jnt_dofadr[joints]
     q_des, torso = data.qpos[qadr].copy(), model.body("torso_link").id  # the pose to hold is the one we start in

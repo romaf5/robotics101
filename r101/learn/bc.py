@@ -305,7 +305,7 @@ def load_bc(path, device=None):
     """Read a save_bc checkpoint: (policy_fn, model, normalizers, config, metrics), the network on device."""
     path = pathlib.Path(path)
     if not path.is_file():
-        raise FileNotFoundError(f"checkpoint {path} not found; create it with: python tools/train/nb4.py {path.stem}")
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `python tools/train/nb4.py {path.stem}`")
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     shape, device = checkpoint["config"]["model"], pick_device(device)
     model = MLPPolicy(shape["obs_dim"], shape["act_dim"], shape["hidden"])

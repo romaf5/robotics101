@@ -209,14 +209,14 @@ def test_save_and_load_student_round_trip(tmp_path):
     assert torch.equal(est(x), est2(x)) and config["teacher"] == "abc" and config["horizon"] == 6
     assert metrics == {"upright": 0.9}
     # the same checks and words as r101.learn.hub: missing, a git-lfs placeholder, damaged
-    with pytest.raises(FileNotFoundError, match=r"cartpole_student\.pt is missing; rebuild it with: "
-                                                r"python tools/train/nb4\.py cartpole_student"):
+    with pytest.raises(FileNotFoundError, match=r"cartpole_student\.pt is missing; rebuild it with "
+                                                r"`python tools/train/nb4\.py cartpole_student`$"):
         load_student(tmp_path / "cartpole_student.pt")
     (tmp_path / "cartpole_student.pt").write_text("version https://git-lfs.github.com/spec/v1\noid sha256:ab\n")
-    with pytest.raises(FileNotFoundError, match=r"is missing; rebuild it with: python tools/train/nb4\.py"):
+    with pytest.raises(FileNotFoundError, match=r"is missing; rebuild it with `python tools/train/nb4\.py"):
         load_student(tmp_path / "cartpole_student.pt")
     (tmp_path / "cartpole_student.pt").write_bytes(b"not a torch file at all")
-    with pytest.raises(RuntimeError, match=r"cannot be read.*rebuild it with: python tools/train/nb4\.py"):
+    with pytest.raises(RuntimeError, match=r"cannot be read.*rebuild it with `python tools/train/nb4\.py"):
         load_student(tmp_path / "cartpole_student.pt")
 
 

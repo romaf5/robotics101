@@ -192,12 +192,33 @@ def test_shipped_latent_checkpoint_imagines_the_pole_moving():
     assert isinstance(model, LatentModel) and CHECKPOINT.stat().st_size < 5e6
     check_latent_model(model)
 
+def test_the_uncertainty_penalty_changes_the_plan():
+    # The same seed with and without the penalty: episode 0 acts at random and the training after it does not use
+    # the penalty, so the two runs are identical up to the first planned step; from there they differ only if the
+    # penalty reaches the cost that MPPI weighs its samples by. (20.5 in the notebook measures what it changes: the
+    # gap between the plan as imagined and as it really runs.)
+    visited = {}
+    for weight in (0.0, 10.0):
+        states = visited[weight] = []
+        def real(x, u, states=states):
+            states.append(np.array(x, dtype=float))
+            return F1(x, u)
+        mbrl_swingup(real, 2, steps_per_episode=20, horizon=5, grad_steps=20, n_samples=32, seed=0,
+                     uncertainty_weight=weight)
+    without, with_penalty = np.array(visited[0.0]), np.array(visited[10.0])
+    assert without.shape == with_penalty.shape == (40, 4)
+    assert np.array_equal(without[:21], with_penalty[:21])          # episode 0, and the start of episode 1
+    assert np.abs(without[21:] - with_penalty[21:]).max() > 1e-3     # the first planned force differs, and so on
+
+
 @pytest.mark.slow
 def test_latent_model_trained_on_a_cpu_for_two_minutes_starts_to_track_the_pole():
     # The budget of a live cell: 800 steps of batch 16, about 2 minutes of CPU on one thread. Measured on seeds
     # 0, 1, 2: (c) 0.74 / 0.78 / 0.76 of the better static guess, (b) 0.82 / 0.87 / 0.86, while (a) still fails
-    # (1.29 to 1.45 × repeating the last frame). A frozen hanging picture scores (c) above 1.0. The shipped
-    # 3,000-step model (GPU) reaches (a) 0.59, (b) 0.46, (c) 0.17; test_shipped_latent_checkpoint_... checks it.
+    # (1.29 to 1.45 × repeating the last frame). A frozen hanging picture scores (c) 1.02 to 1.09. The limit 0.9
+    # is the midpoint between the worst seed measured (0.78) and the best frozen picture (1.02): about 0.12 from
+    # each. The shipped 3,000-step model (GPU) reaches (a) 0.59, (b) 0.46, (c) 0.17;
+    # test_shipped_latent_checkpoint_... checks it.
     r = np.random.default_rng(0)
     train = trajectories(F1, 400, 20, r)
     torch.manual_seed(0)
@@ -293,7 +314,7 @@ def test_checkpoint_round_trip(tmp_path):
         ckpt = torch.load(tmp_path / name, map_location="cpu", weights_only=True)
         assert set(ckpt) == {"state_dict", "config", "metrics"}
         assert ckpt["metrics"] == {"error": 0.5, "curve": [1.0, 2.0], "nested": {"n": 3}}
-    with pytest.raises(FileNotFoundError, match=r"latent_cartpole\.pt not found; regenerate it with "
+    with pytest.raises(FileNotFoundError, match=r"latent_cartpole\.pt is missing; rebuild it with "
                                                 r"`python tools/train/nb5\.py latent_cartpole`$"):
         load_worldmodel(tmp_path / "latent_cartpole.pt")  # missing: the registry entry that writes it
     loaded = load_worldmodel(tmp_path / "ensemble.pt")

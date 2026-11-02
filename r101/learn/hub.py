@@ -53,7 +53,7 @@ def require(name):
         with open(path, "rb") as f:
             if not f.read(len(_LFS_POINTER)).startswith(_LFS_POINTER):
                 return path
-    raise FileNotFoundError(f"checkpoints/{name} is missing; rebuild it with: {rebuild_command(name)}")
+    raise FileNotFoundError(f"checkpoints/{name} is missing; rebuild it with `{rebuild_command(name)}`")
 
 
 def plain(value):
@@ -72,7 +72,7 @@ def check_config(config, expected, name=None):
         details = "; ".join(f"{k!r}: expected {expected[k]!r}, the file has "
                             f"{repr(config[k]) if k in config else 'nothing'}" for k in differing)
         where = f"checkpoints/{name}" if name else "the checkpoint"
-        hint = f"; rebuild it with: {rebuild_command(name)}" if name else ""
+        hint = f"; rebuild it with `{rebuild_command(name)}`" if name else ""
         raise ValueError(f"{where} was written with a different configuration ({details}){hint}")
 
 
@@ -83,7 +83,7 @@ def load_checkpoint(name, expected=None):
         checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     except Exception as e:  # truncated, damaged or not a checkpoint at all
         raise RuntimeError(f"checkpoints/{name} cannot be read ({type(e).__name__}); "
-                           f"rebuild it with: {rebuild_command(name)}") from e
+                           f"rebuild it with `{rebuild_command(name)}`") from e
     check_config(checkpoint["config"], expected or {}, name)
     return checkpoint
 
@@ -135,7 +135,7 @@ def load_demos(name, expected=None):
             arrays = {k: data[k] for k in data.files}
     except Exception as e:
         raise RuntimeError(f"checkpoints/{name} cannot be read ({type(e).__name__}); "
-                           f"rebuild it with: {rebuild_command(name)}") from e
+                           f"rebuild it with `{rebuild_command(name)}`") from e
     config, metrics = (json.loads(str(arrays.pop(k))) for k in ("config", "metrics"))
     check_config(config, expected or {}, name)
     return arrays, config, metrics

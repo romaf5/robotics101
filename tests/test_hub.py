@@ -28,7 +28,7 @@ def test_require_returns_the_path_of_a_present_file(ckdir):
 def test_require_on_a_missing_file_names_the_file_and_the_command(ckdir):
     with pytest.raises(FileNotFoundError) as e:
         hub.require("cartpole_dr.pt")
-    assert str(e.value) == "checkpoints/cartpole_dr.pt is missing; rebuild it with: python tools/train/nb4.py cartpole_dr"
+    assert str(e.value) == "checkpoints/cartpole_dr.pt is missing; rebuild it with `python tools/train/nb4.py cartpole_dr`"
 
 
 def test_require_treats_a_git_lfs_placeholder_as_missing(ckdir):
@@ -122,7 +122,7 @@ def test_load_student_refuses_a_student_built_on_other_teacher_weights(ckdir):
         teacher.actor[0].weight[0, 0] += 1e-3  # a retrained teacher: the student's estimates mean nothing to it
     # another teacher's file: rebuilding the student pairs it with the shipped teacher again
     save_policy(ckdir / "other.pt", teacher, norm, {"task": "swingup"}, {})
-    with pytest.raises(ValueError, match=r"teacher_fingerprint.*rebuild it with: python tools/train/nb4\.py student"):
+    with pytest.raises(ValueError, match=r"teacher_fingerprint.*rebuild it with `python tools/train/nb4\.py student`"):
         hub.load_student("student.pt", "other.pt")
     # a teacher trained in the notebook: rebuilding the student would pair it with the shipped teacher, not this one
     with pytest.raises(ValueError) as e:

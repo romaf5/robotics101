@@ -160,7 +160,9 @@ def random_shift(image, max_shift, generator):
 # ---------------------------------------------------------------------------------------------------------------
 
 def time_embedding(t, dim):
-    """Sinusoidal features (B, dim) of times t (B,) in [0, 1]. Mirrors r101.learn.diffusion.time_embedding (Part 18)."""
+    """Sinusoidal features (B, dim) of times t (B,) in [0, 1]: sin and cos of t at dim/2 frequencies spaced
+    geometrically from 1 to 1000. The same idea as Part 18's r101.learn.diffusion.time_embedding at other frequencies
+    (that one takes 1000 t at frequencies from 1 down to 1/10000); each model keeps the features it was trained with."""
     freqs = torch.exp(torch.linspace(0.0, np.log(1000.0), dim // 2, device=t.device))
     angles = t[:, None].float() * freqs[None]
     return torch.cat([angles.sin(), angles.cos()], dim=1)
@@ -641,7 +643,7 @@ def load_vla(path, device=None):
     """(model in eval mode, metrics) from a checkpoint written by save_vla; device=None means the CPU."""
     if not pathlib.Path(path).exists():
         from r101.learn.hub import rebuild_command  # the registry entry that writes a file of that name
-        raise FileNotFoundError(f"the checkpoint {path} is missing; rebuild it with `{rebuild_command(path)}`")
+        raise FileNotFoundError(f"{path} is missing; rebuild it with `{rebuild_command(path)}`")
     saved = torch.load(path, map_location="cpu", weights_only=True)
     model = TinyVLA(**saved["config"])
     model.load_state_dict(saved["state_dict"])
