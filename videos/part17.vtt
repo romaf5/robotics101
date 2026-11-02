@@ -249,14 +249,14 @@ A chunk commits to a plan. Executing plans removed the stall here, and
 at a fork, a chunk needs a sampled latent to choose the way.
 
 63
-00:04:14.133 --> 00:04:17.445
+00:04:14.160 --> 00:04:17.472
 Like cloning, a chunk policy here is handed the
 
 64
-00:04:17.545 --> 00:04:21.147
+00:04:17.572 --> 00:04:21.174
 simulator's state; a camera comes in Part 19. Next,
 
 65
-00:04:21.247 --> 00:04:25.721
+00:04:21.274 --> 00:04:25.748
 diffusion and flow policies represent many answers another way.
 
