@@ -45,8 +45,8 @@ training call alone; "total" adds the evaluation. The machine's load decides the
 load average of 14-25, the follow-up round's at 55-60 (32 cores), and the same work took about twice as long; the
 four files of step two were rebuilt once more at 35-45, only to store more metrics (same weights). The times are
 those of the shipped files where they were rebuilt, with earlier ones beside them; read them as where a run falls
-against the budget, not as what a laptop takes. No GPU time is given: the machine's only GPU drives its owner's
-display and must not be used.
+against the budget, not as what a laptop takes. No GPU time is given: every file of notebook 4 was trained on the
+CPU.
 
 | Entry | Output | Metric | Brief's threshold | Registry threshold | Measured (shipped seed) | Seed | Wall time on the CPU, 2 threads: train / total | CPU seconds, total |
 |---|---|---|---|---|---|---|---|---|
@@ -341,8 +341,8 @@ seeds, is refused about one time in 300 (normal approximation).
 | `pick_size_control` | `pick_size_control.pt` (metrics only) | Part 18's size control, seeds 0-7: cloning with a network the size of the single-step flow denoiser (926 × 926; 8,019 and 2,673 steps) beside cloning's own (the curve's eight networks at 300): the wide network's mean stall rate | (new in fix round 3; until then measured inside `pick_flow`) | — | wide stalled mean ≥ 0.1 (below) | stalled, mean (range over seeds): wide 0.25 (0.03-0.44), short 0.19 (0.11-0.31), small 0.16 (0.04-0.24) | 0 (seeds 0-7) | 882,482 (wide, short); 72,452 (small) | 8,019; 2,673; 8,019 | wide 8 × 136-222 / 257-340; short 8 × 38-76 / 77-114; small: the curve's | 2189 / 3429 (16 networks trained and evaluated; the 8 small ones taken from `pick_bc_curve.pt`) |
 | `pick_flow` | `pick_flow.pt` | flow (256 wide, 5,000 steps), 10 Euler steps, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.85 | 1.00; stalled 0.00 | 0 | 912,448 | 5,000 | 111 / 222 | 601 / 801 (two models: the policy and its single-step control; the size control is copied from `pick_size_control.pt`, not trained) |
 
-Every number above was measured; no time is from a GPU (the machine's only GPU drives its owner's display and must
-not be used). **Where the files come from:** every file is the output of the registry's current code. All thirteen
+Every number above was measured; no time is from a GPU (every file of notebook 4 was trained on the CPU).
+**Where the files come from:** every file is the output of the registry's current code. All thirteen
 were written by `nb4.py <entry> --out <a scratch directory>` (the shipped seed, 2 threads) and copied into
 `checkpoints/`: `reach_bc`, `reach_diffusion` and `reach_flow` in fix round 1 (2026-10-12), `reach_chunk`,
 `pick_bc_20` and `pick_diffusion` in fix round 2 (the same day; the code that writes these six has not changed
