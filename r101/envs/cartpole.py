@@ -140,7 +140,7 @@ class BatchedCartPole:
         if self.task == "swingup":
             up = (1 + torch.cos(theta)) / 2  # 1 upright, 0 hanging
             centred = (1 - (p / self.x_limit) ** 2).clamp(min=0.0)  # 1 at the centre, 0 at the ends of the rail
-            reward = 0.04 + 0.96 * up * centred * (1 - 0.001 * a**2)  # in [0.04, 1]: ending early never pays
+            reward = 0.04 + 0.96 * up * centred * (1 - 0.001 * a**2)  # in [0.04, 1]: every step on the rail earns some
         else:
             reward = torch.ones_like(p)
             terminated = terminated | (theta.abs() > 0.4)  # the pole has fallen
