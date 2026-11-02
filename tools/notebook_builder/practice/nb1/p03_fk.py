@@ -93,8 +93,8 @@ millimetre. Find out which joints that error comes from. Write `encoder_sensitiv
 
 * **Receives** a `Chain`, a configuration `q`, and an encoder offset in degrees.
 * **Returns** an array with one number per joint: how far, **in millimetres**, the chain's tip moves when that
-  joint alone reads `offset_deg` more than it should, as the straight distance between its two positions (the
-  tip's position only, not its orientation).
+  joint alone reads `offset_deg` more than it should, as the straight-line distance between the tip's two positions
+  (its position only, not its orientation).
 
 Measure it with `fk` (`jacobian` is disabled while your function runs). Then look at the numbers for the Panda at
 `PANDA_HOME`: which joint is worst, and why does joint 7 cost nothing there?
@@ -155,11 +155,12 @@ def _tests(fn):
     got = np.asarray(call(chain, q, 0.5), dtype=float)
     if not np.allclose(got, want, rtol=1e-6, atol=1e-9) and np.allclose(got, want, rtol=1e-4) and \
             np.all(got >= want - 1e-9):
+        ppm = 1e6 * np.max((got - want)[want > 0] / want[want > 0])
         raise AssertionError(
-            f"at another pose, 0.5°: the tip moves by {mm(want)} mm; you return {mm(got)} mm, a few millionths "
-            "more. That is the length of the arc the tip would travel (its distance from the axis times the angle), "
-            "or a linear estimate of the move (a Jacobian column times the angle), which is the same: the tests "
-            "want the straight distance between the two positions of the tip that fk gives")
+            f"at another pose, 0.5°: the tip moves by {mm(want)} mm; you return {mm(got)} mm, about {ppm:.0f} parts "
+            "per million more. That is the length of the arc the tip would travel (its distance from the axis times "
+            "the angle), or a linear estimate of the move (a Jacobian column times the angle), which is the same: "
+            "the tests want the straight-line distance between the tip's two positions that fk gives")
     assert np.allclose(got, want, rtol=1e-6, atol=1e-9), (
         f"at another pose, 0.5°: the tip moves by {mm(want)} mm; you return {mm(got)} mm")
 """,

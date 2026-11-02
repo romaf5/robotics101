@@ -369,9 +369,10 @@ letters are the same (proper Euler angles, such as `"zxz"`).
 * `lock_angles(order)`, in the same cell, **returns** the values of the middle angle b in $[-\pi, \pi)$ at which
   $E$ loses rank, sorted.
 
-The tests check $E$ against finite differences of $R$ (the method of 2.4) for every order, with `log_so3`
-disabled while your functions run and the rotations `euler_rate_map` builds counted (`rotx` and the like, by
-whatever name it calls them): derive $E$, do not difference $R$. Before you run them, guess where `"zxz"` locks.
+The tests check $E$ against finite differences of $R$ (the method of 2.4) for every order. While your functions
+run, `log_so3` is disabled and the tests watch the rotations `euler_rate_map` builds (`rotx` and the like, by
+whatever name it calls them): a derivation turns by a, b and c themselves, a difference by nudged angles such as
+a + 1e-7. Derive $E$, do not difference $R$. Before you run them, guess where `"zxz"` locks.
 """,
     r"""
 def euler_rate_map(order, angles):
@@ -404,27 +405,58 @@ def _tests(fn):
         raise AssertionError("log_so3 is disabled while your functions run: derive E from the axes the three "
                              "angles turn about, instead of differencing R")
 
-    builders = {g.__code__ for g in (G.rotx, G.roty, G.rotz, G.exp_so3, G.rpy_to_R, G.R_from_quat)}
-    built, log_code = {"rotations": 0, "log_so3": 0}, G.log_so3.__code__
+    # The rotation builders of r101 and the names of what they turn by: rotx's a, exp_so3's w, ...
+    builders = {G.rotx.__code__: ("a",), G.roty.__code__: ("a",), G.rotz.__code__: ("a",), G.exp_so3.__code__: ("w",),
+                G.rpy_to_R.__code__: ("roll", "pitch", "yaw"), G.R_from_quat.__code__: ("q",)}
+    built, log_code = {"nudged": 0, "first": None, "log_so3": 0}, G.log_so3.__code__
+    given = []                             # a, b, c while euler_rate_map runs; empty while lock_angles runs
+
+    def turns(frame):                      # the angles the rotation being built turns by (complex for a complex step)
+        values = [np.asarray(frame.f_locals[name]) for name in builders[frame.f_code]]
+        if any(np.iscomplexobj(x) and np.any(x.imag != 0) for x in values):
+            return [complex(np.ravel(values[0])[0])]
+        values = [np.asarray(x.real, dtype=float).ravel() for x in values]
+        if frame.f_code is G.exp_so3.__code__:
+            return [np.linalg.norm(values[0])]
+        if frame.f_code is G.R_from_quat.__code__:
+            return [2 * np.arctan2(np.linalg.norm(values[0][1:]), abs(values[0][0]))]
+        return list(np.concatenate(values))
+
+    def nudged(frame):                     # the first angle that is none of +-a, +-b, +-c (mod 2 pi) and the given
+        try:                               # angle nearest to it, or None: a derivation turns by a, b and c themselves
+            g = np.asarray(given, dtype=float)
+            for x in turns(frame):
+                off = np.minimum(np.abs((np.real(x) - g + np.pi) % (2 * np.pi) - np.pi),
+                                 np.abs((np.real(x) + g + np.pi) % (2 * np.pi) - np.pi))
+                if np.iscomplexobj(x) or not np.any(off <= 1e-12):
+                    return x, int(np.argmin(off))
+        except Exception:                  # an argument that is no angle: rotx and the like will say so themselves
+            pass
+        return None
 
     def tally(frame, event, arg):          # a rotation built or log_so3 called by your code (not r101), by any name
         if event == "call" and frame.f_back is not None and \
                 not frame.f_back.f_globals.get("__name__", "").startswith("r101"):
-            if frame.f_code in builders:
-                built["rotations"] += 1
+            if frame.f_code in builders and len(given):
+                where = nudged(frame)
+                if where is not None:
+                    built["nudged"] += 1
+                    built["first"] = built["first"] or where
             elif frame.f_code is log_code:
                 built["log_so3"] += 1
 
-    def call(f, *args):                    # the learner's function, log_so3 disabled, the rotations it builds counted
+    def call(f, *args):                    # the learner's function, log_so3 disabled, the rotations it builds watched
         had, saved = "log_so3" in globals(), (G.log_so3, globals().get("log_so3"))
         G.log_so3 = globals()["log_so3"] = forbidden
-        built.update(rotations=0, log_so3=0)
+        built.update(nudged=0, first=None, log_so3=0)
+        given[:] = np.asarray(args[1], dtype=float).ravel() if f is fn else []
         profile = sys.getprofile()
         sys.setprofile(tally)
         try:
             result = f(*args)
         finally:
             sys.setprofile(profile)
+            given.clear()
             G.log_so3 = saved[0]
             if had:
                 globals()["log_so3"] = saved[1]
@@ -433,9 +465,12 @@ def _tests(fn):
         if built["log_so3"]:
             raise AssertionError("log_so3 is disabled while your functions run, by any name: derive E from the axes "
                                  "the three angles turn about, instead of differencing R")
-        if f is fn and built["rotations"] > 6:
-            raise AssertionError(f"euler_rate_map built {built['rotations']} rotations (rotx, roty, rotz and the like) "
-                                 "for one E: that is differencing R, not a derivation, which needs two or three")
+        if built["nudged"] >= 3:
+            x, k = built["first"]
+            raise AssertionError(
+                f"euler_rate_map built {built['nudged']} rotations at angles other than the a, b, c it was given (the "
+                f"first turns by {x:.12g}, where {'abc'[k]} = {args[1][k]:.12g}): that is differencing R, not a "
+                "derivation, which turns by a, b and c themselves")
         return result
 
     order, angles, rates = "yzx", np.array([0.4, -0.7, 1.1]), np.array([0.3, 0.8, -0.5])

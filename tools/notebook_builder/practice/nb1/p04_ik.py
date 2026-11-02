@@ -336,10 +336,11 @@ rotation vector $\delta$, in world axes, takes the orientation $R$ to $\exp(\del
 turn by the angle $\theta$ about the unit axis $\hat u$ is $[\cos\frac{\theta}{2},\ \sin\frac{\theta}{2}\,\hat u]$,
 and `quat_mul` composes quaternions.
 
-The tests compare your matrix with finite differences of the quaternion on the Panda, with `numeric_jacobian`
-disabled and the calls your code makes to `fk`, `quat_from_R` and `exp_so3` counted, by whatever name it calls
-them: derive it. One of their poses holds the hand at a pitch of 90°, where roll, pitch and yaw lock (2.4): see
-whether anything goes wrong there.
+The tests compare your matrix with finite differences of the quaternion on the Panda. They disable
+`numeric_jacobian` and watch your code, by whatever name it calls the tools, for the marks of a difference: `fk` at
+joint angles a small step away from `q`, `quat_from_R` of an orientation a small turn away from the hand's, `exp_so3`
+more than three times. Derive it. One of their poses holds the hand at a pitch of 90°, where roll, pitch and yaw
+lock (2.4): see whether anything goes wrong there.
 """,
     r"""
 def quaternion_jacobian(chain, q):
@@ -360,20 +361,42 @@ def _tests(fn):
     wants = [numeric_jacobian(hand_quat, q) for q in poses]     # finite differences, before your function runs
     watched = {K.fk.__code__: "fk", G.quat_from_R.__code__: "quat_from_R", G.exp_so3.__code__: "exp_so3",
                K.numeric_jacobian.__code__: "numeric_jacobian"}
-    count = dict.fromkeys(watched.values(), 0)
+    count, first, here = dict.fromkeys(watched.values(), 0), {}, {}     # here: q and the hand's R while yours runs
+
+    def stepped(name, frame):              # fk at joint angles a small step from q: how far, joint by joint (mod 2 pi);
+        try:                               # quat_from_R of an R a small turn from the hand's: by what angle; else None
+            if name == "fk":
+                x = np.asarray(frame.f_locals["q"], dtype=float)
+                off = np.abs((x - here["q"] + np.pi) % (2 * np.pi) - np.pi)
+                return off if 1e-12 < off.max() < 0.5 else None    # not q itself, and near enough to difference
+            M, R = np.asarray(frame.f_locals["R"], dtype=float), here["R"]
+            if min(np.abs(M - R).max(), np.abs(M - R.T).max()) <= 1e-12:
+                return None                # the hand's own orientation, or its inverse
+            turn = 2 * np.arcsin(min(1.0, np.linalg.norm(M - R) / np.sqrt(8)))
+            return turn if turn < 0.5 else None        # only a small turn away from the hand's makes a difference
+        except Exception:                  # no joint angles or no 3 x 3 matrix: fk and quat_from_R will say so
+            return None
 
     def tally(frame, event, arg):          # a call of a watched tool made by your code (not inside r101), any name
         if event == "call" and frame.f_code in watched and frame.f_back is not None and \
                 not frame.f_back.f_globals.get("__name__", "").startswith("r101"):
-            count[watched[frame.f_code]] += 1
+            name = watched[frame.f_code]
+            if name in ("fk", "quat_from_R"):
+                away = stepped(name, frame)
+                if away is None:
+                    return                 # fk at q, quat_from_R of the hand's orientation: no difference there
+                first.setdefault(name, away)
+            count[name] += 1
 
     def forbidden(*args, **kwargs):
         raise AssertionError("numeric_jacobian is disabled here: derive the quaternion's rate from jacobian's omega")
 
-    def call(q):                                          # your function, numeric_jacobian disabled, its calls counted
+    def call(q):                                          # your function, numeric_jacobian disabled, its calls watched
         had, saved = "numeric_jacobian" in globals(), (K.numeric_jacobian, globals().get("numeric_jacobian"))
         K.numeric_jacobian = globals()["numeric_jacobian"] = forbidden
         count.update(dict.fromkeys(count, 0))
+        first.clear()
+        here.update(q=np.asarray(q, dtype=float), R=K.fk(chain, q)[1][:3, :3])
         profile = sys.getprofile()
         sys.setprofile(tally)
         try:
@@ -393,10 +416,25 @@ def _tests(fn):
     if count["numeric_jacobian"]:
         raise AssertionError("numeric_jacobian is disabled here, by any name: derive the quaternion's rate from "
                              "jacobian's omega")
-    if count["fk"] > 3 or count["quat_from_R"] > 3 or count["exp_so3"] > 3:
-        raise AssertionError(f"your function called fk {count['fk']} times, quat_from_R {count['quat_from_R']} times "
-                             f"and exp_so3 {count['exp_so3']} times: that is finite differences, not a derivation. "
-                             "One fk for the hand's quaternion and one jacobian for omega are all it needs")
+    many = lambda n, thing: f"a {thing}" if n == 1 else f"{n} {thing}s"
+    over = []                                             # only the tools that look like a difference, each once
+    if count["fk"]:
+        off = first["fk"]
+        moved = np.flatnonzero(off > 1e-12)
+        how = (f"joint {moved[0] + 1} moved by {off[moved[0]]:.0e}" if len(moved) == 1 else
+               f"{len(moved)} joints moved, by up to {off.max():.0e}")
+        over.append(f"called fk at {many(count['fk'], 'configuration')} a small step away from the q it was given "
+                    f"(the first with {how})")
+    if count["quat_from_R"]:
+        over.append(f"took quat_from_R of {many(count['quat_from_R'], 'orientation')} a small turn away from the "
+                    f"hand's (the first {first['quat_from_R']:.0e} rad away)")
+    if count["exp_so3"] > 3:
+        over.append(f"called exp_so3 {count['exp_so3']} times")
+    if over:
+        raise AssertionError(f"your function {', '.join(over[:-1]) + ' and ' if len(over) > 1 else ''}{over[-1]}: "
+                             "that suggests finite differences, a small step and a difference quotient, not a "
+                             "derivation. One fk at q, for the hand's quaternion, and one jacobian, for omega, are "
+                             "all it needs")
     want = wants[0]
     if np.allclose(got, 2 * want, atol=1e-5):
         raise AssertionError("twice too large: a quaternion holds half the angle it turns by, so its rate is half "
@@ -679,7 +717,8 @@ def _tests(fn):
                 f"the hand drifted by up to {1000 * moved.max():.2f} mm and {np.rad2deg(turned.max()):.3f}°, though "
                 "the drift does not build up (a correction is there): the steps are too large for the hand to hold "
                 "still. Is each step gain times J_e.T d / |d|, the gradient of the distance itself, neither squared "
-                "nor normalised?")
+                "nor normalised? And is the projection exact, I - J+ J with np.linalg.pinv, without damping? A damped "
+                "inverse lets part of every step reach the hand")
 
     for offset, first in (([0.0, 0.12, 0.0], 0.031503249), ([0.05, -0.1, 0.05], 0.025722295)):
         obstacle = elbow(PANDA_HOME) + offset                   # first: the length of the first step (offline)
