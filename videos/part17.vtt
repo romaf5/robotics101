@@ -197,66 +197,82 @@ Hold one z for the whole episode instead, and the
 plans agree: ensembling succeeds again, ninety-three times in a hundred.
 
 50
-00:03:15.433 --> 00:03:19.883
+00:03:15.433 --> 00:03:19.719
 Back to the arm. On pick and place, the observation names the cube
 
 51
-00:03:19.983 --> 00:03:24.364
+00:03:19.819 --> 00:03:24.038
 and the zone, so there is no hidden fork. Part 16's cloned policy
 
 52
-00:03:24.464 --> 00:03:29.397
-fails mostly by stalling: the hand hovers over the cube and never closes.
+00:03:24.138 --> 00:03:28.823
+fails mostly by stalling: the hand stops over the cube, its open fingers
 
 53
-00:03:29.500 --> 00:03:33.989
-ACT, on the same demonstrations, never stalls. Neither does a plain
+00:03:28.923 --> 00:03:33.741
+already around it, about a centimetre above where the teacher closes them.
 
 54
-00:03:34.089 --> 00:03:38.442
-chunk regressor that executes eight steps of each plan, while the
+00:03:33.833 --> 00:03:37.113
+Part 16 found the fault in the motion, not the grip:
 
 55
-00:03:38.542 --> 00:03:42.484
-same regressor planning a new chunk at every step stalls in
+00:03:37.213 --> 00:03:41.338
+when the teacher decides the grip, success does not improve; when
 
 56
-00:03:42.584 --> 00:03:46.800
-nearly every episode. Executing a plan is what cures the stall.
+00:03:41.438 --> 00:03:44.653
+the teacher moves the hand, it succeeds every time.
 
 57
-00:03:47.700 --> 00:03:51.184
-And the latent is not what helps here: with the paper's
+00:03:44.733 --> 00:03:49.223
+ACT, on the same demonstrations, never stalls. Neither does a plain
 
 58
-00:03:51.284 --> 00:03:54.899
-weight, the collapsed ACT does at least as well. ACT also
+00:03:49.323 --> 00:03:53.675
+chunk regressor that executes eight steps of each plan, while the
 
 59
-00:03:54.999 --> 00:03:58.679
-succeeds more often than cloning usually does, but it is a
+00:03:53.775 --> 00:03:57.717
+same regressor planning a new chunk at every step stalls in
 
 60
-00:03:58.779 --> 00:04:02.720
-bigger network, trained for longer, and its motion is jerkier.
+00:03:57.817 --> 00:04:02.033
+nearly every episode. Executing a plan is what cures the stall.
 
 61
-00:04:04.600 --> 00:04:09.216
-A chunk commits to a plan. Executing plans removed the stall here, and
+00:04:02.933 --> 00:04:06.417
+And the latent is not what helps here: with the paper's
 
 62
-00:04:09.316 --> 00:04:13.260
-at a fork, a chunk needs a sampled latent to choose the way.
+00:04:06.517 --> 00:04:10.132
+weight, the collapsed ACT does at least as well. ACT also
 
 63
-00:04:14.160 --> 00:04:17.472
-Like cloning, a chunk policy here is handed the
+00:04:10.232 --> 00:04:13.912
+succeeds more often than cloning usually does, but it is a
 
 64
-00:04:17.572 --> 00:04:21.174
-simulator's state; a camera comes in Part 19. Next,
+00:04:14.012 --> 00:04:17.953
+bigger network, trained for longer, and its motion is jerkier.
 
 65
-00:04:21.274 --> 00:04:25.748
+00:04:19.833 --> 00:04:24.450
+A chunk commits to a plan. Executing plans removed the stall here, and
+
+66
+00:04:24.550 --> 00:04:28.493
+at a fork, a chunk needs a sampled latent to choose the way.
+
+67
+00:04:29.366 --> 00:04:32.678
+Like cloning, a chunk policy here is handed the
+
+68
+00:04:32.778 --> 00:04:36.381
+simulator's state; a camera comes in Part 19. Next,
+
+69
+00:04:36.481 --> 00:04:40.954
 diffusion and flow policies represent many answers another way.
 
