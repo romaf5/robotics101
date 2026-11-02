@@ -510,11 +510,11 @@ map_fixes = [  # method, as built, long pole as designed, the fix, long pole aft
      "learn again, 1 s", map_mbrl_runs["pole 50 % longer, learned again, 1 s"])]
 short = lambda r: f"{r['held'].sum()}/{len(r['held'])} ({r['angle'].sum()}/{len(r['held'])})"
 print(f"\nheld of episodes (angle held of episodes, ignoring the rail)")
-print(f"{'method':18s}{'pole as built':>15s}{'pole 50 % longer':>18s}   {'the fix':22s}{'after it':>10s}")
+print(f"{'method':18s}{'pole as built':>15s}{'pole 50 % longer':>18s}   {'the fix':26s}{'after it':>14s}")
 for name, built, longer, fix, after in map_fixes:
-    print(f"{name:18s}{short(built):>15s}{short(longer):>18s}   {fix:22s}{short(after) if after else '':>10s}")
+    print(f"{name:18s}{short(built):>15s}{short(longer):>18s}   {fix:26s}{short(after) if after else '':>14s}")
 control = map_mppi_runs["pole 50 % longer, true model, 0.6 s"]
-print(f"{'':18s}{'':15s}{'':18s}   {'(MPPI, true model, 0.6 s)':22s}{short(control):>10s}")
+print(f"{'':18s}{'':15s}{'':18s}   {'(MPPI, true model, 0.6 s)':26s}{short(control):>14s}")
 """))
 
 CELLS.append(code(r"""
@@ -561,7 +561,7 @@ CELLS.append(md(r"""
   "angle" count is full) but drive the cart past the rail: each new plan corrects the angle, and the cost they plan
   with cares little about where the cart goes.
 * **Every fix has a price, and a different one.** The derived methods need the new pole *measured* (system
-  identification, Part 15); re-planning then costs seconds of computation and no data. MPPI only needs the true
+  identification, Part 15); re-planning then costs a few thousand model steps and no data. MPPI only needs the true
   model swapped in. PPO's fix needs no measurement at all, but it was paid for in advance: more than twice the
   training steps, over a whole family of poles. The model-based learner measures by acting, learning again from a few
   hundred real steps; but first it needed a longer horizon. MPPI with the *true* model, planning 0.6 s ahead as Part
@@ -873,8 +873,8 @@ line yourself.
 CELLS.append(md(r"""
 ## 22.6 Reading list
 
-One or two places to go deeper for each Part, written in November 2026. Every entry was checked by web lookup against
-the paper's own page or its arXiv listing (title, first author and year), or for a book against its publisher's
+One or two places to go deeper for each Part, written in November 2026. Every entry was checked by web lookup (title,
+first author and year) against its arXiv listing or its publisher's record, and a book against its publisher's
 listing. Entries that could not be confirmed were left out.
 
 | Part | Title | Authors, year | Where |
@@ -985,7 +985,7 @@ CELLS += quiz_cells("22.6",
     "works form its region of attraction, and outside it the optimal gain fails. In 22.2 the same LQR, started from "
     "hanging, held only a few episodes, by luck. Optimality is a statement about a model. The gain multiplies all "
     "four components, speeds included, and the weights in Q decide how it trades them, not where the linear model is "
-    "valid.", shuffle=1)
+    "valid.", shuffle=5)
 
 CELLS += quiz_cells("22.7",
     "MPC computes an open-loop plan at every step: a list of forces that does not look at the state. Why is the "
@@ -1101,7 +1101,7 @@ CELLS += quiz_cells("22.14",
     "every step (Part 21, where the reference was the walker's own gait, slowed down). Motion capture records "
     "positions, not torques, and a robot's masses differ from a person's, so the motion must be retargeted and the "
     "torques found by learning. The policy still learns by trials in simulation, millions of them. And a person's "
-    "motion is feasible for a person's body; a robot with other limits may not be able to follow it.", shuffle=1)
+    "motion is feasible for a person's body; a robot with other limits may not be able to follow it.", shuffle=5)
 
 CELLS.append(code(r"""
 score()

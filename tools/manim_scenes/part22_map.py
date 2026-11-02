@@ -292,7 +292,9 @@ class Part22(R101Scene):
         for box, parts in FILLED.items():                         # derived (and both) on one row, learned below
             rows = [[p for p in parts if HOW[p] != "learned"], [p for p in parts if HOW[p] == "learned"]]
             grid = VGroup(*[VGroup(*[tally(HOW[p]) for p in row]).arrange(RIGHT, buff=0.05) for row in rows])
-            grid.arrange(DOWN, buff=0.06).next_to(D.boxes[box], DOWN, buff=0.12)
+            grid.arrange(DOWN, buff=0.06)
+            side = {"estimate": LEFT, "control": RIGHT}.get(box, DOWN)    # clear of the arrows between the boxes
+            grid.next_to(D.boxes[box], side, buff=0.12)
             for row, drawn in zip(rows, grid):
                 for p, sq in zip(row, drawn):
                     squares[box, p] = sq
@@ -382,7 +384,7 @@ class Part22(R101Scene):
             g = VGroup()
             for i, (v, x) in enumerate(zip(values, xs)):
                 h = decade * np.log10(v) if v > 0 else 0.0
-                bar = Rectangle(width=0.5, height=max(h, 1e-3)).set_stroke(width=0)
+                bar = Rectangle(width=0.45, height=max(h, 1e-3)).set_stroke(width=0)
                 bar.set_fill(colour, 0.85 if v > 0 else 0.0)
                 bar.move_to([x + dx, base + h / 2, 0])
                 text = compact(v) if v > 0 else "0"
@@ -393,8 +395,8 @@ class Part22(R101Scene):
                 g.add(VGroup(bar, num))
             return g
 
-        grey = bars(before, -0.34, REF_C, before_note)
-        orange = bars(during, 0.34, EMPH)
+        grey = bars(before, -0.42, REF_C, before_note)
+        orange = bars(during, 0.42, EMPH)
         key = VGroup(VGroup(Square(0.22).set_fill(REF_C, 0.85).set_stroke(width=0),
                             label("paid before acting: steps", size=28, color=INK)).arrange(RIGHT, buff=0.15),
                      VGroup(Square(0.22).set_fill(EMPH, 0.85).set_stroke(width=0),
@@ -410,8 +412,8 @@ class Part22(R101Scene):
         with self.say("LQR and iLQR pay once, in model steps, and then decide with a few multiplications.") as tr:
             self.play(*[GrowFromEdge(grey[i], DOWN) for i in (0, 1)], FadeIn(orange[0]), FadeIn(orange[1]), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration()))
-        with self.say("MPPI pays nothing in advance, and almost thirteen thousand model steps at every "
-                      "decision.") as tr:
+        with self.say("MPPI is the opposite: it pays nothing in advance, and almost thirteen thousand model steps "
+                      "at every single decision.") as tr:
             self.play(FadeIn(grey[2]), GrowFromEdge(orange[2], DOWN), run_time=1.6)
             self.wait(max(0.1, tr.get_remaining_duration()))
         with self.say("PPO paid one and a half million simulated steps before its first good decision, then one small "
@@ -505,7 +507,8 @@ class Part22(R101Scene):
             colour = INK if how == "derived" else LEARN_C
             dot = Dot([0, y, 0], radius=0.07, color=colour)
             year_tag = label(str(year), size=26, color=MUTED)
-            name = T(what, size=28, color=colour)
+            name = (MathTex(r"\pi_0", font_size=40, color=colour) if what == "π0"   # the model's name, typeset
+                    else T(what, size=28, color=colour))
             if how == "derived":
                 year_tag.next_to(dot, RIGHT, buff=0.2)
                 name.next_to(dot, LEFT, buff=0.25)

@@ -1,0 +1,242 @@
+WEBVTT
+
+1
+00:00:03.100 --> 00:00:08.460
+Twenty-one parts ago, this course drew a loop: sense, estimate, plan, control,
+
+2
+00:00:08.560 --> 00:00:12.240
+act. Every part since then has built one of its boxes.
+
+3
+00:00:12.333 --> 00:00:15.918
+Some from equations, some from data. So for your next robot,
+
+4
+00:00:16.018 --> 00:00:19.481
+which boxes should you derive, and which should you learn?
+
+5
+00:00:21.166 --> 00:00:23.978
+Here is the loop again, with a square under a
+
+6
+00:00:24.078 --> 00:00:27.214
+box for every part that filled it. First the model
+
+7
+00:00:27.314 --> 00:00:31.290
+in the middle was derived: transforms, kinematics and dynamics.
+
+8
+00:00:31.500 --> 00:00:35.512
+Then control, planning, estimation and sensing were derived,
+
+9
+00:00:35.612 --> 00:00:38.048
+each from a model someone wrote down.
+
+10
+00:00:38.116 --> 00:00:42.596
+From Part 14 on, networks learned them instead: policies for plan
+
+11
+00:00:42.696 --> 00:00:46.612
+and control, a model that reads pixels and words, a model
+
+12
+00:00:46.712 --> 00:00:50.064
+of the world in the middle, and Part 21 did both.
+
+13
+00:00:50.550 --> 00:00:54.309
+Every box but act, which is the motors and the world, has
+
+14
+00:00:54.409 --> 00:00:58.642
+now been built both ways. Deriving or learning is not one choice
+
+15
+00:00:58.742 --> 00:01:01.418
+for a robot. It is a choice for each box.
+
+16
+00:01:01.516 --> 00:01:06.344
+And learned systems merge boxes. A policy trained by reinforcement
+
+17
+00:01:06.444 --> 00:01:10.152
+or by imitation is plan and control in one network.
+
+18
+00:01:10.250 --> 00:01:13.726
+A vision-language-action model fuses four boxes, from
+
+19
+00:01:13.826 --> 00:01:15.886
+the camera to the motor command.
+
+20
+00:01:17.583 --> 00:01:21.678
+Now one task, the cart-pole swing-up, solved four ways, with
+
+21
+00:01:21.778 --> 00:01:25.384
+LQR's balance beside them. Put them on one axis, from
+
+22
+00:01:25.484 --> 00:01:28.811
+derived to learned, and count what each one pays.
+
+23
+00:01:28.911 --> 00:01:32.099
+LQR and iLQR pay once, in model steps,
+
+24
+00:01:32.199 --> 00:01:35.819
+and then decide with a few multiplications.
+
+25
+00:01:35.911 --> 00:01:39.749
+MPPI is the opposite: it pays nothing in advance, and
+
+26
+00:01:39.849 --> 00:01:44.355
+almost thirteen thousand model steps at every single decision.
+
+27
+00:01:44.444 --> 00:01:48.520
+PPO paid one and a half million simulated steps before its
+
+28
+00:01:48.620 --> 00:01:52.984
+first good decision, then one small network call per decision.
+
+29
+00:01:53.078 --> 00:01:56.991
+The model-based learner needed only five hundred real steps,
+
+30
+00:01:57.091 --> 00:02:00.068
+the only method that never used equations or a
+
+31
+00:02:00.168 --> 00:02:03.346
+simulator, and it pays at every decision instead.
+
+32
+00:02:06.044 --> 00:02:09.496
+On the pole as built, all four swing it up and hold it.
+
+33
+00:02:11.044 --> 00:02:13.301
+Now make the pole half as long again,
+
+34
+00:02:13.401 --> 00:02:15.912
+and keep every method as it was designed.
+
+35
+00:02:16.311 --> 00:02:20.650
+The fixed plan cannot follow this pole, and its cart chases it off the
+
+36
+00:02:20.750 --> 00:02:25.342
+track. PPO's policy is past its cliff, and its pole falls again and again.
+
+37
+00:02:25.442 --> 00:02:29.971
+The two planners keep the pole up, because they plan again from what they
+
+38
+00:02:30.071 --> 00:02:33.395
+measure, but their carts run past the end of the rail.
+
+39
+00:02:34.095 --> 00:02:38.181
+Each failure has a fix, at its own price. Measure the pole and
+
+40
+00:02:38.281 --> 00:02:42.501
+plan again. Give MPPI the true model. Train PPO on poles of many
+
+41
+00:02:42.601 --> 00:02:47.227
+lengths, at more than twice the steps. Or let the learner learn again,
+
+42
+00:02:47.327 --> 00:02:51.683
+from seven hundred and fifty real steps, with a longer look ahead.
+
+43
+00:02:51.762 --> 00:02:55.142
+And all four hold the long pole, inside the rail.
+
+44
+00:02:58.562 --> 00:03:02.046
+The field moved the same way. For half a century
+
+45
+00:03:02.146 --> 00:03:06.675
+its milestones were derived: the Kalman filter, A star search,
+
+46
+00:03:06.775 --> 00:03:11.902
+impedance control, random trees, iterative LQR, fast simulators, MPPI.
+
+47
+00:03:11.968 --> 00:03:15.790
+Then simulation became cheap, and learning arrived: policies
+
+48
+00:03:15.890 --> 00:03:19.386
+trained in simulation, world models, walking learned in
+
+49
+00:03:19.486 --> 00:03:23.374
+minutes, and since twenty twenty-three, policies that imitate
+
+50
+00:03:23.474 --> 00:03:25.596
+people and models that read words.
+
+51
+00:03:27.468 --> 00:03:30.795
+Six problems are still open, and the course met every
+
+52
+00:03:30.895 --> 00:03:33.964
+one of them: robot data at scale, hands that feel
+
+53
+00:03:34.064 --> 00:03:37.520
+what they touch, and long tasks, where errors compound.
+
+54
+00:03:37.587 --> 00:03:42.480
+Reliability outside the training data; evaluation, where twenty successes
+
+55
+00:03:42.580 --> 00:03:46.174
+in twenty trials still prove little; and safety, where
+
+56
+00:03:46.274 --> 00:03:49.799
+only the derived controllers came with any guarantee.
+
+57
+00:03:51.699 --> 00:03:55.382
+Classical methods give precision and guarantees where you can
+
+58
+00:03:55.482 --> 00:03:58.607
+write the model. Learning fills in where you cannot.
+
+59
+00:03:59.507 --> 00:04:03.596
+Every box of the loop is lit now, and the loop is yours. Pick a
+
+60
+00:04:03.696 --> 00:04:08.383
+robot, decide box by box what to derive and what to learn, and build it.
+
