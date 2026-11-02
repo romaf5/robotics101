@@ -10,7 +10,8 @@ CELLS.append(md(r"""
 # Mini-projects
 
 Two projects that combine Parts 1 to 4 of `01_geometry.ipynb`, three steps each. Each step is a task with its own
-tests and hints; a later step calls the functions you wrote in the earlier ones, so do them in order.
+tests and hints; a later step calls the functions you wrote in the earlier ones, so do them in order. A later
+step's tests first run the earlier steps' tests again, and say so if one of those does not pass any more.
 
 * **M1 · The Panda from its data sheet** (Parts 2, 3, 4): forward kinematics from a table of four numbers per
   joint, its Jacobian, and an IK that reaches a list of targets and says why it cannot reach the others.
@@ -166,6 +167,7 @@ def jacobian_dh(dh, q):
 """,
     r"""
 def _tests(fn):
+    builds_on("M1.1", globals().get("fk_dh"), fn)                # your fk_dh first: this step stands on it
     model, data = load_panda()
     q = np.array([0.3, -0.5, 0.8, -1.9, 0.4, 1.6, -0.6])
     got = fn(PANDA_DH, q)
@@ -252,6 +254,8 @@ def reach_report(dh, targets, lower, upper, q_start, restarts=10, seed=0):
 """,
     r"""
 def _tests(fn):
+    builds_on("M1.1", globals().get("fk_dh"), fn)                # your fk_dh and jacobian_dh first
+    builds_on("M1.2", globals().get("jacobian_dh"), fn)
     model, data = load_panda()
     lower, upper = model.jnt_range[:7, 0].copy(), model.jnt_range[:7, 1].copy()
     shoulder = np.array([0.0, 0.0, 0.333])
@@ -570,7 +574,7 @@ CELLS += practice_cells("M2.3", "From a target to a joint path", 4, "implement",
     r"""
 Put it together. Write `reach_around(target, phi, lengths, discs, q_start, n=48, margin=0.08)`, which returns a
 collision-free path in joint angles that takes the arm from `q_start` to a configuration with its hand on
-`target`, pointing along `phi` (the direction of the last link, as in P4.2).
+`target`, pointing along `phi` (the direction of the last link, as in P4.1).
 
 1. **Goals**: both closed-form answers (the wrist at `target - l3 (cos phi, sin phi)`, then `ik_planar_2link` with
    `elbow = ±1`, then $q_3 = \varphi - q_1 - q_2$).
@@ -592,6 +596,8 @@ def reach_around(target, phi, lengths, discs, q_start, n=48, margin=0.08):
 """,
     r"""
 def _tests(fn):
+    builds_on("M2.1", globals().get("cspace_grid_3link"), fn)    # your grid and your search first
+    builds_on("M2.2", globals().get("torus_path"), fn)
     L = np.array([0.5, 0.4, 0.3])
     discs = [((-0.28, 0.78), 0.08), ((0.28, 0.78), 0.08), ((0.62, 0.25), 0.1)]
     q_start, target, phi, n = np.array([-0.5, 0.5, 0.4]), np.array([0.0, 0.85]), np.pi / 2, 48
@@ -631,7 +637,7 @@ def _tests(fn):
     assert fn(target, phi, L, discs + [((0.0, 0.85), 0.05)], q_start) is None, (
         "with a disc on the target itself no goal is free: return None")
 """,
-    [r"""Three pieces you have: the closed-form goals of P4.2 (and `ik_planar_2link`), the grid of M2.1 and the
+    [r"""Three pieces you have: the closed-form goals of P4.1 (and `ik_planar_2link`), the grid of M2.1 and the
 search of M2.2. Write the conversions between them: a configuration to its cell, and a list of cells back to
 angles.""",
      r"""Goals: for `elbow in (1, -1)`, `q12 = ik_planar_2link(wrist, lengths[:2], elbow)`, skip `None`, goal =
@@ -647,7 +653,7 @@ def reach_around(target, phi, lengths, discs, q_start, n=48, margin=0.08):
     blocked = cspace_grid_3link(lengths, discs, n, margin)              # M2.1
     wrist = target - lengths[2] * np.array([np.cos(phi), np.sin(phi)])
     best = None
-    for elbow in (1, -1):                                               # both closed-form goals (P4.2)
+    for elbow in (1, -1):                                               # both closed-form goals (P4.1)
         q12 = ik_planar_2link(wrist, lengths[:2], elbow)
         if q12 is None:
             continue

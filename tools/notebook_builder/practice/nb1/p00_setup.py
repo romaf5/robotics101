@@ -11,9 +11,9 @@ it than the main notebook's exercises, and harder.
 | Part | Tasks | What they practise |
 |---|---|---|
 | 1. The robot loop | P1.1 to P1.6 | the loop, its delays and disturbances, configuration space on a torus |
-| 2. Rotations and rigid transforms | P2.1 to P2.6 | rotation matrices, quaternions, angular velocity, transform trees |
-| 3. Forward kinematics | P3.1 to P3.6 | tools, robot description files, other joint types, chains and workspaces |
-| 4. Jacobians and inverse kinematics | P4.1 to P4.6 | closed-form IK, debugging an IK, analytic Jacobians, the null space |
+| 2. Rotations and rigid transforms | P2.1 to P2.6 | rotations, a camera's frame, gyroscopes, Euler orders, trees in time |
+| 3. Forward kinematics | P3.1 to P3.6 | tools, encoder errors, workspaces, model files, chains and trees |
+| 4. Jacobians and inverse kinematics | P4.1 to P4.6 | closed-form IK, debugging IK, quaternion rates, areas, the null space |
 | Mini-projects | M1.1 to M2.3 | a Panda built from its data sheet; a planar arm that plans around obstacles |
 
 ### How the tasks work
@@ -34,12 +34,14 @@ it than the main notebook's exercises, and harder.
   nearly the recipe; `hint('P1.3', 2)` shows hint 2 again. `solution('P1.3')` prints a reference solution with
   its key line explained. Hints and solutions are stored encoded, so nothing gives itself away by accident.
   Being stuck for ten minutes is part of the exercise; being stuck for an hour is what the hints are for.
-* **Every Part stands alone.** Run the two setup cells below, then any Part: each starts with a reminder of what
-  its main section taught and a cell of imports. The functions of the course package (`r101`) are fair to use as
-  tools wherever a task is not about them, and the statement says which ones are available.
+* **Every Part stands alone.** Run the setup cells below, then any Part: each starts with a reminder of what its
+  main section taught and a cell of imports. The functions of the course package (`r101`) are fair to use as
+  tools wherever a task is not about them, and the statement says which ones are available (a few tests switch
+  off the one function that would do the task for you).
 
-To see every task solved, build the solutions variant:
-`python tools/notebook_builder/assemble.py 1 --practice --solutions --out 01_geometry_practice.solutions.ipynb`.
+To see every task solved, build the solutions variant: `python tools/notebook_builder/assemble.py 1 --practice
+--solutions` writes `01_geometry_practice.solutions.ipynb` beside this notebook (git ignores it) and leaves this
+one, your working copy, as it is.
 """)
 
 CELLS.append(code(r"""

@@ -24,7 +24,7 @@ own frame.
 CELLS.append(code(r"""
 import mujoco
 from r101.geometry import exp_so3, log_so3, rotx, roty, rotz, R_from_quat, quat_from_R, make_T, inv_T
-from r101.kinematics import Chain, fk, fk_planar, jacobian
+from r101.kinematics import Chain, fk
 from r101.robots import ASSETS, PANDA_HOME, PANDA_JOINTS, load_panda, panda_chain      # the Franka Panda
 """))
 
@@ -86,7 +86,95 @@ def with_tool(chain, T_tcp_tool):
 """, "with_tool")
 
 # ------------------------------------------------------------------------------------------------------ P3.2
-CELLS += practice_cells("P3.2", "The ring of an n-link arm", 2, "derive and verify",
+CELLS += practice_cells("P3.2", "Which encoder matters most?", 1, "measure",
+    r"""
+At the end of Part 3 a tenth of a degree of error on every encoder misplaced the Panda's hand by more than a
+millimetre. Find out which joints that error comes from. Write `encoder_sensitivity(chain, q, offset_deg=0.1)`.
+
+* **Receives** a `Chain`, a configuration `q`, and an encoder offset in degrees.
+* **Returns** an array with one number per joint: how far, **in millimetres**, the chain's tip moves when that
+  joint alone reads `offset_deg` more than it should (the tip's position only, not its orientation).
+
+Measure it with `fk` (`jacobian` is disabled while your function runs). Then look at the numbers for the Panda at
+`PANDA_HOME`: which joint is worst, and why does joint 7 cost nothing there?
+""",
+    r"""
+def encoder_sensitivity(chain, q, offset_deg=0.1):
+    q = np.asarray(q, dtype=float)
+    # YOUR CODE HERE: one distance in millimetres per joint
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    import r101.kinematics as K
+    model, data = load_panda()
+    chain = panda_chain(model)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("jacobian is disabled here: measure with fk, one joint at a time")
+
+    def call(*args):                                             # the learner's function, with jacobian disabled
+        had, saved = "jacobian" in globals(), (K.jacobian, globals().get("jacobian"))
+        K.jacobian = globals()["jacobian"] = forbidden
+        try:
+            return fn(*args)
+        finally:
+            K.jacobian = saved[0]
+            if had:
+                globals()["jacobian"] = saved[1]
+            else:
+                del globals()["jacobian"]
+
+    got = call(chain, PANDA_HOME)
+    assert got is not None, "return one number per joint"
+    got = np.asarray(got, dtype=float)
+    assert got.shape == (7,), f"return one number per joint, shape (7,); got {got.shape}"
+    want = np.array([0.535850169, 0.59937978, 0.568874151, 0.853568107, 0.367185938, 0.398042786, 0.0])  # offline, fk
+    assert not np.allclose(got, got[0]), (
+        "every joint gives the same number: move one joint at a time, with the others at their true angles")
+    assert not np.allclose(got, want * 180 / np.pi, rtol=1e-2), "the offset is in degrees: convert it to radians"
+    assert not np.allclose(got, want / 1000, rtol=1e-3), "return millimetres, not metres"
+    frames, T_tip = fk(chain, PANDA_HOME)
+    to_origin = 1000 * np.deg2rad(0.1) * np.array([np.linalg.norm(T_tip[:3, 3] - T[:3, 3]) for T in frames])
+    assert not np.allclose(got, to_origin, rtol=1e-3), (
+        "that is the distance from each joint's origin to the hand: the hand moves on a circle around the joint's "
+        "axis, so what counts is its distance from that axis. Measure with fk instead")
+    if np.isclose(got[-1], 1000 * np.deg2rad(0.1), rtol=1e-3):
+        raise AssertionError(f"joint 7 costs {got[-1]:.4f}, 1000 times 0.1° in radians: that is how far the tool turns, "
+                             "not how far its tip moves. Measure the tip's position only")
+    if got[-1] > 1e-6 and np.isclose(got[0], want[0], rtol=1e-6):
+        raise AssertionError(f"joint 1 is right, but joint 7 moves the tip by {got[-1]:.3f} mm, though its axis passes "
+                             "through the tool point: the offsets of the joints before it are still in q. Give every "
+                             "joint its own copy of q, with that joint's offset alone")
+    assert np.allclose(got, want, rtol=1e-6, atol=1e-9), (
+        f"at PANDA_HOME, 0.1°: the tip moves by {want.round(4)} mm, joint by joint; you return {got.round(4)} mm")
+    q = np.array([0.4, -0.3, 0.8, -1.9, -0.6, 2.1, -0.5])
+    want = np.array([5.004194886, 4.280687313, 5.351648181, 4.948126987, 1.19722918, 1.990207868, 0.0])
+    got = np.asarray(call(chain, q, 0.5), dtype=float)
+    assert np.allclose(got, want, rtol=1e-6, atol=1e-9), (
+        f"at another pose, 0.5°: the tip moves by {want.round(4)} mm; you return {got.round(4)} mm")
+""",
+    [r"""An encoder that reads a little too much makes the robot believe a joint is where it is not. Ask `fk` where the
+tip is with the true angles, then where it is with one angle wrong, and compare.""",
+     r"""For each joint `i`: copy `q`, add the offset (in radians) to joint `i` only, run `fk`, and measure the distance
+between the two positions of the tip, in millimetres.""",
+     r"""`p0 = fk(chain, q)[1][:3, 3]`; for joint `i`: `q_off = q.copy(); q_off[i] += np.deg2rad(offset_deg)`, and the
+answer for `i` is `1000 * np.linalg.norm(fk(chain, q_off)[1][:3, 3] - p0)`. Joint 7 turns about an axis that
+passes through the tool point, and a point on the axis does not move."""],
+    r"""
+def encoder_sensitivity(chain, q, offset_deg=0.1):
+    q = np.asarray(q, dtype=float)
+    p0 = fk(chain, q)[1][:3, 3]
+    moved = []
+    for i in range(len(q)):
+        q_off = q.copy()
+        q_off[i] += np.deg2rad(offset_deg)                          # this joint alone reads a little more
+        moved.append(np.linalg.norm(fk(chain, q_off)[1][:3, 3] - p0))
+    return 1000 * np.array(moved)                                   # metres -> millimetres
+""", "encoder_sensitivity")
+
+# ------------------------------------------------------------------------------------------------------ P3.3
+CELLS += practice_cells("P3.3", "The ring of an n-link arm", 2, "derive and verify",
     r"""
 Section 3.5 found that the free 2-link arm reaches a ring, from $|l_1 - l_2|$ to $l_1 + l_2$. Work out the ring
 of a planar arm with **any number of links**, all joints turning freely, on paper. Then write
@@ -147,8 +235,8 @@ def reach_limits(lengths):
     return max(0.0, longest - others), lengths.sum()
 """, "reach_limits")
 
-# ------------------------------------------------------------------------------------------------------ P3.3
-CELLS += practice_cells("P3.3", "Reading the robot's file", 2, "debug",
+# ------------------------------------------------------------------------------------------------------ P3.4
+CELLS += practice_cells("P3.4", "Reading the robot's file", 2, "debug",
     r"""
 Section 3.3 read the Panda's geometry from its MJCF file, where every `<body>` gives `pos` and `quat` in its
 parent's frame as strings of numbers. A colleague wrote their own reader of one body's fixed transform, and the
@@ -219,67 +307,6 @@ def body_transform(pos=None, quat=None):
     return make_T(R_from_quat(q), p)                                  # bug 2: R_from_quat divides by the norm first
 """, "body_transform")
 
-# ------------------------------------------------------------------------------------------------------ P3.4
-CELLS += practice_cells("P3.4", "Which encoder matters most?", 2, "measure",
-    r"""
-At the end of Part 3 a tenth of a degree of error on every encoder misplaced the Panda's hand by more than a
-millimetre. Find out which joints that error comes from. Write `encoder_sensitivity(chain, q, offset_deg=0.1)`.
-
-* **Receives** a `Chain`, a configuration `q`, and an encoder offset in degrees.
-* **Returns** an array with one number per joint: how far, **in millimetres**, the chain's tip moves when that
-  joint alone reads `offset_deg` more than it should (the tip's position only, not its orientation).
-
-Measure it with `fk`. Then look at the numbers for the Panda at `PANDA_HOME`: which joint is worst, and why does
-joint 7 cost nothing there?
-""",
-    r"""
-def encoder_sensitivity(chain, q, offset_deg=0.1):
-    q = np.asarray(q, dtype=float)
-    # YOUR CODE HERE: one distance in millimetres per joint
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    model, data = load_panda()
-    chain = panda_chain(model)
-    got = fn(chain, PANDA_HOME)
-    assert got is not None, "return one number per joint"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (7,), f"return one number per joint, shape (7,); got {got.shape}"
-    rate = np.linalg.norm(jacobian(chain, PANDA_HOME)[:3], axis=0)       # m per rad of each joint (Part 4's Jacobian)
-    want = 1000 * rate * np.deg2rad(0.1)
-    assert not np.allclose(got, got[0]), (
-        "every joint gives the same number: move one joint at a time, with the others at their true angles")
-    assert not np.allclose(got, want * 180 / np.pi, rtol=1e-3), "the offset is in degrees: convert it to radians"
-    assert not np.allclose(got, want / 1000, rtol=1e-3), "return millimetres, not metres"
-    frames, T_tip = fk(chain, PANDA_HOME)
-    to_origin = 1000 * np.deg2rad(0.1) * np.array([np.linalg.norm(T_tip[:3, 3] - T[:3, 3]) for T in frames])
-    assert not np.allclose(got, to_origin, rtol=1e-3), (
-        "that is the distance from each joint's origin to the hand: the hand moves on a circle around the joint's "
-        "axis, so what counts is its distance from that axis. Measure with fk instead")
-    assert np.allclose(got, want, rtol=1e-3, atol=1e-6), f"at PANDA_HOME: expected {want.round(3)} mm, got {got.round(3)} mm"
-    q = np.array([0.4, -0.3, 0.8, -1.9, -0.6, 2.1, -0.5])
-    want = 1000 * np.linalg.norm(jacobian(chain, q)[:3], axis=0) * np.deg2rad(0.5)
-    got = np.asarray(fn(chain, q, 0.5), dtype=float)
-    assert np.allclose(got, want, rtol=1e-3, atol=1e-6), f"at another pose, 0.5°: expected {want.round(3)} mm, got {got.round(3)} mm"
-""",
-    [r"""For each joint: copy `q`, add the offset (in radians) to that joint only, run `fk`, and measure how far the
-tip's position moved from where it is at `q`.""",
-     r"""`p0 = fk(chain, q)[1][:3, 3]`; for joint `i`: `q_off = q.copy(); q_off[i] += np.deg2rad(offset_deg)`;
-the answer for `i` is `1000 * np.linalg.norm(fk(chain, q_off)[1][:3, 3] - p0)`. Joint 7 turns about an axis that
-passes through the tool point at home, and a point on the axis does not move."""],
-    r"""
-def encoder_sensitivity(chain, q, offset_deg=0.1):
-    q = np.asarray(q, dtype=float)
-    p0 = fk(chain, q)[1][:3, 3]
-    moved = []
-    for i in range(len(q)):
-        q_off = q.copy()
-        q_off[i] += np.deg2rad(offset_deg)                          # this joint alone reads a little more
-        moved.append(np.linalg.norm(fk(chain, q_off)[1][:3, 3] - p0))
-    return 1000 * np.array(moved)                                   # metres -> millimetres
-""", "encoder_sensitivity")
-
 # ------------------------------------------------------------------------------------------------------ P3.5
 CELLS += practice_cells("P3.5", "A chain from a measured pose", 3, "implement",
     r"""
@@ -294,9 +321,9 @@ the world frame, and the pose of the tool, `T_tool`. Build a `Chain` from these 
 * **Returns** a `Chain` whose `fk(chain, q)` gives the tool's pose for **any** `q`, in the same angles as the
   encoders.
 
-You may give every joint's frame any orientation you like; one choice makes the job much easier. The tests
-measure the Panda in MuJoCo, at `q0 = 0` first, then at `PANDA_HOME`, and compare your chain's `fk` with MuJoCo at
-random configurations.
+Put joint $i$'s frame origin on `anchors[i]` (the tests check that `fk(chain, q0)` puts it there); its
+orientation is yours to choose, and one choice makes the job much easier. The tests measure the Panda in MuJoCo,
+at `q0 = 0` first, then at `PANDA_HOME`, and compare your chain's `fk` with MuJoCo at random configurations.
 """,
     r"""
 def chain_from_measurement(anchors, axes, T_tool, q0, lower, upper):

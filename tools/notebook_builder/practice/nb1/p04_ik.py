@@ -24,14 +24,105 @@ Conventions, as in the main notebook: joint angles in radians, measured counter-
 """))
 
 CELLS.append(code(r"""
-from r101.geometry import exp_so3, log_so3, rotx, roty, rotz, rpy_to_R, R_to_rpy, make_T, wrap_angle
+from r101.geometry import exp_so3, log_so3, rotx, roty, rotz, make_T, wrap_angle, quat_from_R, quat_mul
 from r101.kinematics import (fk_planar, jacobian_planar, ik_planar_2link, numeric_jacobian, Chain, fk, jacobian,
                              pose_error, manipulability, ik_dls)
 from r101.robots import PANDA_HOME, load_panda, panda_chain
 """))
 
 # ------------------------------------------------------------------------------------------------------ P4.1
-CELLS += practice_cells("P4.1", "Both answers, within the limits", 1, "implement",
+CELLS += practice_cells("P4.1", "Three links, and the hand's direction", 1, "extend",
+    r"""
+A third link makes the planar arm redundant for a position, but not for a position **and** a direction of the
+hand: three numbers for three joints. Extend the closed form of 4.1 to it. Write
+`ik_planar_3link(target, phi, lengths, elbow=1)`.
+
+* **Receives** `target` (x, y) for the tip, `phi` the direction of the last link measured from the base's x axis
+  (radians, so the hand's direction is $q_1 + q_2 + q_3$), `lengths` (l1, l2, l3), and `elbow` (±1, as in
+  `ik_planar_2link`, for the sign of $q_2$).
+* **Returns** the joint angles (3,), each in $[-\pi, \pi)$, or `None` when no configuration reaches the target
+  with that direction.
+
+`ik_planar_2link` and `wrap_angle` are available. The tests check the tip and the hand's direction with
+`fk_planar`, both elbows, and a point the hand can reach, but not pointing every way.
+""",
+    r"""
+def ik_planar_3link(target, phi, lengths, elbow=1):
+    target, lengths = np.asarray(target, dtype=float), np.asarray(lengths, dtype=float)
+    # YOUR CODE HERE: return np.array([q1, q2, q3]) or None
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    L = np.array([1.0, 0.8, 0.4])
+
+    def direction(q):                                            # the last link's direction, from the x axis
+        return float(np.sum(q))
+
+    target, phi = np.array([1.1, 0.9]), np.deg2rad(30.0)
+    got = fn(target, phi, L)
+    assert got is not None, (
+        "this target can be reached with the hand at 30°: return the joint angles. (Where is the wrist: link 3 points "
+        "along phi from the wrist to the tip?)")
+    got = np.asarray(got, dtype=float)
+    assert got.shape == (3,), f"return three joint angles, got shape {got.shape}"
+    tip = fk_planar(got, L)[-1]
+    two_link = ik_planar_2link(target, L[:2], 1)
+    if two_link is not None and np.allclose(got[:2], two_link):
+        raise AssertionError("the first two joints put the end of link 2 on the target: the target is for the tip, "
+                             "at the end of link 3. Find where link 3 must start (the wrist) first")
+    wrist = target - L[2] * np.array([np.cos(phi), np.sin(phi)])
+    wrong_wrist = ik_planar_2link(target + L[2] * np.array([np.cos(phi), np.sin(phi)]), L[:2], 1)
+    if wrong_wrist is not None and np.allclose(got[:2], wrong_wrist):
+        raise AssertionError("the wrist is on the wrong side: link 3 points along phi from the wrist to the tip, so "
+                             "the wrist is the tip minus l3 times the direction")
+    if np.isclose(got[2], phi) and not np.isclose(wrap_angle(direction(got) - phi), 0):
+        raise AssertionError("q3 is the direction of link 3 from the x axis, but a joint angle is measured from the "
+                             "previous link (3.1): q3 = phi - q1 - q2")
+    assert np.allclose(fk_planar(got, L)[2], wrist), f"the wrist (end of link 2) should be at {wrist.round(3)}"
+    assert np.allclose(tip, target, atol=1e-9), f"the tip lands at {tip.round(4)}, not on the target {target}"
+    assert np.isclose(wrap_angle(direction(got) - phi), 0, atol=1e-9), (
+        f"the hand points at {np.rad2deg(direction(got)):.1f}°, not at 30°")
+    other = np.asarray(fn(target, phi, L, elbow=-1), dtype=float)
+    assert np.allclose(fk_planar(other, L)[-1], target) and other[1] < 0 < got[1], (
+        "elbow = +1 and -1 must give the two answers, with q2 > 0 and q2 < 0")
+    rng = np.random.default_rng(0)
+    for _ in range(10):
+        q = rng.uniform(-np.pi, np.pi, 3)
+        tip, phi = fk_planar(q, L)[-1], direction(q)
+        for e in (1, -1):
+            got = fn(tip, phi, L, elbow=e)
+            assert got is not None, f"a reachable target and direction (from q = {np.rad2deg(q).round(0)}°) got None"
+            got = np.asarray(got, dtype=float)
+            assert np.all((got >= -np.pi) & (got < np.pi)), (
+                f"each angle must lie in [-180°, 180°); got {np.rad2deg(got).round(1)}°: wrap them")
+            assert np.allclose(fk_planar(got, L)[-1], tip, atol=1e-9) and np.isclose(wrap_angle(direction(got) - phi), 0)
+    # 2.1 m away (the arm is 2.2 m long): reachable with the hand pointing outwards, not pointing back at the base.
+    far = np.array([2.1, 0.0])
+    assert fn(far, 0.0, L) is not None, "2.1 m along x with the hand pointing outwards (phi = 0) is reachable"
+    assert fn(far, np.pi, L) is None, (
+        "2.1 m along x with the hand pointing back at the base puts the wrist 2.5 m away, out of the first two "
+        "links' reach: return None")
+""",
+    [r"""Fixing the hand's direction fixes link 3 entirely once you know where the tip is. Where must link 3 start?
+From there on, the first two links are the 2-link problem of 4.1.""",
+     r"""The wrist (the end of link 2) is at `target - l3 * (cos phi, sin phi)`. `ik_planar_2link(wrist, (l1, l2),
+elbow)` gives $q_1, q_2$, or `None`; and since the angles add up in the plane, $q_3$ is what is left of
+$\varphi$.""",
+     r"""`q12 = ik_planar_2link(wrist, lengths[:2], elbow)`; return `None` if it is; otherwise
+`wrap_angle(np.array([q12[0], q12[1], phi - q12[0] - q12[1]]))`."""],
+    r"""
+def ik_planar_3link(target, phi, lengths, elbow=1):
+    target, lengths = np.asarray(target, dtype=float), np.asarray(lengths, dtype=float)
+    wrist = target - lengths[2] * np.array([np.cos(phi), np.sin(phi)])   # link 3 ends on the target, pointing along phi
+    q12 = ik_planar_2link(wrist, lengths[:2], elbow)                     # the 2-link problem of 4.1, for the wrist
+    if q12 is None:
+        return None
+    return wrap_angle(np.array([q12[0], q12[1], phi - q12[0] - q12[1]]))  # the angles add up: q3 is what is left
+""", "ik_planar_3link")
+
+# ------------------------------------------------------------------------------------------------------ P4.2
+CELLS += practice_cells("P4.2", "Both answers, within the limits", 2, "implement",
     r"""
 `ik_planar_2link` returns one of the two answers of 4.1, chosen by `elbow`, and knows nothing about joint limits.
 A real arm has them. Write `ik_2link_within_limits(target, lengths, lower, upper)`, which returns **every**
@@ -119,95 +210,6 @@ def ik_2link_within_limits(target, lengths, lower, upper):
     return answers
 """, "ik_2link_within_limits")
 
-# ------------------------------------------------------------------------------------------------------ P4.2
-CELLS += practice_cells("P4.2", "Three links, and the hand's direction", 2, "extend",
-    r"""
-A third link makes the planar arm redundant for a position, but not for a position **and** a direction of the
-hand: three numbers for three joints. Extend the closed form of 4.1 to it. Write
-`ik_planar_3link(target, phi, lengths, elbow=1)`.
-
-* **Receives** `target` (x, y) for the tip, `phi` the direction of the last link measured from the base's x axis
-  (radians, so the hand's direction is $q_1 + q_2 + q_3$), `lengths` (l1, l2, l3), and `elbow` (±1, as in
-  `ik_planar_2link`, for the sign of $q_2$).
-* **Returns** the joint angles (3,), each in $[-\pi, \pi)$, or `None` when no configuration reaches the target
-  with that direction.
-
-`ik_planar_2link` and `wrap_angle` are available. The tests check the tip and the hand's direction with
-`fk_planar`, both elbows, and a point the hand can reach, but not pointing every way.
-""",
-    r"""
-def ik_planar_3link(target, phi, lengths, elbow=1):
-    target, lengths = np.asarray(target, dtype=float), np.asarray(lengths, dtype=float)
-    # YOUR CODE HERE: return np.array([q1, q2, q3]) or None
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    L = np.array([1.0, 0.8, 0.4])
-
-    def direction(q):                                            # the last link's direction, from the x axis
-        return float(np.sum(q))
-
-    target, phi = np.array([1.1, 0.9]), np.deg2rad(30.0)
-    got = fn(target, phi, L)
-    assert got is not None, "this target can be reached with the hand at 30°: return the joint angles"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (3,), f"return three joint angles, got shape {got.shape}"
-    tip = fk_planar(got, L)[-1]
-    two_link = ik_planar_2link(target, L[:2], 1)
-    if two_link is not None and np.allclose(got[:2], two_link):
-        raise AssertionError("the first two joints put the end of link 2 on the target: the target is for the tip, "
-                             "at the end of link 3. Find where link 3 must start (the wrist) first")
-    wrist = target - L[2] * np.array([np.cos(phi), np.sin(phi)])
-    wrong_wrist = ik_planar_2link(target + L[2] * np.array([np.cos(phi), np.sin(phi)]), L[:2], 1)
-    if wrong_wrist is not None and np.allclose(got[:2], wrong_wrist):
-        raise AssertionError("the wrist is on the wrong side: link 3 points along phi from the wrist to the tip, so "
-                             "the wrist is the tip minus l3 times the direction")
-    if np.isclose(got[2], phi) and not np.isclose(wrap_angle(direction(got) - phi), 0):
-        raise AssertionError("q3 is the direction of link 3 from the x axis, but a joint angle is measured from the "
-                             "previous link (3.1): q3 = phi - q1 - q2")
-    assert np.allclose(fk_planar(got, L)[2], wrist), f"the wrist (end of link 2) should be at {wrist.round(3)}"
-    assert np.allclose(tip, target, atol=1e-9), f"the tip lands at {tip.round(4)}, not on the target {target}"
-    assert np.isclose(wrap_angle(direction(got) - phi), 0, atol=1e-9), (
-        f"the hand points at {np.rad2deg(direction(got)):.1f}°, not at 30°")
-    other = np.asarray(fn(target, phi, L, elbow=-1), dtype=float)
-    assert np.allclose(fk_planar(other, L)[-1], target) and other[1] < 0 < got[1], (
-        "elbow = +1 and -1 must give the two answers, with q2 > 0 and q2 < 0")
-    rng = np.random.default_rng(0)
-    for _ in range(10):
-        q = rng.uniform(-np.pi, np.pi, 3)
-        tip, phi = fk_planar(q, L)[-1], direction(q)
-        for e in (1, -1):
-            got = fn(tip, phi, L, elbow=e)
-            assert got is not None, f"a reachable target and direction (from q = {np.rad2deg(q).round(0)}°) got None"
-            got = np.asarray(got, dtype=float)
-            assert np.all((got >= -np.pi) & (got < np.pi)), (
-                f"each angle must lie in [-180°, 180°); got {np.rad2deg(got).round(1)}°: wrap them")
-            assert np.allclose(fk_planar(got, L)[-1], tip, atol=1e-9) and np.isclose(wrap_angle(direction(got) - phi), 0)
-    # 2.1 m away (the arm is 2.2 m long): reachable with the hand pointing outwards, not pointing back at the base.
-    far = np.array([2.1, 0.0])
-    assert fn(far, 0.0, L) is not None, "2.1 m along x with the hand pointing outwards (phi = 0) is reachable"
-    assert fn(far, np.pi, L) is None, (
-        "2.1 m along x with the hand pointing back at the base puts the wrist 2.5 m away, out of the first two "
-        "links' reach: return None")
-""",
-    [r"""Fixing the hand's direction fixes link 3 entirely once you know where the tip is. Where must link 3 start?
-From there on, the first two links are the 2-link problem of 4.1.""",
-     r"""The wrist (the end of link 2) is at `target - l3 * (cos phi, sin phi)`. `ik_planar_2link(wrist, (l1, l2),
-elbow)` gives $q_1, q_2$, or `None`; and since the angles add up in the plane, $q_3$ is what is left of
-$\varphi$.""",
-     r"""`q12 = ik_planar_2link(wrist, lengths[:2], elbow)`; return `None` if it is; otherwise
-`wrap_angle(np.array([q12[0], q12[1], phi - q12[0] - q12[1]]))`."""],
-    r"""
-def ik_planar_3link(target, phi, lengths, elbow=1):
-    target, lengths = np.asarray(target, dtype=float), np.asarray(lengths, dtype=float)
-    wrist = target - lengths[2] * np.array([np.cos(phi), np.sin(phi)])   # link 3 ends on the target, pointing along phi
-    q12 = ik_planar_2link(wrist, lengths[:2], elbow)                     # the 2-link problem of 4.1, for the wrist
-    if q12 is None:
-        return None
-    return wrap_angle(np.array([q12[0], q12[1], phi - q12[0] - q12[1]]))  # the angles add up: q3 is what is left
-""", "ik_planar_3link")
-
 # ------------------------------------------------------------------------------------------------------ P4.3
 CELLS += practice_cells("P4.3", "An IK that is slow, then lost", 2, "debug",
     r"""
@@ -221,7 +223,8 @@ and fix them.
 * **Returns** `(q, converged)`: the joint angles reached (within the joint limits) and whether the error fell below
   `tol`. It must not change `q0`.
 
-The tests time it in iterations: the damped step of 4.4, done right, reaches every target here in about five.
+The tests time it in iterations, passing `iters=10` and counting the calls of `fk`: the damped step of 4.4, done
+right, reaches every target here in about five. Keep the signature as it is.
 """,
     r"""
 def reach_position(chain, p_target, q0, damping=0.05, iters=10, tol=1e-5):
@@ -238,13 +241,40 @@ def reach_position(chain, p_target, q0, damping=0.05, iters=10, tol=1e-5):
 """,
     r"""
 def _tests(fn):
+    import inspect
+    import r101.kinematics as K
     model, data = load_panda()
     chain = panda_chain(model)
     p_home = fk(chain, PANDA_HOME)[1][:3, 3]
+    iters = inspect.signature(fn).parameters.get("iters")
+    assert iters is not None and iters.default == 10, (
+        "keep the signature as it was given, iters=10 included: the bugs are elsewhere, and the tests count the IK's "
+        "iterations")
+    calls = [0]
+
+    def counted_fk(*args, **kwargs):
+        calls[0] += 1
+        return K.fk(*args, **kwargs)
+
+    def run(target, start, iters=10):                           # every call says how many iterations it allows
+        had, saved = "fk" in globals(), globals().get("fk")
+        calls[0] = 0
+        globals()["fk"] = counted_fk
+        try:
+            result = fn(chain, target, start, iters=iters)
+        finally:
+            if had:
+                globals()["fk"] = saved
+            else:
+                del globals()["fk"]
+        assert result is not None and len(result) == 2, "return (q, converged)"
+        assert calls[0] <= 2 * iters + 2, (
+            f"with iters={iters} your function evaluated fk {calls[0]} times, more than twice per iteration allowed: "
+            "keep to `iters` iterations (one fk per iteration does it), the bugs are elsewhere")
+        return np.asarray(result[0], dtype=float), result[1]
+
     q0 = PANDA_HOME.copy()
-    result = fn(chain, p_home + [0.05, 0.02, -0.03], q0)
-    assert result is not None and len(result) == 2, "return (q, converged)"
-    q, ok = np.asarray(result[0], dtype=float), result[1]
+    q, ok = run(p_home + [0.05, 0.02, -0.03], q0)
     assert np.array_equal(q0, PANDA_HOME), "q0 was modified"
     near_error = np.linalg.norm(fk(chain, q)[1][:3, 3] - (p_home + [0.05, 0.02, -0.03]))
     assert near_error < 0.05, (
@@ -253,10 +283,10 @@ def _tests(fn):
     assert ok and near_error < 1e-5, f"a target 6 cm away is not reached in 10 iterations (error {near_error:.1e} m)"
     for offset in ([0.15, 0.2, -0.1], [-0.1, -0.3, 0.15], [0.2, -0.25, -0.2]):
         target = p_home + offset
-        q, ok = fn(chain, target, PANDA_HOME)
-        err = np.linalg.norm(fk(chain, np.asarray(q, dtype=float))[1][:3, 3] - target)
-        slow, _ = fn(chain, target, PANDA_HOME, iters=100)
-        slow_err = np.linalg.norm(fk(chain, np.asarray(slow, dtype=float))[1][:3, 3] - target)
+        q, ok = run(target, PANDA_HOME)
+        err = np.linalg.norm(fk(chain, q)[1][:3, 3] - target)
+        slow, _ = run(target, PANDA_HOME, iters=100)
+        slow_err = np.linalg.norm(fk(chain, slow)[1][:3, 3] - target)
         assert ok or slow_err > 1e-5, (
             f"a target {100 * np.linalg.norm(offset):.0f} cm away is reached, but not in 10 iterations (error after 10: "
             f"{err:.1e} m). The step uses a Jacobian: does it describe the arm where it is now, or where it started?")
@@ -266,7 +296,7 @@ def _tests(fn):
     for _ in range(10):
         q_goal = np.clip(PANDA_HOME + rng.uniform(-0.6, 0.6, 7), chain.lower, chain.upper)
         target = fk(chain, q_goal)[1][:3, 3]
-        q, ok = fn(chain, target, PANDA_HOME)
+        q, ok = run(target, PANDA_HOME)
         assert ok, f"a reachable target {100 * np.linalg.norm(target - p_home):.0f} cm from home is not reached"
 """,
     [r"""Delete the first line and run the tests: the first failure is that the hand does not even approach a target
@@ -290,180 +320,246 @@ def reach_position(chain, p_target, q0, damping=0.05, iters=10, tol=1e-5):
 """, "reach_position")
 
 # ------------------------------------------------------------------------------------------------------ P4.4
-CELLS += practice_cells("P4.4", "The Jacobian of roll, pitch and yaw", 3, "derive and verify",
+CELLS += practice_cells("P4.4", "The rate of the hand's quaternion", 3, "derive and verify",
     r"""
-A teleoperation interface sends the hand's target as a position and **roll, pitch, yaw** (the convention of
-2.4, $R = R_z(\text{yaw})\,R_y(\text{pitch})\,R_x(\text{roll})$), and wants to know how fast those six numbers
-change with the joints. That matrix is the **analytic Jacobian**: the derivative of $(p, \text{roll}, \text{pitch},
-\text{yaw})$ with respect to $q$. Its top three rows are the geometric Jacobian's; its bottom three are not
-$\omega$. Derive how to get them from `jacobian` and the rate map $E$ of 2.4, then write
-`analytic_jacobian(chain, q)`.
+An orientation filter, a trajectory optimiser or a network that predicts orientations works with the hand's
+**quaternion**, and needs its derivative with respect to the joints: a 4×n matrix that `jacobian` does not give and
+Part 4 never wrote. Derive it on paper from the geometric Jacobian, then write `quaternion_jacobian(chain, q)`.
 
 * **Receives** a `Chain` and joint angles `q`.
-* **Returns** the 6×n matrix whose rows are the rates of x, y, z, roll, pitch and yaw (as `R_to_rpy` names them)
-  per unit of each joint's rate.
+* **Returns** the 4×n matrix $\partial \mathbf q / \partial q$ of the hand's quaternion
+  $\mathbf q$ = `quat_from_R(fk(chain, q)[1][:3, :3])` (`[w, x, y, z]`, with $w \ge 0$): column $i$ is the rate of
+  its four numbers when joint $i$ alone turns at 1 rad/s.
 
-The tests compare it with finite differences of `R_to_rpy(fk(...))` on the Panda. `numeric_jacobian` is disabled
-while your function runs: derive it. Afterwards, compare the two Jacobians near a pitch of 90°.
+Two facts to start from. A small turn by the rotation vector $\delta$, in world axes, takes the orientation $R$ to
+$\exp(\delta)\,R$ (2.3). And the quaternion of a turn by the angle $\theta$ about the unit axis $\hat u$ is
+$[\cos\frac{\theta}{2},\ \sin\frac{\theta}{2}\,\hat u]$, so the same small turn takes $\mathbf q$ to
+$[\cos\frac{|\delta|}{2},\ \sin\frac{|\delta|}{2}\,\hat\delta] \otimes \mathbf q$ (`quat_mul`). Rows 3-5 of `jacobian`
+give $\omega$, in world axes.
+
+The tests compare your matrix with finite differences of the quaternion on the Panda, with `numeric_jacobian`
+disabled and the calls of `fk` and `quat_from_R` counted: derive it. One of their poses holds the hand at a pitch of
+90°, where roll, pitch and yaw lock (2.4): see whether anything goes wrong there.
 """,
     r"""
-def analytic_jacobian(chain, q):
+def quaternion_jacobian(chain, q):
     q = np.asarray(q, dtype=float)
     J = jacobian(chain, q)                          # the geometric Jacobian: rows v (3), then omega (3), world axes
-    # YOUR CODE HERE: return the 6 x n analytic Jacobian
+    # YOUR CODE HERE: return the 4 x n Jacobian of the hand's quaternion
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    import r101.kinematics as K
+    import r101.kinematics as K, r101.geometry as G
     model, data = load_panda()
     chain = panda_chain(model)
-    q = np.array([-0.6, 0.6, 0.2, -1.6, 1.1, 0.8, 1.2])             # the hand at roll -66°, pitch 59°, yaw 47°
+    hand_quat = lambda x: quat_from_R(fk(chain, x)[1][:3, :3])
+    poses = [np.array([-0.6, 0.6, 0.2, -1.6, 1.1, 0.8, 1.2]), np.array([0.3, -0.2, 0.4, -1.9, 0.6, 1.4, -0.7]),
+             np.array([0.305136, -0.774945, 0.223602, -2.688224, -2.075276, 2.609613, -0.041575])]  # pitch 90°
+    wants = [numeric_jacobian(hand_quat, q) for q in poses]     # finite differences, before your function runs
+    count = {"fk": 0, "quat_from_R": 0}
 
-    def pose_numbers(x):
-        T = fk(chain, x)[1]
-        return np.concatenate([T[:3, 3], R_to_rpy(T[:3, :3])])
-
-    want = numeric_jacobian(pose_numbers, q)
+    def counted(name, real):
+        def f(*args, **kwargs):
+            count[name] += 1
+            return real(*args, **kwargs)
+        return f
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("numeric_jacobian is disabled here: derive the analytic Jacobian from jacobian and E")
+        raise AssertionError("numeric_jacobian is disabled here: derive the quaternion's rate from jacobian's omega")
 
-    saved, K.numeric_jacobian = K.numeric_jacobian, forbidden
-    globals_saved = globals().get("numeric_jacobian")
-    globals()["numeric_jacobian"] = forbidden
-    try:
-        got = fn(chain, q)
-    finally:
-        K.numeric_jacobian = saved
-        globals()["numeric_jacobian"] = globals_saved
-    assert got is not None, "return the 6 x n analytic Jacobian"
+    def call(q):                                                # your function, its helpers counted or disabled
+        swapped = {"fk": counted("fk", K.fk), "quat_from_R": counted("quat_from_R", G.quat_from_R),
+                   "numeric_jacobian": forbidden}
+        kept = {name: (name in globals(), globals().get(name)) for name in swapped}
+        saved_numeric, K.numeric_jacobian = K.numeric_jacobian, forbidden
+        count.update(fk=0, quat_from_R=0)
+        globals().update(swapped)
+        try:
+            return fn(chain, q)
+        finally:
+            K.numeric_jacobian = saved_numeric
+            for name, (had, value) in kept.items():
+                if had:
+                    globals()[name] = value
+                else:
+                    del globals()[name]
+
+    got = call(poses[0])
+    assert got is not None, "return the 4 x n matrix"
     got = np.asarray(got, dtype=float)
-    assert got.shape == (6, 7), f"return one row per pose number and one column per joint, (6, 7); got {got.shape}"
-    J = jacobian(chain, q)
-    assert np.allclose(got[:3], J[:3], atol=1e-6), "the top three rows are the hand position's, as in jacobian"
-    # The rows of rpy rates are some 3 x 3 matrix times the rows of omega: A from the finite differences, M from yours.
-    A = want[3:] @ np.linalg.pinv(J[3:])
-    M = got[3:] @ np.linalg.pinv(J[3:])
-    R = fk(chain, q)[1][:3, :3]
-    if np.allclose(M, np.eye(3), atol=1e-6):
-        raise AssertionError("rows 3-5 are the angular velocity omega of the geometric Jacobian. Roll, pitch and yaw "
-                             "change at other rates: 2.4's E maps their rates to omega, so you need the other way")
-    if np.allclose(M, np.linalg.inv(A), atol=1e-5):
-        raise AssertionError("E maps the angle rates to omega (2.4): to go from omega to the angle rates, solve with "
-                             "E (np.linalg.solve(E, ...)) instead of multiplying by it")
-    if np.allclose(M, A @ R.T, atol=1e-5):
-        raise AssertionError("omega was turned into the hand's own axes first: E, like the geometric Jacobian, works "
-                             "in world axes")
-    if np.allclose(M, A[::-1], atol=1e-5):
-        raise AssertionError("the rows are in the wrong order: roll, then pitch, then yaw, as R_to_rpy returns them")
-    assert np.allclose(got[3:], want[3:], atol=1e-5), (
-        f"rows 3-5 differ from finite differences of R_to_rpy by up to {np.abs(got[3:] - want[3:]).max():.1e}")
-    for q in ([0.3, -0.2, 0.4, -1.9, 0.6, 1.4, -0.7], [-1.0, 0.2, -0.3, -2.4, -0.4, 2.1, 0.9]):
-        q = np.array(q)
-        r = R_to_rpy(fk(chain, q)[1][:3, :3])
-        if np.all(np.abs(r[[0, 2]]) < 2.8):                           # away from the +-180° seam of roll and yaw
-            assert np.allclose(fn(chain, q), numeric_jacobian(pose_numbers, q), atol=1e-5), "wrong at another pose"
+    assert got.shape == (4, 7), f"four rows (w, x, y, z) and one column per joint: (4, 7); got {got.shape}"
+    if count["fk"] > 3 or count["quat_from_R"] > 3:
+        raise AssertionError(f"your function called fk {count['fk']} times and quat_from_R {count['quat_from_R']} "
+                             "times: that is finite differences, not a derivation. One fk for the hand's quaternion "
+                             "and one jacobian for omega are all it needs")
+    want = wants[0]
+    if np.allclose(got, 2 * want, atol=1e-5):
+        raise AssertionError("twice too large: a quaternion holds half the angle it turns by, so its rate is half "
+                             "of what the angle's rate alone would suggest")
+    # Particular mistakes, each recognised by the first column it gives at this pose (worked out offline).
+    if np.allclose(got[:, 0], [-0.268793366, 0.096630465, 0.29887147, 0.281226819], atol=1e-6):
+        raise AssertionError("omega multiplies the quaternion on the wrong side: omega in world axes, like the turn "
+                             "exp(delta) R, goes on the left, [0, omega] (x) q; on the right it would have to be "
+                             "written in the hand's own axes")
+    if np.allclose(got[:, 0], [-0.039208635, 0.148039949, 0.135164441, 0.157036741], atol=1e-6):
+        raise AssertionError("that uses rows 0-2 of jacobian, the hand's linear velocity: the turn is rows 3-5, omega")
+    q_hand = hand_quat(poses[0])
+    if np.abs(q_hand @ got).max() > 1e-6:
+        raise AssertionError(f"q stays a unit quaternion as the joints turn, so its rate must be perpendicular to it: "
+                             f"q . column is up to {np.abs(q_hand @ got).max():.1e} for yours")
+    assert np.allclose(got, want, atol=1e-6), (
+        f"your matrix differs from finite differences of the hand's quaternion by up to {np.abs(got - want).max():.1e}")
+    for q, want, where in zip(poses[1:], wants[1:], ["at another pose", "with the hand at a pitch of 90°"]):
+        got = np.asarray(call(q), dtype=float)
+        assert np.allclose(got, want, atol=1e-6), (
+            f"{where} your matrix differs from finite differences by up to {np.abs(got - want).max():.1e}")
 """,
-    [r"""Rows 3-5 of `jacobian` give $\omega$, the hand's angular velocity in world axes. Section 2.4 had the matrix
-that links $\omega$ to the rates of roll, pitch and yaw, and which way round it goes.""",
-     r"""$\omega = E\,(\dot{\text{roll}}, \dot{\text{pitch}}, \dot{\text{yaw}})$ with $E = [\,R_z R_y\,\hat x,\ R_z\,\hat y,
-\ \hat z\,]$ evaluated at the hand's current angles (`R_to_rpy` of its rotation). With $\omega = J_\omega\,\dot q$,
-the angle rates are $E^{-1} J_\omega\,\dot q$.""",
-     r"""`roll, pitch, yaw = R_to_rpy(fk(chain, q)[1][:3, :3])`; build `E` with `np.column_stack`; return
-`np.vstack([J[:3], np.linalg.solve(E, J[3:])])`. Near a pitch of 90° E is nearly singular, and the bottom rows blow
-up: the reason controllers use the geometric Jacobian."""],
+    [r"""Follow one small turn through both facts: over a short time $dt$ the hand turns by $\delta = \omega\,dt$;
+expand the cosine and the sine of half its length to first order and read off the rate of $\mathbf q$ for a given
+$\omega$. With $\omega = J_\omega\,\dot q$ that rate becomes a matrix.""",
+     r"""To first order, $[\cos\frac{|\delta|}{2},\ \sin\frac{|\delta|}{2}\,\hat\delta] = [1,\ \delta/2]$, so
+$\mathbf q(t + dt) = [1,\ \omega\,dt/2] \otimes \mathbf q$ and $\dot{\mathbf q} = \tfrac12\,[0, \omega] \otimes
+\mathbf q$, with $\omega$ in world axes on the left (in the hand's own axes it would stand on the right). Column $i$
+uses the $\omega$ of joint $i$ alone: column $i$ of `jacobian(chain, q)[3:]`.""",
+     r"""`q_hand = quat_from_R(fk(chain, q)[1][:3, :3])`, then
+`np.column_stack([0.5 * quat_mul(np.r_[0.0, w], q_hand) for w in J[3:].T])`. Every column is perpendicular to
+`q_hand`, as it must be for a quaternion that stays on the unit sphere, and nothing blows up at a pitch of 90°:
+unlike the rates of roll, pitch and yaw, a quaternion's rate has no singular pose."""],
     r"""
-def analytic_jacobian(chain, q):
+def quaternion_jacobian(chain, q):
     q = np.asarray(q, dtype=float)
     J = jacobian(chain, q)                          # the geometric Jacobian: rows v (3), then omega (3), world axes
-    roll, pitch, yaw = R_to_rpy(fk(chain, q)[1][:3, :3])
-    x, y, z = np.eye(3)
-    E = np.column_stack([rotz(yaw) @ roty(pitch) @ x, rotz(yaw) @ y, z])   # 2.4: omega = E @ (rpy rates)
-    return np.vstack([J[:3], np.linalg.solve(E, J[3:])])                    # so the rpy rates are E^-1 @ omega
-""", "analytic_jacobian")
+    q_hand = quat_from_R(fk(chain, q)[1][:3, :3])
+    # a small world-axes turn delta is [1, delta / 2] (x) q to first order, so dq/dt = 1/2 [0, omega] (x) q
+    return np.column_stack([0.5 * quat_mul(np.r_[0.0, w], q_hand) for w in J[3:].T])
+""", "quaternion_jacobian")
 
 # ------------------------------------------------------------------------------------------------------ P4.5
 CELLS += practice_cells("P4.5", "How much area does the arm cover?", 3, "derive and verify",
     r"""
 In 4.3 the manipulability of the 2-link arm was the area of its ellipse up to a constant: a small patch of joint
-space $dq_1\,dq_2$ is carried to a patch of the plane of area $|\det J|\,dq_1\,dq_2$. Add the patches up and you
-have the **area of the workspace**, joint limits included. Derive it in closed form for the 2-link arm, then write
-`workspace_area(lengths, q1_range, q2_range)`.
+space $dq_1\,dq_2$ is carried to a patch of the plane of area $|\det J|\,dq_1\,dq_2$. Adding the patches up gives the
+area of the workspace, **as long as no point is reached twice**. Here the elbow may bend both ways: its range may
+cross 0, and then many points are reached by two configurations, one per side of the elbow. Derive the area of the
+set of points the tip reaches, every point counted once, and write `workspace_area(lengths, q1_range, q2_range)`.
 
-* **Receives** `lengths` (l1, l2); `q1_range = (a, b)` with $b - a \le 2\pi$; `q2_range = (c, d)` with
-  $0 \le c < d \le \pi$ (one side of the elbow only, so that no point of the plane is reached twice).
-* **Returns** the area, in m², of the set of points the tip reaches.
+* **Receives** `lengths` (l1, l2); `q1_range = (a, b)` with $0 < b - a \le 2\pi$; `q2_range = (c, d)` with
+  $-\pi \le c < d \le \pi$, of either sign (the elbow may bend one way, the other, or both).
+* **Returns** the area, in m², of the set of points the tip reaches, every point once however many configurations
+  reach it.
 
-The tests estimate each area by throwing 400,000 random points and checking which the arm can reach (with the
-closed form of 4.1). The same fact explains the crowding of 3.5: uniform samples of joint space land with a
-density proportional to $1/|\det J|$, densest where the arm is stretched or folded.
+The tests compare with areas worked out offline to twelve digits and require six (`rtol=1e-6`): a Monte Carlo
+estimate cannot get there, so integrate, with NumPy alone. Check your derivation with a few thousand random points
+of your own first, if you like. The same Jacobian explains the crowding of 3.5: uniform samples of joint space land
+with a density proportional to $1/|\det J|$, densest where the arm is stretched or folded.
 """,
     r"""
 def workspace_area(lengths, q1_range, q2_range):
     (l1, l2), (a, b), (c, d) = lengths, q1_range, q2_range
-    # YOUR CODE HERE: a formula
+    # YOUR CODE HERE: the area in m², every point counted once
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    rng = np.random.default_rng(0)
-
-    def monte_carlo(lengths, q1_range, q2_range, n=400_000):    # the share of random points the arm can reach
-        l1, l2 = lengths
-        R = l1 + l2
-        p = rng.uniform(-R, R, (n, 2))
-        cos_q2 = (np.sum(p**2, axis=1) - l1**2 - l2**2) / (2 * l1 * l2)
-        inside = np.abs(cos_q2) <= 1
-        q2 = np.arccos(np.clip(cos_q2, -1, 1))                  # the elbow on the side 0..pi: one answer per point
-        q1 = np.arctan2(p[:, 1], p[:, 0]) - np.arctan2(l2 * np.sin(q2), l1 + l2 * np.cos(q2))
-        a, b = q1_range
-        q1 = a + (q1 - a) % (2 * np.pi)                          # named within the shoulder's range, if possible
-        ok = inside & (q2 >= q2_range[0]) & (q2 <= q2_range[1]) & (q1 <= b)
-        return ok.mean() * (2 * R) ** 2
-
-    got = fn((1.0, 0.8), (0.0, np.pi / 2), (np.pi / 3, 2.5))
+    # Each case: (lengths, q1_range, q2_range), its area, then the areas that particular mistakes give (offline).
+    cases = [(((1.0, 0.8), (0.0, np.pi / 2), (np.pi / 3, 2.5)), 1.635065289547, {}),      # one side of the elbow
+             (((1.0, 0.8), (0.0, np.pi / 2), (-2.5, -np.pi / 3)), 1.635065289547, {}),    # the other side
+             (((1.0, 0.8), (0.0, 1.2), (-1.0, 1.0)), 0.654081283413, {"double": 0.8826195727, "one": 0.4413097864}),
+             (((0.6, 1.1), (-2.0, 1.5), (-0.6, 2.2)), 3.728973577867, {"double": 4.0729123104, "one": 3.6694375809}),
+             (((0.7, 1.2), (0.5, 2.0), (-2.8, 0.4)), 2.469510634571, {"double": 2.5466632968, "one": 2.4472001492}),
+             (((1.0, 0.8), (0.0, 1.0), (-np.pi, np.pi)), 3.036610303382, {"double": 3.2, "one": 1.6}),
+             (((0.9, 0.9), (0.3, 5.8), (-3.0, 2.5)), 9.945133802063,
+              {"double": 16.8895113796, "one": 8.8654165724, "circle": 10.9724948306}),
+             (((1.0, 0.5), (-np.pi, np.pi), (-0.5, 2.0)), 4.448956498101,
+              {"double": 4.8335422223, "circle": 4.462425236})]
+    got = fn(*cases[0][0])
     assert got is not None, "return the area, one number in square metres"
-    cases = [((1.0, 0.8), (0.0, np.pi / 2), (np.pi / 3, 2.5)), ((0.6, 1.1), (-2.0, 1.5), (0.2, 1.2)),
-             ((1.0, 0.5), (-np.pi, np.pi), (0.5, 2.0)), ((0.9, 0.9), (0.3, 2.3), (0.0, np.pi))]
-    # Particular mistakes, each recognised by the area it gives in each case (worked out offline):
-    # the whole ring between the two radii, sines where the integral has cosines, the middle patch times the range.
-    wrong = [(6.540261158, -0.336217342, 1.788230567), (2.561578142, 1.694084134, 1.488142858),
-             (None, 1.350482366, 4.471984663), (10.178760198, 0.0, 5.089380099)]
-    for (lengths, q1_range, q2_range), (ring, sines, middle) in zip(cases, wrong):
-        got = float(np.asarray(fn(lengths, q1_range, q2_range)).squeeze())
-        if ring is not None and np.isclose(got, ring):
-            raise AssertionError("that is the whole ring between the two radii: the shoulder's range covers only part "
-                                 "of a turn")
-        if np.isclose(got, sines) and not np.isclose(sines, 0.0):
-            raise AssertionError("the patch area grows with |det J| = l1 l2 |sin q2|: integrate the sine over q2, "
-                                 "and mind what the integral of a sine is")
-        if np.isclose(got, middle):
-            raise AssertionError("that is the patch area at the middle of the range times the range: |det J| changes "
-                                 "across the range, so integrate it")
-    got = float(np.asarray(fn((1.0, 0.8), (-np.pi, np.pi), (0.0, np.pi))).squeeze())
+    got = float(np.asarray(got).squeeze())
+    # One side of the elbow: the integral of |det J| (worked out offline: the ring between the two radii, sines where
+    # the integral has cosines, the patch at the middle of the range times the range).
+    if np.isclose(got, np.pi * (1.8**2 - 0.2**2)):
+        raise AssertionError("that is the whole workspace of the free arm, the ring from |l1 - l2| to l1 + l2: the "
+                             "joint ranges cut it down to a part of it")
+    if np.isclose(got, 6.540261158):
+        raise AssertionError("that is the whole ring between the two radii the elbow's range reaches: the "
+                             "shoulder's range covers only part of a turn")
+    if np.isclose(got, -0.336217342):
+        raise AssertionError("the patch area grows with |det J| = l1 l2 |sin q2|: integrate the sine over q2, and "
+                             "mind what the integral of a sine is")
+    if np.isclose(got, 1.788230567):
+        raise AssertionError("that is the patch area at the middle of the range times the range: |det J| changes "
+                             "across the range, so integrate it")
+    estimate = (f"{got:.6f} m² is within {100 * abs(got / cases[0][1] - 1):.2f}% of the area, {cases[0][1]:.6f} m², "
+                "but the tests want six digits. An estimate (random points, a coarse grid) cannot get there: "
+                "integrate, as finely as it takes")
+    assert np.isclose(got, cases[0][1], rtol=1e-6) or not np.isclose(got, cases[0][1], rtol=0.02), (
+        f"links (1, 0.8), q1 in [0, 90°], q2 in [60°, 143°]: {estimate}")
+    assert np.isclose(got, cases[0][1], rtol=1e-6), (
+        f"links (1, 0.8), q1 in [0, 90°], q2 in [60°, 143°], one side of the elbow: the tip covers "
+        f"{cases[0][1]:.6f} m²; you return {got:.6f}")
+    for (args, want, mistakes) in cases[1:]:
+        got = float(np.asarray(fn(*args)).squeeze())
+        where = f"links {args[0]}, q1 in {np.round(args[1], 2)}, q2 in {np.round(args[2], 2)}"
+        if np.isclose(got, -want, rtol=1e-6):
+            raise AssertionError(f"{where}: the area comes out negative. With the elbow bent the other way, q2 < 0, "
+                                 "the patches still have the area |det J| = l1 l2 |sin q2|, never a negative one")
+        if "double" in mistakes and np.isclose(got, mistakes["double"], rtol=1e-6):
+            raise AssertionError(f"{where}: that is the integral of |det J| over the joint ranges, which counts twice "
+                                 "every point both sides of the elbow reach: q2 = +t and q2 = -t put the tip at the "
+                                 "same distance from the base")
+        if "one" in mistakes and np.isclose(got, mistakes["one"], rtol=1e-6):
+            raise AssertionError(f"{where}: that counts one side of the elbow only. At a distance both sides reach, "
+                                 "the two sides cover two arcs, turned one way and the other")
+        if "circle" in mistakes and np.isclose(got, mistakes["circle"], rtol=1e-6):
+            raise AssertionError(f"{where}: two arcs on a circle never cover more than the whole circle: at some "
+                                 "distances they overlap all the way round")
+        if not np.isclose(got, want, rtol=1e-6) and np.isclose(got, want, rtol=0.02):
+            raise AssertionError(f"{where}: {got:.6f} m² is within {100 * abs(got / want - 1):.2f}% of the area, "
+                                 f"{want:.6f} m², but the tests want six digits. An estimate (random points, a "
+                                 "coarse grid) cannot get there: integrate, as finely as it takes, and split the "
+                                 "integral where a side of the elbow starts or stops")
+        assert np.isclose(got, want, rtol=1e-6), f"{where}: the tip covers {want:.6f} m²; you return {got:.6f}"
+    got = float(np.asarray(fn((1.0, 0.8), (-np.pi, np.pi), (-np.pi, np.pi))).squeeze())
     ring = np.pi * (1.8**2 - 0.2**2)
-    assert np.isclose(got, ring, rtol=1e-9), (
-        f"with free joints the tip covers the ring from 0.2 to 1.8 m, of area {ring:.4f} m²; got {got:.4f}")
-    for lengths, q1_range, q2_range in cases:
-        got = float(np.asarray(fn(lengths, q1_range, q2_range)).squeeze())
-        estimate = monte_carlo(lengths, q1_range, q2_range)
-        assert abs(got - estimate) < 0.015 * estimate, (
-            f"lengths {lengths}, q1 in {np.round(q1_range, 2)}, q2 in {np.round(q2_range, 2)}: random points estimate "
-            f"{estimate:.4f} m², you return {got:.4f} m²")
+    assert np.isclose(got, ring, rtol=1e-6), (
+        f"with free joints the tip covers the ring from 0.2 to 1.8 m, of area {ring:.4f} m² (every point of it reached "
+        f"twice); got {got:.4f}")
 """,
-    [r"""The area is $\int\!\!\int |\det J|\,dq_1\,dq_2$ over the joint ranges, because every point is reached once
-(one side of the elbow). What is $\det J$ for the 2-link arm? (4.3 printed its absolute value next to the
-manipulability.)""",
-     r"""$|\det J| = l_1 l_2 |\sin q_2|$, which does not depend on $q_1$. So the double integral is the shoulder's
-range times $l_1 l_2 \int_c^d \sin q_2\,dq_2$.""",
-     r"""$\int_c^d \sin q_2\,dq_2 = \cos c - \cos d$, so the area is $(b - a)\,l_1 l_2\,(\cos c - \cos d)$. For free
-joints, $2\pi \cdot l_1 l_2 \cdot 2 = \pi\big((l_1+l_2)^2 - (l_1-l_2)^2\big)$: the ring."""],
+    [r"""Think in polar coordinates round the base. At a given distance from the base, which configurations put
+the tip there, and which angles round the base do they cover? The area is then an integral over the distance.""",
+     r"""$q_2 = +t$ and $q_2 = -t$ put the tip at the same distance $r(t)$, at the polar angles $q_1 + \beta(t)$ and
+$q_1 - \beta(t)$, with $\beta$ the angle between the first link and the line from the base to the tip. So at that
+distance the tip covers one arc of angle $w = b - a$, or two such arcs turned by $\pm\beta$, and the area is
+$\int L\,r\,dr$ with $L$ the angle covered. From $r^2 = l_1^2 + l_2^2 + 2 l_1 l_2 \cos t$,
+$r\,dr = -l_1 l_2 \sin t\,dt$: the $|\det J|$ of 4.3 again.""",
+     r"""The area is $l_1 l_2 \int_0^\pi L(t) \sin t\,dt$: $L = 0$ if neither $+t$ nor $-t$ lies in $[c, d]$, $w$ if one
+does, and if both do the union of two arcs of length $w$ whose starts lie $\Delta = 2\beta$ (mod $2\pi$) apart, which
+leave the gaps $\max(0, \Delta - w)$ and $\max(0, 2\pi - \Delta - w)$ of the full turn;
+`beta = np.arctan2(l2 * np.sin(t), l1 + l2 * np.cos(t))`. $L$ jumps at $t = |c|$ and $t = |d|$: split $[0, \pi]$
+there and integrate each piece with `np.trapezoid(L * np.sin(t), t)` on `t = np.linspace(lo, hi, 100_001)`, good
+to about ten digits. With one side of the elbow only ($0 \le c < d$), $L = w$ and the area is
+$(b - a)\,l_1 l_2\,(\cos c - \cos d)$."""],
     r"""
 def workspace_area(lengths, q1_range, q2_range):
     (l1, l2), (a, b), (c, d) = lengths, q1_range, q2_range
-    # area = integral of |det J| = l1 l2 sin(q2) over the ranges (each point is reached once: one side of the elbow)
-    return (b - a) * l1 * l2 * (np.cos(c) - np.cos(d))
+    w, total = b - a, 0.0                                         # w: the angle of the arc one side of the elbow covers
+    edges = sorted({0.0, np.pi, min(np.pi, abs(c)), min(np.pi, abs(d))})   # where a side of the elbow starts or stops
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        mid = (lo + hi) / 2
+        plus, minus = c <= mid <= d, c <= -mid <= d               # is q2 = +t, or q2 = -t, within the elbow's range?
+        if hi <= lo or not (plus or minus):
+            continue
+        t = np.linspace(lo, hi, 100_001)                          # t = |q2|: both signs reach the same distance r(t)
+        if plus and minus:
+            # two arcs of angle w turned by +-beta: their starts are delta = 2 beta apart round the circle
+            delta = (2 * np.arctan2(l2 * np.sin(t), l1 + l2 * np.cos(t))) % (2 * np.pi)
+            covered = 2 * np.pi - np.maximum(0, delta - w) - np.maximum(0, 2 * np.pi - delta - w)
+        else:
+            covered = np.full_like(t, w)
+        # the area: the angle covered at distance r, times r dr = l1 l2 sin t dt (the |det J| of 4.3)
+        total += np.trapezoid(covered * np.sin(t), t)
+    return l1 * l2 * total
 """, "workspace_area")
 
 # ------------------------------------------------------------------------------------------------------ P4.6
@@ -475,13 +571,19 @@ needs every day: **keep the elbow away from an obstacle while the hand holds sti
 
 * **Receives** a 7-joint `Chain`, a start `q` with the hand at the pose `T_hold`, the `obstacle` (a point, world
   frame), the number of `steps`, and a `gain`.
-* At every step: take the joint move that increases the elbow's distance from the obstacle fastest, scaled by
-  `gain`; keep only what does not move the hand; correct the small drift of the hand; apply. The **elbow** is the
-  origin of joint 4's frame, `fk(chain, q)[0][3][:3, 3]`. Stop early if a step would take a joint past its limit.
+* At every step: take `gain` times the joint move that increases the elbow's distance from the obstacle fastest,
+  the gradient of that distance, $J_e^\top d / |d|$, with $d$ = elbow − obstacle and $J_e$ the 3×7 Jacobian of the
+  elbow point (the gradient of the distance itself: not of its square, and not scaled to unit length); keep only
+  what does not move the hand; correct the small drift of the hand; apply. The **elbow** is the origin of joint
+  4's frame, `fk(chain, q)[0][3][:3, 3]`.
+* **Stop**, without taking it, at the first step that would take a joint past its limit (clipping the joints
+  instead would move the hand).
 * **Returns** the configurations visited, an array of shape `(k + 1, 7)` starting with `q`.
 
 The tests put an obstacle 12 cm from the Panda's elbow at home and require that the hand stays within 0.5 mm
-and 0.05° of `T_hold` at every configuration, and that the elbow ends at least 10 cm further away.
+and 0.05° of `T_hold` at every configuration, and that the elbow ends at least 10 cm further away. Then they
+put the obstacle on the other side of the elbow and start far along the motion it causes, where joint 2 soon runs
+into its limit.
 """,
     r"""
 def elbow_clear(chain, q, T_hold, obstacle, steps=40, gain=0.2):
@@ -496,20 +598,25 @@ def _tests(fn):
     chain = panda_chain(model)
     T_home = fk(chain, PANDA_HOME)[1]
     elbow = lambda q: fk(chain, q)[0][3][:3, 3]
-    for offset in ([0.0, 0.12, 0.0], [0.05, -0.1, 0.05]):
-        obstacle = elbow(PANDA_HOME) + offset
-        got = fn(chain, PANDA_HOME, T_home, obstacle)
+
+    def run(start, T_hold, obstacle):                            # 40 steps of gain 0.2, said every time
+        got = fn(chain, start, T_hold, obstacle, steps=40, gain=0.2)
         assert got is not None, "return the configurations visited, an array of shape (k + 1, 7)"
         got = np.asarray(got, dtype=float)
         assert got.ndim == 2 and got.shape[1] == 7 and len(got) >= 2, f"return a (k + 1, 7) array; got shape {got.shape}"
-        assert np.allclose(got[0], PANDA_HOME), "the first configuration is the start q"
-        assert np.all(got >= chain.lower - 1e-12) and np.all(got <= chain.upper + 1e-12), "a joint went past its limit"
-        moved = np.array([np.linalg.norm(fk(chain, x)[1][:3, 3] - T_home[:3, 3]) for x in got])
-        turned = np.array([np.linalg.norm(log_so3(fk(chain, x)[1][:3, :3] @ T_home[:3, :3].T)) for x in got])
-        dist = np.array([np.linalg.norm(elbow(x) - obstacle) for x in got])
-        if dist[-1] < dist[0]:
-            raise AssertionError(f"the elbow moved towards the obstacle ({dist[0]:.3f} m -> {dist[-1]:.3f} m): the "
-                                 "gradient of the distance points away from it, (p_elbow - obstacle) / distance")
+        assert np.allclose(got[0], start), "the first configuration is the start q"
+        on_limit = (np.isclose(got[1:], chain.lower, rtol=0, atol=1e-12)
+                    | np.isclose(got[1:], chain.upper, rtol=0, atol=1e-12))
+        if on_limit.any():
+            raise AssertionError("a joint sits exactly on its limit: that is clipping. A clipped step leaves the null "
+                                 "space and moves the hand; stop instead, before the step that would cross the limit")
+        assert np.all(got >= chain.lower - 1e-12) and np.all(got <= chain.upper + 1e-12), (
+            "a joint went past its limit: stop at the first step that would take one there, without taking it")
+        return got
+
+    def hand_held(got, T_hold):
+        moved = np.array([np.linalg.norm(fk(chain, x)[1][:3, 3] - T_hold[:3, 3]) for x in got])
+        turned = np.array([np.linalg.norm(log_so3(fk(chain, x)[1][:3, :3] @ T_hold[:3, :3].T)) for x in got])
         if moved.max() > 2e-3 and turned.max() > np.deg2rad(0.3):
             raise AssertionError(f"the hand moved by up to {1000 * moved.max():.1f} mm and turned by "
                                  f"{np.rad2deg(turned.max()):.2f}°: the elbow's joint move has to be projected into "
@@ -517,12 +624,49 @@ def _tests(fn):
         if turned.max() > np.deg2rad(0.05) and moved.max() < 5e-4:
             raise AssertionError(f"the hand's position held but its orientation turned by {np.rad2deg(turned.max()):.2f}°: "
                                  "the null space must be that of the full 6 x 7 Jacobian, position and orientation")
-        assert moved.max() < 5e-4 and turned.max() < np.deg2rad(0.05), (
-            f"the hand drifted by up to {1000 * moved.max():.2f} mm and {np.rad2deg(turned.max()):.3f}°: a null-space "
-            "step holds the hand still only to first order. At every step add the correction of 4.6, J+ e with "
-            "e = pose_error(hand, T_hold)")
+        if moved.max() >= 5e-4 or turned.max() >= np.deg2rad(0.05):
+            drift = np.array([np.linalg.norm(pose_error(fk(chain, x)[1], T_hold)) for x in got])
+            k = len(drift)
+            if k >= 8 and drift[-1] > 3 * drift[k // 4] and drift[k // 4] < drift[k // 2] < drift[3 * k // 4]:
+                raise AssertionError(
+                    f"the hand drifted by up to {1000 * moved.max():.2f} mm and {np.rad2deg(turned.max()):.3f}°, more "
+                    "at every step: a null-space step holds the hand still only to first order, and its error builds "
+                    "up. At every step add the correction of 4.6, J+ e with e = pose_error(hand, T_hold)")
+            raise AssertionError(
+                f"the hand drifted by up to {1000 * moved.max():.2f} mm and {np.rad2deg(turned.max()):.3f}°, though "
+                "the drift does not build up (a correction is there): the steps are too large for the hand to hold "
+                "still. Is each step gain times J_e.T d / |d|, the gradient of the distance itself, neither squared "
+                "nor normalised?")
+
+    for offset in ([0.0, 0.12, 0.0], [0.05, -0.1, 0.05]):
+        obstacle = elbow(PANDA_HOME) + offset
+        got = run(PANDA_HOME, T_home, obstacle)
+        dist = np.array([np.linalg.norm(elbow(x) - obstacle) for x in got])
+        if dist[-1] < dist[0]:
+            raise AssertionError(f"the elbow moved towards the obstacle ({dist[0]:.3f} m -> {dist[-1]:.3f} m): the "
+                                 "gradient of the distance points away from it, J_e.T (p_elbow - obstacle) / distance")
+        hand_held(got, T_home)
+        assert len(got) == 41, (
+            f"it stopped after {len(got) - 1} of the 40 steps, though no joint comes within 0.7 rad of a limit here: "
+            "stop only at a step that would take a joint past one")
         assert dist[-1] > dist[0] + 0.1, (
-            f"the elbow ends only {100 * (dist[-1] - dist[0]):.1f} cm further from the obstacle (required: 10 cm)")
+            f"the elbow ends only {100 * (dist[-1] - dist[0]):.1f} cm further from the obstacle (required: 10 cm). Is "
+            "each step gain times J_e.T d / |d|, the gradient of the distance itself? The gradient of the squared "
+            "distance, 2 J_e.T d, is shorter by the factor 2 |d|, a quarter at 12 cm")
+
+    # The obstacle 12 cm on the other side of the elbow at home, and a start 110 steps into the motion it causes:
+    # joint 2 is 0.08 rad from its lower limit there, and heading for it.
+    start = np.array([-2.02, -1.68, 0.52, -2.19, 0.88, 0.70, -0.55])
+    T_start = fk(chain, start)[1]
+    got = run(start, T_start, elbow(PANDA_HOME) + [0.0, -0.12, 0.0])
+    hand_held(got, T_start)
+    margin = np.minimum(got[-1] - chain.lower, chain.upper - got[-1]).min()
+    assert len(got) < 41, (
+        "joint 2 reaches its lower limit within these 40 steps, yet every step was taken and none crosses it: does "
+        "the step move the elbow as the statement says?")
+    assert margin < 0.01, (
+        f"it stopped after {len(got) - 1} steps with every joint at least {margin:.3f} rad from its limits: stop only "
+        "at the step that would take a joint past one")
 """,
     [r"""Three pieces, each from 4.6 or 4.4: a wish for the joints (move the elbow away), a projection that removes
 the part of the wish that would move the hand, and a correction that pulls the hand back where it drifted. The

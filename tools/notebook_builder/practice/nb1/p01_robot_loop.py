@@ -22,7 +22,6 @@ direction of the first link; `dt = 0.01` s, so the loop runs 100 times per secon
 
 CELLS.append(code(r"""
 from r101.geometry import wrap_angle          # Part 1: the name of an angle inside [-pi, pi)
-from r101.kinematics import fk_planar          # base, joints and hand of a planar arm (Part 3; used by some tests)
 """))
 
 # ------------------------------------------------------------------------------------------------------ P1.1
@@ -113,10 +112,11 @@ a steady disturbance `push` (rad/s): $q \leftarrow q + dt\,(\text{command} + \te
 run for `seconds` of simulated time.
 
 * **Receives** `gain` (1/s), `push` (rad/s, either sign), and keyword arguments `dt=0.01`, `seconds=10.0`.
-* **Returns** where the joint settles relative to the goal, `q - goal` at the end, in radians (positive means
-  past the goal in the direction of a positive push).
+* **Returns** `q - goal` after `round(seconds / dt)` steps, in radians (positive means past the goal in the
+  direction of a positive push), whether or not the joint has settled by then. After the default 10 s it has.
 
-Once it passes, try a few gains and pushes: the numbers follow a short rule, and Part 6 removes the offset.
+Once it passes, try a few gains and pushes for the default 10 s: where the joint settles follows a short rule,
+and Part 6 removes the offset.
 """,
     r"""
 def steady_push_offset(gain, push, dt=0.01, seconds=10.0):
@@ -138,10 +138,18 @@ def _tests(fn):
     assert np.isclose(got, 0.0625, rtol=1e-4), (
         f"gain 8, push 0.5 rad/s: expected an offset of 0.0625 rad once the joint has settled, got {got:.5f} rad. "
         "Has it run for the whole `seconds` (round(seconds / dt) steps)?")
-    cases = {(4.0, 0.5): 0.125, (8.0, -0.3): -0.0375, (2.0, 0.2): 0.1, (20.0, 1.0): 0.05}
-    for (gain, push), want in cases.items():
-        got = float(np.asarray(fn(gain, push)).squeeze())
-        assert np.isclose(got, want, rtol=1e-4), f"gain {gain}, push {push}: expected {want} rad, got {got:.5f} rad"
+    # Short runs with other time steps, where the joint has not settled yet (each worked out offline).
+    cases = [((4.0, 0.5, 0.01, 0.3), 0.0882677946), ((8.0, -0.3, 0.02, 0.2), -0.0309412039),
+             ((2.0, 0.2, 0.005, 1.0), 0.0866020325), ((20.0, 1.0, 0.01, 0.05), 0.033616)]
+    for (gain, push, dt, seconds), want in cases:
+        got = float(np.asarray(fn(gain, push, dt=dt, seconds=seconds)).squeeze())
+        assert not np.isclose(got, -want, rtol=1e-6), (
+            f"gain {gain}, push {push}: the sign is lost. A negative push leaves the joint short of the goal, at a "
+            "negative offset: return q - goal itself, not its size")
+        assert np.isclose(got, want, rtol=1e-6), (
+            f"gain {gain}, push {push}, dt {dt}, {seconds} s: after {round(seconds / dt)} steps the joint is "
+            f"{want} rad past the goal, not yet settled; you return {got:.6f} rad. Run the loop with this dt for "
+            "exactly round(seconds / dt) steps and return where the joint is then")
 """,
     [r"""Write the loop of 1.1 for one joint: four lines inside a `for` loop. There is no noise, no estimator and no
 plan to follow (the goal is a constant).""",
@@ -263,6 +271,8 @@ def predicted_lag(speed, gain, dt, window):
 """,
     r"""
 def _tests(fn):
+    import time
+
     def simulated(speed, gain, dt, window, seconds=20.0):        # the loop itself: plan - q at the end
         q, readings = 0.0, []
         for k in range(round(seconds / dt)):
@@ -289,10 +299,18 @@ def _tests(fn):
     assert not np.isclose(got, np.rad2deg(want), rtol=1e-3), "return radians, not degrees"
     assert np.isclose(got, want, rtol=1e-6, atol=1e-9), (
         f"speed 50°/s, gain 8, dt 0.01, window 5: the loop settles {want:.6f} rad behind the plan, you predict {got:.6f}")
+    durations = []
     for args in [(0.7, 3.0, 0.02, 9), (1.3, 12.0, 0.005, 1), (0.4, 5.0, 0.01, 15), (-0.9, 6.0, 0.01, 3)]:
-        want, got = simulated(*args), float(np.asarray(fn(*args)).squeeze())
+        start = time.perf_counter()
+        got = float(np.asarray(fn(*args)).squeeze())
+        durations.append(time.perf_counter() - start)
+        want = simulated(*args)
         assert np.isclose(got, want, rtol=1e-6, atol=1e-9), (
             f"speed, gain, dt, window = {args}: the loop settles {want:.6f} rad behind the plan, you predict {got:.6f}")
+    assert min(durations) < 1e-3, (
+        f"right, but every call takes {1000 * min(durations):.0f} ms or more: that is the loop, simulated, not a "
+        "formula (a formula takes microseconds). Work the steady gap out on paper: the hints start from the steady "
+        "state")
 """,
     [r"""In the steady state the true angle is a ramp at the plan's speed, a constant gap behind the plan. Two
 questions: which command keeps the joint moving at exactly that speed? And what is the average of the last N
@@ -325,9 +343,9 @@ computed from the commands it sent. The noise still averages out; the delay is g
   With fewer readings than `window`, use all of them, as `np.mean(readings[-window:], axis=0)` does.
 * It must not change the lists it is given.
 
-The tests check that without noise the estimate is exactly the newest true angle, whatever the commands were;
-that with noise it is as calm as the plain average; and that in the loop of 1.1, with 80 readings, the arm no
-longer overshoots.
+The tests check that without noise the estimate is exactly the newest true angle, whatever the commands were
+(with `window = 1` too); that with noise it is as calm as the plain average; and that in the loop of 1.1, with
+80 readings, the arm no longer overshoots.
 """,
     r"""
 def predicting_estimate(readings, commands, window, dt):
@@ -368,7 +386,19 @@ def _tests(fn):
         commands.append(command)
         q = q + dt * command
 
-    # 2. Noise, a resting arm: as calm as the average of `window` readings, not as noisy as one reading.
+    # 2. One reading averaged: the estimate is that reading, the newest, and no command has been sent since it.
+    newest = [np.array([0.1, 0.2]), np.array([0.3, 0.1]), np.array([0.25, 0.4])]
+    try:
+        got = np.asarray(fn(newest, [np.array([1.0, -1.0]), np.array([0.5, 2.0])], 1, dt), dtype=float)
+    except Exception as e:
+        raise AssertionError(f"with window = 1 your function raised {type(e).__name__}: {e}. With one reading averaged "
+                             "no command has been sent since it, so nothing is added; and mind that commands[-0:] is "
+                             "the whole list, not an empty one") from None
+    assert np.allclose(got, newest[-1], atol=1e-12), (
+        f"with window = 1 the estimate is the newest reading, {newest[-1]}, with nothing added (no command has been "
+        f"sent since it); got {got}. Is commands[-(m - 1):] taking every command when m - 1 = 0?")
+
+    # 3. Noise, a resting arm: as calm as the average of `window` readings, not as noisy as one reading.
     sigma, estimates = 0.05, []
     for trial in range(400):
         noisy = [np.array([1.0, 2.0]) + rng.normal(0, sigma, 2) for _ in range(12)]
@@ -378,7 +408,7 @@ def _tests(fn):
         f"at rest the estimate spreads by {spread:.4f} rad, about one reading's noise ({sigma}): average the last "
         f"{window} readings (their spread is {sigma / np.sqrt(window):.4f})")
 
-    # 3. The loop of 1.1 with 80 readings averaged: the plain average swings it wider and wider; this must not.
+    # 4. The loop of 1.1 with 80 readings averaged: the plain average swings it wider and wider; this must not.
     q_start, q_goal, noise = np.deg2rad([-30.0, 60.0]), np.deg2rad([70.0, 50.0]), np.deg2rad(2.0)
     loop_rng, q, readings, commands, shoulder = np.random.default_rng(0), q_start.copy(), [], [], []
     for k in range(600):
@@ -430,8 +460,8 @@ are on the torus.
   to column n − 1, and row 0 to row n − 1. Cells that only touch at a corner are not neighbours (a diagonal step
   would squeeze between two blocked cells).
 
-The last test builds the grid of 1.3 (the 2-link arm with links of 1 and 0.8 m and the disc at (0.6, 0.6)) and
-asks whether start and goal are in one piece; then it adds a second disc behind the base.
+The last test builds the scene of 1.3 on a 100 × 100 grid (the 2-link arm with links of 1 and 0.8 m and the disc
+at (0.6, 0.6)) and asks whether start and goal are in one piece; then it adds a second disc behind the base.
 """,
     r"""
 def free_components(blocked):
@@ -486,25 +516,29 @@ def _tests(fn):
             if not speckle[a, b]:
                 assert labels[i, j] == labels[a, b], f"free neighbours ({i}, {j}) and ({a}, {b}) got different labels"
 
-    # The grid of 1.3, 200 x 200: the arm (1, 0.8) and a disc at (0.6, 0.6) of radius 0.15.
-    m, L = 200, np.array([1.0, 0.8])
-    angles = -np.pi + (np.arange(m) + 0.5) * 2 * np.pi / m
-    q1, q2 = np.meshgrid(angles, angles)
-    elbow = L[0] * np.stack([np.cos(q1), np.sin(q1)], -1)
-    hand = elbow + L[1] * np.stack([np.cos(q1 + q2), np.sin(q1 + q2)], -1)
+    # The scene of 1.3 on a 100 x 100 grid: the arm (1, 0.8) and a disc at (0.6, 0.6) of radius 0.15.
+    import math
+    m = 100
+    angles = [-math.pi + (k + 0.5) * 2 * math.pi / m for k in range(m)]
 
-    def hits(center, radius):
-        def distance(a, b):
-            s = np.clip(((center - a) * (b - a)).sum(-1) / ((b - a) * (b - a)).sum(-1), 0, 1)
-            return np.linalg.norm(a + s[..., None] * (b - a) - center, axis=-1)
-        return (distance(np.zeros(2), elbow) <= radius) | (distance(elbow, hand) <= radius)
+    def near(ax, ay, bx, by, cx, cy, radius):                    # does the segment a-b come within radius of c?
+        s = min(1.0, max(0.0, ((cx - ax) * (bx - ax) + (cy - ay) * (by - ay)) / ((bx - ax) ** 2 + (by - ay) ** 2)))
+        return math.hypot(ax + s * (bx - ax) - cx, ay + s * (by - ay) - cy) <= radius
+
+    def touches(q1, q2, discs):                                  # one configuration at a time, links of 1 and 0.8 m
+        ex, ey = math.cos(q1), math.sin(q1)
+        hx, hy = ex + 0.8 * math.cos(q1 + q2), ey + 0.8 * math.sin(q1 + q2)
+        return any(near(0.0, 0.0, ex, ey, cx, cy, r) or near(ex, ey, hx, hy, cx, cy, r) for (cx, cy), r in discs)
+
+    def grid(discs):                                             # row i is q2 = angles[i], column j is q1 = angles[j]
+        return np.array([[touches(q1, q2, discs) for q1 in angles] for q2 in angles])
 
     cell = lambda q: tuple(((wrap_angle(np.asarray(q)) + np.pi) / (2 * np.pi) * m).astype(int)[::-1])  # (row, col)
     start, goal = cell(np.deg2rad([-30.0, 60.0])), cell(np.deg2rad([70.0, 50.0]))
-    labels, count = run(hits(np.array([0.6, 0.6]), 0.15))
+    labels, count = run(grid([((0.6, 0.6), 0.15)]))
     assert labels[start] == labels[goal], (
         "with the disc of 1.3 the start and the goal of 1.1 lie in one free region, reached the other way round")
-    labels, count = run(hits(np.array([0.6, 0.6]), 0.15) | hits(np.array([-0.7, -0.3]), 0.15))
+    labels, count = run(grid([((0.6, 0.6), 0.15), ((-0.7, -0.3), 0.15)]))
     assert labels[start] != labels[goal], (
         "a second disc behind the base, at (-0.7, -0.3), closes the other way round too: start and goal now lie in "
         "different regions")
@@ -514,7 +548,7 @@ yet, give the same label to every free cell you can reach from it, step by step,
 label. The only twist is who the neighbours are.""",
      r"""The four neighbours of cell $(i, j)$ are $((i \pm 1) \bmod n,\ j)$ and $(i,\ (j \pm 1) \bmod n)$; the
 `% n` is what glues the edges of the square together. A Python `while` loop over a list used as a stack is fast
-enough for 40,000 cells.""",
+enough for a grid of 200 × 200 cells.""",
      r"""`labels = np.full((n, n), -1)`, `count = 0`; for every free cell whose label is still −1: label it `count`,
 put it on a stack, and while the stack is not empty, pop a cell and label and push each of its four neighbours
 that is free and still −1; then `count += 1`. Return `labels, count`."""],

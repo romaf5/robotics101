@@ -1,4 +1,5 @@
-"""Practice · Part 2 · Rotations and rigid transforms: six tasks, from checking a rotation to a transform tree."""
+"""Practice · Part 2 · Rotations and rigid transforms: six tasks, from checking a rotation to a transform tree in
+time."""
 from common import md, code, practice_cells
 
 PART = 2
@@ -12,9 +13,9 @@ CELLS.append(md(r"""
 +1, and its columns are where the axes land. A product of rotations reads right to left about fixed axes, or left
 to right about the moving body's axes. A rotation vector $w$ (axis × angle) becomes a matrix with `exp_so3` and
 comes back with `log_so3`; roll-pitch-yaw angles lock at a pitch of ±90°, where the map $E$ from angle rates to
-angular velocity loses rank; quaternions `[w, x, y, z]` compose with `quat_mul`, and $q$ and $-q$ are the same
-rotation. A rigid transform $T_{ab}$ is the pose of frame $b$ in frame $a$; `T_a_c = T_a_b @ T_b_c`, and the
-inverse is `inv_T`.
+angular velocity loses rank; quaternions `[w, x, y, z]` compose with `quat_mul`, $q$ and $-q$ are the same
+rotation, and `slerp(q0, q1, s)` turns from one orientation to another at a steady rate. A rigid transform $T_{ab}$
+is the pose of frame $b$ in frame $a$; `T_a_c = T_a_b @ T_b_c`, and the inverse is `inv_T`.
 
 Notation, as in the main notebook: `R_a_b` and `T_a_b` are the orientation and the pose of frame $b$ seen from
 frame $a$; $p_a$ is a point in frame $a$'s coordinates. All frames are right-handed.
@@ -63,6 +64,11 @@ def _tests(fn):
     leaning = np.array([[1.0, 0.6, 0.0], [0.0, 0.8, 0.0], [0.0, 0.0, 1.0]])
     assert not fn(leaning), ("columns of length 1 that are not perpendicular were accepted: unit columns are not "
                              "enough, check R.T @ R = I")
+    eps = 1e-3                                                  # unit columns, 1e-3 rad off perpendicular
+    slightly = np.array([[1.0, eps, 0.0], [0.0, np.sqrt(1 - eps**2), 0.0], [0.0, 0.0, 1.0]])
+    assert not fn(slightly), (
+        "unit columns 0.001 rad off perpendicular were accepted with tol = 1e-6: their determinant is 1 - 5e-7, "
+        "within the tolerance, but R.T @ R has 0.001 off the diagonal. Check R.T @ R = I entry by entry")
     assert not fn(R + 1e-3), "a matrix 1e-3 away from a rotation was accepted with tol = 1e-6"
     assert fn(R + 1e-3, tol=1e-2), "with tol = 1e-2 a matrix 1e-3 away from a rotation is close enough"
     for bad in (rot2(0.3), np.eye(4), np.ones(3), [[1, 0, 0], [0, 1, 0]]):
@@ -91,8 +97,9 @@ CELLS += practice_cells("P2.2", "Point the camera", 2, "implement",
 A simulator, a renderer or a robot needs a camera's orientation from where it is and what it looks at. Write
 `look_at(eye, target, up)`, returning `R_world_camera` for a camera at `eye` looking at `target`.
 
-The camera convention of 2.6 and of most vision code: the camera's **z axis points out of the lens** (from `eye`
-towards `target`), its **x axis points to the right** of the image, and its **y axis points down** the image.
+The camera convention of most vision code (2.6 used its z axis): the camera's **z axis points out of the lens**
+(from `eye` towards `target`), its **x axis points to the right** of the image, and its **y axis points down** the
+image.
 "Right" and "down" are fixed by `up`, the world's vertical: x is horizontal (perpendicular to `up`) and y has a
 negative component along `up`.
 
@@ -172,101 +179,7 @@ def look_at(eye, target, up=(0.0, 0.0, 1.0)):
 """, "look_at")
 
 # ------------------------------------------------------------------------------------------------------ P2.3
-CELLS += practice_cells("P2.3", "Average of noisy orientations", 2, "implement",
-    r"""
-A tracker reports the orientation of a motionless object fifty times, as unit quaternions `[w, x, y, z]`, each
-with a little noise. Like the tracker of quiz 2.3, it sometimes reports $-q$ instead of $q$. Write
-`average_quaternion(qs)`, the orientation that best summarises the readings.
-
-* **Receives** `qs`, an `(N, 4)` array of unit quaternions, all describing orientations within a few degrees of
-  each other, with arbitrary signs.
-* **Returns** a unit quaternion (shape `(4,)`) with $w \ge 0$, within about a degree of the true orientation
-  when the readings scatter by a few degrees around it. Flipping the sign of any reading must not change it.
-
-The tests include an object turned by almost 180°, where rotation vectors and the sign of $w$ both misbehave.
-""",
-    r"""
-def average_quaternion(qs):
-    qs = np.asarray(qs, dtype=float)
-    # YOUR CODE HERE: return a unit quaternion [w, x, y, z] with w >= 0
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    rng = np.random.default_rng(0)
-
-    def readings(R_true, n=50, noise_deg=2.0, flip=0.5):
-        out = []
-        for _ in range(n):
-            q = quat_from_R(exp_so3(rng.normal(0, np.deg2rad(noise_deg), 3)) @ R_true)
-            out.append(-q if rng.random() < flip else q)
-        return np.array(out)
-
-    def angle_deg(q, R):                                         # how far quaternion q is from rotation R
-        return np.rad2deg(np.linalg.norm(log_so3(R_from_quat(q) @ R.T)))
-
-    R_true = exp_so3([0.3, -0.7, 0.4])
-    q_one = quat_from_R(R_true)
-    got = fn(np.array([q_one]))
-    assert got is not None, "return a unit quaternion, shape (4,)"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (4,), f"return one quaternion, shape (4,); got {got.shape}"
-    assert np.allclose(got, q_one), "the average of one reading is that reading (with w >= 0)"
-    assert np.allclose(fn(np.array([-q_one, -q_one])), q_one), "return the quaternion with w >= 0: q, not -q"
-    a, b = quat_from_R(rotz(0.5)), quat_from_R(rotz(-0.5))
-    got = np.asarray(fn(np.array([a, b])), dtype=float)
-    assert np.isclose(np.linalg.norm(got), 1.0), (
-        f"return a unit quaternion; yours has norm {np.linalg.norm(got):.4f} (an average of unit vectors is shorter)")
-    assert np.allclose(got, [1, 0, 0, 0]), "readings of +0.5 rad and -0.5 rad about z average to no turn at all"
-    assert np.allclose(fn(np.array([a, -b])), [1, 0, 0, 0]), (
-        "the same two readings, the second given as -q, must still average to no turn at all: q and -q cancel in a "
-        "plain sum, so make the readings agree in sign first")
-
-    qs = readings(R_true)
-    got = np.asarray(fn(qs), dtype=float)
-    assert np.isclose(np.linalg.norm(got), 1.0), f"return a unit quaternion; its norm is {np.linalg.norm(got):.4f}"
-    plain = qs.mean(axis=0) / np.linalg.norm(qs.mean(axis=0))
-    assert not np.allclose(got, plain) or angle_deg(plain, R_true) < 1, (
-        "that is the plain average of the readings, but some of them are -q: q and -q cancel out in a sum. Make "
-        "the readings agree in sign first")
-    err = angle_deg(got, R_true)
-    assert err < 1.0, f"the average is {err:.1f}° from the true orientation (the readings scatter by 2°)"
-    flipped = qs * np.where(rng.random(len(qs)) < 0.5, -1, 1)[:, None]
-    assert np.allclose(fn(flipped), got), "flipping the signs of some readings changed the answer"
-
-    R_half = exp_so3(np.deg2rad(179.0) * np.array([0.6, 0.0, 0.8]))     # nearly half a turn: w is close to 0
-    qs = readings(R_half, noise_deg=3.0, flip=0.0)
-    got = np.asarray(fn(qs), dtype=float)
-    err = angle_deg(got, R_half)
-    if err > 3:
-        logs = np.array([log_so3(R_from_quat(q)) for q in qs]).mean(axis=0)
-        if angle_deg(quat_from_R(exp_so3(logs)), R_half) > 3 and np.allclose(got, quat_from_R(exp_so3(logs))):
-            raise AssertionError("an average of rotation vectors breaks down near 180°: there the axis flips sign "
-                                 "from one reading to the next (2.3). Average the quaternions instead")
-        raise AssertionError(
-            f"for an object turned by 179° the average is {err:.0f}° off. Near 180° w is close to 0 and changes sign "
-            "between readings of the same orientation, so making every w >= 0 does not make two readings agree: "
-            "flip each reading to agree with one reference reading (dot product >= 0)")
-    assert got[0] >= 0, "return the quaternion with w >= 0"
-""",
-    [r"""Quiz 2.3: $q$ and $-q$ are the same rotation. A plain average of readings with mixed signs adds vectors
-that point in opposite directions on the 4-D sphere, and they cancel.""",
-     r"""Choose one reading as the reference; flip every reading whose dot product with the reference is negative;
-then average the four components and normalise. Making every $w \ge 0$ is not the same thing: near a half turn
-two readings of one orientation can have $w$ of opposite signs.""",
-     r"""`ref = qs[0]`, `aligned = qs * np.where(qs @ ref < 0, -1.0, 1.0)[:, None]`, `m = aligned.mean(axis=0)`,
-`m /= np.linalg.norm(m)`, and return `m if m[0] >= 0 else -m`."""],
-    r"""
-def average_quaternion(qs):
-    qs = np.asarray(qs, dtype=float)
-    aligned = qs * np.where(qs @ qs[0] < 0, -1.0, 1.0)[:, None]   # each reading flipped to agree with the first
-    m = aligned.mean(axis=0)
-    m /= np.linalg.norm(m)                                        # back onto the unit sphere
-    return m if m[0] >= 0 else -m                                 # of q and -q, the one with w >= 0
-""", "average_quaternion")
-
-# ------------------------------------------------------------------------------------------------------ P2.4
-CELLS += practice_cells("P2.4", "The drifting gyroscope", 2, "debug",
+CELLS += practice_cells("P2.3", "The drifting gyroscope", 2, "debug",
     r"""
 A gyroscope bolted to a drone measures its angular velocity $\omega$ **in the drone's own axes**, a hundred times
 per second. Integrating the readings gives the drone's orientation `R_world_body`. The function below was meant
@@ -337,190 +250,518 @@ def integrate_gyro(R0, omegas, dt):
     return R
 """, "integrate_gyro")
 
-# ------------------------------------------------------------------------------------------------------ P2.5
-CELLS += practice_cells("P2.5", "Another convention, another lock", 3, "derive and verify",
+# ------------------------------------------------------------------------------------------------------ P2.4
+CELLS += practice_cells("P2.4", "How fast does the error shrink?", 2, "measure",
     r"""
-Section 2.4 derived the map $E$ from roll-pitch-yaw rates to angular velocity for $R = R_z\,R_y\,R_x$. Many
-arm controllers and aerospace tools use the other order, $R = R_x(a)\,R_y(b)\,R_z(c)$: read with moving axes, turn
-about x by $a$, then about the new y by $b$, then about the newest z by $c$. Derive its $E$ on paper and implement
-it: `xyz_rate_map(a, b, c)` returns the 3×3 matrix with
+Even once P2.3 is fixed, integrating a gyroscope is not exact: each reading is held for a whole time step while
+the true rate keeps changing. A smaller step makes a smaller error, and **how much** smaller is the integrator's
+**order**: halve the step, and a method of order $p$ divides its error by $2^p$. Measure the order of three
+integrators on a flight whose true orientation is known. Write
+`integration_orders(orientation, body_rate, seconds=2.0, dt=0.02)`.
 
-$$\omega = E(a, b, c)\,\begin{pmatrix}\dot a\\ \dot b\\ \dot c\end{pmatrix}, \qquad \omega \text{ in world axes.}$$
+* **Receives** `orientation(t)`, a function that returns the true orientation `R_world_body` at time t (where
+  every integrator starts: `orientation(0)`); `body_rate(t)`, a function that returns the gyro's reading at any time
+  t, the exact angular velocity in body axes (rad/s); and the keyword arguments `seconds` and `dt`.
+* **Integrates** with each of three integrators and each of two step sizes, `h = dt` and `h = dt / 2`:
+  `round(seconds / h)` steps from `orientation(0)`, step k at time $t_k = k\,h$, each step applied in the body's
+  axes as in P2.3:
+  1. **first order**: `R @ (np.eye(3) + skew(w * h))`, with `w = body_rate(t_k)`;
+  2. **exact turn**: `R @ exp_so3(w * h)`, with `w = body_rate(t_k)`;
+  3. **exact turn, read in the middle**: `R @ exp_so3(w * h)`, with `w = body_rate(t_k + h / 2)`.
 
-The tests check your $E$ against finite differences of $R$ (the method of 2.4), then look for the angle at which
-this convention locks. Before you run them, say where you expect the lock.
+  The error of a run is the largest absolute entry of `R - orientation(seconds)` at its end.
+* **Returns** the three measured orders, $\log_2\big(\text{error}(dt) / \text{error}(dt/2)\big)$, one per
+  integrator in that order, as an array.
+
+Guess the three numbers before you run the tests (they use a body spinning about its own x axis while the spin
+itself is carried round the world's z axis). Then: which buys more accuracy at the same step, the exact turn of
+`exp_so3`, or reading the gyro in the middle of the step?
 """,
     r"""
-def xyz_rate_map(a, b, c):
-    # YOUR CODE HERE: the 3x3 matrix E, one column per angle rate
+def integration_orders(orientation, body_rate, seconds=2.0, dt=0.02):
+    # YOUR CODE HERE: return the three measured orders, an array of three numbers
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    def R_xyz(angles):
-        a, b, c = angles
-        return rotx(a) @ roty(b) @ rotz(c)
+    def flight(a, b):                       # a spin b about the body's own axes, carried round by a spin a in the world
+        a, b = np.asarray(a, dtype=float), np.asarray(b, dtype=float)
+        return (lambda t: exp_so3(a * t) @ exp_so3(b * t)), (lambda t: exp_so3(b * t).T @ a + b)
 
-    def omega_by_differences(angles, rates, eps=1e-7):           # 2.4's check: nudge the angles, read off the turn
-        return log_so3(R_xyz(angles + eps * rates) @ R_xyz(angles).T) / eps
+    orientation, body_rate = flight([0.0, 0.0, 1.5], [2.0, 0.0, 0.0])
+    got = fn(orientation, body_rate, seconds=2.0, dt=0.02)
+    assert got is not None, "return the three measured orders, an array of three numbers"
+    got = np.asarray(got, dtype=float)
+    assert got.shape == (3,), f"return one order per integrator, shape (3,); got {got.shape}"
+    want = np.array([1.04128632, 0.98687804, 1.99998047])                  # measured offline, as the statement says
+    if np.allclose(got, np.round(got)) and np.allclose(got, want, atol=0.05):
+        raise AssertionError(f"{got} are the orders a textbook gives; the task is to measure them, and measured "
+                             "orders are not whole numbers")
+    if np.all(got < 0):
+        raise AssertionError(f"the orders come out negative, {got.round(3)}: the ratio is upside down. The order is "
+                             "log2(error(dt) / error(dt / 2)), the larger error over the smaller")
+    if np.allclose(got, want * np.log(2), atol=2e-3):
+        raise AssertionError("use log2: one halving of the step is one factor of 2 in the error per order, so the "
+                             "order is a logarithm in base 2 (np.log2), not the natural logarithm")
+    if np.all(np.abs(got) < 0.3):
+        raise AssertionError(f"the errors do not shrink as the step halves (orders {got.round(3)}). Is every step "
+                             "applied in the body's axes, R @ step, as in P2.3? Do both runs cover the same `seconds`?")
+    if not np.allclose(got, want, atol=1e-6) and np.allclose(got, want, atol=0.05):
+        raise AssertionError(
+            f"close to the expected {want.round(5)}, but not the same measurement (you return {got.round(5)}). Check "
+            "it against the statement: round(seconds / h) steps from orientation(0), the gyro read at k * h (at "
+            "k * h + h / 2 for the third), and the error the largest absolute entry of R - orientation(seconds)")
+    assert np.allclose(got, want, atol=1e-6), (
+        f"for this flight the three measured orders are {want.round(5)}; you return {got.round(5)}")
+    orientation, body_rate = flight([0.3, -0.8, 1.2], [1.1, 0.4, -0.6])     # another flight, other settings
+    got = np.asarray(fn(orientation, body_rate, seconds=3.0, dt=0.05), dtype=float)
+    want = np.array([1.04717374, 0.99799416, 2.00018769])
+    assert np.allclose(got, want, atol=1e-6), (
+        f"another flight, 3 s with dt = 0.05: the measured orders are {want.round(5)}; you return {got.round(5)}. Do "
+        "you use the `seconds` and `dt` you are given?")
+""",
+    [r"""Six runs: three integrators, two step sizes. Write one helper that integrates the whole flight with one
+integrator and one step size and returns its error at the end; each order is then the base-2 logarithm of a ratio
+of two of its results.""",
+     r"""In the helper: `R = orientation(0.0)`, then `round(seconds / h)` steps, step k reading the gyro at
+`t = k * h` (at `k * h + h / 2` for the third integrator) and turning on the right, `R = R @ ...`, as in P2.3; the
+error is `np.abs(R - orientation(seconds)).max()`. Expect orders near 1, 1 and 2, but not exactly those: they are
+measured.""",
+     r"""The three steps fit in lambdas, for example `lambda R, t, h: R @ exp_so3(body_rate(t + h / 2) * h)` for the
+third; then `np.array([np.log2(error(step, dt) / error(step, dt / 2)) for step in steps])`. What the numbers say:
+the exact turn keeps `R` a rotation and removes the error of $I + [\omega h]_\times$, but a reading held for a whole
+step while the rate changes is still a first-order error; reading in the middle of the step cancels it, and at the
+same step its error is a hundred times smaller. A gyro integrator gains more from *when* it samples than from how
+exactly it turns."""],
+    r"""
+def integration_orders(orientation, body_rate, seconds=2.0, dt=0.02):
+    steps = [lambda R, t, h: R @ (np.eye(3) + skew(body_rate(t) * h)),   # first order: not even a rotation
+             lambda R, t, h: R @ exp_so3(body_rate(t) * h),               # exact turn, the reading held from t
+             lambda R, t, h: R @ exp_so3(body_rate(t + h / 2) * h)]       # exact turn, read in the middle of the step
 
-    angles, rates = np.array([0.4, -0.7, 1.1]), np.array([0.3, 0.8, -0.5])
-    E = fn(*angles)
+    def error(step, h):
+        R = np.array(orientation(0.0), dtype=float)
+        for k in range(round(seconds / h)):
+            R = step(R, k * h, h)
+        return np.abs(R - orientation(seconds)).max()
+
+    # order p: halving the step divides the error by 2**p, so p = log2(error(dt) / error(dt / 2))
+    return np.array([np.log2(error(step, dt) / error(step, dt / 2)) for step in steps])
+""", "integration_orders")
+
+# ------------------------------------------------------------------------------------------------------ P2.5
+CELLS += practice_cells("P2.5", "Twelve conventions, two kinds of lock", 3, "derive and verify",
+    r"""
+Section 2.4 derived the map $E$ from angle rates to angular velocity for one convention, $R = R_z R_y R_x$, and
+found its lock at a pitch of ±90°; "On a real robot" warned that "Euler angles" hide twelve axis orders. Derive
+$E$ for **all twelve** on paper, and find where each of them locks.
+
+An order is three letters such as `"zyx"`, `"xyz"` or `"zxz"`, and the rotation it describes is
+$R = R_{o_1}(a)\,R_{o_2}(b)\,R_{o_3}(c)$: for `"zyx"`, $R_z(a)\,R_y(b)\,R_x(c)$, the roll-pitch-yaw of 2.4 with
+a = yaw, b = pitch, c = roll. Read with moving axes: turn about $o_1$ by a, then about the new $o_2$ by b, then
+about the newest $o_3$ by c. Two letters in a row are never the same (that would be one turn), which leaves six
+orders of three different letters (Tait-Bryan angles, roll-pitch-yaw among them) and six whose first and last
+letters are the same (proper Euler angles, such as `"zxz"`).
+
+* `euler_rate_map(order, angles)` **receives** an order and the angles (a, b, c) in radians, and **returns**
+  the 3×3 matrix $E$ with $\omega = E\,(\dot a, \dot b, \dot c)$, $\omega$ in world axes. An order that is not
+  three of the letters x, y, z with no two in a row the same raises a `ValueError`.
+* `lock_angles(order)`, in the same cell, **returns** the values of the middle angle b in $[-\pi, \pi)$ at which
+  $E$ loses rank, sorted.
+
+The tests check $E$ against finite differences of $R$ (the method of 2.4) for every order, with `log_so3`
+disabled while your functions run: derive $E$, do not difference $R$. Before you run them, guess where `"zxz"`
+locks.
+""",
+    r"""
+def euler_rate_map(order, angles):
+    a, b, c = angles
+    # YOUR CODE HERE: the 3x3 matrix E for R = R_order[0](a) @ R_order[1](b) @ R_order[2](c), one column per angle
+    raise NotImplementedError
+
+
+def lock_angles(order):
+    # YOUR CODE HERE: the middle angles b in [-pi, pi) at which E loses rank, sorted
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    import r101.geometry as G
+    TURN = {"x": rotx, "y": roty, "z": rotz}
+    ORDERS = ["xyz", "xzy", "yxz", "yzx", "zxy", "zyx", "xyx", "xzx", "yxy", "yzy", "zxz", "zyz"]
+
+    def R_of(order, angles):                                     # R = R_o1(a) @ R_o2(b) @ R_o3(c)
+        R = np.eye(3)
+        for letter, angle in zip(order, angles):
+            R = R @ TURN[letter](angle)
+        return R
+
+    def omega_by_differences(order, angles, rates, eps=1e-7):   # 2.4's check: nudge the angles, read off the turn
+        return log_so3(R_of(order, angles + eps * rates) @ R_of(order, angles).T) / eps
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("log_so3 is disabled while your functions run: derive E from the axes the three "
+                             "angles turn about, instead of differencing R")
+
+    def call(f, *args):                                          # the learner's function, with log_so3 disabled
+        had, saved = "log_so3" in globals(), (G.log_so3, globals().get("log_so3"))
+        G.log_so3 = globals()["log_so3"] = forbidden
+        try:
+            return f(*args)
+        finally:
+            G.log_so3 = saved[0]
+            if had:
+                globals()["log_so3"] = saved[1]
+            else:
+                del globals()["log_so3"]
+
+    order, angles, rates = "yzx", np.array([0.4, -0.7, 1.1]), np.array([0.3, 0.8, -0.5])
+    E = call(fn, order, angles)
     assert E is not None, "return the 3x3 matrix E"
     E = np.asarray(E, dtype=float)
     assert E.shape == (3, 3), f"return a 3x3 matrix, got shape {E.shape}"
-    want = omega_by_differences(angles, rates)
-    a, b, c = angles
-    # 2.4's convention R = Rz(yaw) Ry(pitch) Rx(roll), differentiated the same way, with these angles in either role
-    zyx = [log_so3(rpy_to_R(*(r + 1e-7 * rr)) @ rpy_to_R(*r).T) / 1e-7
-           for r, rr in [(angles, rates), (angles[::-1], rates[::-1])]]
-    if any(np.allclose(E @ rates, w, atol=1e-5) for w in zyx):
-        raise AssertionError("that is the map of 2.4, for R = Rz Ry Rx. This convention turns about x first, then "
-                             "y, then z: the columns change accordingly")
-    if np.allclose(E @ rates, R_xyz(angles).T @ want, atol=1e-6):
+    want = omega_by_differences(order, angles, rates)
+    for other in ORDERS:                                         # the map of another order, the angles in either role
+        if other == order:
+            continue
+        if any(np.allclose(E @ rates, omega_by_differences(other, a, r), atol=1e-5)
+               for a, r in ((angles, rates), (angles[::-1], rates[::-1]))):
+            if other == "zyx":
+                raise AssertionError("that is the map of 2.4, roll-pitch-yaw ('zyx'), whatever the order: the "
+                                     "columns follow the letters of `order`")
+            if other == order[::-1]:
+                raise AssertionError(f"that is the map of the letters read from the right, R = R_{order[2]}(c) "
+                                     f"R_{order[1]}(b) R_{order[0]}(a). In R_{order[0]}(a) R_{order[1]}(b) "
+                                     f"R_{order[2]}(c), read with moving axes, the first letter turns first, about the "
+                                     "world's own axis")
+            raise AssertionError(f"that is the map of the order {other!r}, not of {order!r}: the first letter turns "
+                                 "first, about the world's own axis, and each column follows its letter")
+    if np.allclose(E @ rates, R_of(order, angles).T @ want, atol=1e-6):
         raise AssertionError("that is the angular velocity in the body's own axes. Return it in world axes, the "
                              "axes in which 2.4 wrote omega")
-    if np.allclose(E @ rates, [0.596681892, 0.994709171, -0.352233153], atol=1e-6) or \
-            np.allclose(E @ rates, [0.446107322, 1.087065772, -0.382421094], atol=1e-6):     # worked out offline
-        raise AssertionError("the axes are carried along by the wrong rotations: the axis the angle b turns about "
-                             "has been moved by the turn before it in the product, Rx(a), and the axis of c by both "
-                             "turns before it, in the order they appear")
+    if np.allclose(E @ rates, [-0.04069848, 0.59668189, 0.93155797], atol=1e-6):     # worked out offline
+        raise AssertionError("the axis of c is carried along by the two turns before it in the wrong order: in "
+                             "R_o1(a) R_o2(b), the turn by a acts last on what the turn by b has moved")
+    if np.allclose(E @ rates, [-0.07088642, 0.62210884, 0.7368488], atol=1e-6):      # worked out offline
+        raise AssertionError("the axis of c must be carried along by both turns before it in the product, not only "
+                             "by the one just before it")
     if np.allclose(E.T @ rates, want, atol=1e-6) and not np.allclose(E @ rates, want, atol=1e-6):
         raise AssertionError("E is transposed: its columns are the axes the three angles turn about, one per angle")
     assert np.allclose(E @ rates, want, atol=1e-6), (
-        f"at angles {angles} with rates {rates}, finite differences give omega = {want.round(4)}, E gives "
-        f"{(E @ rates).round(4)}")
+        f"order {order!r} at angles {angles} with rates {rates}: finite differences give omega = {want.round(4)}, "
+        f"E gives {(E @ rates).round(4)}")
     rng = np.random.default_rng(0)
-    for _ in range(10):
-        angles, rates = rng.uniform(-3, 3, 3), rng.normal(size=3)
-        assert np.allclose(np.asarray(fn(*angles), dtype=float) @ rates, omega_by_differences(angles, rates),
-                           atol=1e-5), f"wrong at angles {angles.round(2)}"
-    smallest = lambda *angles: np.linalg.svd(np.asarray(fn(*angles), dtype=float), compute_uv=False)[-1]
-    assert np.isclose(smallest(0.3, 0.0, -0.4), 1.0), "with b = 0 the three axes are perpendicular: E is a rotation"
-    for b in (np.pi / 2, -np.pi / 2):
-        assert smallest(0.3, b, -0.4) < 1e-9, "E should lose rank somewhere: you will find where in the hints"
+    for order in ORDERS:
+        for _ in range(2):
+            angles, rates = rng.uniform(-3, 3, 3), rng.normal(size=3)
+            got = np.asarray(call(fn, order, angles), dtype=float)
+            assert np.allclose(got @ rates, omega_by_differences(order, angles, rates), atol=1e-5), (
+                f"order {order!r}: E is wrong at the angles {angles.round(2)}")
+    for bad in ("xxy", "zyy", "xyw", "xy", "zyxz"):
+        try:
+            call(fn, bad, np.zeros(3))
+        except ValueError:
+            continue
+        except Exception as e:
+            raise AssertionError(f"order {bad!r}: raise ValueError, not {type(e).__name__}: {e}") from None
+        raise AssertionError(f"{bad!r} is not one of the twelve orders: raise ValueError")
+
+    locks = globals().get("lock_angles")
+    try:
+        if locks is None:
+            raise NotImplementedError
+        call(locks, "zyx")
+    except NotImplementedError:
+        raise AssertionError("euler_rate_map passes. Now write lock_angles(order), in the same cell") from None
+    wrap = lambda x: (np.asarray(x, dtype=float) + np.pi) % (2 * np.pi) - np.pi
+    for order in ORDERS:
+        got = np.sort(wrap(np.ravel(call(locks, order))))
+        proper = order[0] == order[2]
+        want = np.array([-np.pi, 0.0]) if proper else np.array([-np.pi / 2, np.pi / 2])
+        if got.shape == want.shape and np.allclose(got, np.sort(wrap(np.rad2deg(want)))):
+            raise AssertionError("return the angles in radians")
+        if proper and np.allclose(got, [-np.pi / 2, np.pi / 2]):
+            raise AssertionError(f"{order!r} has the same first and last letter: at b = ±90° its third axis stands "
+                                 "perpendicular to the first, and E is fine there. Where does the turn by b carry "
+                                 "the third letter's axis onto the first letter's?")
+        if not proper and np.allclose(got, [-np.pi, 0.0]):
+            raise AssertionError(f"{order!r} has three different letters: at b = 0 its three axes are perpendicular "
+                                 "and E is a rotation")
+        assert got.shape == want.shape and np.allclose(got, want, atol=1e-9), (
+            f"order {order!r}: E loses rank at {len(want)} values of b in [-pi, pi); you return {got.round(4)}")
 """,
-    [r"""Use the moving-axes reading of 2.4: changing one angle spins the body about the axis that angle turns
-about, and that axis has been carried along by the turns that stand before it in the product.""",
-     r"""Changing $a$ spins the body about the world's x axis (nothing stands before $R_x(a)$). Changing $b$ spins it
-about the y axis after the first turn, $R_x(a)\,\hat y$. Changing $c$ spins it about the z axis after the first
-two turns. $\omega$ is the sum of the three rates times their axes, so those axes are the columns of $E$.""",
-     r"""`E = np.column_stack([x, rotx(a) @ y, rotx(a) @ roty(b) @ z])` with `x, y, z = np.eye(3)`. It locks where
-the third column falls onto the first: $R_y(b)\,\hat z = \hat x$ at $b = \pm 90°$, the middle angle, as for
-roll-pitch-yaw."""],
+    [r"""The sentence of 2.4 works for any letters: changing one angle spins the body about that angle's axis, as the
+turns standing before it in the product have carried that axis. So $E$ has one column per angle, built the same
+way for every order. For the locks: $E$ loses rank when its columns stop spanning space, so look for two columns
+that can become parallel.""",
+     r"""The columns are $\hat e_{o_1}$, $R_{o_1}(a)\,\hat e_{o_2}$ and $R_{o_1}(a)\,R_{o_2}(b)\,\hat e_{o_3}$. The
+middle one is perpendicular to the other two at every angle (check it), so $E$ locks exactly where the third
+column falls onto the first, which is where $R_{o_2}(b)\,\hat e_{o_3} = \pm\hat e_{o_1}$. Solve that once for
+$o_3 \ne o_1$ and once for $o_3 = o_1$.""",
+     r"""With `turn = {"x": rotx, "y": roty, "z": rotz}` and `axis = dict(zip("xyz", np.eye(3)))`:
+`R1, R2 = turn[order[0]](a), turn[order[1]](b)` and
+`np.column_stack([axis[order[0]], R1 @ axis[order[1]], R1 @ R2 @ axis[order[2]]])`. Locks: with different first
+and last letters, $R_{o_2}(b)$ turns $\hat e_{o_3}$ onto $\pm\hat e_{o_1}$ at $b = \pm\pi/2$; with the same letter,
+$\hat e_{o_3}$ is $\hat e_{o_1}$ already and stays on it at $b = 0$ and $b = \pi$, named $-\pi$."""],
     r"""
-def xyz_rate_map(a, b, c):
-    x, y, z = np.eye(3)
-    # each angle turns about its own axis as the turns before it in Rx(a) Ry(b) Rz(c) have carried that axis
-    return np.column_stack([x,                          # a: the world's x axis
-                            rotx(a) @ y,                # b: the y axis after the turn by a
-                            rotx(a) @ roty(b) @ z])     # c: the z axis after both (locks at b = +-90°: z lands on x)
-""", "xyz_rate_map")
+def euler_rate_map(order, angles):
+    if len(order) != 3 or not set(order) <= set("xyz") or order[0] == order[1] or order[1] == order[2]:
+        raise ValueError(f"{order!r} is not one of the twelve orders: three of x, y, z, never two in a row the same")
+    turn, axis = {"x": rotx, "y": roty, "z": rotz}, dict(zip("xyz", np.eye(3)))
+    a, b, c = angles
+    R1, R2 = turn[order[0]](a), turn[order[1]](b)
+    # each angle turns about its letter's axis as the turns before it in the product have carried that axis
+    return np.column_stack([axis[order[0]], R1 @ axis[order[1]], R1 @ R2 @ axis[order[2]]])
+
+
+def lock_angles(order):
+    # The middle column is perpendicular to the others, so E locks where R_o2(b) turns the third axis onto the first:
+    # at b = +-90° when the first and last letters differ, at 0 and 180° (named -180°) when they are the same.
+    return [-np.pi, 0.0] if order[0] == order[2] else [-np.pi / 2, np.pi / 2]
+""", "euler_rate_map")
 
 # ------------------------------------------------------------------------------------------------------ P2.6
-CELLS += practice_cells("P2.6", "A transform tree", 3, "extend",
+CELLS += practice_cells("P2.6", "A transform tree in time", 3, "extend",
     r"""
-"On a real robot" in Part 2 described the **transform tree** that ROS's `tf2` keeps: every frame stores its pose
-in one parent frame, and the pose between any two frames is a product along the path that joins them, inverting
-each edge walked towards the root. Write the lookup.
+"On a real robot" in Part 2 described the **transform tree** that ROS's `tf2` keeps: every frame stores its pose in
+one parent frame, and the pose between two frames is the product along the path that joins them. On a robot that
+moves, `tf2` keeps each edge as a **list of stamped poses**, as they arrive from the joints and from the
+localisation, each at its own rate; and a lookup asks for the pose between two frames **at a time t**. Write that
+lookup.
 
-* **Receives** `tree`, a dict that maps each frame's name to `(parent name, T_parent_frame)`, the 4×4 pose of the
-  frame in its parent; the root, `"world"`, has no entry. Then `target` and `source`, two frame names.
-* **Returns** `T_target_source`, the pose of frame `source` in frame `target`: it maps coordinates in `source`
-  to coordinates in `target`. It works for any two frames of the tree, on one branch or on different branches,
-  and for a frame and itself.
-* A name that is not in the tree raises a `KeyError`. The tree must not be modified.
+* **Receives** `tree`, a dict that maps each frame's name to `(parent name, stamped)`, where `stamped` is a list of
+  `(time, T_parent_frame)` pairs in increasing order of time (seconds, 4×4 poses); the root, `"world"`, has no
+  entry. Then `target` and `source`, two frame names, and the time `t`.
+* **Returns** `T_target_source` at time `t`, the pose of `source` in `target` (it maps coordinates in `source` to
+  coordinates in `target`). Every edge on the path is taken at `t`: at a stamp, the pose stored there; between two
+  stamps, the pose in between, its position moving along the straight line and its orientation along the slerp path,
+  both by the fraction of the interval that `t` has covered. An edge with a **single stamp is static**, valid at
+  every time.
+* **Only the edges between the two frames count**: the path goes up from each frame to the first frame both reach,
+  not necessarily to the root.
+* **Raises** a `ValueError` whose message names the frame when `t` lies before the first or after the last stamp of
+  an edge on the path (`tf2`'s extrapolation error: it never guesses beyond its data), and a `KeyError` for a frame
+  that is not in the tree. The tree must not be modified.
 
-`inv_T` and `make_T` are available.
+`slerp`, `quat_from_R`, `R_from_quat`, `make_T` and `inv_T` are available.
 """,
     r"""
-def lookup(tree, target, source):
-    # YOUR CODE HERE: return T_target_source, a 4x4 transform
+def lookup(tree, target, source, t):
+    # YOUR CODE HERE: return T_target_source at time t, a 4x4 transform
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    T = lambda rpy, p: make_T(rpy_to_R(*rpy), p)
-    tree = {"base": ("world", T([0.0, 0.0, 0.6], [0.5, -0.2, 0.0])),        # a robot standing in the room
-            "link1": ("base", T([0.3, 0.0, -0.4], [0.0, 0.0, 0.33])),
-            "camera": ("link1", T([-0.7, 0.2, 0.1], [0.1, 0.05, 0.4])),
-            "lidar": ("base", T([0.0, 0.25, 0.0], [0.2, 0.0, 0.1])),
-            "table": ("world", T([0.0, 0.0, -0.3], [1.2, 0.4, 0.0])),        # furniture
-            "cube": ("table", T([0.1, -0.2, 0.9], [0.1, -0.3, 0.75]))}
-    kept = {k: (p, M.copy()) for k, (p, M) in tree.items()}
+    import copy
+    axis = np.array([0.0, 0.6, 0.8])
+    cube_axis = np.array([0.3, -0.2, 0.9]) / np.linalg.norm([0.3, -0.2, 0.9])
+    # Each moving edge is a known motion (a steady turn about a fixed axis, a steady shift) recorded at its own rate.
+    motion = {"base": lambda t: make_T(rotz(0.6 + 0.8 * t), [0.5 + 0.3 * t, -0.2 + 0.1 * t, 0.0]),
+              "link1": lambda t: make_T(exp_so3(axis * (0.3 + 1.2 * t)) @ rpy_to_R(0.3, 0.0, -0.4), [0.0, 0.0, 0.33]),
+              "camera": lambda t: make_T(rpy_to_R(-0.7, 0.2, 0.1), [0.1, 0.05, 0.4]),
+              "lidar": lambda t: make_T(rpy_to_R(0.0, 0.25, 0.0), [0.2, 0.0, 0.1]),
+              "table": lambda t: make_T(rpy_to_R(0.0, 0.0, -0.3), [1.2, 0.4, 0.0]),
+              "cube": lambda t: make_T(exp_so3(cube_axis * 0.7 * t) @ rpy_to_R(0.1, -0.2, 0.9),
+                                       [0.1 + 0.05 * t, -0.3, 0.75])}
+    stamps = {"base": [k / 10 for k in range(21)], "link1": [k / 20 for k in range(61)], "camera": [0.0],
+              "lidar": [0.0], "table": [0.0], "cube": [0.5 + k / 4 for k in range(5)]}   # 10 Hz, 20 Hz, 4 Hz
+    parents = {"base": "world", "link1": "base", "camera": "link1", "lidar": "base", "table": "world", "cube": "table"}
+    tree = {f: (parents[f], [(float(s), motion[f](s)) for s in stamps[f]]) for f in parents}
+    kept = copy.deepcopy(tree)
 
-    def call(target, source):
+    def true_pose(frame, t):                                   # T_world_frame from the motions themselves
+        T = np.eye(4)
+        while frame != "world":
+            T, frame = motion[frame](t) @ T, parents[frame]
+        return T
+
+    def truth(target, source, t):
+        return inv_T(true_pose(target, t)) @ true_pose(source, t)
+
+    def call(target, source, t):
         try:
-            result = fn(tree, target, source)
+            result = fn(tree, target, source, t)
         except NotImplementedError:
             raise
+        except ValueError as e:
+            raise AssertionError(f"lookup(tree, {target!r}, {source!r}, {t}) raised ValueError: {e}. Every edge on "
+                                 "that path covers t: a static edge (one stamp) is valid at every time, and an edge "
+                                 "that is not between the two frames does not count") from None
         except Exception as e:
-            raise AssertionError(f"lookup(tree, {target!r}, {source!r}) raised {type(e).__name__}: {e}. The path "
-                                 "between two frames may go up to the root and down again") from None
+            raise AssertionError(f"lookup(tree, {target!r}, {source!r}, {t}) raised {type(e).__name__}: {e}") from None
         assert result is not None, "return T_target_source, a 4x4 transform"
         return np.asarray(result, dtype=float)
 
-    got = call("base", "link1")
+    # 1. At t = 1.0 every edge sits on a stamp: the walk of the tree alone.
+    got = call("base", "link1", 1.0)
     assert got.shape == (4, 4), f"return a 4x4 transform, got shape {got.shape}"
-    assert all(tree[k][0] == p and np.array_equal(tree[k][1], M) for k, (p, M) in kept.items()) and \
-        set(tree) == set(kept), "the tree was modified"
-    T_wb, T_bl = tree["base"][1], tree["link1"][1]
+    assert all(kept[f][0] == tree[f][0] and len(kept[f][1]) == len(tree[f][1]) and
+               all(a == c and np.array_equal(b, d) for (a, b), (c, d) in zip(kept[f][1], tree[f][1]))
+               for f in kept) and set(tree) == set(kept), "the tree was modified"
+    T_bl = motion["link1"](1.0)
     if np.allclose(got, inv_T(T_bl)):
-        raise AssertionError("lookup(tree, 'base', 'link1') must be the stored pose of link1 in base, T_base_link1; "
-                             "you returned its inverse. The result maps coordinates in source to target")
-    if np.allclose(got, inv_T(T_wb) @ T_bl @ T_wb):
-        raise AssertionError("the edges are multiplied in the wrong order as you walk up: T_world_link1 is "
-                             "T_world_base @ T_base_link1, the parent's edge on the left")
-    if np.allclose(got, T_wb @ T_wb @ T_bl):
-        raise AssertionError("the target's pose must be inverted: T_target_source = inv(T_world_target) @ "
-                             "T_world_source, so that the subscripts chain")
-    assert np.allclose(got, T_bl), "lookup(tree, 'base', 'link1') must be the stored edge T_base_link1"
-    assert np.allclose(call("camera", "camera"), np.eye(4)), "a frame seen from itself is the identity"
-    assert np.allclose(call("world", "camera"), T_wb @ T_bl @ tree["camera"][1]), (
-        "the camera in the world: the stored edges from the world down to the camera, multiplied in that order")
-    assert np.allclose(call("camera", "world"), inv_T(T_wb @ T_bl @ tree["camera"][1])), (
-        "the world seen from the camera: walking from the camera up to the root inverts every edge")
-    # Different branches: where is the cube's corner (0.05, 0.05, 0.05) in the camera's frame?
-    corner = np.array([0.05, 0.05, 0.05])
-    in_world = transform_points(tree["table"][1] @ tree["cube"][1], corner)[0]
-    in_camera = transform_points(inv_T(T_wb @ T_bl @ tree["camera"][1]), in_world)[0]
-    got = call("camera", "cube")
-    if np.allclose(transform_points(inv_T(got), corner)[0], in_camera):
+        raise AssertionError("lookup(tree, 'base', 'link1', 1.0) must be the stored pose of link1 in base at 1 s, "
+                             "T_base_link1; you returned its inverse. The result maps coordinates in source to target")
+    if np.allclose(got, motion["link1"](0.0)):
+        raise AssertionError("lookup(tree, 'base', 'link1', 1.0) returned link1's first stamp, the pose at 0 s: take "
+                             "every edge at the time t you are given")
+    assert np.allclose(got, T_bl), (
+        f"t = 1.0 is a stamp of every moving edge, so lookup(tree, 'base', 'link1', 1.0) must be the pose stored for "
+        f"link1 at 1 s; yours is off by {np.abs(got - T_bl).max():.1e}. At a stamp the interpolation gives that "
+        "stamp's pose, whichever of the two intervals around it you use")
+    T_wb, T_lc = motion["base"](1.0), motion["camera"](1.0)
+    got = call("world", "camera", 1.0)
+    if np.allclose(got, T_lc @ T_bl @ T_wb):
+        raise AssertionError("the edges are multiplied in the wrong order as you walk up: T_world_camera is "
+                             "T_world_base @ T_base_link1 @ T_link1_camera, the parent's edge on the left")
+    assert np.allclose(got, T_wb @ T_bl @ T_lc), (
+        "the camera in the world at 1 s: the stored edges from the world down to the camera, in that order")
+    got = call("camera", "lidar", 1.0)
+    if np.allclose(got, T_bl @ T_lc @ motion["lidar"](1.0)):
+        raise AssertionError("the target's side of the path must be inverted: T_camera_lidar = inv(T_base_camera) @ "
+                             "T_base_lidar, so that the subscripts chain")
+    assert np.allclose(got, truth("camera", "lidar", 1.0)), "the lidar seen from the camera at 1 s is wrong"
+    assert np.allclose(call("camera", "camera", 1.0), np.eye(4)), "a frame seen from itself is the identity"
+    corner = np.array([0.05, 0.05, 0.05])                      # the cube's corner, in the camera's frame
+    got = call("camera", "cube", 1.0)
+    want = transform_points(truth("camera", "cube", 1.0), corner)[0]
+    if np.allclose(transform_points(inv_T(got), corner)[0], want):
         raise AssertionError("for frames on different branches you return T_source_target: the result must map "
                              "coordinates in source (the cube) to coordinates in target (the camera)")
-    assert np.allclose(transform_points(got, corner)[0], in_camera), (
-        f"the cube's corner should be at {in_camera.round(4)} in the camera's frame; your transform puts it at "
+    assert np.allclose(transform_points(got, corner)[0], want), (
+        f"at 1 s the cube's corner should be at {want.round(4)} in the camera's frame; yours puts it at "
         f"{transform_points(got, corner)[0].round(4)}")
-    names = ["world"] + list(tree)
-    rng = np.random.default_rng(0)
-    for _ in range(25):
-        a, b, c = rng.choice(names, 3)
-        assert np.allclose(call(a, b) @ call(b, c), call(a, c)), f"T_{a}_{b} @ T_{b}_{c} != T_{a}_{c}"
+
+    # 2. Between stamps. One edge first: the cube, between its stamps at 1.25 and 1.5 s.
+    got = call("table", "cube", 1.31)
+    want = motion["cube"](1.31)
+    R = got[:3, :3]
+    if not np.allclose(R.T @ R, np.eye(3), atol=1e-9):
+        raise AssertionError(f"at t = 1.31 the cube's orientation is not a rotation (R.T @ R differs from I by "
+                             f"{np.abs(R.T @ R - np.eye(3)).max():.1e}): matrices interpolated entry by entry shrink. "
+                             "Interpolate the orientation along the slerp path of its quaternions")
+    if np.allclose(got, motion["cube"](1.25)) or np.allclose(got, motion["cube"](1.5)):
+        raise AssertionError("at t = 1.31 the cube's edge holds the pose of one of its stamps (1.25 or 1.5 s): "
+                             "between two stamps an edge moves on, so interpolate it")
+    moved = np.linalg.norm(got[:3, 3] - want[:3, 3])
+    turned = np.rad2deg(np.linalg.norm(log_so3(R @ want[:3, :3].T)))
+    if moved < 1e-9 and 1e-7 < turned < 1.0:
+        raise AssertionError(f"at t = 1.31 the cube's position is right and its orientation off by {turned:.4f}°: is "
+                             "it the slerp of the two stamps' quaternions? A normalised straight line between them is "
+                             "close, but turns at a changing rate")
+    assert moved < 1e-9 and turned < 1e-7, (
+        f"at t = 1.31 the cube's pose in the table's frame is off by {1000 * moved:.3f} mm and {turned:.4f}°. Check "
+        "the fraction of the interval between the two stamps around t that t has covered (0.24 here), and that the "
+        "position and the orientation both move by it")
+
+    # Then whole paths: base between 1.3 and 1.4 s, link1 between 1.35 and 1.4 s, the cube between 1.25 and 1.5 s.
+    t = 1.37
+    got = call("world", "camera", t)
+    R = got[:3, :3]
+    if not np.allclose(R.T @ R, np.eye(3), atol=1e-9):
+        raise AssertionError(f"at t = {t} the orientation is not a rotation (R.T @ R differs from I by "
+                             f"{np.abs(R.T @ R - np.eye(3)).max():.1e}): matrices interpolated entry by entry shrink. "
+                             "Interpolate the orientation along the slerp path of its quaternions")
+    want = truth("world", "camera", t)
+    moved = np.linalg.norm(got[:3, 3] - want[:3, 3])
+    turned = np.rad2deg(np.linalg.norm(log_so3(R @ want[:3, :3].T)))
+    assert moved < 1e-9 and turned < 1e-7, (
+        f"at t = {t} the camera's pose in the world is off by {1000 * moved:.3f} mm and {turned:.4f}°. Check the "
+        "fraction of the interval between the two stamps around t that t has covered, and that the position and the "
+        "orientation both move by it")
+    for target, source in (("camera", "world"), ("camera", "cube"), ("lidar", "cube"), ("cube", "link1")):
+        assert np.allclose(call(target, source, t), truth(target, source, t), atol=1e-9), (
+            f"lookup(tree, {target!r}, {source!r}, {t}) is wrong")
+    for t in (0.0, 2.0):                                       # the first and the last stamp are still known
+        assert np.allclose(call("world", "base", t), motion["base"](t)), f"at t = {t}, a stamp of base, it is wrong"
+    assert np.allclose(call("cube", "table", 0.5), inv_T(motion["cube"](0.5))), "at the cube's first stamp, 0.5 s"
+
+    # 3. Static edges, and only the edges on the path.
+    assert np.allclose(call("base", "lidar", 7.0), motion["lidar"](0.0)), (
+        "the lidar's edge has one stamp: it is static, the same at every time")
+    assert np.allclose(call("camera", "lidar", 2.5), truth("camera", "lidar", 2.5)), (
+        "lookup(tree, 'camera', 'lidar', 2.5): the path is camera -> link1 -> base -> lidar")
+    assert np.allclose(call("camera", "base", 0.2), inv_T(motion["link1"](0.2) @ T_lc))
+    for target, source, t, edges in (("world", "base", 2.5, ["base"]), ("camera", "cube", 0.2, ["cube"]),
+                                     ("cube", "world", 1.6, ["cube"]), ("camera", "lidar", 3.2, ["link1"]),
+                                     ("world", "camera", -0.1, ["link1", "base"])):
+        try:
+            fn(tree, target, source, t)
+        except ValueError as e:
+            assert any(edge in str(e) for edge in edges), (
+                f"lookup(tree, {target!r}, {source!r}, {t}) raised ValueError, but its message ({str(e)!r}) does not "
+                f"name the frame whose edge has no data then ({' or '.join(map(repr, edges))})")
+            continue
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise AssertionError(f"lookup(tree, {target!r}, {source!r}, {t}): raise ValueError, not "
+                                 f"{type(e).__name__}: {e}") from None
+        raise AssertionError(f"lookup(tree, {target!r}, {source!r}, {t}): the edge of {edges[0]!r} has no data at "
+                             f"t = {t} s, so the lookup must raise ValueError instead of extrapolating")
     for name in ("gripper", "World"):
         try:
-            fn(tree, "camera", name)
+            fn(tree, "camera", name, 1.0)
         except KeyError:
             continue
+        except NotImplementedError:
+            raise
+        except Exception as e:
+            raise AssertionError(f"a frame that is not in the tree ({name!r}) must raise KeyError, not "
+                                 f"{type(e).__name__}") from None
         raise AssertionError(f"a frame that is not in the tree ({name!r}) must raise a KeyError")
+    rng = np.random.default_rng(0)
+    names = ["world"] + list(tree)
+    for _ in range(20):
+        a, b, c = rng.choice(names, 3)
+        t = float(rng.uniform(0.5, 1.5))
+        assert np.allclose(call(a, b, t) @ call(b, c, t), call(a, c, t)), (
+            f"T_{a}_{b} @ T_{b}_{c} != T_{a}_{c} at t = {t:.3f}")
+    assert all(kept[f][0] == tree[f][0] and all(np.array_equal(b, d) for (_, b), (_, d) in zip(kept[f][1], tree[f][1]))
+               for f in kept), "the tree was modified"
 """,
-    [r"""Every frame has exactly one path up to the root. If you knew each frame's pose in the root's frame,
-`T_world_frame`, any pair would follow from the two rules of 2.6: chain matching subscripts, invert to walk an
-edge the other way.""",
-     r"""`T_world_x` is the product of the stored edges along the path from the root down to `x`: walk up from `x`
-through its parents and multiply each `T_parent_child` on the left of what you have so far. Then
-`T_target_source = inv_T(T_world_target) @ T_world_source`.""",
-     r"""A helper `pose_in_world(x)`: `T = np.eye(4)`; while `x != "world"`: `parent, T_parent_x = tree[x]`
-(a `KeyError` for an unknown name comes for free), `T = T_parent_x @ T`, `x = parent`; return `T`. Then return
-`inv_T(pose_in_world(target)) @ pose_in_world(source)`."""],
+    [r"""Two things are new on top of a walk up the tree: every edge is now a function of time, and only the edges
+between the two frames count. Write a helper for one edge's pose at `t` first, and think about where the walks
+up from `target` and from `source` should stop.""",
+     r"""One edge at `t`: a single stamp is the pose itself; otherwise take the two stamps $t_0 \le t \le t_1$ around
+`t` and $s = (t - t_0) / (t_1 - t_0)$; the position is `(1 - s) * p0 + s * p1`, the orientation
+`R_from_quat(slerp(quat_from_R(R0), quat_from_R(R1), s))`, and a `t` outside the stamps raises `ValueError`. For
+the path, list the frames from each frame up to the root: the first frame of the source's list that is also in
+the target's list is where both walks stop.""",
+     r"""`T_up(frame, stop)`: `T = np.eye(4)`; while `frame != stop`: `parent, stamped = tree[frame]`,
+`T = pose_at(frame, stamped) @ T`, `frame = parent`; return `T`. The answer is
+`inv_T(T_up(target, shared)) @ T_up(source, shared)`. To find the stamps around `t`,
+`np.searchsorted(times, t)` is the index of the first stamp at or after `t`."""],
     r"""
-def lookup(tree, target, source):
-    def pose_in_world(frame):
-        T = np.eye(4)
+def lookup(tree, target, source, t):
+    def pose_at(frame, stamped):                                       # the edge of `frame` at time t
+        if len(stamped) == 1:
+            return stamped[0][1]                                       # one stamp: a static edge, valid at every time
+        times = [stamp for stamp, _ in stamped]
+        if not times[0] <= t <= times[-1]:
+            raise ValueError(f"the edge of {frame!r} is known from {times[0]} s to {times[-1]} s, not at {t} s")
+        k = max(1, int(np.searchsorted(times, t)))                     # the stamps k - 1 and k lie around t
+        (t0, T0), (t1, T1) = stamped[k - 1], stamped[k]
+        s = (t - t0) / (t1 - t0)                                       # the fraction of the interval t has covered
+        R = R_from_quat(slerp(quat_from_R(T0[:3, :3]), quat_from_R(T1[:3, :3]), s))
+        return make_T(R, (1 - s) * T0[:3, 3] + s * T1[:3, 3])          # slerp for the turn, a line for the shift
+
+    def up(frame):                                                     # the frame, its parent, ..., "world"
+        frames = [frame]
         while frame != "world":
-            parent, T_parent_frame = tree[frame]      # an unknown name raises KeyError here
-            T = T_parent_frame @ T                    # one edge further up: T_world_frame = ... @ T_parent_frame @ ...
+            frame = tree[frame][0]                                     # an unknown name raises KeyError here
+            frames.append(frame)
+        return frames
+
+    def T_up(frame, stop):                                             # T_stop_frame, from the edges between them
+        T = np.eye(4)
+        while frame != stop:
+            parent, stamped = tree[frame]
+            T = pose_at(frame, stamped) @ T
             frame = parent
         return T
-    # down from the target to the root (inverted), then from the root up to the source: T_target_world @ T_world_source
-    return inv_T(pose_in_world(target)) @ pose_in_world(source)
+
+    above_target = up(target)
+    shared = next(frame for frame in up(source) if frame in above_target)   # where the two walks meet
+    return inv_T(T_up(target, shared)) @ T_up(source, shared)
 """, "lookup")
