@@ -582,7 +582,7 @@ by 0.8 rad. Run it twice: once with the posture torque projected through $N$, on
 """))
 
 CELLS.append(code(r"""
-# 3 s simulated, with a clip: about 11 to 12 s on the build machine's CPU, under load (a laptop may differ)
+# 3 s simulated, with a clip: about 11 to 13 s on the build machine's CPU, under load (a laptop may differ)
 def hold_hand_swing_elbow(project):
     '''Hold the hand at T_home; pull the joints towards a posture that swings. project: send the pull through N.'''
     def controller(model, data, t):

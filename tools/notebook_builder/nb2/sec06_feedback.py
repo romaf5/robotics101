@@ -620,7 +620,7 @@ First, hold the home pose with the same gains as above, without and with the mod
 """))
 
 CELLS.append(code(r"""
-# two 2 s runs with clips: about 10 to 11 s on the build machine's CPU, under load (a laptop may differ)
+# two 2 s runs with clips: about 10 to 12 s on the build machine's CPU, under load (a laptop may differ)
 from r101.robots import load_panda, PANDA_HOME, PANDA_TORQUE_LIMITS
 from r101.control import simulate
 
