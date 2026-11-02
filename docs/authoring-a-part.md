@@ -136,7 +136,7 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   place or letter). The correct option must not stand out by its length, either way: advice and reasons go in the
   explanation (which should also say why each tempting option fails), and a wrong option is written with as much
   care, and as many words, as the right one. `tests/test_quizzes.py` checks the assembled notebook: in a quiz the
-  correct option may be at most 20 % shorter than the shortest wrong option and at most 20 % longer than the
+  correct option may be at most 20% shorter than the shortest wrong option and at most 20% longer than the
   longest (a quiz whose four options are all 30 characters or fewer, numbers say, is exempt); over the notebook it
   may be the shortest, or the longest, in at most two quizzes of five, and one letter may be the answer no more
   often than that (`quiz_cells(..., shuffle=1)` gives a quiz another order). Do not ask about the exact example
