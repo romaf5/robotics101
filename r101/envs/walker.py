@@ -21,6 +21,7 @@
 # mujoco, dataclass and field from the setup cell, viz_render (the setup cell's render from r101.viz, under a name
 # that VecWalker.render does not shadow), and WALKER_XML, MAX_DELAY and DEFAULT_RANGES from this module.
 # ---------------------------------------------------------------------------------------------------------------
+import hashlib
 from dataclasses import dataclass
 
 import numpy as np
@@ -555,7 +556,8 @@ def gait_measures(rec, skip=125, min_air=8):
 # one and pay it for following. record_reference turns a walking policy's gait into a reference motion (one gait
 # cycle as a function of the clock's phase, played slower); TrackingWalker pays a walker tracking_reward for being
 # where the reference is, starts its episodes in the reference's own states at random phases, ends them when the
-# pose drifts too far, and draws the reference as a ghost over the walker.
+# pose drifts too far, and draws the reference as a ghost over the walker. load_tracking loads a trained tracking
+# policy with the reference it was trained on, and refuses a pair that does not belong together.
 #
 # Pasting into a notebook: _periodic_interp, record_reference, tracking_reward, TrackingWalker and
 # make_tracking_walker need, besides what VecWalker needs, VecWalker itself; TrackingWalker.render imports
@@ -776,3 +778,40 @@ def make_tracking_walker(config, reference, n_envs, seed=0, params=None):
     action_mode, frame_skip, episode_steps and max_pose_error; TrackingWalker's own defaults for the others."""
     names = ("action_mode", "frame_skip", "episode_steps", "max_pose_error")
     return TrackingWalker(n_envs, reference, params=params, seed=seed, **{k: config[k] for k in names if k in config})
+
+
+__all__ += ["reference_fingerprint", "load_tracking"]
+
+
+def reference_fingerprint(reference):
+    """A short hash of a reference motion's samples (its qpos and qvel): which exact motion a policy was trained to
+    track. tools/train/nb5_walker.py stores it with the policy (config["reference_fingerprint"]) and with the
+    reference (metrics["fingerprint"])."""
+    h = hashlib.sha256()
+    for k in ("qpos", "qvel"):
+        h.update(np.ascontiguousarray(reference[k], dtype=np.float64).tobytes())
+    return h.hexdigest()[:16]
+
+
+def load_tracking(name="walker_track.pt", reference="walker_reference.npz", device="cpu"):
+    """(model, obs_norm, config, metrics, reference): the tracking policy checkpoints/<name> as hub.load_ppo gives
+    it, and the reference motion checkpoints/<reference> as the dict TrackingWalker and make_tracking_walker take
+    (its single numbers, such as period and stride, as Python numbers).
+
+    The two are refused unless they belong together: the policy's config["reference_fingerprint"] must be the
+    fingerprint of the reference's own samples. A policy follows only the motion it was trained on, and a learner
+    who records a new reference or retrains the policy and writes only one of the two files would otherwise get a
+    mismatched pair without a word. A missing or damaged file raises r101.learn.hub's error, which names the
+    command that rebuilds it."""
+    from r101.learn import hub
+    model, obs_norm, config, metrics = hub.load_ppo(name, device=device)
+    arrays, _, _ = hub.load_demos(reference)
+    motion = {k: v.item() if v.ndim == 0 else v for k, v in arrays.items()}
+    printed = reference_fingerprint(motion)
+    if config.get("reference_fingerprint") != printed:
+        raise ValueError(
+            f"checkpoints/{name} was trained to track another motion than checkpoints/{reference} holds (its "
+            f"reference_fingerprint is {config.get('reference_fingerprint')!r}, the reference's samples give "
+            f"{printed!r}): a policy follows only the motion it was trained on. Restore both files, or rebuild both "
+            f"with: {hub._rebuild(name)}")
+    return model, obs_norm, config, metrics, motion

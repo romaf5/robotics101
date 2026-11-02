@@ -5,8 +5,8 @@ import pathlib
 
 import numpy as np, pytest, torch
 
-from r101.envs.walker import (TrackingWalker, VecWalker, make_tracking_walker, make_walker, record_gait,
-                              record_reference, tracking_reward)
+from r101.envs.walker import (TrackingWalker, VecWalker, load_tracking, make_tracking_walker, make_walker,
+                              record_gait, record_reference, reference_fingerprint, tracking_reward)
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "tools" / "train" / "nb5_walker.py"
@@ -292,6 +292,123 @@ def test_make_tracking_walker_takes_the_settings_a_config_names():
     assert env.n_envs == 2 and env.action_mode == "torque"
     rec = record_gait(env, lambda obs: np.zeros((len(obs), 6)), steps=5)  # the gait tools take it as a VecWalker
     assert rec["reward"].shape == (5, 2) and (rec["reward"] <= 1.0).all()
+
+
+# ---- pasted into the notebook -------------------------------------------------------------------------------------
+
+def _pasted():
+    """A notebook's namespace after Part 21 pastes the tracking code with src(...): only the setup cell's names
+    (np, torch, mujoco, dataclass, field, viz_render and the walker module's constants), notebook 4's WalkerParams
+    and VecWalker, then _periodic_interp, record_reference, tracking_reward, TrackingWalker and make_tracking_walker
+    as the module's walker.py header says."""
+    import inspect
+    from dataclasses import dataclass, field
+    import mujoco
+    import r101.envs.walker as walker
+    from r101.viz import render
+    namespace = {"np": np, "torch": torch, "mujoco": mujoco, "dataclass": dataclass, "field": field,
+                 "viz_render": render, "WALKER_XML": walker.WALKER_XML, "DEFAULT_RANGES": walker.DEFAULT_RANGES,
+                 "MAX_DELAY": walker.MAX_DELAY}
+    for obj in (walker.WalkerParams, walker.VecWalker, walker._periodic_interp, walker.record_reference,
+                walker.tracking_reward, walker.TrackingWalker, walker.make_tracking_walker):
+        exec(inspect.getsource(obj), namespace)
+    return namespace
+
+
+def test_pasted_tracking_walker_reproduces_the_library_bit_for_bit():
+    pasted = _pasted()["make_tracking_walker"]({"episode_steps": 50}, synthetic_reference(), 2, seed=3)
+    ours = make_tracking_walker({"episode_steps": 50}, synthetic_reference(), 2, seed=3)
+    assert type(pasted) is not TrackingWalker  # (the pasted class, not the library's)
+    np.testing.assert_array_equal(pasted.reset(), ours.reset())
+    rng = np.random.default_rng(0)
+    ended = 0
+    for _ in range(60):  # past the 50-step limit, and through episodes that end early: resets in the reference
+        action = rng.uniform(-1, 1, (2, 6))
+        np.testing.assert_equal(pasted.step(action), ours.step(action))  # obs, reward, ends and info, exactly
+        np.testing.assert_equal((pasted.pose_error, pasted.lost, pasted.last_terms),
+                                (ours.pose_error, ours.lost, ours.last_terms))
+        ended += int(ours.t.min() == 0)
+    assert ended >= 1
+    assert np.abs(pasted.render(0, 64, 48).astype(int) - ours.render(0, 64, 48)).max() <= 8  # and draws the ghost
+
+
+def test_pasted_record_reference_reproduces_the_library_bit_for_bit(nominal):
+    policy, config = nominal
+    pasted = _pasted()["record_reference"](policy, steps=250, env=make_walker(config, 2, seed=3), skip=20)
+    ours = record_reference(policy, steps=250, env=make_walker(config, 2, seed=3), skip=20)
+    assert set(pasted) == KEYS and pasted["cycles"] >= 1
+    np.testing.assert_equal(pasted, ours)
+
+
+# ---- load_tracking ------------------------------------------------------------------------------------------------
+
+def _write_pair(folder, trained_on, reference):
+    """walker_track.pt, a policy (untrained weights) whose config says it was trained to track the motion
+    trained_on, and walker_reference.npz holding the motion reference, written into folder as the script writes
+    them."""
+    from r101.learn import hub
+    from r101.learn.ppo import ActorCritic, RunningNorm, save_policy
+    config = {"name": "walker_track", "episode_steps": 500, "reference_fingerprint": reference_fingerprint(trained_on)}
+    save_policy(folder / "walker_track.pt", ActorCritic(19, 6), RunningNorm(19), config, {"track_reward": 0.9})
+    hub.save_demos(folder / "walker_reference.npz", reference, {"source": "walker_nominal.pt"},
+                   {"fingerprint": reference_fingerprint(reference)})
+
+
+def test_reference_fingerprint_is_the_training_scripts(script):
+    one, other = synthetic_reference(), synthetic_reference(swing=0.4)
+    for motion in (one, other):
+        assert reference_fingerprint(motion) == script.fingerprint(motion)
+    assert reference_fingerprint(one) != reference_fingerprint(other) and len(reference_fingerprint(one)) == 16
+
+
+def test_load_tracking_returns_a_policy_with_the_reference_it_was_trained_to_track(tmp_path, monkeypatch):
+    from r101.learn import hub
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path)
+    motion = synthetic_reference()
+    _write_pair(tmp_path, motion, motion)
+    model, obs_norm, config, metrics, reference = load_tracking()
+    assert config["reference_fingerprint"] == reference_fingerprint(reference) and metrics == {"track_reward": 0.9}
+    assert set(reference) == KEYS
+    np.testing.assert_array_equal(reference["qpos"], motion["qpos"])
+    assert type(reference["period"]) is float and type(reference["cycles"]) is int  # numbers, not 0-d arrays
+    env = make_tracking_walker(config, reference, 2)
+    assert env.episode_steps == 500 and env.gait_period == 1.2
+    assert model.act(obs_norm(torch.as_tensor(env.reset())), deterministic=True)[0].shape == (2, 6)
+
+
+def test_load_tracking_refuses_a_policy_trained_to_track_another_motion(tmp_path, monkeypatch):
+    # e.g. after a learner re-recorded the reference (or retrained the policy) and wrote only one of the two files
+    from r101.learn import hub
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path)
+    trained_on, other = synthetic_reference(), synthetic_reference(swing=0.4)
+    _write_pair(tmp_path, trained_on, other)
+    with pytest.raises(ValueError) as error:
+        load_tracking()
+    for part in ("checkpoints/walker_track.pt", "checkpoints/walker_reference.npz", reference_fingerprint(trained_on),
+                 reference_fingerprint(other), hub._rebuild("walker_track.pt")):
+        assert part in str(error.value), (part, str(error.value))
+
+
+def test_load_tracking_names_hubs_rebuild_command_for_a_missing_file(tmp_path, monkeypatch):
+    from r101.learn import hub
+    monkeypatch.setattr(hub, "CHECKPOINTS", tmp_path)
+    motion = synthetic_reference()
+    for missing in ("walker_track.pt", "walker_reference.npz"):
+        with pytest.raises(FileNotFoundError) as expected:
+            hub.require(missing)
+        with pytest.raises(FileNotFoundError) as error:
+            load_tracking()
+        assert str(error.value) == str(expected.value)
+        _write_pair(tmp_path, motion, motion)
+        (tmp_path / "walker_reference.npz").unlink()  # the policy is there now; its reference is not
+
+
+def test_the_shipped_tracking_policy_loads_with_its_reference():
+    if not (ROOT / "checkpoints" / "walker_track.pt").is_file():
+        pytest.skip("walker_track.pt not trained yet")
+    model, obs_norm, config, metrics, reference = load_tracking()
+    assert reference_fingerprint(reference) == config["reference_fingerprint"] and metrics["threshold_met"]
+    assert reference["period"] == pytest.approx(1.2) and reference["qpos"].shape == (150, 9)
 
 
 # ---- the training script and the shipped files --------------------------------------------------------------------
