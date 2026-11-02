@@ -370,8 +370,8 @@ letters are the same (proper Euler angles, such as `"zxz"`).
   $E$ loses rank, sorted.
 
 The tests check $E$ against finite differences of $R$ (the method of 2.4) for every order, with `log_so3`
-disabled while your functions run: derive $E$, do not difference $R$. Before you run them, guess where `"zxz"`
-locks.
+disabled while your functions run and the rotations `euler_rate_map` builds counted (`rotx` and the like, by
+whatever name it calls them): derive $E$, do not difference $R$. Before you run them, guess where `"zxz"` locks.
 """,
     r"""
 def euler_rate_map(order, angles):
@@ -386,6 +386,7 @@ def lock_angles(order):
 """,
     r"""
 def _tests(fn):
+    import sys
     import r101.geometry as G
     TURN = {"x": rotx, "y": roty, "z": rotz}
     ORDERS = ["xyz", "xzy", "yxz", "yzx", "zxy", "zyx", "xyx", "xzx", "yxy", "yzy", "zxz", "zyz"]
@@ -403,17 +404,39 @@ def _tests(fn):
         raise AssertionError("log_so3 is disabled while your functions run: derive E from the axes the three "
                              "angles turn about, instead of differencing R")
 
-    def call(f, *args):                                          # the learner's function, with log_so3 disabled
+    builders = {g.__code__ for g in (G.rotx, G.roty, G.rotz, G.exp_so3, G.rpy_to_R, G.R_from_quat)}
+    built, log_code = {"rotations": 0, "log_so3": 0}, G.log_so3.__code__
+
+    def tally(frame, event, arg):          # a rotation built or log_so3 called by your code (not r101), by any name
+        if event == "call" and frame.f_back is not None and \
+                not frame.f_back.f_globals.get("__name__", "").startswith("r101"):
+            if frame.f_code in builders:
+                built["rotations"] += 1
+            elif frame.f_code is log_code:
+                built["log_so3"] += 1
+
+    def call(f, *args):                    # the learner's function, log_so3 disabled, the rotations it builds counted
         had, saved = "log_so3" in globals(), (G.log_so3, globals().get("log_so3"))
         G.log_so3 = globals()["log_so3"] = forbidden
+        built.update(rotations=0, log_so3=0)
+        profile = sys.getprofile()
+        sys.setprofile(tally)
         try:
-            return f(*args)
+            result = f(*args)
         finally:
+            sys.setprofile(profile)
             G.log_so3 = saved[0]
             if had:
                 globals()["log_so3"] = saved[1]
             else:
                 del globals()["log_so3"]
+        if built["log_so3"]:
+            raise AssertionError("log_so3 is disabled while your functions run, by any name: derive E from the axes "
+                                 "the three angles turn about, instead of differencing R")
+        if f is fn and built["rotations"] > 6:
+            raise AssertionError(f"euler_rate_map built {built['rotations']} rotations (rotx, roty, rotz and the like) "
+                                 "for one E: that is differencing R, not a derivation, which needs two or three")
+        return result
 
     order, angles, rates = "yzx", np.array([0.4, -0.7, 1.1]), np.array([0.3, 0.8, -0.5])
     E = call(fn, order, angles)
@@ -534,9 +557,9 @@ lookup.
   entry. Then `target` and `source`, two frame names, and the time `t`.
 * **Returns** `T_target_source` at time `t`, the pose of `source` in `target` (it maps coordinates in `source` to
   coordinates in `target`). Every edge on the path is taken at `t`: at a stamp, the pose stored there; between two
-  stamps, the pose in between, its position moving along the straight line and its orientation along the slerp path,
-  both by the fraction of the interval that `t` has covered. An edge with a **single stamp is static**, valid at
-  every time.
+  stamps, the pose in between, its position moving along the straight line and its orientation along the slerp path
+  (the shorter way round), both by the fraction of the interval that `t` has covered. An edge with a **single
+  stamp is static**, valid at every time.
 * **Only the edges between the two frames count**: the path goes up from each frame to the first frame both reach,
   not necessarily to the root.
 * **Raises** a `ValueError` whose message names the frame when `t` lies before the first or after the last stamp of
@@ -562,10 +585,13 @@ def _tests(fn):
               "lidar": lambda t: make_T(rpy_to_R(0.0, 0.25, 0.0), [0.2, 0.0, 0.1]),
               "table": lambda t: make_T(rpy_to_R(0.0, 0.0, -0.3), [1.2, 0.4, 0.0]),
               "cube": lambda t: make_T(exp_so3(cube_axis * 0.7 * t) @ rpy_to_R(0.1, -0.2, 0.9),
-                                       [0.1 + 0.05 * t, -0.3, 0.75])}
+                                       [0.1 + 0.05 * t, -0.3, 0.75]),
+              "wheel": lambda t: make_T(rotx(np.pi / 2) @ rotz(2.0 * t), [0.0, 0.25, 0.1])}   # 2 rad/s on its axle
     stamps = {"base": [k / 10 for k in range(21)], "link1": [k / 20 for k in range(61)], "camera": [0.0],
-              "lidar": [0.0], "table": [0.0], "cube": [0.5 + k / 4 for k in range(5)]}   # 10 Hz, 20 Hz, 4 Hz
-    parents = {"base": "world", "link1": "base", "camera": "link1", "lidar": "base", "table": "world", "cube": "table"}
+              "lidar": [0.0], "table": [0.0], "cube": [0.5 + k / 4 for k in range(5)],      # 10 Hz, 20 Hz, 4 Hz
+              "wheel": [k / 10 for k in range(21)]}                                         # 10 Hz
+    parents = {"base": "world", "link1": "base", "camera": "link1", "lidar": "base", "table": "world", "cube": "table",
+               "wheel": "base"}
     tree = {f: (parents[f], [(float(s), motion[f](s)) for s in stamps[f]]) for f in parents}
     kept = copy.deepcopy(tree)
 
@@ -653,6 +679,21 @@ def _tests(fn):
         f"at t = 1.31 the cube's pose in the table's frame is off by {1000 * moved:.3f} mm and {turned:.4f}°. Check "
         "the fraction of the interval between the two stamps around t that t has covered (0.24 here), and that the "
         "position and the orientation both move by it")
+    # The wheel turns through half a turn between its stamps at 1.5 and 1.6 s, where quat_from_R (which keeps w >= 0)
+    # flips the sign of its quaternion: the quaternions of these two stamps have a negative dot product.
+    got = call("base", "wheel", 1.53)
+    want = motion["wheel"](1.53)
+    turned = np.rad2deg(np.linalg.norm(log_so3(got[:3, :3] @ want[:3, :3].T)))
+    if abs(turned - 108.0) < 0.5:
+        raise AssertionError(
+            f"at t = 1.53 the wheel's orientation is off by {turned:.1f}°, 360° times the fraction 0.3 that t has "
+            "covered: the interpolation went the long way round. Between its stamps at 1.5 and 1.6 s the wheel turns "
+            "through the half turn, where quat_from_R, which keeps w >= 0, flips the sign of the quaternion, so the "
+            "two stamps' quaternions have a negative dot product. q and -q are the same rotation: flip one of them "
+            "when their dot product is negative, as the slerp of Part 2 does")
+    assert np.allclose(got, want, atol=1e-9), (
+        f"at t = 1.53 the wheel's pose in the base's frame is off by up to {np.abs(got - want).max():.1e} (its "
+        f"orientation by {turned:.4f}°): between 1.5 and 1.6 s it turns about its axle at a steady rate")
 
     # Then whole paths: base between 1.3 and 1.4 s, link1 between 1.35 and 1.4 s, the cube between 1.25 and 1.5 s.
     t = 1.37
@@ -725,9 +766,11 @@ between the two frames count. Write a helper for one edge's pose at `t` first, a
 up from `target` and from `source` should stop.""",
      r"""One edge at `t`: a single stamp is the pose itself; otherwise take the two stamps $t_0 \le t \le t_1$ around
 `t` and $s = (t - t_0) / (t_1 - t_0)$; the position is `(1 - s) * p0 + s * p1`, the orientation
-`R_from_quat(slerp(quat_from_R(R0), quat_from_R(R1), s))`, and a `t` outside the stamps raises `ValueError`. For
-the path, list the frames from each frame up to the root: the first frame of the source's list that is also in
-the target's list is where both walks stop.""",
+`R_from_quat(slerp(quat_from_R(R0), quat_from_R(R1), s))`, and a `t` outside the stamps raises `ValueError`.
+`slerp` goes the shorter way round: $\mathbf q$ and $-\mathbf q$ are the same rotation, so when the two quaternions
+have a negative dot product it flips one of them (a slerp of your own must do the same). For the path, list the
+frames from each frame up to the root: the first frame of the source's list that is also in the target's list is
+where both walks stop.""",
      r"""`T_up(frame, stop)`: `T = np.eye(4)`; while `frame != stop`: `parent, stamped = tree[frame]`,
 `T = pose_at(frame, stamped) @ T`, `frame = parent`; return `T`. The answer is
 `inv_T(T_up(target, shared)) @ T_up(source, shared)`. To find the stamps around `t`,

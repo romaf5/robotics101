@@ -331,15 +331,15 @@ Part 4 never wrote. Derive it on paper from the geometric Jacobian, then write `
   $\mathbf q$ = `quat_from_R(fk(chain, q)[1][:3, :3])` (`[w, x, y, z]`, with $w \ge 0$): column $i$ is the rate of
   its four numbers when joint $i$ alone turns at 1 rad/s.
 
-Two facts to start from. A small turn by the rotation vector $\delta$, in world axes, takes the orientation $R$ to
-$\exp(\delta)\,R$ (2.3). And the quaternion of a turn by the angle $\theta$ about the unit axis $\hat u$ is
-$[\cos\frac{\theta}{2},\ \sin\frac{\theta}{2}\,\hat u]$, so the same small turn takes $\mathbf q$ to
-$[\cos\frac{|\delta|}{2},\ \sin\frac{|\delta|}{2}\,\hat\delta] \otimes \mathbf q$ (`quat_mul`). Rows 3-5 of `jacobian`
-give $\omega$, in world axes.
+What you have: rows 3-5 of `jacobian` give the hand's angular velocity $\omega$, in world axes; a small turn by the
+rotation vector $\delta$, in world axes, takes the orientation $R$ to $\exp(\delta)\,R$ (2.3); the quaternion of a
+turn by the angle $\theta$ about the unit axis $\hat u$ is $[\cos\frac{\theta}{2},\ \sin\frac{\theta}{2}\,\hat u]$,
+and `quat_mul` composes quaternions.
 
 The tests compare your matrix with finite differences of the quaternion on the Panda, with `numeric_jacobian`
-disabled and the calls of `fk` and `quat_from_R` counted: derive it. One of their poses holds the hand at a pitch of
-90°, where roll, pitch and yaw lock (2.4): see whether anything goes wrong there.
+disabled and the calls your code makes to `fk`, `quat_from_R` and `exp_so3` counted, by whatever name it calls
+them: derive it. One of their poses holds the hand at a pitch of 90°, where roll, pitch and yaw lock (2.4): see
+whether anything goes wrong there.
 """,
     r"""
 def quaternion_jacobian(chain, q):
@@ -350,6 +350,7 @@ def quaternion_jacobian(chain, q):
 """,
     r"""
 def _tests(fn):
+    import sys
     import r101.kinematics as K, r101.geometry as G
     model, data = load_panda()
     chain = panda_chain(model)
@@ -357,42 +358,45 @@ def _tests(fn):
     poses = [np.array([-0.6, 0.6, 0.2, -1.6, 1.1, 0.8, 1.2]), np.array([0.3, -0.2, 0.4, -1.9, 0.6, 1.4, -0.7]),
              np.array([0.305136, -0.774945, 0.223602, -2.688224, -2.075276, 2.609613, -0.041575])]  # pitch 90°
     wants = [numeric_jacobian(hand_quat, q) for q in poses]     # finite differences, before your function runs
-    count = {"fk": 0, "quat_from_R": 0}
+    watched = {K.fk.__code__: "fk", G.quat_from_R.__code__: "quat_from_R", G.exp_so3.__code__: "exp_so3",
+               K.numeric_jacobian.__code__: "numeric_jacobian"}
+    count = dict.fromkeys(watched.values(), 0)
 
-    def counted(name, real):
-        def f(*args, **kwargs):
-            count[name] += 1
-            return real(*args, **kwargs)
-        return f
+    def tally(frame, event, arg):          # a call of a watched tool made by your code (not inside r101), any name
+        if event == "call" and frame.f_code in watched and frame.f_back is not None and \
+                not frame.f_back.f_globals.get("__name__", "").startswith("r101"):
+            count[watched[frame.f_code]] += 1
 
     def forbidden(*args, **kwargs):
         raise AssertionError("numeric_jacobian is disabled here: derive the quaternion's rate from jacobian's omega")
 
-    def call(q):                                                # your function, its helpers counted or disabled
-        swapped = {"fk": counted("fk", K.fk), "quat_from_R": counted("quat_from_R", G.quat_from_R),
-                   "numeric_jacobian": forbidden}
-        kept = {name: (name in globals(), globals().get(name)) for name in swapped}
-        saved_numeric, K.numeric_jacobian = K.numeric_jacobian, forbidden
-        count.update(fk=0, quat_from_R=0)
-        globals().update(swapped)
+    def call(q):                                          # your function, numeric_jacobian disabled, its calls counted
+        had, saved = "numeric_jacobian" in globals(), (K.numeric_jacobian, globals().get("numeric_jacobian"))
+        K.numeric_jacobian = globals()["numeric_jacobian"] = forbidden
+        count.update(dict.fromkeys(count, 0))
+        profile = sys.getprofile()
+        sys.setprofile(tally)
         try:
             return fn(chain, q)
         finally:
-            K.numeric_jacobian = saved_numeric
-            for name, (had, value) in kept.items():
-                if had:
-                    globals()[name] = value
-                else:
-                    del globals()[name]
+            sys.setprofile(profile)
+            K.numeric_jacobian = saved[0]
+            if had:
+                globals()["numeric_jacobian"] = saved[1]
+            else:
+                del globals()["numeric_jacobian"]
 
     got = call(poses[0])
     assert got is not None, "return the 4 x n matrix"
     got = np.asarray(got, dtype=float)
     assert got.shape == (4, 7), f"four rows (w, x, y, z) and one column per joint: (4, 7); got {got.shape}"
-    if count["fk"] > 3 or count["quat_from_R"] > 3:
-        raise AssertionError(f"your function called fk {count['fk']} times and quat_from_R {count['quat_from_R']} "
-                             "times: that is finite differences, not a derivation. One fk for the hand's quaternion "
-                             "and one jacobian for omega are all it needs")
+    if count["numeric_jacobian"]:
+        raise AssertionError("numeric_jacobian is disabled here, by any name: derive the quaternion's rate from "
+                             "jacobian's omega")
+    if count["fk"] > 3 or count["quat_from_R"] > 3 or count["exp_so3"] > 3:
+        raise AssertionError(f"your function called fk {count['fk']} times, quat_from_R {count['quat_from_R']} times "
+                             f"and exp_so3 {count['exp_so3']} times: that is finite differences, not a derivation. "
+                             "One fk for the hand's quaternion and one jacobian for omega are all it needs")
     want = wants[0]
     if np.allclose(got, 2 * want, atol=1e-5):
         raise AssertionError("twice too large: a quaternion holds half the angle it turns by, so its rate is half "
@@ -415,14 +419,18 @@ def _tests(fn):
         assert np.allclose(got, want, atol=1e-6), (
             f"{where} your matrix differs from finite differences by up to {np.abs(got - want).max():.1e}")
 """,
-    [r"""Follow one small turn through both facts: over a short time $dt$ the hand turns by $\delta = \omega\,dt$;
-expand the cosine and the sine of half its length to first order and read off the rate of $\mathbf q$ for a given
-$\omega$. With $\omega = J_\omega\,\dot q$ that rate becomes a matrix.""",
-     r"""To first order, $[\cos\frac{|\delta|}{2},\ \sin\frac{|\delta|}{2}\,\hat\delta] = [1,\ \delta/2]$, so
-$\mathbf q(t + dt) = [1,\ \omega\,dt/2] \otimes \mathbf q$ and $\dot{\mathbf q} = \tfrac12\,[0, \omega] \otimes
-\mathbf q$, with $\omega$ in world axes on the left (in the hand's own axes it would stand on the right). Column $i$
-uses the $\omega$ of joint $i$ alone: column $i$ of `jacobian(chain, q)[3:]`.""",
-     r"""`q_hand = quat_from_R(fk(chain, q)[1][:3, :3])`, then
+    [r"""Follow one small turn: over a short time $dt$ the hand turns by $\delta = \omega\,dt$, from $R$ to
+$\exp(\delta)\,R$. Write the quaternion after the turn as a product of two quaternions, expand it to first order in
+$dt$, and read off the rate of $\mathbf q$ for a given $\omega$. With $\omega = J_\omega\,\dot q$ that rate becomes a
+matrix.""",
+     r"""`quat_mul` composes as the matrices do: `R_from_quat(quat_mul(a, b))` is `R_from_quat(a) @ R_from_quat(b)`.
+So the turn written on the left, $\exp(\delta)\,R$, takes $\mathbf q$ to
+$[\cos\frac{|\delta|}{2},\ \sin\frac{|\delta|}{2}\,\hat\delta] \otimes \mathbf q$, the turn's quaternion on the left
+too. To first order that quaternion is $[1,\ \delta/2]$, so
+$\mathbf q(t + dt) = [1,\ \omega\,dt/2] \otimes \mathbf q$.""",
+     r"""Hence $\dot{\mathbf q} = \tfrac12\,[0, \omega] \otimes \mathbf q$, with $\omega$ in world axes on the left (in
+the hand's own axes it would stand on the right). Column $i$ uses the $\omega$ of joint $i$ alone, column $i$ of
+`jacobian(chain, q)[3:]`: `q_hand = quat_from_R(fk(chain, q)[1][:3, :3])`, then
 `np.column_stack([0.5 * quat_mul(np.r_[0.0, w], q_hand) for w in J[3:].T])`. Every column is perpendicular to
 `q_hand`, as it must be for a quaternion that stays on the unit sphere, and nothing blows up at a pitch of 90°:
 unlike the rates of roll, pitch and yaw, a quaternion's rate has no singular pose."""],
@@ -472,7 +480,30 @@ def _tests(fn):
              (((0.9, 0.9), (0.3, 5.8), (-3.0, 2.5)), 9.945133802063,
               {"double": 16.8895113796, "one": 8.8654165724, "circle": 10.9724948306}),
              (((1.0, 0.5), (-np.pi, np.pi), (-0.5, 2.0)), 4.448956498101,
-              {"double": 4.8335422223, "circle": 4.462425236})]
+              {"double": 4.8335422223, "circle": 4.462425236}),
+             # The second link the longer one, the elbow bent far both ways: beta passes 90°, and the two arcs overlap
+             # on the far side of the circle (the second with a shoulder range wider than half a turn, across ±180°).
+             (((0.5, 1.0), (0.0, 2.0), (-3.0, 3.0)), 3.619995261509,
+              {"double": 3.9799849932, "one": 1.9899924966, "line": 3.6595873191, "atan": 2.6075482997}),
+             (((0.6, 1.1), (2.2, 6.0), (-2.9, 2.6)), 7.189733543618,
+              {"double": 9.6002400716, "one": 4.9431630782, "line": 7.2018713702, "circle": 7.4892959272,
+               "atan": 6.1414694541})]
+
+    def close_but_not_six_digits(got, want, where):              # what an answer near the right one usually means
+        off = abs(got / want - 1)
+        if 1e-6 < off < 1e-4:
+            raise AssertionError(
+                f"{where}: {got:.8f} m² against {want:.8f}, off by {off:.0e}: close, but no estimate gets this near, "
+                "so the integral itself is off. If you split it at |c| and |d|, look at the split points: there a "
+                "mask such as (c <= t) & (t <= d), evaluated point by point, takes the value of the neighbouring "
+                "piece. Decide once per piece, at its middle, which sides of the elbow count. If you did not split "
+                "the integral, do: L jumps at |c| and |d|")
+        if 1e-4 <= off < 0.02:
+            raise AssertionError(f"{where}: {got:.6f} m² is within {100 * off:.2f}% of the area, {want:.6f} m², "
+                                 "but the tests want six digits. An estimate (random points, a coarse grid) cannot get "
+                                 "there: integrate, as finely as it takes, and split the integral where a side of the "
+                                 "elbow starts or stops")
+
     got = fn(*cases[0][0])
     assert got is not None, "return the area, one number in square metres"
     got = float(np.asarray(got).squeeze())
@@ -490,35 +521,43 @@ def _tests(fn):
     if np.isclose(got, 1.788230567):
         raise AssertionError("that is the patch area at the middle of the range times the range: |det J| changes "
                              "across the range, so integrate it")
-    estimate = (f"{got:.6f} m² is within {100 * abs(got / cases[0][1] - 1):.2f}% of the area, {cases[0][1]:.6f} m², "
-                "but the tests want six digits. An estimate (random points, a coarse grid) cannot get there: "
-                "integrate, as finely as it takes")
-    assert np.isclose(got, cases[0][1], rtol=1e-6) or not np.isclose(got, cases[0][1], rtol=0.02), (
-        f"links (1, 0.8), q1 in [0, 90°], q2 in [60°, 143°]: {estimate}")
+    close_but_not_six_digits(got, cases[0][1], "links (1, 0.8), q1 in [0, 90°], q2 in [60°, 143°]")
     assert np.isclose(got, cases[0][1], rtol=1e-6), (
         f"links (1, 0.8), q1 in [0, 90°], q2 in [60°, 143°], one side of the elbow: the tip covers "
         f"{cases[0][1]:.6f} m²; you return {got:.6f}")
     for (args, want, mistakes) in cases[1:]:
         got = float(np.asarray(fn(*args)).squeeze())
-        where = f"links {args[0]}, q1 in {np.round(args[1], 2)}, q2 in {np.round(args[2], 2)}"
-        if np.isclose(got, -want, rtol=1e-6):
+        (l1, l2), (a, b), (c, d) = args
+        where = f"links ({l1:g}, {l2:g}), q1 in [{a:.3g}, {b:.3g}], q2 in [{c:.3g}, {d:.3g}]"
+        # A mistake is recognised to 1e-4: integrated by trapezoids, a jump inside a piece moves it by about 1e-5.
+        made = lambda mistake: mistake in mistakes and np.isclose(got, mistakes[mistake], rtol=1e-4)
+        if np.isclose(got, -want, rtol=1e-4):
             raise AssertionError(f"{where}: the area comes out negative. With the elbow bent the other way, q2 < 0, "
                                  "the patches still have the area |det J| = l1 l2 |sin q2|, never a negative one")
-        if "double" in mistakes and np.isclose(got, mistakes["double"], rtol=1e-6):
+        if made("double"):
             raise AssertionError(f"{where}: that is the integral of |det J| over the joint ranges, which counts twice "
                                  "every point both sides of the elbow reach: q2 = +t and q2 = -t put the tip at the "
                                  "same distance from the base")
-        if "one" in mistakes and np.isclose(got, mistakes["one"], rtol=1e-6):
+        if made("one"):
             raise AssertionError(f"{where}: that counts one side of the elbow only. At a distance both sides reach, "
                                  "the two sides cover two arcs, turned one way and the other")
-        if "circle" in mistakes and np.isclose(got, mistakes["circle"], rtol=1e-6):
+        if made("circle"):
             raise AssertionError(f"{where}: two arcs on a circle never cover more than the whole circle: at some "
                                  "distances they overlap all the way round")
-        if not np.isclose(got, want, rtol=1e-6) and np.isclose(got, want, rtol=0.02):
-            raise AssertionError(f"{where}: {got:.6f} m² is within {100 * abs(got / want - 1):.2f}% of the area, "
-                                 f"{want:.6f} m², but the tests want six digits. An estimate (random points, a "
-                                 "coarse grid) cannot get there: integrate, as finely as it takes, and split the "
-                                 "integral where a side of the elbow starts or stops")
+        if made("line"):
+            raise AssertionError(
+                f"{where}: you return {got:.6f} m², the tip covers {want:.6f}. With the second link the longer one "
+                "and the elbow bent far, beta passes 90°, and the two arcs overlap on the far side of the circle: "
+                "their starts are 2 beta apart one way round and 2 pi - 2 beta the other, and here the other way is "
+                "the shorter. An overlap counted on one side only, as if the arcs lay on a line, misses it: count "
+                "the gaps between them on both sides of the full turn")
+        if made("atan"):
+            raise AssertionError(
+                f"{where}: you return {got:.6f} m², the tip covers {want:.6f}. Past 90° (here l1 + l2 cos t < 0) "
+                "np.arctan of the ratio gives beta - pi, so the offset 2 beta between the arcs comes out negative "
+                "and is never wrapped round the circle: take beta from np.arctan2, or wrap the offset into "
+                "[0, 2 pi)")
+        close_but_not_six_digits(got, want, where)
         assert np.isclose(got, want, rtol=1e-6), f"{where}: the tip covers {want:.6f} m²; you return {got:.6f}"
     got = float(np.asarray(fn((1.0, 0.8), (-np.pi, np.pi), (-np.pi, np.pi))).squeeze())
     ring = np.pi * (1.8**2 - 0.2**2)
@@ -533,12 +572,15 @@ $q_1 - \beta(t)$, with $\beta$ the angle between the first link and the line fro
 distance the tip covers one arc of angle $w = b - a$, or two such arcs turned by $\pm\beta$, and the area is
 $\int L\,r\,dr$ with $L$ the angle covered. From $r^2 = l_1^2 + l_2^2 + 2 l_1 l_2 \cos t$,
 $r\,dr = -l_1 l_2 \sin t\,dt$: the $|\det J|$ of 4.3 again.""",
-     r"""The area is $l_1 l_2 \int_0^\pi L(t) \sin t\,dt$: $L = 0$ if neither $+t$ nor $-t$ lies in $[c, d]$, $w$ if one
-does, and if both do the union of two arcs of length $w$ whose starts lie $\Delta = 2\beta$ (mod $2\pi$) apart, which
-leave the gaps $\max(0, \Delta - w)$ and $\max(0, 2\pi - \Delta - w)$ of the full turn;
-`beta = np.arctan2(l2 * np.sin(t), l1 + l2 * np.cos(t))`. $L$ jumps at $t = |c|$ and $t = |d|$: split $[0, \pi]$
-there and integrate each piece with `np.trapezoid(L * np.sin(t), t)` on `t = np.linspace(lo, hi, 100_001)`, good
-to about ten digits. With one side of the elbow only ($0 \le c < d$), $L = w$ and the area is
+     r"""The area is $l_1 l_2 \int_0^\pi L(t) \sin t\,dt$, and $L$ jumps where a side of the elbow starts or stops,
+at $t = |c|$ and $t = |d|$: split $[0, \pi]$ there. On each piece, decide **once, at its middle** $t_m$, which sides
+count ($q_2 = +t$ if $c \le t_m \le d$, $q_2 = -t$ if $c \le -t_m \le d$), not point by point: at a split point
+itself a mask such as `(c <= t) & (t <= d)` can take the neighbouring piece's value, which moves the result in the
+sixth digit. Then $L = 0$ if no side counts, $w$ if one does, and if both do the union of two arcs of length $w$
+whose starts lie $\Delta = 2\beta$ (mod $2\pi$) apart, which leave the gaps $\max(0, \Delta - w)$ and
+$\max(0, 2\pi - \Delta - w)$ of the full turn, with `beta = np.arctan2(l2 * np.sin(t), l1 + l2 * np.cos(t))`.
+Integrate each piece with `np.trapezoid(L * np.sin(t), t)` on `t = np.linspace(lo, hi, 100_001)`, good to about
+ten digits. With one side of the elbow only ($0 \le c < d$), $L = w$ and the area is
 $(b - a)\,l_1 l_2\,(\cos c - \cos d)$."""],
     r"""
 def workspace_area(lengths, q1_range, q2_range):
@@ -581,9 +623,10 @@ needs every day: **keep the elbow away from an obstacle while the hand holds sti
 * **Returns** the configurations visited, an array of shape `(k + 1, 7)` starting with `q`.
 
 The tests put an obstacle 12 cm from the Panda's elbow at home and require that the hand stays within 0.5 mm
-and 0.05° of `T_hold` at every configuration, and that the elbow ends at least 10 cm further away. Then they
-put the obstacle on the other side of the elbow and start far along the motion it causes, where joint 2 soon runs
-into its limit.
+and 0.05° of `T_hold` at every configuration, that the first step has the length the rule above gives (at home the
+hand's null space is a single direction, so a step there can be wrong only in its length or its sign), and that
+the elbow ends at least 10 cm further away. Then they put the obstacle on the other side of the elbow and start far
+along the motion it causes, where joint 2 soon runs into its limit.
 """,
     r"""
 def elbow_clear(chain, q, T_hold, obstacle, steps=40, gain=0.2):
@@ -638,8 +681,8 @@ def _tests(fn):
                 "still. Is each step gain times J_e.T d / |d|, the gradient of the distance itself, neither squared "
                 "nor normalised?")
 
-    for offset in ([0.0, 0.12, 0.0], [0.05, -0.1, 0.05]):
-        obstacle = elbow(PANDA_HOME) + offset
+    for offset, first in (([0.0, 0.12, 0.0], 0.031503249), ([0.05, -0.1, 0.05], 0.025722295)):
+        obstacle = elbow(PANDA_HOME) + offset                   # first: the length of the first step (offline)
         got = run(PANDA_HOME, T_home, obstacle)
         dist = np.array([np.linalg.norm(elbow(x) - obstacle) for x in got])
         if dist[-1] < dist[0]:
@@ -649,10 +692,20 @@ def _tests(fn):
         assert len(got) == 41, (
             f"it stopped after {len(got) - 1} of the 40 steps, though no joint comes within 0.7 rad of a limit here: "
             "stop only at a step that would take a joint past one")
+        further = f"the elbow ends {100 * (dist[-1] - dist[0]):.1f} cm further from the obstacle"
+        ratio = np.linalg.norm(got[1] - got[0]) / first
+        if np.isclose(ratio, 2 * dist[0], rtol=0.01):
+            raise AssertionError(f"{further}, and your first step is {ratio:.2f} times as long as it should be: "
+                                 f"2 |d|, with |d| = {dist[0]:.2f} m. That is the gradient of the squared distance, "
+                                 "2 J_e.T d; take the gradient of the distance itself, J_e.T d / |d|")
+        assert np.isclose(ratio, 1, rtol=0.01), (
+            f"{further}, and your first step from home is {ratio:.2f} times as long as the step of the statement (at "
+            "home the hand's null space is a single direction, so only the length differs). Is the elbow the "
+            "origin of joint 4's frame, fk(chain, q)[0][3][:3, 3] (the frames counted from 0), and each step gain "
+            "times J_e.T d / |d|, neither squared nor normalised?")
         assert dist[-1] > dist[0] + 0.1, (
-            f"the elbow ends only {100 * (dist[-1] - dist[0]):.1f} cm further from the obstacle (required: 10 cm). Is "
-            "each step gain times J_e.T d / |d|, the gradient of the distance itself? The gradient of the squared "
-            "distance, 2 J_e.T d, is shorter by the factor 2 |d|, a quarter at 12 cm")
+            f"{further} (required: 10 cm), though your first step is the right one: work out J_e, d, the null space "
+            "and the drift afresh at every step, at the configuration reached")
 
     # The obstacle 12 cm on the other side of the elbow at home, and a start 110 steps into the motion it causes:
     # joint 2 is 0.08 rad from its lower limit there, and heading for it.

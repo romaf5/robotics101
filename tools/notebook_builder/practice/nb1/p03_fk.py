@@ -93,7 +93,8 @@ millimetre. Find out which joints that error comes from. Write `encoder_sensitiv
 
 * **Receives** a `Chain`, a configuration `q`, and an encoder offset in degrees.
 * **Returns** an array with one number per joint: how far, **in millimetres**, the chain's tip moves when that
-  joint alone reads `offset_deg` more than it should (the tip's position only, not its orientation).
+  joint alone reads `offset_deg` more than it should, as the straight distance between its two positions (the
+  tip's position only, not its orientation).
 
 Measure it with `fk` (`jacobian` is disabled while your function runs). Then look at the numbers for the Panda at
 `PANDA_HOME`: which joint is worst, and why does joint 7 cost nothing there?
@@ -146,13 +147,21 @@ def _tests(fn):
         raise AssertionError(f"joint 1 is right, but joint 7 moves the tip by {got[-1]:.3f} mm, though its axis passes "
                              "through the tool point: the offsets of the joints before it are still in q. Give every "
                              "joint its own copy of q, with that joint's offset alone")
+    mm = lambda x: "[" + ", ".join(f"{v:.6f}" for v in x) + "]"             # enough digits to see a difference
     assert np.allclose(got, want, rtol=1e-6, atol=1e-9), (
-        f"at PANDA_HOME, 0.1°: the tip moves by {want.round(4)} mm, joint by joint; you return {got.round(4)} mm")
+        f"at PANDA_HOME, 0.1°: the tip moves by {mm(want)} mm, joint by joint; you return {mm(got)} mm")
     q = np.array([0.4, -0.3, 0.8, -1.9, -0.6, 2.1, -0.5])
     want = np.array([5.004194886, 4.280687313, 5.351648181, 4.948126987, 1.19722918, 1.990207868, 0.0])
     got = np.asarray(call(chain, q, 0.5), dtype=float)
+    if not np.allclose(got, want, rtol=1e-6, atol=1e-9) and np.allclose(got, want, rtol=1e-4) and \
+            np.all(got >= want - 1e-9):
+        raise AssertionError(
+            f"at another pose, 0.5°: the tip moves by {mm(want)} mm; you return {mm(got)} mm, a few millionths "
+            "more. That is the length of the arc the tip would travel (its distance from the axis times the angle), "
+            "or a linear estimate of the move (a Jacobian column times the angle), which is the same: the tests "
+            "want the straight distance between the two positions of the tip that fk gives")
     assert np.allclose(got, want, rtol=1e-6, atol=1e-9), (
-        f"at another pose, 0.5°: the tip moves by {want.round(4)} mm; you return {got.round(4)} mm")
+        f"at another pose, 0.5°: the tip moves by {mm(want)} mm; you return {mm(got)} mm")
 """,
     [r"""An encoder that reads a little too much makes the robot believe a joint is where it is not. Ask `fk` where the
 tip is with the true angles, then where it is with one angle wrong, and compare.""",
