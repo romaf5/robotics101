@@ -175,66 +175,66 @@ In most of them the hand stops with its open fingers around the
 cube, about a centimetre above where they should close, until time runs out.
 
 45
-00:02:51,117 --> 00:02:54,848
+00:02:51,100 --> 00:02:54,831
 Swap in the teacher for one part at a time. If the teacher
 
 46
-00:02:54,948 --> 00:02:59,737
+00:02:54,931 --> 00:02:59,720
 decides the grip, success does not improve. If the teacher moves the hand,
 
 47
-00:02:59,837 --> 00:03:04,097
+00:02:59,820 --> 00:03:04,080
 it succeeds in almost every episode. So the problem is the motion.
 
 48
-00:03:05,484 --> 00:03:09,608
+00:03:05,466 --> 00:03:09,590
 The teacher slows down as it arrives, then stops and closes.
 
 49
-00:03:09,684 --> 00:03:12,992
+00:03:09,666 --> 00:03:12,974
 One reading: regression rounds that corner off.
 
 50
-00:03:13,084 --> 00:03:17,133
+00:03:13,066 --> 00:03:17,115
 In this reading, a stall is where the network's motion reaches zero
 
 51
-00:03:17,233 --> 00:03:21,220
+00:03:17,215 --> 00:03:21,203
 a few millimetres above the height where its own grip would close.
 
 52
-00:03:21,320 --> 00:03:24,936
+00:03:21,303 --> 00:03:24,918
 So the hand hovers there, fingers open, until time runs out.
 
 53
-00:03:25,817 --> 00:03:28,773
+00:03:25,800 --> 00:03:28,756
 Push the hand one centimetre down at a stall,
 
 54
-00:03:28,873 --> 00:03:32,169
+00:03:28,856 --> 00:03:32,151
 and the same network closes, lifts and finishes in
 
 55
-00:03:32,269 --> 00:03:35,293
+00:03:32,251 --> 00:03:35,276
 most stalls. Pushed up instead, it never does.
 
 56
-00:03:37,184 --> 00:03:40,868
+00:03:37,166 --> 00:03:40,851
 A cloned policy copies where the teacher went. When its own
 
 57
-00:03:40,968 --> 00:03:44,332
+00:03:40,951 --> 00:03:44,314
 errors take it somewhere else, it has nothing to copy.
 
 58
-00:03:45,232 --> 00:03:49,481
+00:03:45,200 --> 00:03:49,449
 This policy fills the plan and control boxes, from the true state
 
 59
-00:03:49,581 --> 00:03:53,696
+00:03:49,549 --> 00:03:53,664
 to a motion command. Next, the policy predicts a whole chunk of
 
 60
-00:03:53,796 --> 00:03:57,444
+00:03:53,764 --> 00:03:57,412
 motion at once. Does that carry the hand past the stall?
 
