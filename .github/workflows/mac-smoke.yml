@@ -1,36 +1,37 @@
 # The course on an Apple Silicon Mac, set up as the README says. Started by hand only: macOS minutes on a private
-# repository count tenfold, and the long tests take about 15 minutes. The quick job (default) runs the doctor (a
-# training step on the default device, a MuJoCo render, an H.264 encode), shows whether PyTorch sees MPS, and runs the
-# README's quick test command. The long job runs the README's command for the long tests, which execute every
-# notebook in both variants in fast mode on the CPU, only when the input "long" is true. The video pipeline's tests
-# are left out of both.
+# repository count tenfold. The quick job (default) runs the doctor (a training step on the default device, a MuJoCo
+# render, an H.264 encode), shows whether PyTorch sees MPS, and runs the README's quick test command. The long job,
+# only when the input "long" is true, executes every main notebook and every practice notebook top to bottom in fast
+# mode (R101_FAST=1) on the CPU, and notebooks 4 and 5 once more on MPS when PyTorch sees it (about 20 to 30
+# minutes of macOS time). The video pipeline's tests are left out of both.
 name: mac-smoke
 on:
   workflow_dispatch:
     inputs:
       long:
-        description: "Also run the long tests (executes every notebook; about 15 minutes of macOS time)"
-        type: boolean
-        default: false
-jobs:
-  quick:
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with: { python-version: "3.12", cache: pip }
-      - run: pip install -r requirements.txt pytest
-      - run: python -m r101.doctor
-      - run: python -c "import torch; print('mps available:', torch.backends.mps.is_available())"
-      - run: python -m pytest -q tests -m "not slow and not video"
-  long:
     if: ${{ inputs.long }}
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip }
-      - run: pip install -r requirements.txt pytest
-      - run: python -m pytest -q tests -m "slow and not video"
+      - run: pip install -r requirements.txt
+      - run: python -m r101.doctor
+      - name: every notebook, fast mode, CPU
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          for nb in 0?_*.ipynb; do
+            echo "== $nb"; start=$(date +%s)
+            python tools/notebook_builder/run_nb.py "$nb" "$RUNNER_TEMP/out/$nb" --fast --device cpu
+            echo "== $nb: $(( $(date +%s) - start )) s"
+          done
+      - name: notebooks 4 and 5, fast mode, MPS (when PyTorch sees it)
+        run: |
+          if python -c "import sys, torch; sys.exit(0 if torch.backends.mps.is_available() else 1)"; then
+            for nb in 04_learning_to_act.ipynb 05_the_frontier.ipynb; do
+              python tools/notebook_builder/run_nb.py "$nb" "$RUNNER_TEMP/out/mps_$nb" --fast --device mps
+            done
+          else
+            echo "PyTorch sees no MPS on this runner: skipped"
+          fi

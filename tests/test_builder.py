@@ -109,7 +109,7 @@ def test_build_twice_is_identical_and_does_not_mutate_sections():
 def test_committed_notebook_is_a_fresh_assembly_of_its_sections(n):
     """The executed notebook in the repository is what its section files build today: the same cells, sources and
     metadata (apart from the execution timings nbclient adds). After editing a section, assemble and execute the
-    notebook again (README, "Regenerating notebooks and videos")."""
+    notebook again (README, "Regenerating notebooks, videos and checkpoints")."""
     name = assemble.NOTEBOOKS[n][0]
     committed, fresh = nbformat.read(REPO / name, as_version=4).cells, assemble.build(n).cells
     counts = (len(committed), len(fresh))

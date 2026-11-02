@@ -136,11 +136,12 @@ status 1. Run it first whenever something looks wrong.
 ## How long the notebooks take
 
 On 2 November 2026 the course was cloned afresh (`git clone --depth 1`), given a new virtual environment from
-`requirements.txt` alone, cut off from the network after `pip install`, and every notebook was executed top to
-bottom with `run_nb.py ... --device cpu`, as `Kernel -> Restart & Run All` does, with 0 errors. These are its times,
-on the CPU of the machine that built the course (an AMD Ryzen Threadripper 3970X, 32 cores shared with other work;
-8 threads, `OMP_NUM_THREADS=8`; the load is the 1-minute load average during the run), beside those of the runs that
-produced the committed outputs, on the same machine under more load. A laptop was not measured and may differ.
+`requirements.txt` alone (before its versions were pinned: it installed PyTorch 2.15.0 and MuJoCo 3.17.0), cut off from
+the network after `pip install`, and every notebook was executed top to bottom with `run_nb.py ... --device cpu`, as
+`Kernel -> Restart & Run All` does, with 0 errors. These are its times, on the CPU of the machine that built the course
+(an AMD Ryzen Threadripper 3970X, 32 cores shared with other work; 8 threads, `OMP_NUM_THREADS=8`; the load is the
+1-minute load average during the run), beside those of the runs that produced the committed outputs, on the same machine
+under more load. A laptop was not measured and may differ.
 
 | Notebook | Fresh clone | Load | Committed run | Load | Slowest cells (fresh clone) |
 |---|---|---|---|---|---|
@@ -361,13 +362,13 @@ course.
 * **Every notebook run reported here used the CPU** (`--device cpu`). With an NVIDIA GPU, PyTorch picks `cuda`
   for the few cells that use the chosen device (Part 16's cloning networks, and Part 20's latent model when it is
   retrained); the rest runs on the CPU there too.
-* **Package versions are not pinned.** `requirements.txt` gives lower bounds only, so `pip install` takes the newest
-  releases. The committed outputs were made with PyTorch 2.14.1 and MuJoCo 3.15.0; the fresh clone of 2 November
-  2026 installed PyTorch 2.15.0 and MuJoCo 3.17.0 (and the same NumPy 2.5.4 and Matplotlib 3.11.2), and its outputs
-  matched the committed ones but for the measured times and Part 16: there a few pick-and-place episodes ended a
-  millimetre or two elsewhere under the newer MuJoCo (the networks' outputs were the same bit for bit), which
-  changed one printed distance (4.3 cm for 4.4), two counts by one, and three figures and a clip slightly; the text
-  quotes none of them. A later release can move other numbers; the doctor prints the versions you have.
+* **Package versions are pinned** in `requirements.txt` to those that produced the committed outputs (PyTorch 2.14.1,
+  MuJoCo 3.15.0, NumPy 2.5.4, Matplotlib 3.11.2, imageio 2.38.1, imageio-ffmpeg 0.6.0); wheels exist for Apple Silicon
+  and Linux on Python 3.12. Newer releases work too: the fresh clone of 2 November 2026, made before the pins, installed
+  PyTorch 2.15.0 and MuJoCo 3.17.0, and its outputs matched the committed ones but for the measured times and Part 16,
+  where a few pick-and-place episodes ended a millimetre or two elsewhere under the newer MuJoCo (the networks' outputs
+  were the same bit for bit), which changed one printed distance (4.3 cm for 4.4), two counts by one, and three figures
+  and a clip slightly; the text quotes none of them. The doctor prints the versions you have.
 * **Notebook 5 builds the frontier small, and its numbers say where that falls short.**
   * Part 19: TinyVLA, trained from scratch on 2,400 demonstrations of four sentences, solves those four tasks from
     camera images and words: the flow head in all 80 evaluation episodes, the token head at a rate of 0.900 on the
