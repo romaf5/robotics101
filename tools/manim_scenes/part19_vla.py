@@ -7,7 +7,7 @@ one transformer reads the row.  Act 2: two ways out: action tokens decoded one p
 gripper's path, next to a flow head straightening noise into a chunk in ten Euler steps; their measured times.
 Act 3: the same scene with two instructions, the hand going to a different cube each time; success on the training
 sentences.  Act 4: the two held-out sentences; what the model does instead (a training sentence that shares a word);
-the state-based baselines say the gap is in the words; pretraining as the missing ingredient.
+the state-based baselines say the gap is in tying words to things; pretraining as the missing ingredient.
 
 Everything on screen is computed by r101 when the scene renders: the frames are rendered by the simulator, the
 decoding and the denoising run the shipped checkpoints, the episodes run the flow head in PickPlace, and the stored
@@ -248,6 +248,17 @@ def to_scene(uv, image_mob, size):
     return np.stack([c[0] + (uv[:, 0] / size - 0.5) * h, c[1] - (uv[:, 1] / size - 0.5) * h, 0 * uv[:, 0]], axis=1)
 
 
+class FadeInto(FadeTransform):
+    """FadeTransform that shows its start until it runs.  Inside a LaggedStart, Manim (0.21) updates only the members
+    that have started, and FadeTransform.begin leaves its target drawn at its final place, fully opaque, until its
+    first update: each word token would flash in the row before its word flew there.  Interpolating to 0 at the end of
+    begin puts it at its start (the source, the target ghosted onto it)."""
+
+    def begin(self):
+        super().begin()
+        self.interpolate(0)
+
+
 def curve(points, color, width=4, opacity=1.0):
     path = VMobject(color=color, stroke_width=width, stroke_opacity=opacity)
     path.set_points_as_corners(points if len(points) > 1 else [points[0], points[0]])
@@ -308,7 +319,10 @@ class Part19(R101Scene):
 
         self.camera_view = framed(FIRST, 3.0, [-4.3, 0.9, 0])
         cam_tag = label("camera", size=26).next_to(self.camera_view, DOWN, buff=0.15)
-        self.sentence = VGroup(*[T(w, size=32) for w in WORDS]).arrange(RIGHT, buff=0.22).move_to([2.0, 2.0, 0])
+        line = T(SENTENCE, size=32).move_to([2.0, 2.0, 0])           # one line of text: the words share a baseline
+        ends = np.cumsum([len(w) for w in WORDS])                      # Text has one submobject per non-space letter
+        assert len(line) == ends[-1]
+        self.sentence = VGroup(*[VGroup(*line[e - len(w):e]) for w, e in zip(WORDS, ends)])
         sent_tag = label("a sentence", size=26).next_to(self.sentence, DOWN, buff=0.15)
         self.hand_values = T("hand:  " + "   ".join(num(v, 3) for v in HAND0), size=30).move_to([2.0, 0.55, 0])
         hand_tag = label("x, y, z (m) and the finger opening (m)", size=26).next_to(self.hand_values, DOWN, buff=0.15)
@@ -373,7 +387,7 @@ class Part19(R101Scene):
         sentence_words = self.sentence
         with self.say("The sentence becomes eight word tokens, the hand one more, and a last token, the read out, is "
                       "where the answer will appear.") as tr:
-            self.play(LaggedStart(*[FadeTransform(w.copy(), c) for w, c in zip(sentence_words, words)], lag_ratio=0.12),
+            self.play(LaggedStart(*[FadeInto(w.copy(), c) for w, c in zip(sentence_words, words)], lag_ratio=0.12),
                       FadeIn(tags[1]), run_time=2.0)
             self.wait_until(tr, 0.42)                                                     # "the hand one more"
             self.play(FadeTransform(self.hand_values.copy(), hand), FadeIn(tags[2]), run_time=1.2)
@@ -537,13 +551,15 @@ class Part19(R101Scene):
 
         flow_now = flow_drawing(0)
         noise_tag = label("six draws of noise", size=26, color=LEARN_C).move_to([3.3, 2.05, 0])
+        chunks_tag = label("six draws, now chunks", size=26).move_to(noise_tag)      # after the tenth step
         with self.say("The second way treats the chunk as a flow. Start from noise, read the transformer's output "
                       "once, and let a small network straighten the noise into a chunk in ten steps.") as tr:
             self.play(FadeIn(title_r), FadeIn(frame_r), run_time=0.8)
             self.play(FadeIn(flow_now), FadeIn(noise_tag), run_time=1.0)
             self.wait_until(tr, 0.55)                                                     # "and let a small network"
             self.play(rebuild(flow_now, lambda a: flow_drawing(10 * a), rate_func=linear),
-                      run_time=max(3.0, tr.get_remaining_duration()))
+                      run_time=max(3.0, tr.get_remaining_duration() - 0.6))
+            self.play(FadeOut(noise_tag), FadeIn(chunks_tag), run_time=0.6)
         t_l = T(f"{MS_TOKENS:.0f} ms per chunk", size=34).move_to([-3.3, -3.18, 0])
         t_r = T(f"{MS_FLOW:.0f} ms per chunk", size=34).move_to([3.3, -3.18, 0])
         where = label("measured on the CPU of the computer that trained them", size=26).move_to([0, -2.75, 0])
@@ -569,10 +585,9 @@ class Part19(R101Scene):
             self.play(FadeOut(demos), FadeIn(big), run_time=1.0)
         self.remove(demos)
         pts = [to_scene(uv, img, BIG) for uv in PIXEL_PATHS]
-        texts = [T(f"“{instruction(task)}”", size=28) for task in PAIR]
-        texts[0].move_to([3.1, 2.45, 0])
-        texts[1].move_to([3.1, -0.15, 0])
-        ends = [framed(END_FRAMES[0], 2.0, [3.1, 1.2, 0]), framed(END_FRAMES[1], 2.0, [3.1, -1.5, 0])]
+        ends = [framed(END_FRAMES[0], 2.0, [3.1, 1.3, 0]), framed(END_FRAMES[1], 2.0, [3.1, -1.6, 0])]
+        texts = [T(f"“{instruction(task)}”", size=28).next_to(end, UP, buff=0.08)   # each sentence on its own inset
+                 for task, end in zip(PAIR, ends)]
 
         def path(i, a):
             """Instruction i's hand path on the image, the first fraction a of it, and its grasp point."""
@@ -704,7 +719,7 @@ class Part19(R101Scene):
             self.play(Indicate(VGroup(bars[2][0], bars[2][3]), color=EMPH, scale_factor=1.15), run_time=1.0)
             self.wait_until(tr, 0.72)                                                     # "one handed the right cube"
             self.play(FadeIn(bars[3]), run_time=max(1.0, tr.get_remaining_duration()))
-        lesson = T("the gap is in the words, not the pixels", size=34, color=EMPH).move_to([0, -2.9, 0])
+        lesson = T("the gap is in tying words to things, not in seeing", size=34, color=EMPH).move_to([0, -3.0, 0])
         sentences = [T(instruction(task), size=30) for task in TRAIN]
         box_w = max(s.width for s in sentences) + 0.6                    # every sentence inside its box with room
         commands = VGroup(*[VGroup(RoundedRectangle(corner_radius=0.12, width=box_w, height=0.62).set_stroke(MUTED, 2),
@@ -713,10 +728,10 @@ class Part19(R101Scene):
             c[1].move_to(c[0])
         commands.arrange(DOWN, buff=0.22).move_to([0, 0.15, 0])
         commands_tag = label("four sentences, four whole commands", size=28).next_to(commands, UP, buff=0.3)
-        with self.say("So the gap is in the words, not the pixels. Four sentences can be learned as four whole "
-                      "commands.") as tr:
+        with self.say("So the gap is in tying words to things, not in seeing. Four sentences can be learned as four "
+                      "whole commands.") as tr:
             self.play(FadeIn(lesson), run_time=1.2)
-            self.wait_until(tr, 0.52)                                                     # "four sentences ..."
+            self.wait_until(tr, 0.57)                                                     # "four sentences ..."
             self.play(FadeOut(bars), FadeOut(head), run_time=0.6)
             self.play(LaggedStart(*[FadeIn(c, shift=0.15 * RIGHT) for c in commands], lag_ratio=0.25),
                       FadeIn(commands_tag), run_time=max(1.2, tr.get_remaining_duration()))
@@ -731,19 +746,26 @@ class Part19(R101Scene):
             b = RoundedRectangle(corner_radius=0.15, width=t.width + 0.5, height=1.5).set_stroke(color, 3) \
                 .set_fill(color, 0.15)
             boxes.add(VGroup(b, t.move_to(b)))
-        boxes.arrange(RIGHT, buff=0.75).move_to([0, 0.3, 0])
-        fit(boxes, 12.6)
-        arrows = VGroup(*[Arrow(a.get_right(), b.get_left(), buff=0.1, color=MUTED, stroke_width=3)
-                          for a, b in zip(boxes[:-1], boxes[1:])])
-        meaning = label("“red” already means red", size=28, color=LEARN_C).next_to(boxes[1], DOWN, buff=0.3)
+        # web -> vision-language model -> VLA in a row; the robot demonstrations join the last arrow from below, so
+        # that they read as added to the pretrained model, not as made by it
+        row = VGroup(boxes[0], boxes[1], boxes[3]).arrange(RIGHT, buff=0.75)
+        boxes[3].shift(2.4 * RIGHT)                                       # room for the joining arrow
+        row.move_to([0, 1.1, 0])
+        assert row.width <= 12.6                                          # inside the safe area, unscaled
+        arrow_style = dict(color=MUTED, stroke_width=3, tip_length=0.2, max_tip_length_to_length_ratio=0.4,
+                           max_stroke_width_to_length_ratio=10)         # the same tip and shaft on short and long arrows
+        to_vla = Arrow(boxes[1].get_right(), boxes[3].get_left(), buff=0.1, **arrow_style)
+        boxes[2].move_to([to_vla.get_center()[0], -1.2, 0])
+        join = Arrow(boxes[2].get_top(), to_vla.get_center() + 0.04 * DOWN, buff=0.0, **arrow_style)
+        arrows = VGroup(Arrow(boxes[0].get_right(), boxes[1].get_left(), buff=0.1, **arrow_style), to_vla, join)
+        meaning = label("“red” already means red", size=28, color=LEARN_C).next_to(boxes[1], UP, buff=0.3)
         link = label("only links known words to motion", size=28, color=REF_C).next_to(boxes[2], DOWN, buff=0.3)
-        link.shift(0.75 * DOWN)
         with self.say("Large models start from a network pretrained on images and text from the web, where red has "
                       "met thousands of red things.") as tr:
             self.play(FadeIn(boxes[0]), run_time=1.0)
             self.play(GrowArrow(arrows[0]), FadeIn(boxes[1]), run_time=1.2)
             self.play(FadeIn(meaning), run_time=max(0.8, tr.get_remaining_duration()))
         with self.say("The robot data then only has to link words it already knows to motion.") as tr:
-            self.play(GrowArrow(arrows[1]), FadeIn(boxes[2]), run_time=1.2)
-            self.play(FadeIn(link), GrowArrow(arrows[2]), FadeIn(boxes[3]), run_time=max(1.0, tr.get_remaining_duration()))
+            self.play(FadeIn(boxes[2]), GrowArrow(join), GrowArrow(to_vla), FadeIn(boxes[3]), run_time=1.4)
+            self.play(FadeIn(link), run_time=max(1.0, tr.get_remaining_duration()))
         self.wait(1.0)

@@ -195,12 +195,16 @@ CELLS.append(code(r"""
 VLA_FLOW, VLA_FLOW_STORED = load_vla("checkpoints/tinyvla_flow.pt")
 VLA_TOKENS, VLA_TOKENS_STORED = load_vla("checkpoints/tinyvla_tokens.pt")
 if TRAIN:
+    from r101.learn.hub import rebuild_command as vla_rebuild_command
     print(f"TRAIN = True: TinyVLA is not retrained inside the notebook. Each checkpoint took "
           f"{VLA_FLOW_STORED['steps']:,} gradient steps on {VLA_FLOW_STORED['frames']:,} frames rendered from "
           f"{VLA_FLOW_STORED['demonstrations']:,} demonstrations; on a laptop CPU that is many hours (19.6 times one "
-          "step on this machine). To retrain: python tools/train/nb5_vla.py --head flow, and --head tokens (each run "
-          "renders its data first, then trains, then evaluates). The cells below load the shipped checkpoints either "
-          "way.\n")
+          f"step on this machine). The command that rebuilds a shipped file: {vla_rebuild_command('tinyvla_flow.pt')} "
+          f"(or {vla_rebuild_command('tinyvla_tokens.pt')}); it renders the data, trains, evaluates on the final "
+          "evaluation seeds and writes the file into checkpoints/ when the run meets the registry's bar. A trial run "
+          "with the same settings, which never writes into checkpoints/: python tools/train/nb5_vla.py --head flow "
+          f"--demos {VLA_FLOW_STORED['demonstrations']} --shift {VLA_FLOW_STORED['shift']} (or --head tokens). The "
+          "cells below load the shipped checkpoints either way.\n")
 for name, stored in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     print(f"loaded tinyvla_{name}.pt: {stored['parameters']:,} parameters, {stored['steps']:,} training steps on "
           f"{stored['frames']:,} frames of {stored['demonstrations']:,} demonstrations; stored success on the training "
@@ -346,7 +350,7 @@ for n in (4, 16, 64, 256):
 
 CELLS.append(md(r"""
 **What to notice.** Every fourfold increase of the bin count cuts the worst round-trip error by four; at 64 bins it is
-0.016 of the action range, a third of a millimetre of commanded motion in a step (an action of 1 moves the hand 2 cm).
+0.016 in action units, a third of a millimetre of commanded motion in a step (an action of 1 moves the hand 2 cm).
 The price is in the last column: as the bins multiply, the same
 data spread over more classes, until a typical bin has been seen only a couple of times. The training set of the
 shipped models is about six hundred times larger than these four demonstrations, which is what makes 64 (or RT-2's
@@ -422,12 +426,13 @@ print((probabilities.max(1) * 100).round().astype(int).reshape(8, 4))
 
 CELLS.append(md(r"""
 **What to notice.** Each row is one token's distribution over the 64 bins. Almost every row is a single sharp peak
-(the printed probabilities are mostly 100 %); only the first step's tokens spread over a few neighbouring bins.
+(the printed probabilities are mostly 100 %). The exceptions are tokens of the first two steps and the last step's
+$dz$ (every printed value below 90 %): their probability spreads over a few neighbouring bins.
 Decoded and un-binned, the chunk follows the expert's next eight actions with one slip: it closes the fingers one step
 after the expert (grip, right plot) and its lift ($dz$) runs one step behind, and it is fully sure of the late grip
 all the same. In closed loop such a slip is corrected when the model plans again from the next image, four actions
 later. Two costs are built in: the chunk took **32 passes** of the transformer, one per token, each waiting for the
-one before; and every number is one of 64 values, a resolution of 2/64 ≈ 0.03 of the action range.
+one before; and every number is one of 64 values, in bins 2/64 ≈ 0.03 wide in action units.
 """))
 
 CELLS.append(code(r"""
@@ -575,10 +580,10 @@ CELLS.append(md(r"""
 * Its other advantages here are plainer: continuous numbers instead of bins, and one pass of the transformer instead
   of 32.
 
-**How many Euler steps?** π0 uses 10, as TinyVLA does. Fewer steps cost less, and Part 18 showed what one step gives:
-the average of the possible answers. Two measurements on the four demonstrations: how far each step count's chunks
-lie from the expert's labels, on every frame; and whether a single Euler step still completes the task, in closed
-loop, one episode per training task.
+**How many Euler steps?** π0 uses 10, as TinyVLA does. Fewer steps cost less, and Part 18 showed what one step gives
+when the velocity is learned perfectly: $x_0 + v(x_0, 0)$ is the average of the possible answers, whatever the noise
+$x_0$. Two measurements on the four demonstrations: how far each step count's chunks lie from the expert's labels, on
+every frame; and whether a single Euler step still completes the task, in closed loop, one episode per training task.
 """))
 
 CELLS.append(code(r"""
@@ -592,14 +597,17 @@ def vla_chunk_error(chunks):
     '''Mean |chunk - the expert's next 8 actions| over the frames, without the steps past an episode's end.'''
     return float(np.abs(chunks - VLA_LABELS)[~VLA_CHUNK_PAD].mean())
 
-step_counts, flow_errors = (1, 2, 3, 5, 10, 20), []
-for n in step_counts:
-    x = torch.randn(len(VLA_LABELS), 32, generator=torch.Generator().manual_seed(0))
+def vla_flow_chunks(n, seed):
+    '''The flow head's chunks on every frame after n Euler steps, from noise drawn with `seed`: (frames, 8, 4).'''
+    x = torch.randn(len(VLA_LABELS), 32, generator=torch.Generator().manual_seed(seed))
     with torch.no_grad():
         for i in range(n):
             x = x + VLA_FLOW.flow_velocity(x, torch.full((len(x),), i / n), vla_summary) / n
-    flow_errors.append(vla_chunk_error(x.clamp(-1, 1).view(-1, 8, 4).numpy()))
-print("token head on the same frames: about 3 s")
+    return x.clamp(-1, 1).view(-1, 8, 4).numpy()
+
+print("the flow head at six step counts and the token head, on every frame of the four demonstrations: about 5 to 10 s")
+step_counts = (1, 2, 3, 5, 10, 20)
+flow_errors = [vla_chunk_error(vla_flow_chunks(n, 0)) for n in step_counts]          # one noise draw per frame
 with torch.no_grad():
     token_error = vla_chunk_error(VLA_TOKENS.act(image_tensor(VLA_DEMO["image"]), torch.from_numpy(VLA_DEMO["text"]),
                                                  torch.from_numpy(VLA_DEMO["proprio"])).numpy())
@@ -612,16 +620,29 @@ plt.show()
 for n, e in zip(step_counts, flow_errors):
     print(f"flow, {n:2d} Euler steps: mean error {e:.4f}")
 print(f"tokens:              mean error {token_error:.4f}")
+print("\n16 noise draws on every frame instead of one:")
+for n in (1, 2, 10):
+    draws = np.stack([vla_flow_chunks(n, seed) for seed in range(16)])                  # (16, frames, 8, 4)
+    print(f"   {n:2d} Euler step{'s' if n > 1 else ' '}: the draws differ by {draws.std(axis=0)[~VLA_CHUNK_PAD].mean():.3f} "
+          f"(standard deviation of a number between draws); the mean of the 16 chunks has error "
+          f"{vla_chunk_error(draws.mean(axis=0)):.4f}")
 """))
 
 CELLS.append(md(r"""
-**What to notice.** One Euler step lands furthest from the labels; two or three steps land closest, and from there the
-error creeps *up* with more steps. That is not a worse model. A frame does not show everything that shaped the
-expert's next moves (each demonstration drew its own speed and approach height), so the labels of similar frames
-differ, and an error against one label is smallest for a cautious, average-like answer: more steps carry the sample
-further towards one particular, sharper chunk. So the error against labels cannot rank the step counts. At every
-step count from two on, the flow head's chunks sit closer to the labels than the token head's. The test that does
-rank them is the task itself, in closed loop:
+**What to notice.** One Euler step lands furthest from the labels, and the last three lines say why. One step would
+give the regression answer, the same chunk whatever the noise, only if the velocity at $t = 0$ were learned
+perfectly. This network's is not: its one-step chunks still differ from draw to draw, by more than its two-step ones,
+so a single step keeps part of its starting noise and has no later step to correct it. Averaging 16 one-step draws
+removes much of that noise, and the error drops.
+
+Two or three steps land closest, and from there the error creeps *up* with more steps. That is not a worse model. A
+frame does not show everything that shaped the expert's next moves (each demonstration drew its own speed and approach
+height), so the labels of similar frames differ, and an error against one label is smallest for a cautious,
+average-like answer: more steps carry each sample further towards one particular, sharper chunk, and the draws move
+apart again (ten steps against two). The mean of 16 draws at two or at ten steps, an average-like answer, lands
+closer than any single draw. So the error against labels cannot rank the step counts. At every step count from two
+on, the flow head's chunks sit closer to the labels than the token head's. The test that does rank them is the task
+itself, in closed loop:
 """))
 
 CELLS.append(code(r"""
@@ -663,8 +684,8 @@ for k, task in enumerate(VLA_TRAIN_TASKS[:scaled(4, 1)]):
 """))
 
 CELLS.append(md(r"""
-**What to notice.** With a single Euler step, which is plain regression of the chunk (Part 18), the flow head still
-puts the cube in the zone every time here (a handful of episodes, so this says that many steps are not what makes
+**What to notice.** With a single Euler step, close to regression of the chunk (Part 18; not exactly, as the draws
+above showed), the flow head still puts the cube in the zone every time here (a handful of episodes, so this says that many steps are not what makes
 the task work, not that one step is as good as ten in general). It is the result of Part 16 again: when the right
 actions differ by no more than a step of timing, and the policy plans again from what it sees every 0.2 s, an
 averaged chunk is good enough and feedback corrects the rest. Large VLAs keep a generative head for tasks whose
@@ -841,10 +862,14 @@ for name, stored in vla_rows.items():
           + f"  {stored['success']:.3f}")
 print("\n(r->y is 'put the red cube in the yellow zone', and so on)")
 for kind in ("target-state", "full-state"):
-    print(f"\n{kind} MLP sees:", VLA_BASELINES[kind][2400]["sees"])
+    print(f"\n{kind} MLP:", VLA_BASELINES[kind][2400]["sees"])
 earlier = VLA_TOKENS_STORED["earlier_final_runs"][0]
 print(f"\nthe token head's earlier final run, at a shift of {earlier['shift']} pixels: {earlier['success']:.3f} on the training "
-      f"tasks, {earlier['held_out_success']:.3f} held out. {earlier['why_not_shipped']}")
+      f"tasks, {earlier['held_out_success']:.3f} held out, on the same {earlier['eval_seed_kind']} evaluation seeds. It missed "
+      "the success a head then had to reach to be shipped. The token head's bar was then made "
+      f"'{VLA_TOKENS_STORED['bar_ruling']['means']}' (it ships as the comparison, not as the model to use), and the "
+      f"shift the development seeds chose, {VLA_TOKENS_STORED['shift']} pixel, was trained and evaluated on the final "
+      "seeds once more: the shipped file, stored whatever its result.")
 """))
 
 CELLS.append(md(r"""
@@ -879,9 +904,12 @@ for name, model in (("flow", VLA_FLOW), ("tokens", VLA_TOKENS)):
 for name, stored in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     wins, n = sum(run["success"] for run in vla_live[name]), len(vla_live[name])
     p = stored["success"]
-    as_bad = sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(wins + 1))
-    print(f"{name:6s} head: {wins} of {n} here; stored {p:.3f} over 80 episodes; a policy that succeeds with probability "
-          f"{p:.3f} does as badly or worse in {n} episodes with probability {as_bad:.3f}")
+    line = f"{name:6s} head: {wins} of {n} here; stored {p:.3f} over 80 episodes"
+    if wins < n:                                       # how surprising a failure is, at the stored rate
+        as_bad = sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(wins + 1))
+        line += (f"; a policy that succeeds with probability {p:.3f} does as badly or worse in {n} episodes with "
+                 f"probability {as_bad:.3f}")
+    print(line)
 
 def vla_side_by_side(*clips, scale=3):
     '''Clips of camera frames (T, 96, 96, 3), enlarged and side by side; a shorter clip holds its last frame.'''
@@ -940,7 +968,8 @@ CELLS.append(md(r"""
 with the same data and seed but images shifted by up to four pixels never learned to use the image: its actions hardly
 changed when the image was replaced by black, and it succeeded in no episode. The shipped run did learn to look. Yet
 another run with the four-pixel shift, on a CPU, left the same plateau of the loss at the same point as the shipped
-one, so the shift is not the explanation; which way a run goes depended on its random path:
+one (it was cut off before it could be evaluated). So the shift alone does not decide it, and one run per setting
+cannot tell a better shift from a luckier run:
 """))
 
 CELLS.append(code(r"""
@@ -1044,7 +1073,7 @@ CELLS.append(md(r"""
   the model is thinking". Treat attention pictures in papers the same way: they show where a token reads from, and
   that may or may not be where the decision is made.
 
-**Try your own instruction.** The model knows eleven words. Change the sentence and run the cell: capital letters
+**Try your own instruction.** The model knows ten words. Change the sentence and run the cell: capital letters
 are fine, an unknown word is refused with a message, and a sentence in another word order is accepted by the
 tokenizer, but the model has never seen one.
 """))
@@ -1123,7 +1152,7 @@ print("\nthe training sentences these words appeared in:")
 for word in ("red", "blue", "purple", "yellow"):
     print(f"   {word:6s}:", ", ".join(f"{c} -> {z}" for c, z in VLA_TRAIN_TASKS if word in (c, z)))
 blue = vla_failures[VLA_HELD_OUT[1]]
-show_video(vla_side_by_side(*[run["frames"] for run in blue[:2]]), fps=20, width=480)
+display(show_video(vla_side_by_side(*[run["frames"] for run in blue[:2]]), fps=20, width=480))
 torch.set_num_threads(VLA_THREADS)                      # this Part's last cell that computes: as before
 """))
 
@@ -1185,7 +1214,7 @@ state them.
 | 2025 | π0-FAST (Pertsch et al.) | π0's backbone, decoding tokens | Chunks compressed by a DCT and byte-pair encoding | As π0 | Token decoding at high control rates; up to five times less training time than π0 |
 | 2025 | Helix (Figure) | A 7-billion vision-language model at 7 to 9 Hz, feeding an 80-million policy at 200 Hz | Commands for 35 degrees of freedom of a humanoid's upper body | About 500 hours of teleoperation | Two rates on one robot, entirely on its embedded GPUs |
 | 2025 | GR00T N1 (NVIDIA; Bjorck et al.) | A vision-language module (Eagle-2) at 10 Hz and a diffusion transformer at 120 Hz; 2.2 billion in all | Flow matching on chunks of 16 | A pyramid: web and human video, synthetic data, real robot trajectories | An open humanoid foundation model, two systems at two rates |
-| 2025 | Gemini Robotics (Gemini Robotics Team) | Built on Gemini 2.0, with a companion model for spatial reasoning (Gemini Robotics-ER) | Not described in the abstract | Not described in the abstract | Open-vocabulary instructions in unseen scenes; new short tasks from as few as 100 demonstrations; new robots |
+| 2025 | Gemini Robotics (Gemini Robotics Team) | Built on Gemini 2.0, with a companion model for spatial reasoning (Gemini Robotics-ER); the backbone runs in the cloud | Action chunks from a local action decoder on the robot's computer: about 250 ms from observation to chunk, 50 Hz effective control | Thousands of hours of teleoperated demonstrations on a fleet of ALOHA 2 robots over 12 months, plus web documents, code, images, audio and video, and embodied-reasoning and visual question-answering data | Open-vocabulary instructions in unseen scenes; new short tasks from as few as 100 demonstrations; new robots |
 | 2025 | π0.5 (Physical Intelligence) | A web-pretrained vision-language model with an action expert, as π0 | FAST tokens in pretraining, then flow matching; a high-level subtask first | Co-training on several robots, high-level semantic prediction and web data | Long household tasks in homes it was never trained in |
 | 2025 | SmolVLA (Shukor et al.) | SmolVLM-2 with a flow-matching action expert; 450 million in all | Flow matching on chunks | 481 community datasets, about 22,900 episodes | Trained on one GPU, run on consumer GPUs or a CPU; asynchronous inference |
 | 2025 | π\*0.6 (Physical Intelligence) | π0.6, an improvement on π0.5, on Gemma 3 (4 billion) | As its base model, told whether each action was better than usual | Demonstrations, the robot's own attempts, and corrections by a teleoperator | Reinforcement learning from experience for a VLA (the last paragraph below) |
@@ -1251,7 +1280,7 @@ CELLS.append(md(r"""
   language model's machinery, but each number costs a pass of the backbone and the bins are a trade between
   resolution and data per class. Compressing a chunk in frequency space (FAST) cuts the number of tokens.
 * **Actions as a flow**: an action expert that denoises a whole chunk after one pass of the backbone (π0). Its draws
-  disagreed only about the timing of the grasp, so here even a single Euler step (plain regression) completed the
+  disagreed only about the timing of the grasp, so here even a single Euler step (close to regression) completed the
   task.
 * **TinyVLA** solved the four training tasks from pixels and words (flow head in all 80 evaluation episodes, token
   head in most). The word decides which cube, but one attention map did not show where.
