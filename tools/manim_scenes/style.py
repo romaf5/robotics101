@@ -55,9 +55,10 @@ MAX_W = 13.0
 # ------------------------------------------------------------------------------------------------ the course
 PARTS = [
     "The robot loop", "Rotations and rigid transforms", "Forward kinematics", "Jacobians and inverse kinematics",
-    "Dynamics and simulation", "Feedback control", "Task-space and impedance control", "LQR and iLQR",
-    "MPC and MPPI", "Motion planning", "State estimation", "SLAM", "Perception", "RL for robots", "Sim-to-real",
-    "Imitation learning", "Action chunking and ACT", "Diffusion and flow policies",
+    "Dynamics and simulation", "Feedback control", "Task-space and impedance control",
+    "Optimal control: LQR and iLQR", "MPC and MPPI", "Motion planning", "State estimation", "SLAM", "Perception",
+    "RL for robots", "Sim-to-real", "Imitation: behaviour cloning and DAgger", "Action chunking and ACT",
+    "Diffusion and flow-matching policies",
     "Vision-language-action models", "World models", "Humanoids and whole-body control", "The map",
 ]
 NOTEBOOKS = [(1, 4), (5, 9), (10, 13), (14, 18), (19, 22)]  # first and last Part of each notebook
