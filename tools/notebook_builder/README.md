@@ -27,7 +27,8 @@ hints, solution, fn_name)` in `common.py`: the statement (id `P<part>.<k>` or `M
 kind from `PRACTICE_KINDS`), a starter that raises `NotImplementedError`, a check cell (the tests in plain sight,
 then the solution and two or three hints base64-encoded, registered with `register_exercise` and
 `register_hints`), and a commented help cell with `hint(tid)` and `solution(tid)`. `practice_cells` refuses a task
-that breaks those rules. `--solutions` fills in the reference solutions, as for a main notebook.
+that breaks those rules. `--solutions` fills in the reference solutions, as for a main notebook; without `--out`
+it writes `0N_<name>_practice.solutions.ipynb` (git ignores it), never the learner's `0N_<name>_practice.ipynb`.
 
 ```bash
 python tools/notebook_builder/assemble.py 1 --practice                                   # 01_geometry_practice.ipynb
@@ -35,12 +36,18 @@ python tools/notebook_builder/assemble.py 1 --practice --solutions --out scratch
 ```
 
 `tests/test_practice.py` checks every practice notebook: two or three hints and a solution per task, unique ids,
-five or six tasks per Part from ★ to ★★★ of at least three kinds, a reminder at the start of each Part, no hint
-and no line of a solution readable in plain text (in the build or in the committed notebook), and that the
-committed notebook is the learner variant, executed. `tests/test_notebooks.py` (slow) executes both variants.
+five or six tasks per Part from ★ to ★★★ of at least three kinds, a reminder at the start of each Part, no hint,
+no sentence of a hint and no line of a solution readable in plain text (in the build or in the committed notebook,
+white space and case ignored, so that reflowed text is found too), and that the committed notebook is the
+learner variant, executed. `tests/test_notebooks.py` (slow) executes both variants.
 
 Writing tasks: test values and properties, never a formula of the answer. Where a named-mistake guard needs the
 answer a mistake gives, hard-code that number (worked out offline) instead of writing the wrong formula, which
 would be one sign away from the right one. Run each task's tests against several wrong solutions before trusting
 their messages, and wrap calls of the learner's function so that its `NotImplementedError` is re-raised: `check`
-needs it to report "not implemented yet".
+needs it to report "not implemented yet". Pass every argument that has a default (iterations, gains) explicitly,
+or a changed default passes the tests; switch off, during the learner's call, the library function that would do
+the task (P3.2 disables `jacobian`, P4.4 `numeric_jacobian`), and count calls or time them where a pasted
+simulation or finite differences would pass a derivation. A step of a mini-project starts its tests with
+`builds_on(earlier_id, earlier_function, fn)` (in `r101.quiz`): it re-runs the earlier step's tests, silently,
+and names that step when they fail, instead of blaming the step's own code.
