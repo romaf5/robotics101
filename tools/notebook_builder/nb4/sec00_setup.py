@@ -18,8 +18,8 @@ run, and test yourself along the way.
 
 ### How to use this notebook
 
-* **Run it top to bottom.** `Kernel -> Restart & Run All` runs on a laptop CPU in minutes: what takes longer to
-  train ships as checkpoints (see below). Each Part also runs on its own after the setup cells, since it imports
+* **Run it top to bottom.** `Kernel -> Restart & Run All` runs on a CPU in minutes: what takes longer to train
+  ships as checkpoints (see below). Each Part also runs on its own after the setup cells, since it imports
   what it uses from `r101`, but the Parts build on each other's ideas: Part 15 takes Part 14's swing-up policy to
   a robot it was not trained on, Part 17 starts from the stall that ends Part 16, and Part 18 from the fork of
   Part 17. Read them in order.
