@@ -1,4 +1,4 @@
-"""A planar two-legged walker in MuJoCo, many copies stepped together in one process: the robot of Parts 14 and 15."""
+"""A planar two-legged walker in MuJoCo, many copies stepped in one process: the robot of Parts 14, 15 and 21."""
 # ---------------------------------------------------------------------------------------------------------------
 # The model is assets/walker2d.xml (bodies, joints, masses, gears and units are listed at the top of that file): a
 # torso on two legs of thigh, shin and foot, moving in the x-z plane. Three unactuated root joints carry the torso
@@ -601,9 +601,13 @@ def record_reference(policy, steps=1000, slow=1.5, env=None, skip=250):
       slow; dt (s): the control step; stride (m): the distance covered in one cycle, the same at any speed of
       playing; cycles: the number of cycles averaged.
     Playing slower keeps every pose at its phase and divides every rate by slow. The slowed motion is then the same
-    sequence of poses, not a motion recorded from a slower walker: the tracking policy has to find the torques that
-    produce it. For a walk with a foot always on the floor that is possible (more time over each stance foot); a
-    flight phase played slower would ask the robot to stay in the air longer than gravity allows.
+    sequence of poses, not a motion recorded from a slower walker: its velocities are 1/slow and its accelerations
+    1/slow² of the original's, while gravity stays as it was, and the tracking policy has to find the torques that
+    produce it. A walk with a foot always on the floor can be slowed when the motors can hold the body up against
+    gravity through the longer stance. walker_nominal's walk at slow = 1.5 can: the tracking policy follows it with
+    no motor at its limit, though with more torque than walker_nominal spends on its own walk (peak hip torque about
+    0.9 of the limit against 0.3; effort, gait_measures' Σ (τ / limit)², 0.46 against 0.26). A flight phase played
+    slower is not possible at all: it would ask the robot to stay in the air longer than gravity allows.
     """
     env = VecWalker(8, seed=0) if env is None else env
     if not env.gait_period:
