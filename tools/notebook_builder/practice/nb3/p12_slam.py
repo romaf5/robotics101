@@ -249,13 +249,13 @@ def edge_jacobians(xi, xj, z):
 # ------------------------------------------------------------------------------------------------------ P12.3
 CELLS += practice_cells("P12.3", "The scan matcher that turns the wrong way", 2, "debug",
     r"""
-A colleague wrote their own ICP for the plane. Instead of an SVD they use the closed form that only 2-D allows:
-with both point sets centred, the best rotation angle is the atan2 of the summed cross products and the summed dot
-products of the pairs (source point, target point); and they keep the guess as three numbers $(x, y, \theta)$. It
-turns everything the wrong way: a scan and a copy of itself turned by a few degrees end up further apart than they
-started. Once that is fixed it aligns copies perfectly, shifted or turned, but on two real scans of the L-shaped
-room it lands a quarter of a metre from the truth. The function has **two bugs**, and the second shows only once
-the first is fixed. Delete its first line, run the tests, then find and fix both.
+A colleague wrote their own ICP for the plane. Instead of an SVD they use the closed form that only 2-D allows: the
+best rotation angle is the atan2 of the summed cross products and the summed dot products of the matched, centred
+pairs; and they keep the guess as three numbers $(x, y, \theta)$. It turns everything the wrong way: a scan and a
+copy of itself turned by a few degrees end up further apart than they started. Once that is fixed it aligns copies
+perfectly, shifted or turned, but on two real scans of the L-shaped room it lands a quarter of a metre from the
+truth. The function has **two bugs**, and the second shows only once the first is fixed. Delete its first line, run
+the tests, then find and fix both.
 
 * **Receives** `source` and `target`, two scans (`(n, 2)` arrays of points, each in its robot's frame), and `iters`.
 * **Returns** the 3×3 transform $T$ with $p_\text{target} \approx T\,p_\text{source}$, as `icp_2d` does.

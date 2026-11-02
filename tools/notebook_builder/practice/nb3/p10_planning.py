@@ -303,7 +303,8 @@ fixed. Delete its first line, run the tests to see the symptoms, then find and f
   included (as `edge_free(..., step=0.01)` checks it). The tests measure exactly how far each segment runs inside
   the wall and refuse any run longer than 1 cm, which no such check can let through.
 
-`rrt` and `rrt_connect` are switched off while your function runs: the colleague's code is what you fix.
+`rrt`, `rrt_connect` and `rrt_star` are switched off while your function runs: the colleague's code is what you
+fix.
 """,
     r"""
 def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=0.05):
@@ -358,7 +359,8 @@ def _tests(fn):
             t0, t1 = max(t0, min(u, v)), min(t1, max(u, v))
         return max(0.0, t1 - t0) * float(np.linalg.norm(d))
     def refuse(*args, **kwargs):
-        raise AssertionError("rrt and rrt_connect are switched off while plan_rrt runs: fix the colleague's code")
+        raise AssertionError("rrt, rrt_connect and rrt_star are switched off while plan_rrt runs: fix the "
+                             "colleague's code")
     space = getattr(fn, "__globals__", globals())                     # the namespace the function looks names up in
     names = ("rrt", "rrt_connect", "rrt_star")
     def call(*args, **kwargs):

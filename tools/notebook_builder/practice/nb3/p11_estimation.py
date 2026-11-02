@@ -537,9 +537,10 @@ CELLS += practice_cells("P11.5", "The particles that crowd to the front", 3, "de
 A colleague wrote their own particle filter for the unicycle of 11.4. It keeps its weights as **logarithms**, so
 that a run of unlikely readings can never underflow them to zero, and it resamples by hand, the systematic way: $N$
 pointers spaced $1/N$ apart from one random offset, laid against the cumulative weights. It follows the robot from
-a known start, yet drifts up to a third of a metre off within half a minute; once that is fixed, its estimate is
-still wrong now and then. The function has **two bugs**, and the second shows only once the first is fixed. Delete
-its first line, run the tests to see the symptoms, then find and fix both.
+a known start, yet drifts up to a third of a metre off within half a minute. Once that is fixed it tracks the robot
+well, but when the cloud holds two guesses its estimate can land far from the cloud's weighted mean. The function
+has **two bugs**, and the second shows only once the first is fixed. Delete its first line, run the tests to see
+the symptoms, then find and fix both.
 
 * **Receives** the initial `particles` (an `(N, 3)` array of poses), the commands `U` (one $(v, \omega)$ per step),
   the readings `Z` (for each step, a list of `(landmark index, z)` pairs as `observe` returns them), the
@@ -548,8 +549,8 @@ its first line, run the tests to see the symptoms, then find and fix both.
 * **Returns** `(estimates, particles, weights)`: after each step the estimate, the weighted mean pose of the cloud
   (`(T, 3)`, the heading a mean direction); and the final cloud and its weights (summing to 1). It must not modify
   the array of particles it is given.
-* Each step: move every particle with its own noisy copy of the command, weight by every reading, take the
-  estimate, and resample (weights reset to $1/N$) when the effective sample size is below $N/2$.
+* Each step: move every particle with its own noisy copy of the command, weight it by every reading, and resample
+  (weights reset to $1/N$) when the effective sample size is below $N/2$.
 
 `pf_predict`, `pf_weights`, `systematic_resample`, `effective_sample_size` and `pf_estimate` are switched off while
 it runs: the colleague's code is what you fix.
@@ -568,13 +569,13 @@ def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
             e[:, 1] = wrap_angle(e[:, 1])
             log_w = log_w - 0.5 * np.sum(e @ R_inv * e, axis=1)
         w = np.exp(log_w - np.max(log_w))                         # relative weights: exp() cannot overflow
-        xy = w @ particles[:, :2] / w.sum()                       # the estimate: weighted mean position ...
-        heading = np.arctan2(np.mean(np.sin(particles[:, 2])), np.mean(np.cos(particles[:, 2])))   # ... direction
-        estimates.append(np.r_[xy, heading])
         if w.sum() ** 2 / np.sum(w ** 2) < N / 2:                 # effective sample size
             pointers = (rng.uniform() + np.arange(N)) / N         # systematic resampling
             picked = np.minimum(np.searchsorted(np.cumsum(w), pointers, side="right"), N - 1)
             particles, log_w = particles[picked], np.zeros(N)
+        xy = w @ particles[:, :2] / w.sum()                       # the estimate: weighted mean position ...
+        heading = np.arctan2(w @ np.sin(particles[:, 2]), w @ np.cos(particles[:, 2]))   # ... and direction
+        estimates.append(np.r_[xy, heading])
     w = np.exp(log_w - np.max(log_w))
     return np.array(estimates), particles, w / w.sum()
 """,
@@ -597,17 +598,28 @@ def _tests(fn):
             for n, a, b in zip(names, saved[:5], saved[5:]):
                 space[n] = a
                 setattr(estimation, n, b)
+    def unpack(out, steps):
+        assert out is not None and len(out) == 3, "return (estimates, particles, weights)"
+        estimates, cloud, weights = (np.asarray(a, dtype=float) for a in out)
+        assert estimates.shape == (steps, 3), f"one estimate per step: shape ({steps}, 3), got {estimates.shape}"
+        assert cloud.shape == (1000, 3) and weights.shape == (1000,), "return the final (N, 3) cloud and its N weights"
+        return estimates, cloud, weights
+    def mean_pose(cloud, weights):                                    # x and y averaged, the heading as a direction
+        p = weights / weights.sum()
+        return np.r_[p @ cloud[:, :2], np.arctan2(p @ np.sin(cloud[:, 2]), p @ np.cos(cloud[:, 2]))]
+    def same(a, b):
+        return np.allclose(a[:2], b[:2], atol=2e-5) and abs(wrap_angle(a[2] - b[2])) < 1e-4
+    def show(pose):
+        return f"({pose[0]:.5f}, {pose[1]:.5f}, {pose[2]:+.5f})"
 
     dt, steps, x0 = 0.1, 300, np.array([5.0, 5.0, 0.0])
     R, noise = np.diag([0.2, 0.06]) ** 2, np.array([0.2, 0.2])
+    still, seen = np.zeros((1, 2)), [[(4, range_bearing(x0, LANDMARKS[4]))]]   # one step standing still; landmark 4
     # One step standing still: 700 particles far from the robot first, 300 around it last.
     far = np.array([2.0, 7.0, 1.0]) + np.random.default_rng(4).normal(0.0, [0.05, 0.05, 0.02], (700, 3))
     near = x0 + np.random.default_rng(5).normal(0.0, [0.02, 0.02, 0.01], (300, 3))
-    out = call(np.vstack([far, near]), np.zeros((1, 2)), [[(4, range_bearing(x0, LANDMARKS[4]))]], LANDMARKS, dt,
-               np.zeros(2), R, np.random.default_rng(6))
-    assert out is not None and len(out) == 3, "return (estimates, particles, weights)"
-    first, cloud = np.asarray(out[0], dtype=float), np.asarray(out[1], dtype=float)
-    assert first.shape == (1, 3) and cloud.shape == (1000, 3), "one estimate per step, and the final (N, 3) cloud"
+    first, cloud, weights = unpack(call(np.vstack([far, near]), still, seen, LANDMARKS, dt, np.zeros(2), R,
+                                        np.random.default_rng(6)), 1)
     counts = np.unique(cloud, axis=0, return_counts=True)[1]
     if len(counts) < 100:
         raise AssertionError(
@@ -617,19 +629,13 @@ def _tests(fn):
     if counts.max() > 20:
         raise AssertionError(
             f"one step, the weight spread evenly over 300 particles: after the resampling one particle was drawn "
-            f"{counts.max()} times and others not at all. The pointers run from 0 to 1: print the cumulative weights "
-            "they are laid against, and the last of them in particular")
+            f"{counts.max()} times and others not at all. Print the pointers' range and the cumulative weights they "
+            "are laid against, the last of them in particular")
     assert np.all(np.linalg.norm(cloud[:, :2] - x0[:2], axis=1) < 0.2), (
         "after that resampling every particle must be one of the 300 that explain the reading")
-    want = np.array([4.999273, 5.000070, 0.000037])                                          # worked out offline
-    if np.allclose(first[0, :2], want[:2], atol=1e-5) and abs(wrap_angle(first[0, 2] - want[2])) > 1e-4:
-        raise AssertionError(
-            f"after that step the estimate's x and y are right, but its heading is {first[0, 2]:+.3f} rad, though "
-            "nearly all the weight sits on the 300 particles around the robot, headed within a few hundredths of a "
-            "radian of 0")
-    assert np.allclose(first[0, :2], want[:2], atol=1e-5) and abs(wrap_angle(first[0, 2] - want[2])) < 1e-4, (
-        f"after that step the estimate is {first[0].round(5)}; the cloud's weighted mean pose is {want.round(5)} "
-        "(worked out offline). Is the estimate the weighted mean of the whole cloud, x, y and the heading?")
+    assert np.allclose(weights, 1.0 / 1000), (
+        "after a resampling the weights must all be 1/N. A copy made by resampling stands for the weight it was "
+        "drawn with; keeping its old weight too counts the reading twice")
 
     U = figure_eight(steps, dt)
     world = np.random.default_rng(7)
@@ -637,19 +643,76 @@ def _tests(fn):
     Z = [observe(X[k + 1], LANDMARKS, np.array([0.1, 0.03]), world, max_range=3.0) for k in range(steps)]
     particles = x0 + np.random.default_rng(3).normal(0.0, [0.05, 0.05, 0.03], size=(1000, 3))
     kept = particles.copy()
-    result = call(particles, U, Z, LANDMARKS, dt, noise, R, np.random.default_rng(1))
-    assert result is not None and len(result) == 3, "return (estimates, particles, weights)"
-    estimates, cloud, weights = (np.asarray(a, dtype=float) for a in result)
+    z1 = range_bearing(X[1], LANDMARKS[4])
+    first, cloud, weights = unpack(call(particles, U[:1], [[(4, z1)]], LANDMARKS, dt, noise, R,
+                                        np.random.default_rng(2)), 1)        # the run's first step, a soft reading
     assert np.array_equal(particles, kept), "the particles passed in were modified: work on a copy"
-    assert estimates.shape == (steps, 3), f"one estimate per step: shape ({steps}, 3), got {estimates.shape}"
-    assert cloud.shape == (1000, 3) and weights.shape == (1000,), "return the final (N, 3) cloud and its N weights"
+    copies = len(cloud) - len(np.unique(cloud, axis=0))
+    if copies > 0 or np.allclose(weights, 1.0 / 1000):
+        what = f"{copies} of the particles you return are copies" if copies else "the weights you return are all 1/N"
+        raise AssertionError(
+            f"the first step of the test's figure-eight run, with a soft reading (the filter's own R): the effective "
+            f"sample size is about 950, above N/2, so this step must not resample, yet {what}. Print the effective "
+            "sample size you compute")
+    r = z1 - range_bearing(cloud, LANDMARKS[4])
+    r[:, 1] = wrap_angle(r[:, 1])
+    likelihood = np.exp(-0.5 * np.einsum("ni,ij,nj->n", r, np.linalg.inv(R), r))
+    assert np.allclose(weights, likelihood / likelihood.sum(), rtol=1e-6, atol=0), (
+        "after a step that does not resample, the weights must be each particle's likelihood of the step's "
+        "readings, normalised to sum to 1")
+    have = mean_pose(cloud, weights)
+    if np.allclose(first[0, :2], have[:2], atol=2e-5) and not same(first[0], have):
+        raise AssertionError(
+            f"after that step the estimate's x and y are right, but its heading is {first[0, 2]:+.5f} rad; the "
+            f"weighted mean direction of the cloud you return, with its weights, is {have[2]:+.5f}. Does every "
+            "particle's heading count, by its weight?")
+    assert same(first[0], have), (
+        f"after that step the estimate is {show(first[0])}; the weighted mean pose of the cloud you return, with "
+        f"its weights, is {show(have)}. Is the estimate the weighted mean of the whole cloud, x, y and heading?")
+
+    # Two guesses that a reading of landmark 4 cannot tell apart: the 300 particles around the robot, and the same
+    # 300 turned 0.25 rad about the landmark (the same range, the same bearing); first, 400 that the reading rules out.
+    c, s = np.cos(0.25), np.sin(0.25)
+    turned = np.column_stack([LANDMARKS[4] + (near[:, :2] - LANDMARKS[4]) @ np.array([[c, s], [-s, c]]),
+                              near[:, 2] + 0.25])
+    two = np.vstack([far[:400], near, turned])
+    first, cloud, weights = unpack(call(two, still, seen, LANDMARKS, dt, np.zeros(2), R, np.random.default_rng(8)), 1)
+    want = np.array([4.504467, 4.937804, 0.125037])                                          # worked out offline
+    assert same(first[0], want) or same(first[0], mean_pose(cloud, weights)), (
+        f"one step standing still, a cloud of two guesses that one reading cannot tell apart (300 particles around "
+        f"the robot, the same 300 turned 0.25 rad about landmark 4, and 400 that the reading rules out), the filter's "
+        f"own R: the estimate is {show(first[0])}; the cloud's weighted mean pose is {show(want)} (worked out "
+        "offline)")
+    first, cloud, weights = unpack(call(two, still, seen, LANDMARKS, dt, np.zeros(2), np.diag([0.02, 0.006]) ** 2,
+                                        np.random.default_rng(9)), 1)        # a reading ten times sharper
+    want = np.array([4.507062, 4.937309, 0.124276])                                          # worked out offline
+    if not (same(first[0], want) or same(first[0], mean_pose(cloud, weights))):
+        raise AssertionError(
+            f"the same two guesses and a reading ten times sharper, R = diag(0.02, 0.006)²: the estimate is "
+            f"{show(first[0])}, {np.linalg.norm(first[0, :2] - want[:2]):.3f} m and "
+            f"{abs(wrap_angle(first[0, 2] - want[2])):.3f} rad from the cloud's weighted mean pose, {show(want)} "
+            "(worked out offline). With the filter's own R, it was right")
+
+    aside = x0 + np.array([0.6, 0.0, 0.0]) + np.random.default_rng(5).normal(0.0, [0.02, 0.02, 0.01], (1000, 3))
+    first, cloud, weights = unpack(call(aside, still, seen, LANDMARKS, dt, np.zeros(2), np.diag([0.004, 0.0012]) ** 2,
+                                        np.random.default_rng(10)), 1)
+    assert np.all(np.isfinite(first)) and np.all(np.isfinite(weights)) and np.isclose(weights.sum(), 1.0), (
+        f"one step standing still, the cloud 0.6 m to the side of the robot and a very sharp reading: no particle "
+        f"explains it, every log-likelihood is below -4,700, and the estimate is {show(first[0])}. However "
+        "unlikely the readings, the estimate and the weights must stay finite, the weights summing to 1")
+    want = np.array([5.570106, 5.016081, -0.025146])                                         # worked out offline
+    assert same(first[0], want) or same(first[0], mean_pose(cloud, weights)), (
+        f"the cloud 0.6 m to the side and a very sharp reading: the estimate is {show(first[0])}; the cloud's "
+        f"weighted mean pose is {show(want)} (worked out offline)")
+
+    estimates, cloud, weights = unpack(call(particles, U, Z, LANDMARKS, dt, noise, R, np.random.default_rng(1)), steps)
+    assert np.array_equal(particles, kept), "the particles passed in were modified: work on a copy"
     assert np.isclose(weights.sum(), 1.0), "the weights must sum to 1"
     error = np.linalg.norm(estimates[:, :2] - X[1:, :2], axis=1)
     assert error[-100:].mean() < 0.1, (
         f"over the last 10 s the estimate is {error[-100:].mean():.2f} m off on average; a working filter stays "
-        "within a few centimetres here. Print, at each resampling, the last of the cumulative weights the pointers "
-        "are laid against (it must be 1) and how many distinct particles survive; and is the estimate the weighted "
-        "mean of the whole cloud?")
+        "within a few centimetres here. Print, at each resampling, the pointers' range, the last of the cumulative "
+        "weights they are laid against, and how many distinct particles survive")
     heading = np.abs(wrap_angle(estimates[:, 2] - X[1:, 2]))
     k = int(np.argmax(heading))
     if heading[k] > 0.3:
@@ -658,21 +721,20 @@ def _tests(fn):
             f"heading is {estimates[k, 2]:+.2f} rad where the robot's is {X[k + 1, 2]:+.2f}: {heading[k]:.2f} rad "
             f"off. It goes wrong at some steps only: print the particles' headings and the estimate's at step "
             f"{k + 1}")
-    one = call(particles, U[:1], [[(4, range_bearing(X[1], LANDMARKS[4]))]], LANDMARKS, dt, noise,
-               np.diag([0.01, 0.003]) ** 2, np.random.default_rng(2))    # a reading sharp enough to resample
-    assert np.allclose(np.asarray(one[2], dtype=float), 1.0 / 1000), (
-        "one step with a reading sharp enough to force a resampling: the weights after it must all be 1/N. A copy "
-        "made by resampling stands for the weight it was drawn with; keeping its old weight too counts the reading "
-        "twice")
 """,
     [r"""Delete the first line and run the tests. The first message says what a resampling leaves: which particles
-are picked, and why those rather than the others? Print the indices it picks, and the numbers they are chosen by.""",
+are picked, and why those rather than the others? Print the indices it picks, and the numbers they are chosen by.
+The message after it compares two readings of one cloud: what does the filter do after the one, and not after the
+other?""",
      r"""Bug 1: `w` is scaled so that its largest entry is 1, not so that it sums to 1. Its cumulative sum climbs to
 Σw, somewhere between 1 and N, while every pointer stays below 1: they all land among the first particles that
-carry any weight. Bug 2 shows once that is fixed: the heading is a mean direction, but every particle counts the
-same in it, whatever its weight.""",
-     r"""Lay the pointers against `np.cumsum(w) / w.sum()`. For the heading, weight the sines and cosines:
-`np.arctan2(w @ np.sin(particles[:, 2]), w @ np.cos(particles[:, 2]))` (the scale of `w` cancels inside `atan2`)."""],
+carry any weight. Bug 2: the estimate is read off after the resampling, still with `w`. Once the cloud is
+resampled, row i of `particles` holds a copy of whichever particle pointer i landed on, while `w[i]` is still the
+weight of the particle that row held before. Around one guess every copy sits near the others, so it hardly shows;
+with two guesses, the weight of one guess can end up on copies of the other.""",
+     r"""Lay the pointers against `np.cumsum(w) / w.sum()`, and take the estimate before the resampling: move its
+three lines above the `if`, where `w` still belongs to the particles. (Taking it after the resampling with the new
+weights, all 1/N, is right too, but adds the resampling's noise to it.)"""],
     r"""
 def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
     N = len(particles)
@@ -686,8 +748,8 @@ def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
             e[:, 1] = wrap_angle(e[:, 1])
             log_w = log_w - 0.5 * np.sum(e @ R_inv * e, axis=1)
         w = np.exp(log_w - np.max(log_w))                         # relative weights: exp() cannot overflow
-        xy = w @ particles[:, :2] / w.sum()                       # the estimate: weighted mean position ...
-        heading = np.arctan2(w @ np.sin(particles[:, 2]), w @ np.cos(particles[:, 2]))   # bug 2: weighted, too
+        xy = w @ particles[:, :2] / w.sum()                       # bug 2: the estimate before the resampling,
+        heading = np.arctan2(w @ np.sin(particles[:, 2]), w @ np.cos(particles[:, 2]))   # while w is this cloud's
         estimates.append(np.r_[xy, heading])
         if w.sum() ** 2 / np.sum(w ** 2) < N / 2:                 # effective sample size
             pointers = (rng.uniform() + np.arange(N)) / N         # systematic resampling
