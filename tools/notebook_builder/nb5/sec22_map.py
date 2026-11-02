@@ -1,5 +1,5 @@
 """Part 22 · The map.  The loop with every Part placed; the cart-pole swing-up by four methods (and LQR's balance) on
-one table, as built and with a pole 50 % longer; a decision guide; what is unsolved; where to go next; a reading list;
+one table, as built and with a pole 50% longer; a decision guide; what is unsolved; where to go next; a reading list;
 the final quiz."""
 from common import md, code, src, video, quiz_cells, exercise_cells
 
@@ -27,7 +27,7 @@ it, on the one task the course solved several times.
 * The map: the loop with every Part placed, and which boxes today's systems merge into one network.
 * One table, computed here, for the cart-pole: the swing-up by iLQR, MPPI, PPO and model-based learning, plus LQR's
   balance, under one definition of success, with what each method needs, what it costs before and during acting, and
-  what happens when the pole is 50 % longer than the method assumed.
+  what happens when the pole is 50% longer than the method assumed.
 * A decision guide, written as a function in the exercise.
 * What is still unsolved, where to go next (a first robot, the frameworks), a reading list by Part, and the final quiz
   of the course.
@@ -155,10 +155,10 @@ CELLS += quiz_cells("22.1",
      "frame's geometry alone",
      "The network's chunk of future commands: a chunk already anticipates the motion, so replaying it needs no "
      "feedback"], "A",
-    "The same layering as under the learned arm policies of this course: a fast, simple feedback loop does the "
-    "holding, and the network moves its set point. The flight controller compares the rates the gyroscope measures "
-    "with the commanded ones and corrects the motors hundreds to thousands of times a second (Part 6's feedback, "
-    "a PD or PID law); the policy changes the commanded rates 50 times a second. A quadrotor does not hover stably on "
+    "The layering of 22.1: a fast, simple feedback loop does the holding, and the network moves its set point. The "
+    "flight controller compares the rates the gyroscope measures with the commanded ones and corrects the motors "
+    "hundreds to thousands of times a second (Part 6's feedback, a PD or PID law); the policy changes the commanded "
+    "rates 50 times a second. A quadrotor does not hover stably on "
     "its own: in 20 ms a gust or a slightly weaker propeller starts it tipping, and a held command does nothing about "
     "it. The mixer is to a quadrotor what inverse kinematics is to an arm, geometry that turns a command into "
     "settings for the actuators with no feedback on what really happened. And a chunk is still a list of commands; "
@@ -184,7 +184,7 @@ angle only, and its cart sometimes ended tens of metres away. Here every method 
 * **Held** means: the pole within 0.2 rad of upright in each of the last 50 steps, *and* the cart never past ±2.4 m
   (Part 14's definition). Because several methods were built with a cost that cares far more about the angle than
   about the cart's position, the table also counts "angle held", which ignores the rail.
-* **The perturbation**: the real pole is 0.75 m long instead of 0.5 m (50 % longer; same mass), while every method
+* **The perturbation**: the real pole is 0.75 m long instead of 0.5 m (50% longer; same mass), while every method
   keeps what it was designed or trained with, for 0.5 m. Then each method gets the fix that suits it.
 * **Costs** are counted, not timed: model steps (one state moved forward by 0.02 s) and real or simulated
   interactions before acting, and the work of one decision. Times per decision are measured too, on this machine,
@@ -282,7 +282,7 @@ def map_lqr(K):
 
 
 map_lqr_runs = {"balance, pole as built": map_run(map_lqr(MAP_K), map_nominal, map_starts(map_n, upright=True)),
-                "balance, pole 50 % longer": map_run(map_lqr(MAP_K), map_long, map_starts(map_n, upright=True)),
+                "balance, pole 50% longer": map_run(map_lqr(MAP_K), map_long, map_starts(map_n, upright=True)),
                 "from hanging, pole as built": map_run(map_lqr(MAP_K), map_nominal, map_starts(map_n))}
 print(f"LQR: {map_lqr_steps} model steps before acting (the linearisation), gain K = {(MAP_K.round(2) + 0.0).ravel()}")
 for name, r in map_lqr_runs.items():
@@ -320,15 +320,15 @@ def map_ilqr(plan, K):
     return make
 
 
-print("iLQR: two plans of 2 s, on the pole as built and on the long pole; a few seconds")
+print("iLQR: two plans of 2 s, on the pole as built and on the long pole: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 map_plan, map_plan_steps, map_plan_seconds = map_ilqr_plan(MapCartPole(0.5))
 map_true_model = MapCartPole(0.75)                        # the long pole, measured and modelled
 map_plan_long, map_plan_long_steps, _ = map_ilqr_plan(map_true_model)
 MAP_K_LONG = lqr_infinite(*linearize(map_true_model, MAP_UP, np.zeros(1)), np.diag([1.0, 10.0, 0.1, 0.1]),
                           np.array([[0.1]]))[0]
 map_ilqr_runs = {"pole as built": map_run(map_ilqr(map_plan, MAP_K), map_nominal, map_starts(map_n)),
-                 "pole 50 % longer, plan for 0.5 m": map_run(map_ilqr(map_plan, MAP_K), map_long, map_starts(map_n)),
-                 "pole 50 % longer, re-planned": map_run(map_ilqr(map_plan_long, MAP_K_LONG), map_long,
+                 "pole 50% longer, plan for 0.5 m": map_run(map_ilqr(map_plan, MAP_K), map_long, map_starts(map_n)),
+                 "pole 50% longer, re-planned": map_run(map_ilqr(map_plan_long, MAP_K_LONG), map_long,
                                                          map_starts(map_n))}
 print(f"   plan for 0.5 m: {len(map_plan[2]['costs']) - 1} iterations, converged {map_plan[2]['converged']}, "
       f"{map_plan_steps:,} model steps ({map_plan_seconds:.1f} s)")
@@ -363,12 +363,12 @@ def map_mppi(model, horizon=50, seed=1):
 
 
 map_m = scaled(3, 1)
-print(f"MPPI: four settings, {map_m} episode{'s' if map_m > 1 else ''} each; about 20 s")
+print(f"MPPI: four settings, {map_m} episode{'s' if map_m > 1 else ''} each: about 20 s on the build machine's CPU, under load (a laptop may differ)")
 map_model, map_true_model = MapCartPole(0.5), MapCartPole(0.75)
 map_mppi_runs = {"pole as built": map_run(map_mppi(map_model), map_nominal, map_starts(map_m)),
-                 "pole 50 % longer, model for 0.5 m": map_run(map_mppi(map_model), map_long, map_starts(map_m)),
-                 "pole 50 % longer, true model": map_run(map_mppi(map_true_model), map_long, map_starts(map_m)),
-                 "pole 50 % longer, true model, 0.6 s": map_run(map_mppi(map_true_model, horizon=30), map_long,
+                 "pole 50% longer, model for 0.5 m": map_run(map_mppi(map_model), map_long, map_starts(map_m)),
+                 "pole 50% longer, true model": map_run(map_mppi(map_true_model), map_long, map_starts(map_m)),
+                 "pole 50% longer, true model, 0.6 s": map_run(map_mppi(map_true_model, horizon=30), map_long,
                                                                  map_starts(map_m))}
 map_mppi_per_decision = map_model.count / (2 * map_m * MAP_STEPS)   # the first two runs used map_model
 for name, r in map_mppi_runs.items():
@@ -431,6 +431,7 @@ action.
 """))
 
 CELLS.append(code(r"""
+print(f"PPO: two policies, each on both poles, {map_n} episodes each: about 5 to 10 s on the build machine's CPU, under load (a laptop may differ)")
 map_ppo = hub.load_ppo("cartpole_swingup.pt")            # (network, normaliser, config, metrics)
 map_dr = hub.load_ppo("cartpole_dr.pt")
 
@@ -448,9 +449,9 @@ def map_policy(loaded):
 
 
 map_ppo_runs = {"pole as built": map_run(map_policy(map_ppo), map_nominal, map_starts(map_n)),
-                "pole 50 % longer": map_run(map_policy(map_ppo), map_long, map_starts(map_n)),
+                "pole 50% longer": map_run(map_policy(map_ppo), map_long, map_starts(map_n)),
                 "randomised policy, as built": map_run(map_policy(map_dr), map_nominal, map_starts(map_n)),
-                "randomised policy, 50 % longer": map_run(map_policy(map_dr), map_long, map_starts(map_n))}
+                "randomised policy, 50% longer": map_run(map_policy(map_dr), map_long, map_starts(map_n))}
 map_ppo_steps, map_dr_steps = map_ppo[3]["training_steps"][-1], map_dr[3]["training_steps"][-1]
 map_actor_mults = sum(m.weight.numel() for m in map_ppo[0].actor if isinstance(m, nn.Linear))
 print(f"PPO: {map_ppo_steps:,} simulated steps of training (stored in cartpole_swingup.pt); randomised: "
@@ -466,8 +467,7 @@ CELLS.append(md(r"""
 ensemble of five networks from what it saw, plans through it with MPPI (256 samples, a horizon of 30 steps), and
 repeats, stopping at the first episode whose last 50 steps are within 0.3 rad of upright (Part 20's criterion, angle
 only). Here its episodes are 250 steps long, like everyone else's. The model it ends with is then tested like the
-other methods, on a fresh episode under this section's rules. On the machine that built this notebook a learning
-run and its test took about half a minute together, with one thread.
+other methods, on a fresh episode under this section's rules.
 """))
 
 CELLS.append(code(r"""
@@ -490,7 +490,7 @@ def map_mbrl(l, seed=0, horizon=30):
     return model, log["real_steps"][-1], [round(p, 1) for p in log["final_p"]]
 
 
-print("model-based learning on the pole as built, then one test episode: about half a minute")
+print("model-based learning on the pole as built, then one test episode: about 25 to 30 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.perf_counter()
 map_learned, map_mbrl_steps, map_mbrl_ends = map_mbrl(0.5)
 map_learned_step = MapCounted(model_step_fn(map_learned, "cpu"))
@@ -515,12 +515,12 @@ horizons over five seeds).
 """))
 
 CELLS.append(code(r"""
-print("the long pole: the old model, then learning again with a 1 s horizon; one to two minutes")
+print("the long pole: the old model, then learning again with a 1 s horizon: about 70 to 80 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.perf_counter()
-map_mbrl_runs["pole 50 % longer, model for 0.5 m"] = map_run(
+map_mbrl_runs["pole 50% longer, model for 0.5 m"] = map_run(
     map_mppi(MapCounted(model_step_fn(map_learned, "cpu")), horizon=30, seed=0), map_long, map_starts(1))
 map_relearned, map_relearn_steps, _ = map_mbrl(0.75, horizon=50)
-map_mbrl_runs["pole 50 % longer, learned again, 1 s"] = map_run(
+map_mbrl_runs["pole 50% longer, learned again, 1 s"] = map_run(
     map_mppi(MapCounted(model_step_fn(map_relearned, "cpu")), horizon=50, seed=0), map_long, map_starts(1))
 print(f"   learning again used {map_relearn_steps} real steps ({time.perf_counter() - start:.0f} s in all)")
 for name, r in map_mbrl_runs.items():
@@ -552,33 +552,33 @@ print("(ops: the arithmetic operations of the gain, the network or the model ste
       " the sampling, the weighting and the scoring of the rolled-out states of the two MPPI planners are left out)")
 
 map_fixes = [  # method, as built, long pole as designed, the fix, long pole after the fix
-    ("LQR, balance", map_lqr_runs["balance, pole as built"], map_lqr_runs["balance, pole 50 % longer"],
+    ("LQR, balance", map_lqr_runs["balance, pole as built"], map_lqr_runs["balance, pole 50% longer"],
      "none needed", None),
-    ("iLQR plan + LQR", map_ilqr_runs["pole as built"], map_ilqr_runs["pole 50 % longer, plan for 0.5 m"],
-     "re-plan, true model", map_ilqr_runs["pole 50 % longer, re-planned"]),
-    ("MPPI", map_mppi_runs["pole as built"], map_mppi_runs["pole 50 % longer, model for 0.5 m"], "true model",
-     map_mppi_runs["pole 50 % longer, true model"]),
-    ("PPO", map_ppo_runs["pole as built"], map_ppo_runs["pole 50 % longer"], "randomised training",
-     map_ppo_runs["randomised policy, 50 % longer"]),
-    ("model-based", map_mbrl_runs["pole as built"], map_mbrl_runs["pole 50 % longer, model for 0.5 m"],
-     "learn again, 1 s", map_mbrl_runs["pole 50 % longer, learned again, 1 s"])]
+    ("iLQR plan + LQR", map_ilqr_runs["pole as built"], map_ilqr_runs["pole 50% longer, plan for 0.5 m"],
+     "re-plan, true model", map_ilqr_runs["pole 50% longer, re-planned"]),
+    ("MPPI", map_mppi_runs["pole as built"], map_mppi_runs["pole 50% longer, model for 0.5 m"], "true model",
+     map_mppi_runs["pole 50% longer, true model"]),
+    ("PPO", map_ppo_runs["pole as built"], map_ppo_runs["pole 50% longer"], "randomised training",
+     map_ppo_runs["randomised policy, 50% longer"]),
+    ("model-based", map_mbrl_runs["pole as built"], map_mbrl_runs["pole 50% longer, model for 0.5 m"],
+     "learn again, 1 s", map_mbrl_runs["pole 50% longer, learned again, 1 s"])]
 short = lambda r: f"{r['held'].sum()}/{len(r['held'])} ({r['angle'].sum()}/{len(r['held'])})"
 print(f"\nheld of episodes (angle held of episodes, ignoring the rail)")
-print(f"{'method':18s}{'pole as built':>15s}{'pole 50 % longer':>18s}   {'the fix':26s}{'after it':>14s}")
+print(f"{'method':18s}{'pole as built':>15s}{'pole 50% longer':>18s}   {'the fix':26s}{'after it':>14s}")
 for name, built, longer, fix, after in map_fixes:
     print(f"{name:18s}{short(built):>15s}{short(longer):>18s}   {fix:26s}{short(after) if after else '':>14s}")
-control = map_mppi_runs["pole 50 % longer, true model, 0.6 s"]
+control = map_mppi_runs["pole 50% longer, true model, 0.6 s"]
 print(f"{'':18s}{'':15s}{'':18s}   {'(MPPI, true model, 0.6 s)':26s}{short(control):>14s}")
 """))
 
 CELLS.append(code(r"""
 fig, axes = plt.subplots(2, 2, figsize=(11, 5.6), sharex=True, sharey="row")
-shown = [("iLQR plan + LQR", map_ilqr_runs, ["pole as built", "pole 50 % longer, plan for 0.5 m"], PALETTE[0]),
-         ("MPPI", map_mppi_runs, ["pole as built", "pole 50 % longer, model for 0.5 m"], PALETTE[2]),
-         ("PPO", map_ppo_runs, ["pole as built", "pole 50 % longer"], PALETTE[1]),
-         ("model-based", map_mbrl_runs, ["pole as built", "pole 50 % longer, model for 0.5 m"], PALETTE[6])]
+shown = [("iLQR plan + LQR", map_ilqr_runs, ["pole as built", "pole 50% longer, plan for 0.5 m"], PALETTE[0]),
+         ("MPPI", map_mppi_runs, ["pole as built", "pole 50% longer, model for 0.5 m"], PALETTE[2]),
+         ("PPO", map_ppo_runs, ["pole as built", "pole 50% longer"], PALETTE[1]),
+         ("model-based", map_mbrl_runs, ["pole as built", "pole 50% longer, model for 0.5 m"], PALETTE[6])]
 t = MAP_DT * np.arange(MAP_STEPS + 1)
-for col, title in enumerate(["the pole as built", "the pole 50 % longer, each method as designed for 0.5 m"]):
+for col, title in enumerate(["the pole as built", "the pole 50% longer, each method as designed for 0.5 m"]):
     for name, runs, keys, colour in shown:
         X = runs[keys[col]]["X"][0]                                       # the first episode
         axes[0, col].plot(t, np.rad2deg(np.abs(wrap_angle(X[:, 1]))), color=colour, lw=1.4, label=name)
@@ -655,9 +655,9 @@ MAP_MBRL_MEASURED = {  # seed: the output of map_mbrl_trial(seed), measured with
     2: [(750, True, True, 1.51), (False, True, 5.6), (750, False, True, 5.74), (750, True, True, 2.08)],
     3: [(750, True, True, 1.53), (False, True, 5.19), (750, False, True, 5.24), (750, True, True, 2.01)],
     4: [(750, False, True, 4.0), (False, True, 8.33), (750, False, True, 3.85), (750, True, True, 1.99)]}
-map_stored = "(stored; TRAIN = True recomputes them, about 15 minutes)"
+map_stored = "(stored; fast mode does not recompute them)" if TRAIN else "(stored; TRAIN = True recomputes them)"
 if TRAIN and not FAST:
-    print("five seeds of model-based learning, four runs each: about 15 minutes")
+    print("five seeds of model-based learning, four runs each: about 15 minutes on the build machine's CPU, under load (a laptop may differ)")
     MAP_MBRL_MEASURED, map_stored = {seed: map_mbrl_trial(seed) for seed in range(5)}, "(recomputed just now)"
 yes = lambda b: "yes" if b else "no"
 cols = lambda steps, held, angle, far: ((f"{steps:>6}" if steps != "" else "")
@@ -670,7 +670,7 @@ for seed, (built, old, again, again_1s) in MAP_MBRL_MEASURED.items():
     print(f"{seed:<5d}{cols(*built):>27s}{cols('', *old):>27s}{cols(*again):>29s}{cols(*again_1s):>29s}")
 if not FAST:
     live = [(map_mbrl_steps, round(float(map_mbrl_runs["pole as built"]["far"][0]), 2)),
-            (map_relearn_steps, round(float(map_mbrl_runs["pole 50 % longer, learned again, 1 s"]["far"][0]), 2))]
+            (map_relearn_steps, round(float(map_mbrl_runs["pole 50% longer, learned again, 1 s"]["far"][0]), 2))]
     print("seed 0, stored against this notebook's live runs (real steps, farthest |p|): as built",
           (MAP_MBRL_MEASURED[0][0][0], MAP_MBRL_MEASURED[0][0][3]), live[0], "| learned again, 1 s",
           (MAP_MBRL_MEASURED[0][3][0], MAP_MBRL_MEASURED[0][3][3]), live[1])
@@ -713,7 +713,7 @@ course would reach for first, and the reason, with the place where the course me
 
 | Situation | Reach for | Because |
 |---|---|---|
-| You can write the equations, the motion is smooth, and one state must be held (balance, hover) | **LQR** | One Riccati solve, optimal on the model, with a region of attraction you can compute (Part 8); in 22.2 it shrugged off a pole 50 % longer |
+| You can write the equations, the motion is smooth, and one state must be held (balance, hover) | **LQR** | One Riccati solve, optimal on the model, with a region of attraction you can compute (Part 8); in 22.2 it shrugged off a pole 50% longer |
 | The same, but a whole motion is needed and computation on board is scarce | **Trajectory optimisation** (iLQR) with its feedback gains | Planned once, a few multiplications per decision (22.2); as good as the model and no better: the long pole broke it |
 | A model you can simulate fast, a cost you can write (even a non-differentiable one), disturbances, and computation on board | **MPC**, sampling-based (MPPI) or gradient-based | Re-plans from the measured state at every step, so model errors are corrected as they appear (Part 9; 22.2's angle counts) |
 | Obstacles in configuration space | A **sampling planner** (PRM, RRT) and a tracking controller | Grids die with the number of joints; random samples do not (Parts 1, 10) |
@@ -722,10 +722,10 @@ course would reach for first, and the reason, with the place where the course me
 | No model and no equations to identify one from (a soft or unknown mechanism), no demonstrations, and real interactions are expensive | **Model-based learning** | Hundreds of real steps instead of millions, paid for in computation per decision (Part 20; 22.2) |
 | You must promise something (stay in a region, respect a limit) | A **model you trust** and a derived controller with its certificate; no model yet: **identify one first** | The certificates of the course (a region of attraction, Part 8) all came from a model; no learned component came with one (Parts 15, 16, 20) |
 
-Real systems combine the rows. The learned arm policies of the course all ran on top of Part 6's PD, played by the
-joints' position servos; a learned residual can correct a derived model (Part 20's "On a real robot"); a policy
-trained in simulation is made robust by randomising what was never measured (Part 15). The shortest summary of the
-table is the one this Part's video ends with: derive where you can write the model, learn where you cannot.
+Real systems combine the rows: a learned policy on top of a fast PD loop (22.1), a learned residual that corrects a
+derived model (Part 20's "On a real robot"), a policy trained in simulation and made robust by randomising what was
+never measured (Part 15). The shortest summary of the table is the one this Part's video ends with: derive where you
+can write the model, learn where you cannot.
 """))
 
 CELLS += exercise_cells("22.1",
@@ -871,7 +871,7 @@ for head in ("flow", "tokens"):
     cpu = m["cpu_reevaluation"]["final_seeds"]                      # the same weights evaluated again on the CPU
     n_seen, n_unseen = m["episodes_per_task"] * len(trained), m["episodes_per_task"] * len(unseen)
     print(f"TinyVLA, {head} head (Part 19): {m['demonstrations']:,} demonstrations of the {len(trained)} training "
-          f"tasks; on the build machine's {map_device[m['evaluation_device']['device']]} it succeeded in "
+          f"tasks;\n   on the build machine's {map_device[m['evaluation_device']['device']]} it succeeded in "
           f"{round(m['success'] * n_seen)} of {n_seen} episodes on them and {round(m['held_out_success'] * n_unseen)} "
           f"of {n_unseen} on the {len(unseen)} combinations it never saw; on its CPU, {round(cpu['success'] * n_seen)} "
           f"of {n_seen} and {round(cpu['held_out_success'] * n_unseen)} of {n_unseen}")
@@ -1124,16 +1124,16 @@ CELLS += quiz_cells("22.9",
     "noise in the motion.", shuffle=1)
 
 CELLS += quiz_cells("22.10",
-    "PPO learned the cart-pole swing-up from scratch in about a minute of simulation. Why would the same training be "
-    "impractical on the real cart-pole?",
+    "PPO learned the cart-pole swing-up from scratch in under a minute of computer time. Why would the same training "
+    "be impractical on the real cart-pole?",
     ["It needs over a million steps of 20 ms each, which a simulator runs in parallel and a robot one by one",
      "Its updates need the gradient of the dynamics, which a simulator can provide and a real robot cannot",
      "A real cart-pole has no reward function, so PPO would have nothing at all to maximise during training",
      "A real robot's state is never known exactly, and PPO's advantages are undefined when states are noisy"], "A",
     "RL works for robots because simulation is cheap (Part 14): the swing-up took 1.5 million steps, which 256 "
-    "simulated cart-poles ran together in about a minute; one real cart-pole at 50 steps a second would need more "
-    "than eight hours of swinging, with someone resetting it after every fall. PPO is model-free: it needs samples, "
-    "never derivatives of the dynamics. A reward can be computed on a real robot from its sensors (an angle, a "
+    "simulated cart-poles ran together in under a minute of computer time; one real cart-pole at 50 steps a second "
+    "would need more than eight hours of swinging, with someone resetting it after every fall. PPO is model-free: it "
+    "needs samples, never derivatives of the dynamics. A reward can be computed on a real robot from its sensors (an angle, a "
     "position). Noisy states make learning harder, but advantages are still well defined.")
 
 CELLS += quiz_cells("22.11",
@@ -1220,13 +1220,13 @@ CELLS.append(md(r"""
 > stop. Planners on hardware put limits into the cost or as constraints (MPC with state constraints), and learned
 > policies are trained with the limits in their simulator, as PPO's was.
 >
-> **Measuring the pole is cheap.** A 50 % error in a length is the kind of error that an afternoon of system
+> **Measuring the pole is cheap.** A 50% error in a length is the kind of error that an afternoon of system
 > identification removes (Part 15). Most real controllers are derived from a model that was measured, then made
 > robust to what was not: re-planning (MPC), randomisation (Part 15), or a learned correction on top.
 >
 > **Start with the fast loop.** Whatever is learned on top, the first thing that runs on a new robot is a joint-level
-> PD loop with limits and a watchdog (Parts 1 and 6). The learned arm policies of this course, and the walker in its
-> PD mode (Part 14), sent such a loop their targets.
+> PD loop with limits and a watchdog (Parts 1 and 6): the loop the course's learned policies sent their targets to
+> (22.1; the walker in its PD mode too, Part 14).
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways

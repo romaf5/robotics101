@@ -19,12 +19,13 @@ way.
 ### How to use this notebook
 
 * **Run it top to bottom.** `Kernel -> Restart & Run All` runs on a CPU in minutes: what takes longer to train
-  ships as checkpoints (see below). Each Part also runs on its own after the setup cells, since it imports what it
-  uses from `r101`, but the Parts build on each other's ideas: Part 19 gives notebook 4's pick-and-place task a
-  camera and a sentence instead of the simulator's state, Part 20 swings up the cart-pole of notebooks 2 and 4 a
-  fifth way, Part 21 trains Part 14's walker to track a motion and asks whether a model like Part 19's could
-  answer fast enough to keep a humanoid upright, and Part 22 puts the cart-pole's methods side by side. Read them in
-  order.
+  ships as checkpoints (see below). The times a cell announces before it runs were measured on the CPU this
+  notebook was built on, under load; a laptop may differ. Each Part also runs on its own after the setup cells,
+  since it imports what it uses from `r101`, but the Parts build on each other's ideas: Part 19 gives notebook 4's
+  pick-and-place task a camera and a sentence instead of the simulator's state, Part 20 solves the cart-pole of
+  notebooks 2 and 4 a fifth way, Part 21 trains Part 14's walker to track a motion and asks whether a model like
+  Part 19's could answer fast enough to keep a humanoid upright, and Part 22 puts the cart-pole's methods side by
+  side. Read them in order.
 * **No GPU needed.** `DEVICE`, printed by the setup cells below, is an NVIDIA GPU (`cuda`) if PyTorch finds one,
   else Apple's GPU (`mps`), else the CPU (start Jupyter with `R101_DEVICE=cpu` to force the CPU). Every cell of this
   notebook runs its networks on the CPU whatever `DEVICE` says; only Part 20's latent model, when you retrain it

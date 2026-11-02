@@ -12,7 +12,7 @@ CELLS.append(md(r"""
 ---
 # Part 21 · Humanoids and whole-body control
 
-The Panda arm of Parts 4 to 7 and 16 to 19 is bolted to a table, and the table takes whatever force the arm puts on
+The Panda arm of Parts 3 to 7 and 16 to 19 is bolted to a table, and the table takes whatever force the arm puts on
 it. Part 14's walker had legs, but it lived in a plane and learned to walk by trial and error, with nothing telling it
 why a step works. A humanoid is a whole body standing on two small feet. It falls over unless something keeps it up, every
 second, and the only thing it can push on is the floor. This Part builds the ideas that every humanoid controller,
@@ -684,8 +684,8 @@ backward fall (the push lands at 0.5 s; the camera follows the robot, so watch t
 
 CELLS.append(code(r"""
 G1_CLIP_FPS = scaled(10, 2)                       # frames per second of simulated time (fast mode: fewer)
-print(f"simulating up to 5.5 s and rendering {G1_CLIP_FPS} frames per simulated second: a few seconds, more where "
-      "OpenGL runs in software")
+print(f"simulating up to 5.5 s and rendering {G1_CLIP_FPS} frames per simulated second: a few seconds on the build machine's CPU, under load (a laptop may differ), "
+      "with MuJoCo's software renderer")
 log = stand(g1_model, g1_fresh(), 5.5, 300.0, 5.0, push=(0.5, [5.5, 0.0, 0.0]), record_fps=G1_CLIP_FPS)
 fig, ax = plt.subplots(figsize=(4.8, 3.6))
 fig.subplots_adjust(0, 0, 1, 1)
@@ -718,6 +718,7 @@ def g1_largest_push(direction, kd=5.0, high=16.0):
         low, high = (low, mid) if log["fell"] else (mid, high)
     return low, high
 
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 g1_threshold_forward = g1_largest_push([1, 0, 0])
 print(f"forward : survives {g1_threshold_forward[0]:.3f} N·s, falls at {g1_threshold_forward[1]:.3f} N·s "
@@ -729,7 +730,7 @@ Then backward:
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU (a laptop may differ)")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
 g1_threshold_backward = g1_largest_push([-1, 0, 0])
 print(f"backward: survives {g1_threshold_backward[0]:.3f} N·s, falls at {g1_threshold_backward[1]:.3f} N·s")
 """))
@@ -739,7 +740,7 @@ And sideways (towards the robot's left):
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU (a laptop may differ)")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU, under load (a laptop may differ)")
 g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_threshold_backward,
                  "sideways": g1_largest_push([0, 1, 0])}
 print(f"sideways: survives {g1_thresholds['sideways'][0]:.3f} N·s, falls at {g1_thresholds['sideways'][1]:.3f} N·s")
@@ -761,7 +762,7 @@ G1_CAPTURE_BOUND = {"forward": m * G1_OMEGA * G1_TOE_AHEAD, "backward": m * G1_O
 for name, bound in G1_CAPTURE_BOUND.items():
     measured = g1_thresholds[name][0]
     print(f"{name:8s}: capture point allows {bound:5.1f} N·s; the G1 on joint PD survives {measured:4.1f} N·s "
-          f"({100 * measured / bound:.0f} % of it)")
+          f"({100 * measured / bound:.0f}% of it)")
 
 # one rigid body pivoting on its toes, pushed at the torso: enough rotational energy to lift its COM over the toes?
 data = g1_fresh()
@@ -807,7 +808,7 @@ print(f"forward, legs and waist damped (kd = 20): survives {damped[0]:.3f} N·s,
 """))
 
 CELLS.append(md(r"""
-**What to notice.** More damping in the legs raises the forward threshold by about 70 % (the two printed values),
+**What to notice.** More damping in the legs raises the forward threshold by about 70% (the two printed values),
 most of the way to the rigid-body figure. None of this needed a better model of balance; it needed a better spring.
 A controller that *uses* the model can do better still: it measures the capture point after a push and moves the ZMP
 (by ankle torque, or by bending at the hips to spin the upper body, which moves the ZMP too) to where the capture
@@ -1080,7 +1081,7 @@ joint accelerations $\ddot q$, the contact forces $f$ and the motor torques $\ta
 $$
 \begin{aligned}
 \min_{\ddot q,\; f,\; \tau}\quad & \sum_i w_i \,\big\| J_i \ddot q + \dot J_i \dot q - a_i^\ast \big\|^2 \\
-\text{subject to}\quad & M \ddot q + h = S^\top \tau + J_c^\top f && \text{(the dynamics of Part 7; the first six rows have no motor)}\\
+\text{subject to}\quad & M \ddot q + h = S^\top \tau + J_c^\top f && \text{(Part 5's manipulator equation, with Part 7's contact forces; the first six rows have no motor)}\\
 & J_c \ddot q + \dot J_c \dot q = 0 && \text{(the feet in contact do not move)}\\
 & f \text{ inside its friction cone}, \;\; f_z \ge 0 && \text{(the floor pushes, never pulls, and grips only so much sideways)}\\
 & \tau_\min \le \tau \le \tau_\max ,\;\; \text{joint limits}
@@ -1199,82 +1200,168 @@ most: the pose.
 
 CELLS += exercise_cells("21.2",
     r"""
-### Exercise 21.2 · The pose and speed terms
+### Exercise 21.2 · The reward at the clock's phase
 
-Implement `pose_speed_reward(qpos, qpos_ref, v, v_ref)`: the sum of the **pose** and **speed** terms of the table
-above, for N walkers at once. `qpos` and `qpos_ref` are arrays `(N, 9)` of poses as MuJoCo stores the walker's,
-`[x, z, pitch, right hip, right knee, right ankle, left hip, left knee, left ankle]` (x the distance travelled, z the
-torso's height, the rest in radians): the walker's and the reference's at the same phase. `v` and `v_ref` are `(N,)`
-forward speeds in m/s. Return an array `(N,)`.
+The table says what each term compares, at "the current phase". But the reference is stored as $K$ samples of one
+cycle, sample $k$ at the phase $k / K$ (`track_ref["qpos"]` and `track_ref["qvel"]`, `(K, 9)` each), and a walker's
+clock can be anywhere: between two samples, between the last sample and the next cycle's first, or, counted in
+cycles since the start, past 1 or below 0. Implement `my_reward_at_phase(qpos, qvel, phase, ref_qpos, ref_qvel)`:
+the reward of the table, all four terms, for N walkers at once, each against the reference **at its own phase**.
 
-Which entries of `qpos` make the pose is part of the exercise; the table says what the pose term compares.
+* `qpos` and `qvel` are arrays `(N, 9)`: the walkers' poses as MuJoCo stores the walker's, `[x, z, pitch, right hip,
+  right knee, right ankle, left hip, left knee, left ankle]` (x the distance travelled, z the torso's height, the
+  rest in radians), and their rates (`qvel[:, 0]` is the forward speed).
+* `phase` is `(N,)`: each walker's phase, in cycles, any real number; the motion repeats every cycle.
+* `ref_qpos` and `ref_qvel` are `(K, 9)`: the reference's samples, in the same layout.
+
+Read the reference at a phase on the straight line between the two samples on either side of it. Return an array
+`(N,)`. Which entries of `qpos` and `qvel` each term compares is part of the exercise.
 """,
     r"""
-def pose_speed_reward(qpos, qpos_ref, v, v_ref):
+def my_reward_at_phase(qpos, qvel, phase, ref_qpos, ref_qvel):
     # YOUR CODE HERE
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    from r101.envs.walker import tracking_reward as library_reward      # the package's reward, all four terms
-    rng = np.random.default_rng(21)
-    ref = np.column_stack([rng.uniform(0.0, 0.9, 5), rng.uniform(1.15, 1.22, 5), rng.uniform(-0.6, 0.6, (5, 7))])
-    v_ref = rng.uniform(0.6, 1.0, 5)
-    got = fn(ref.copy(), ref, v_ref.copy(), v_ref)
+    from r101.envs.walker import tracking_reward as library_reward      # the package's four terms
+    K, rng = 12, np.random.default_rng(21)
+    s = np.arange(K) / K                                                  # the samples' phases
+    wave = lambda scale, n, seed: scale * np.stack(                       # smooth periodic columns, each its own
+        [a * np.sin(2 * np.pi * s + b) + c * np.cos(4 * np.pi * s + d)
+         for a, b, c, d in np.random.default_rng(seed).uniform(0.3, 1.0, (n, 4)) * [1, 6, 1, 6]], axis=1)
+    ref_q = np.column_stack([0.42 * s, 1.2 + 0.03 * np.sin(2 * np.pi * s + 0.4), wave(0.5, 7, 1)])
+    ref_v = np.column_stack([0.9 + 0.1 * np.cos(2 * np.pi * s + 1.1), 0.2 * np.sin(2 * np.pi * s), wave(2.0, 7, 2)])
+
+    def lookup(samples, phase, how="right"):                              # the reference read at phases, (N, 9)
+        if how == "unwrapped, held":                                      # phases never wrapped into [0, 1)
+            return np.stack([np.interp(phase, s, col) for col in samples.T], axis=1)
+        if how != "unwrapped":
+            phase = np.mod(phase, 1.0)
+        if how == "held":                                                 # the last sample held up to phase 1
+            return np.stack([np.interp(phase, s, col) for col in samples.T], axis=1)
+        position = phase * (K - 1 if how == "k-1" else K)
+        k = np.minimum(np.floor(position).astype(int), K - 1)
+        w = (position - k)[:, None]
+        if how == "nearest":
+            return samples[np.rint(position).astype(int) % K]
+        if how == "floor":
+            return samples[k]
+        if how == "reversed":
+            w = 1 - w
+        return (1 - w) * samples[k] + w * samples[(k + 1) % K]
+
+    terms = {  # the right reward, and the reward with one named mistake, of walkers (q, v) against (rq, rv)
+        "right": lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                     v[:, 2:9], rv[:, 2:9])[0],
+        "the pose includes the torso's pitch, qpos[:, 2], as well as the six joints":
+            lambda q, v, rq, rv: library_reward(q[:, 3:9], rq[:, 3:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0],
+        "the pose term compares the seven angles, qpos[:, 2:9]: x is how far the walker has gone and z its height":
+            lambda q, v, rq, rv: library_reward(q[:, 1:9], rq[:, 1:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0],
+        "the pose term compares the seven angles, qpos[:, 2:9], not x, the distance travelled":
+            lambda q, v, rq, rv: library_reward(q[:, 0:9], rq[:, 0:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0],
+        "the speed is qvel[:, 0], the forward rate of x; qpos[:, 0] is the distance travelled":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], q[:, 0], rq[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0],
+        "the height term compares the torso's height z, qpos[:, 1], not its rate":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], v[:, 1], rv[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0],
+        "the rates term compares the rates of the seven angles, qvel[:, 2:9], not the angles themselves":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                q[:, 2:9], rq[:, 2:9])[0],
+        "the rates term compares the rates of the seven angles, qvel[:, 2:9], not those of x and z as well":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 0:9], rv[:, 0:9])[0],
+        "all four terms of the table: pose, speed, height and rates":
+            lambda q, v, rq, rv: sum(library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                    v[:, 2:9], rv[:, 2:9])[1][k] for k in ("pose", "speed")),
+        "the scales are upside down: a term falls to weight / e when the squared error reaches the table's last "
+        "column, so the exponent is minus the squared error divided by that number":
+            lambda q, v, rq, rv: (0.6 * np.exp(-0.5 * ((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1))
+                                  + 0.2 * np.exp(-0.1 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * np.exp(-0.025 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * np.exp(-10.0 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1))),
+        "the pose and rates errors are sums of the seven squared errors, not their means":
+            lambda q, v, rq, rv: (0.6 * np.exp(-2.0 * ((q[:, 2:9] - rq[:, 2:9]) ** 2).mean(1))
+                                  + 0.2 * np.exp(-10.0 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * np.exp(-40.0 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * np.exp(-0.1 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).mean(1))),
+        "the weights are 0.6 for the pose, 0.2 for the speed, 0.1 for the height and 0.1 for the rates":
+            lambda q, v, rq, rv: (0.2 * np.exp(-2.0 * ((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1))
+                                  + 0.6 * np.exp(-10.0 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * np.exp(-40.0 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * np.exp(-0.1 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1))),
+        "square each angle's error, then add: squaring the sum lets errors of opposite signs cancel":
+            lambda q, v, rq, rv: (0.6 * np.exp(-2.0 * (q[:, 2:9] - rq[:, 2:9]).sum(1) ** 2)
+                                  + 0.2 * np.exp(-10.0 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * np.exp(-40.0 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * np.exp(-0.1 * (v[:, 2:9] - rv[:, 2:9]).sum(1) ** 2)),
+    }
+    lookups = {
+        "right": None,
+        "nearest": "you read the nearest sample: between two samples, interpolate on the straight line between them",
+        "floor": "you read the sample at or before the phase: interpolate between it and the next one",
+        "held": "between the last sample and phase 1 you held the last sample: there the reference runs on, on the "
+                "line from the last sample to the next cycle's first, sample 0",
+        "k-1": "sample k sits at the phase k / K (K samples per cycle, and phase 1 is the next cycle's sample 0), not "
+               "at k / (K - 1)",
+        "reversed": "the interpolation weights are the wrong way round: a fraction w of the way from sample k to "
+                    "sample k + 1, the reference is (1 - w) × sample k + w × sample k + 1",
+        "unwrapped": "a phase is in cycles and repeats every cycle: wrap it into [0, 1) (np.mod(phase, 1.0)) before "
+                     "you read the samples",
+    }
+    lookups["unwrapped, held"] = lookups["unwrapped"]
+
+    phase = np.array([0.0, 0.37, 0.5417, 0.96, 1.29, -0.21, 2.04, 0.75])    # between samples, past the last, < 0, > 1
+    q = lookup(ref_q, phase) + rng.normal(0.0, 0.12, (8, 9))                # every walker a little off, differently
+    v = lookup(ref_v, phase) + rng.normal(0.0, 0.3, (8, 9))
+    want = terms["right"](q, v, lookup(ref_q, phase), lookup(ref_v, phase))
+    try:
+        got = fn(q.copy(), v.copy(), phase.copy(), ref_q.copy(), ref_v.copy())
+    except IndexError as err:
+        raise AssertionError(f"an index ran past the samples ({err}): a phase repeats every cycle (wrap it into "
+                             "[0, 1)), and the sample after the last is the next cycle's first, sample 0")
     assert got is not None, "return the reward, an array (N,)"
     got = np.asarray(got, dtype=float)
-    assert got.shape == (5,), f"one reward per walker: an array (N,), here (5,); got shape {got.shape}"
-    assert np.allclose(got, 0.8), "a walker exactly on the reference earns both weights in full: 0.6 + 0.2 = 0.8"
-    moved = ref.copy()
-    moved[:, 0] += 0.37                                   # further along the walk, and 5 cm lower:
-    moved[:, 1] -= 0.05                                   # every angle and the speed still exact
-    if not np.allclose(np.asarray(fn(moved, ref, v_ref, v_ref), dtype=float), 0.8):
-        raise AssertionError("the pose term compares the seven angles, qpos[:, 2:9]: x is how far the walker has gone "
-                             "and the height z has a term of its own")
-
-    q = ref + rng.normal(0.0, 0.15, ref.shape)            # every angle off, by different amounts
-    v = v_ref + rng.normal(0.0, 0.2, 5)
-    _, terms = library_reward(q[:, 2:9], ref[:, 2:9], v, v_ref, q[:, 1], ref[:, 1], np.zeros((5, 7)), np.zeros((5, 7)))
-    want = terms["pose"] + terms["speed"]
-    got = np.asarray(fn(q, ref, v, v_ref), dtype=float)
-    d, dv = q[:, 2:9] - ref[:, 2:9], v - v_ref
-    e = (d**2).sum(axis=1)
-    if np.any(got > 0.8 + 1e-9):
-        raise AssertionError("a term is never more than its weight: it decays as the squared error grows (a negative "
-                             "exponent of a squared error)")
-    mistakes = [
-        (0.6 * np.exp(-2 * (d[:, 1:]**2).sum(axis=1)) + 0.2 * np.exp(-10 * dv**2),
-         "the pose includes the torso's pitch, qpos[:, 2], as well as the six joints"),
-        (0.6 * np.exp(-0.5 * e) + 0.2 * np.exp(-0.1 * dv**2),
-         "the scales are upside down: a term falls to weight / e when the squared error reaches 0.5 (pose) or 0.1 "
-         "(speed), so the exponent is minus the squared error divided by that number"),
-        (0.6 * np.exp(-2 * (d**2).mean(axis=1)) + 0.2 * np.exp(-10 * dv**2),
-         "the pose error is the sum of the seven squared angle errors, not their mean"),
-        (0.6 * np.exp(-2 * np.abs(d).sum(axis=1)) + 0.2 * np.exp(-10 * np.abs(dv)),
-         "square the errors: the table's errors are squared errors"),
-        (0.6 * np.exp(-2 * d.sum(axis=1)**2) + 0.2 * np.exp(-10 * dv**2),
-         "square each angle's error, then add: squaring the sum lets errors of opposite signs cancel"),
-        (0.2 * np.exp(-2 * e) + 0.6 * np.exp(-10 * dv**2), "the weights are the other way round: pose 0.6, speed 0.2"),
-        (0.6 * (1 - 2 * e) + 0.2 * (1 - 10 * dv**2),
-         "the terms decay exponentially (and so never go below 0), not linearly"),
-    ]
-    for wrong, message in mistakes:
-        if np.allclose(got, wrong, atol=1e-9) and not np.allclose(wrong, want, atol=1e-9):
-            raise AssertionError(message)
+    assert got.shape == (8,), f"one reward per walker: an array (N,), here (8,); got shape {got.shape}"
+    assert np.all(np.isfinite(got)), "the reward contains NaN or inf"
+    if np.any(got > 1 + 1e-9):
+        raise AssertionError("the reward is never more than 1, the sum of the weights: each term decays from its weight "
+                             "as its squared error grows (a negative exponent)")
+    for how, lookup_message in lookups.items():                           # every named mistake, and every pair
+        for term_message, reward in terms.items():
+            if how == "right" and term_message == "right":
+                continue
+            wrong = reward(q, v, lookup(ref_q, phase, how), lookup(ref_v, phase, how))
+            if np.allclose(got, wrong, atol=1e-9) and not np.allclose(wrong, want, atol=1e-9):
+                raise AssertionError("; and ".join(m for m in (lookup_message, term_message) if m and m != "right"))
     assert np.allclose(got, want, atol=1e-9), (
-        f"not the pose and speed terms of the table: for these walkers expected {want.round(4)}, got {got.round(4)}")
+        f"not the four terms of the table against the reference at each walker's phase: expected {want.round(4)}, "
+        f"got {got.round(4)}")
 """,
     r"""
-def pose_speed_reward(qpos, qpos_ref, v, v_ref):
-    angles = np.asarray(qpos)[:, 2:9] - np.asarray(qpos_ref)[:, 2:9]      # pitch and six joints: the pose
-    pose = 0.6 * np.exp(-((angles**2).sum(axis=1)) / 0.5)                  # weight / e at 0.5 rad² summed
-    speed = 0.2 * np.exp(-((np.asarray(v) - np.asarray(v_ref))**2) / 0.1)  # weight / e at 0.1 (m/s)²
-    return pose + speed
-""", "pose_speed_reward")
+def my_reward_at_phase(qpos, qvel, phase, ref_qpos, ref_qvel):
+    K = len(ref_qpos)
+    position = np.mod(np.asarray(phase, dtype=float), 1.0) * K      # in samples, wrapped into [0, K)
+    k = np.minimum(np.floor(position).astype(int), K - 1)            # the sample at or before the phase
+    w = (position - k)[:, None]                                      # the fraction of the way to the next one
+    after = (k + 1) % K                                              # after the last sample: the next cycle's first
+    q_ref = (1 - w) * ref_qpos[k] + w * ref_qpos[after]
+    v_ref = (1 - w) * ref_qvel[k] + w * ref_qvel[after]
+    q, v = np.asarray(qpos), np.asarray(qvel)
+    pose = 0.6 * np.exp(-((q[:, 2:9] - q_ref[:, 2:9]) ** 2).sum(axis=1) / 0.5)     # pitch and the six joints
+    speed = 0.2 * np.exp(-(v[:, 0] - v_ref[:, 0]) ** 2 / 0.1)                     # forward speed
+    height = 0.1 * np.exp(-(q[:, 1] - q_ref[:, 1]) ** 2 / 0.025)                  # torso height
+    rates = 0.1 * np.exp(-((v[:, 2:9] - v_ref[:, 2:9]) ** 2).sum(axis=1) / 10.0)  # the seven angles' rates
+    return pose + speed + height + rates
+""", "my_reward_at_phase")
 
 CELLS.append(md(r"""
-The package's reward has these two terms and the other two of the table, written with the scales (one over the
-table's last column) as numbers:
+The package's reward has the same four terms, written with the scales (one over the table's last column) as
+numbers; `TrackingWalker` below reads the reference at a phase as the exercise does (`_periodic_interp`):
 """))
 
 CELLS.append(src("envs.walker", "tracking_reward"))
@@ -1328,6 +1415,7 @@ retrains it with the same settings and seed.
 """))
 
 CELLS.append(code(r"""
+import textwrap                                              # to print long settings in lines
 from r101.learn.ppo import ppo_train
 
 if TRAIN:
@@ -1345,25 +1433,28 @@ if TRAIN:
     print(f"done in {time.time() - start:.0f} s; the numbers printed below are the shipped file's")
 else:
     print(f"walker_track.pt (loaded above): {track_config['total_steps']:,} PPO steps, {track_config['n_envs']} "
-          f"walkers, seed {track_config['seed']}; PPO settings {track_config['ppo']}")
+          f"walkers, seed {track_config['seed']}")
+    print(textwrap.fill(f"PPO settings {track_config['ppo']}", 116, subsequent_indent="   "))
 
 m = track_metrics
 print(f"measured by the training script on {m['episodes']} episodes of {track_config['episode_steps']} control steps:")
 print(f"  reward per step {m['track_reward']:.3f} of at most 1: pose {m['terms']['pose']:.3f} of 0.6, speed "
       f"{m['terms']['speed']:.3f} of 0.2, height {m['terms']['height']:.3f} of 0.1, rates {m['terms']['rates']:.3f} of 0.1")
 print(f"  forward speed {m['speed']:.3f} m/s against the reference's {m['reference_speed']:.3f} m/s")
-print(f"  episodes run to their end: {100 * m['no_fall']:.0f} %; fell {100 * m['fell']:.0f} %, lost the reference "
-      f"{100 * m['lost']:.0f} %")
-print("  RMS error: " + ", ".join(f"{name.replace('_', ' ')} {value:.3f}" for name, value in m["rms_error"].items())
-      + "  (rad; height in m)")
+print(f"  episodes run to their end: {100 * m['no_fall']:.0f}%; fell {100 * m['fell']:.0f}%, lost the reference "
+      f"{100 * m['lost']:.0f}%")
+print(textwrap.fill("  RMS error (rad; height in m): " + ", ".join(f"{name.replace('_', ' ')} {value:.3f}"
+                                                                      for name, value in m["rms_error"].items()),
+                    116, subsequent_indent="    "))
 print(f"  each foot lands every {m['gait']['period']:.2f} s (one gait cycle); mirror errors (each joint against the other "
       f"leg's half a cycle later) hip {m['gait']['mirror_hip']:.3f}, knee {m['gait']['mirror_knee']:.3f}, ankle {m['gait']['mirror_ankle']:.3f} rad")
 
 meets = lambda r, s, n: r >= 0.6 and 0.8 <= s <= 1.2 and n >= 0.8    # the acceptance bars of tools/train/nb5_walker.py
 for lr, runs in m["candidates"].items():
     if lr != "source":
-        print(f"{lr}, seeds {runs['seeds']}: (reward, speed ratio, share run to the end) = {runs['acceptance']}; "
-              f"every bar met on {sum(meets(*r) for r in runs['acceptance'])} of {len(runs['acceptance'])} seeds")
+        print(f"{lr}, seeds {runs['seeds']}: every bar met on {sum(meets(*r) for r in runs['acceptance'])} of "
+              f"{len(runs['acceptance'])} seeds; (reward, speed ratio, share run to the end) per seed:")
+        print("   " + ", ".join(str(tuple(r)) for r in runs["acceptance"]))
 
 print("\nthe gaits the files store:   speed (m/s)  step ratio  mirror hip/knee/ankle (rad)  effort")
 for name in ("walker_nominal.pt", "walker_no_symmetry.pt", "walker_track.pt"):
@@ -1377,7 +1468,7 @@ CELLS.append(md(r"""
 **What to notice**
 
 * The policy tracks closely: about 0.98 of a possible 1 per step, each term near its weight, joint errors of a few
-  hundredths of a radian, the reference's speed to about one per cent, and no episode lost or fallen.
+  hundredths of a radian, the reference's speed to about 1%, and no episode lost or fallen.
 * **Symmetry without a symmetry loss.** Part 14's walker limped without its symmetry loss (`walker_no_symmetry`
   in the last printed table: short steps with one leg, large mirror errors), because its walking reward said nothing
   about how the legs share the work. The tracking policy was trained with no symmetry loss and steps nearly evenly,
@@ -1386,7 +1477,7 @@ CELLS.append(md(r"""
 * **It works harder** than the walk it imitates (the effort column: the mean of Σ (τ / limit)² over the joints): the
   slowed motion asks more of the motors, and the tracking reward has no term for effort.
 * **The learning rate mattered**, and the file records it (the two rows of candidates). At Part 14's 3e-4 the final
-  policy met the acceptance bars (reward per step at least 0.6, speed within 20 %, 80 % of episodes run to the end)
+  policy met the acceptance bars (reward per step at least 0.6, speed within 20%, 80% of episodes run to the end)
   on one seed of four: two of the others ran none of their acceptance episodes to the end. At 1e-4 all four met them.
   The training logs, summarised in `tools/train/README.md`, add that a smaller learning rate makes a collapse during
   training rarer, not impossible: one 1e-4 seed lost the reference in most of its training episodes for a while late
@@ -1477,7 +1568,7 @@ class TrackStandingStart(TrackingWalker):
     def _reset(self, i):
         VecWalker._reset(self, i)
 
-print("32 walkers × 600 control steps (4.8 s): a few seconds")
+print("32 walkers × 600 control steps (4.8 s): a few seconds on the build machine's CPU, under load (a laptop may differ)")
 env = TrackStandingStart(32, track_ref, max_pose_error=np.inf, seed=31)    # no episode ends by losing the reference
 obs, alive = env.reset(), np.ones(32, dtype=bool)
 reward, steps, fell_after = np.zeros(32), np.zeros(32), []
@@ -1518,7 +1609,7 @@ of 1.2) and ask it to follow:
 CELLS.append(code(r"""
 tempo_steps, tempo_n = scaled(500, 50), 8
 tempo_unmeasured = False                                     # a tempo whose landings could not be measured
-print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: a few seconds")
+print(f"5 tempos × {tempo_n} walkers × {tempo_steps} control steps: a few seconds on the build machine's CPU, under load (a laptop may differ)")
 print(f"{'cycle':6s}   {'reference speed':>15s}   {'policy speed':>12s}   {'each foot lands every':>21s}   {'stride':>6s}   "
       f"{'reward per step':>15s}   lost the reference")
 for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk played this many times slower
@@ -1619,6 +1710,7 @@ when its files were written, measured on the machine that built them:
 """))
 
 CELLS.append(code(r"""
+import re                                               # to drop the build machine's bus address from a line
 HUM_DEVICE_NAMES = {"cpu": "CPU", "cuda": "GPU"}
 hum_vla_seconds = {}                                    # seconds per chunk, by head and device, as the files store them
 for head in ("flow", "tokens"):
@@ -1628,8 +1720,8 @@ for head in ("flow", "tokens"):
     print(f"tinyvla_{head}.pt: {stored['metrics']['parameters']:,} parameters; one chunk of {stored['config']['horizon']} "
           "actions in " + ", ".join(f"{1000 * measured['seconds']:.1f} ms on the {HUM_DEVICE_NAMES[device]}"
                                     for device, measured in stored["metrics"]["inference"].items()))
-for device, where in stored["metrics"]["inference_measured_on"].items():
-    print(f"  {HUM_DEVICE_NAMES[device]}: {where}")
+for device, where in stored["metrics"]["inference_measured_on"].items():   # what each time was measured on
+    print(f"  {HUM_DEVICE_NAMES[device]}: " + re.sub(r" \([^)]*PCI[^)]*\)", "", where.split(";")[0]))
 """))
 
 CELLS.append(md(r"""
@@ -1646,7 +1738,7 @@ rows = [("this simulation's joint PD (one step)", g1_model.opt.timestep),
         ("GR00T N1, System 2 (10 Hz)", 1 / 10), ("Helix, its slow model (7 Hz)", 1 / 7)]
 for name, wait in sorted(rows, key=lambda row: row[1]):
     print(f"{name:38s} answers every {1000 * wait:6.1f} ms: capture point × {np.exp(G1_OMEGA * wait):4.2f}, "
-          f"largest push {J_instant * np.exp(-G1_OMEGA * wait):5.2f} N·s ({100 * np.exp(-G1_OMEGA * wait):3.0f} %)")
+          f"largest push {J_instant * np.exp(-G1_OMEGA * wait):5.2f} N·s ({100 * np.exp(-G1_OMEGA * wait):3.0f}%)")
 
 # the formula, checked against the pendulum itself: during the wait the ZMP stays under the starting COM
 wait = 1 / 7
@@ -1659,14 +1751,14 @@ for factor in (0.99, 1.01):
 """))
 
 CELLS.append(md(r"""
-**What to notice.** At the simulator's 500 Hz, waiting costs about one per cent of the push the robot can take, and the
-published fast policies (120 and 200 Hz) cost a few per cent. Part 19's model is small (the printed number of
+**What to notice.** At the simulator's 500 Hz, waiting costs about 1% of the push the robot can take, and the
+published fast policies (120 and 200 Hz) cost 2 to 3%. Part 19's model is small (the printed number of
 parameters) and quick: its flow head computes a chunk in about 20 ms on one CPU thread, which already costs close to a
 tenth of the margin. Its token head decodes the chunk's numbers one at a time, a separate pass through the network
 for each, and costs about a quarter on the CPU and more on the GPU (with a batch of one, the build machine's GPU was
 slower than one CPU thread for that). The models that understand open-ended scenes are thousands of times larger
 (Helix's slow model has 7 billion parameters) and answer 7 to 10 times a second: at those rates the robot could catch
-only about 58 to 69 % of the push it could otherwise survive (the 7 Hz and 10 Hz rows). And a robot that plays a
+only about 58 to 69% of the push it could otherwise survive (the 7 Hz and 10 Hz rows). And a robot that plays a
 whole chunk before asking again reacts only once per chunk, later still. The pendulum agrees with the formula: just under the 7 Hz limit, the capture
 point is still behind the toes when the controller first acts; just over it, it has passed them. The exponential of
 21.2 makes speed the one thing a balance controller cannot do without.
@@ -1695,11 +1787,11 @@ CELLS += quiz_cells("21.5",
      "About a hundredth or less: it updates two hundred times less often, and the push it can take scales with "
      "the rate",
      "The same: the largest push is set by the length of the foot and the height of the COM, not by the rate",
-     "About 90 %: the 0.2 s delay costs only the few centimetres the COM travels in that time, a small part of the "
+     "About 90%: the 0.2 s delay costs only the few centimetres the COM travels in that time, a small part of the "
      "foot"], "A",
     "During the wait the ZMP stays where it was, so the capture point obeys ξ̇ = ω (ξ − p) and grows by e^(ωT) = "
     "e^(3.1 × 0.2) ≈ 1.86 before the first reaction. To end up no further out than the toes it must start 1.86 times "
-    "nearer, so the largest push is about 1/1.86 ≈ 54 % of the immediate one. The foot and the COM height set the "
+    "nearer, so the largest push is about 1/1.86 ≈ 54% of the immediate one. The foot and the COM height set the "
     "bound for an immediate reaction, and the delay multiplies it by e^(−ωT); the effect is exponential in the "
     "delay, not proportional to the rate, so it is nowhere near a hundredth. And the cost is not the distance the "
     "COM itself travels: it is how far the capture point runs, which grows exponentially.")
@@ -1773,7 +1865,7 @@ CELLS.append(md(r"""
   that motion by LQR on the cart-table model plus a look 1.6 s ahead, because the COM must move before the ZMP can.
 * On the full G1, **joint PD** stands and survives about 5 N·s forward against the capture point's 15: the bound
   assumes an ideal ankle strategy, and posture PD loses to a push that spins the body, to its own yielding, and above
-  all to its rebound over the heels. More damping in the legs alone raised it by about 70 %.
+  all to its rebound over the heels. More damping in the legs alone raised it by about 70%.
 * **Whole-body control** stacks tasks by priority, with Part 7's null-space projector in the simplest case; balance as
   a high-priority task made the hips go back by themselves. Real controllers solve a QP with contact forces, friction
   and limits.

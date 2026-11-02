@@ -17,11 +17,11 @@ a motor whose gearbox you have never opened: for these nobody hands you the equa
 do this" learned from data is a **world model**.
 
 The learner of this course knows model-free reinforcement learning well: PPO in Part 14 swung the cart-pole up
-after about a million simulated steps, and never built a model of anything. This Part swings the cart-pole up a
-fifth way: learn the dynamics from a few hundred real steps, then plan through the learned model with the MPPI of
-Part 9. It does so on an easier version of the task than PPO's (no rail at the ends of the track, and only a small
-cost on the cart's position), so the comparison in 20.6 is about orders of magnitude, not an equal contest. The
-two ideas to watch are what that trade buys (far fewer real interactions) and what it costs
+after about a million simulated steps, and never built a model of anything. This Part solves the cart-pole a
+fifth way: it swings it up by learning the dynamics from a few hundred real steps, then planning through the learned
+model with the MPPI of Part 9. It does so on an easier version of the task than PPO's (no rail at the ends of the
+track, and only a small cost on the cart's position), so the comparison in 20.6 is about orders of magnitude, not an
+equal contest. The two ideas to watch are what that trade buys (far fewer real interactions) and what it costs
 (computation at every step, and a planner that will happily exploit the model wherever the model is wrong).
 
 **What you build**
@@ -35,8 +35,9 @@ two ideas to watch are what that trade buys (far fewer real interactions) and wh
   latent space.
 
 **Notation.** As in every Part since 5: the state is $x = [p, \theta, \dot p, \dot\theta]$, cart position (m),
-pole angle (rad, $\theta = 0$ upright, positive counter-clockwise, so $\theta > 0$ leans the pole to the left),
-and their speeds; $u$ is the force on the cart in newtons, at most 20 N either way; one step is $\Delta t = 0.02$ s.
+pole angle (rad, $\theta = 0$ upright, positive counter-clockwise, so $\theta > 0$ leans the pole to the left;
+here $\theta$ is the pole's angle again, not a network's weights as in Parts 16 to 19), and their speeds; $u$ is
+the force on the cart in newtons, at most 20 N either way; one step is $\Delta t = 0.02$ s.
 `wm_cartpole_step` below is the system's true dynamics. In this Part it plays **the real robot**: each call is one
 real interaction (20 ms of the robot's life), and nothing learned is allowed to look inside it.
 """))
@@ -108,7 +109,7 @@ def wm_fit(data, grad_steps, seed=0):
 torch.set_num_threads(min(4, WM_THREADS))              # small networks: a few threads are as fast as many
 WM_GRAD_STEPS = scaled(3200, 40)
 print("training 5 members on 20,000 transitions for", WM_GRAD_STEPS,
-      "updates: about 10 s on 4 threads of the build machine's CPU (a laptop may differ)")
+      "updates: about 10 s on 4 threads of the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 wm_box_data = wm_box_transitions(scaled(20_000, 2000), seed=0)
 wm_ensemble, log = wm_fit(wm_box_data, WM_GRAD_STEPS)
@@ -133,12 +134,12 @@ plt.tight_layout(); plt.show()
 
 err, typical = np.abs(pred_change - true_change).mean(0), np.abs(true_change).mean(0)
 for i in range(4):
-    print(f"{names[i]:10s}  typical change in one step {typical[i]:.4f}   mean error {err[i]:.6f}   ({100 * err[i] / typical[i]:.2f} %)")
+    print(f"{names[i]:10s}  typical change in one step {typical[i]:.4f}   mean error {err[i]:.6f}   ({100 * err[i] / typical[i]:.2f}%)")
 """))
 
 CELLS.append(md(r"""
 **What to notice.** On 2,000 states it never trained on, every point sits on the diagonal: the learned model
-predicts each of the four changes with a mean error of well under 1 % of the typical change (the printed
+predicts each of the four changes with a mean error of well under 1% of the typical change (the printed
 percentages). The largest relative error is in the pole's angular speed, the component with the most physics in
 it (gravity, the coupling to the cart, the force). Nothing in the network knows Lagrange's equations; 20,000
 examples were enough to pin down a smooth six-input function. If the story ended here, a learned model would be
@@ -314,7 +315,7 @@ plt.show()
 for k in (1, 10, 25, 50):
     print(f"step {k:2d}: median distance {np.median(wm_model_err[:, k - 1]):.5f}   ({np.median(wm_model_err[:, k - 1]) / one_step:5.0f} × step 1)")
 print("\nthe real system started off by the model's one-step error in all four components (p, θ, ṗ, θ̇ off by",
-      ", ".join(f"{v:.1e}" for v in one_step_off) + f"): median distance at step 50 {np.median(nudged_err[:, -1]):.5f}")
+      ", ".join(f"{v:.1e}" for v in one_step_off) + f"):\nmedian distance at step 50 {np.median(nudged_err[:, -1]):.5f}")
 """))
 
 CELLS.append(md(r"""
@@ -345,7 +346,7 @@ box, with the same number of updates, and compares their imagined rollouts with 
 """))
 
 CELLS.append(code(r"""
-print("training two more ensembles (1,000 and 5,000 transitions): about 20 to 40 s")
+print("training two more ensembles (1,000 and 5,000 transitions): about 20 to 40 s on the build machine's CPU, under load (a laptop may differ)")
 start, drift = time.time(), {}
 for n in (1000, 5000):
     small, _ = wm_fit(wm_box_transitions(scaled(n, n // 10), seed=0), WM_GRAD_STEPS)
@@ -359,7 +360,7 @@ for n, e in drift.items():
 outside = (np.abs(wm_real[:, 1:, [0, 2, 3]]) > WM_BOX_HIGH[[0, 2, 3]]).any(-1)    # (100, 50): a real state outside the box
 stays = ~outside.any(1)
 print(f"\n{100 - stays.sum()} of 100 test rollouts leave the training box (median first step outside: "
-      f"{np.median(outside[~stays].argmax(1)) + 1:.0f}); 50-step median of the {stays.sum()} that stay inside: "
+      f"{np.median(outside[~stays].argmax(1)) + 1:.0f});\n50-step median of the {stays.sum()} that stay inside: "
       + ", ".join(f"{n:,d} transitions {np.median(e[stays, -1]):.4f}" for n, e in drift.items()))
 """))
 
@@ -378,7 +379,7 @@ never gets to compound for long.
 
 CELLS += quiz_cells("20.1",
     "A learned model of a robot arm predicts joint angles and joint speeds 10 ms ahead. Its one-step error is "
-    "0.01 % of the typical change, and a planner rolls it out 100 steps. Why can the 100-step error be far more "
+    "0.01% of the typical change, and a planner rolls it out 100 steps. Why can the 100-step error be far more "
     "than 100 times the one-step error?",
     ["Errors in predicted speed keep moving the predicted angle, and later steps start from wrong states",
      "The real arm is chaotic, so any two rollouts that start a little apart must separate exponentially in time",
@@ -461,7 +462,7 @@ CELLS.append(md(r"""
 What does disagreement *not* see? The next cell compares it with the model's actual error (computed with the true
 dynamics, which only a simulator lets you do), on the states of the episode itself and on four kinds of
 unfamiliar input. The last row changes not the input but the **world**: the same states and forces, on a
-cart-pole whose pole is 50 % longer than the one the data came from.
+cart-pole whose pole is 50% longer than the one the data came from.
 """))
 
 CELLS.append(code(r"""
@@ -480,7 +481,7 @@ cases = {"the episode's own states": (x, u, wm_cartpole_step),
          "forces three times larger": (x, 3 * u, wm_cartpole_step),
          "pole 5 rad/s faster": (x + [0, 0, 0, 5], u, wm_cartpole_step),
          "cart 5 m/s faster": (x + [0, 0, 5, 0], u, wm_cartpole_step),
-         "same states, pole 50 % longer": (x, u, long_pole_step)}
+         "same states, pole 50% longer": (x, u, long_pole_step)}
 print(f"{'':32s} disagreement   actual error")
 for name, (xs, us, step) in cases.items():
     d, e = disagreement_and_error(wm_scarce, xs, us, step)
@@ -563,6 +564,7 @@ def summary(X):
 
 torch.set_num_threads(1)                                    # tiny forward passes: one thread is fastest (see 20.6)
 WM_MPC_STEPS = scaled(150, 8)
+print("two swing-ups of 3 s, MPPI at every step: about 5 to 10 s on the build machine's CPU, under load (a laptop may differ)")
 wm_X_model, wm_U_model, wm_per_decision_model, wm_fan = mpc_run(model_step_fn(wm_ensemble, "cpu"), WM_MPC_STEPS, record_at=min(20, WM_MPC_STEPS - 1))
 X_true, U_true, per_decision_true, _ = mpc_run(wm_cartpole_step, WM_MPC_STEPS)
 print(f"through the learned model:  {summary(wm_X_model)};  {1000 * wm_per_decision_model:5.1f} ms per decision")
@@ -632,8 +634,8 @@ CELLS.append(md(r"""
   the true equations (compare the two printed lines). The cart ends about a metre off-centre in both: the cost
   cares much more about the angle than about the position.
 * The price is visible at the end of each line: every decision rolls 256 samples 30 steps through five networks,
-  which costs more than ten times as much as the same rollouts through Part 5's equations. Model-based control buys its sample
-  efficiency with computation at every step, on the robot, in real time.
+  which costs about ten times as much as the same rollouts through Part 5's equations. Model-based control buys its
+  sample efficiency with computation at every step, on the robot, in real time.
 * In the fan most samples get almost no weight (the effective number of samples is small); the plan is an average
   of the few cheapest futures. The imagined plan and the real outcome nearly coincide: this model was trained on
   the whole box, so the planner never leaves its data.
@@ -655,54 +657,137 @@ $$J_k^{\text{penalised}} = J_k + w \sum_{t} d_{k,t},$$
 where $d_{k,t}$ is the members' disagreement at step $t$ of sample $k$. Plans through regions the data do not
 cover now look expensive, and the planner prefers futures the model can vouch for. `model_step_fn(...,
 disagreement=seen)` appends the `(K,)` disagreement of every imagined step to the list `seen`, in time order, so
-after a rollout of H steps `seen` holds H arrays of K values.
+after a rollout of H steps `seen` holds H arrays of K values. Getting the penalty into MPPI takes some care, because
+the planner hands its cost function the imagined states and forces, never the disagreements.
 """))
 
 CELLS += exercise_cells("20.2",
     r"""
-### Exercise 20.2 · The uncertainty penalty
+### Exercise 20.2 · The penalty inside the planner
 
-Implement `penalised_cost(task_costs, disagreements, weight)`: `task_costs` is a NumPy array (K,) of the task
-cost of K imagined rollouts, `disagreements` a list of H arrays (K,) (step t's disagreement for every rollout, as
-`model_step_fn` collects them), and `weight` the number $w$. Return the (K,) penalised costs of the formula above.
+Implement `penalised_planner(model, weight)`. It returns the pair `(F, cost)` that `mppi(F, cost, x0, plan, ...)` of
+20.4 plans with, through the `DynamicsEnsemble` `model` (on the CPU):
+
+* `F(X, U)` steps the K imagined states `X` `(K, 4)` under the forces `U` `(K, 1)` through the members' mean, exactly
+  as `model_step_fn(model, "cpu")` does, and keeps every step's disagreement;
+* `cost(X, U)`, with the K rollouts `X` `(K, H + 1, 4)` and their forces `U` `(K, H, 1)`, returns the `(K,)` penalised
+  costs of the formula above: `swingup_cost(X, U)` as the task cost $J_k$, and `weight` as $w$.
+
+`mppi` never hands `cost` the disagreements. It calls `F` once per imagined step, H times in time order, and then
+`cost` once; a receding-horizon loop then calls `mppi` again, with the same pair, at every real step. So `cost` has to
+be right on every call, not only on the first.
 """,
     r"""
-def penalised_cost(task_costs, disagreements, weight):
-    # YOUR CODE HERE
+def penalised_planner(model, weight):
+    # YOUR CODE HERE: return (F, cost)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    task = np.array([10.0, 12.0, 9.0, 15.0, 11.0])                   # K = 5 rollouts
-    d = [np.array([0.1, 0.4, 0.2, 0.05, 0.3]),                       # H = 3 steps, each (K,)
-         np.array([0.3, 0.2, 0.6, 0.1, 0.25]),
-         np.array([0.2, 0.9, 0.1, 0.4, 0.35])]
-    w = 2.5
-    D = np.array(d)
-    try:
-        got = fn(task, d, w)
-    except ValueError as err:
-        raise AssertionError("the shapes do not fit: sum each rollout's disagreement over time (the H steps, the first "
-                             f"axis of np.array(disagreements)), which leaves one number per rollout ({err})")
-    assert got is not None, "return the penalised costs"
-    got = np.asarray(got, dtype=float)
-    assert got.shape == (5,), f"return one cost per rollout, shape (K,) = (5,), got {got.shape}"
-    assert not np.allclose(got, task - w * D.sum(0)), (
-        "the penalty has the wrong sign: subtracting it rewards uncertainty (an exploration bonus, used to seek out "
-        "the unknown). Here the planner should avoid it: add w times the summed disagreement")
-    assert not np.allclose(got, task + D.sum(0)), "the weight w is missing: add w times the summed disagreement"
-    assert not np.allclose(got, task + w * D.mean(0)), (
-        "that is the mean over time: the formula sums it, so a longer stay in unknown territory costs more")
-    assert not np.allclose(got, task + w * D[-1]), "only the last step's disagreement was counted: sum over all H steps"
-    assert not np.allclose(got, task + w * D.max(0)), "that is the largest disagreement along each rollout: sum over the steps"
-    assert np.allclose(got, task + w * D.sum(0)), (
-        "not task cost + w × (disagreement summed over the H steps of each rollout)")
+    torch.manual_seed(3)
+    model = DynamicsEnsemble(n_models=3, hidden=16)               # untrained: three clearly different "physics"
+    with torch.no_grad():
+        model.out_std.fill_(0.05)                                  # small changes per step: a tame rollout
+    weight, K, H = 2.5, 6, 4                                       # K samples of H steps (K != H: axes cannot mix)
+    x0 = np.array([0.3, 2.6, -0.4, 1.1])
+    batches = [np.random.default_rng(s).uniform(-20.0, 20.0, (K, H, 1)) for s in (1, 2, 3)]
+
+    def expected(U):                                               # what a correct pair sees for the forces U:
+        seen = []                                                  # the rollouts, task costs (K,), disagreements (H, K)
+        X = rollout(model_step_fn(model, "cpu", disagreement=seen), x0, U)
+        return X, swingup_cost(X, U), np.array(seen)
+
+    pair = fn(model, weight)
+    assert pair is not None, "return the pair (F, cost)"
+    assert isinstance(pair, tuple) and len(pair) == 2 and all(callable(f) for f in pair), (
+        "return a pair of functions, (F, cost)")
+    F, cost = pair
+    totals = []                                                    # every call's summed disagreement, (K,) each
+    for call, U in enumerate(batches):
+        X_ref, task, D = expected(U)
+        X = rollout(F, x0, U)                                      # as mppi does: H calls of F
+        assert np.allclose(X, X_ref, atol=1e-6), (
+            "F must step through the members' mean, exactly as model_step_fn(model, 'cpu') does (not one member, "
+            "nor a random member per sample)")
+        try:
+            got = cost(X, U)
+        except UnboundLocalError:
+            raise AssertionError(
+                "cost assigns to seen (seen = [] or seen += ...) and so makes seen a new name of its own: empty the "
+                "list that F appends to, in place, with seen.clear()")
+        except ValueError as err:
+            raise AssertionError(
+                f"the shapes do not fit ({err}): np.array(seen) is (H, K), H steps of K samples; sum it over time, "
+                "axis 0, which leaves one number per rollout")
+        assert got is not None, "cost returns nothing: return the (K,) penalised costs"
+        got = np.asarray(got, dtype=float)
+        if got.shape == () or got.shape == (1,):
+            raise AssertionError("cost returned a single number: return one penalised cost per sample, shape (K,)")
+        assert got.shape == (K,), f"one cost per sample: shape (K,) = ({K},), got {got.shape}"
+        want = task + weight * D.sum(0)
+        if call == 0:
+            named = [
+                (task, "the penalty is missing: cost must add weight × the disagreement of each rollout, summed over "
+                       "its H steps (if you empty the list before you sum it, sum first)"),
+                (task - weight * D.sum(0), "the penalty has the wrong sign: subtracting it rewards uncertainty (an "
+                       "exploration bonus). Here the planner should avoid it: add weight × the summed disagreement"),
+                (task + D.sum(0), "the weight is missing: add weight × the summed disagreement"),
+                (task + weight * D.mean(0), "that is the mean over time: the formula sums it, so a longer stay in "
+                       "unknown territory costs more"),
+                (task + weight * D.max(0), "that is the largest disagreement along each rollout: sum over the steps"),
+                (task + weight * D[-1], "only the last step's disagreement was counted: sum over all H steps"),
+                (task + weight * D.sum(), "every sample got the same penalty, the disagreement summed over all "
+                       "samples and steps: sum each rollout's own H steps (axis 0 of np.array(seen))"),
+                (swingup_cost(X, U, terminal=False) + weight * D.sum(0),
+                 "the task cost is swingup_cost(X, U), terminal cost included"),
+            ]
+            for wrong, message in named:
+                if np.allclose(got, wrong, atol=1e-6) and not np.allclose(wrong, want, atol=1e-6):
+                    raise AssertionError(message)
+        else:
+            if np.allclose(got, task, atol=1e-6):
+                raise AssertionError(
+                    f"on call {call + 1} of cost the penalty is gone, though it was right on the first: F still "
+                    "appends to the list model_step_fn was given, and cost no longer reads that list (seen = [] "
+                    "replaces it with a new one). Empty it in place: seen.clear()")
+            if np.allclose(got, task + weight * (sum(totals) + D.sum(0)), atol=1e-6):
+                raise AssertionError(
+                    f"on call {call + 1} of cost the penalty also counts the disagreements of the earlier calls: the "
+                    "list keeps growing. Empty it after each sum (seen.clear()), so each call of mppi sums only its "
+                    "own H steps")
+        assert np.allclose(got, want, atol=1e-6), (
+            f"call {call + 1} of cost: not swingup_cost(X, U) + weight × (each rollout's disagreement summed over its "
+            f"H steps); expected {want.round(3)}, got {got.round(3)}")
+        totals.append(D.sum(0))
+
+    # and inside mppi itself, three receding-horizon updates with a fresh pair, against a correct pair
+    seen = []
+    F_ref = model_step_fn(model, "cpu", disagreement=seen)
+    def cost_ref(X, U):
+        c = swingup_cost(X, U) + weight * np.sum(seen, axis=0)
+        seen.clear()
+        return c
+    F, cost = fn(model, weight)
+    plan, plan_ref = np.zeros((H, 1)), np.zeros((H, 1))
+    rng, rng_ref = np.random.default_rng(7), np.random.default_rng(7)
+    for update in range(3):
+        plan = mppi(F, cost, x0, plan, 32, 4.0, 1.0, rng, u_limit=20.0)[0]
+        plan_ref = mppi(F_ref, cost_ref, x0, plan_ref, 32, 4.0, 1.0, rng_ref, u_limit=20.0)[0]
+        assert np.allclose(plan, plan_ref, atol=1e-6), (
+            f"inside mppi, update {update + 1} of three in a row gives another plan than the penalised cost does")
 """,
     r"""
-def penalised_cost(task_costs, disagreements, weight):
-    # np.array(disagreements) is (H, K): sum over time (axis 0) gives each rollout's total disagreement
-    return np.asarray(task_costs, dtype=float) + weight * np.sum(disagreements, axis=0)
-""", "penalised_cost")
+def penalised_planner(model, weight):
+    seen = []                                                # model_step_fn appends each step's (K,) disagreement
+    F = model_step_fn(model, "cpu", disagreement=seen)
+
+    def cost(X, U):
+        c = swingup_cost(X, U) + weight * np.sum(seen, axis=0)   # (H, K) summed over time: one number per rollout
+        seen.clear()                                         # the same list, emptied for mppi's next call
+        return c
+
+    return F, cost
+""", "penalised_planner")
 
 CELLS.append(md(r"""
 Now the experiment. Plan through the 200-step model of 20.3 from hanging, 70 real steps in a receding horizon, for
@@ -719,7 +804,7 @@ def plan_and_compare(model, weight, seed, steps):
     rng, seen, mean_step = np.random.default_rng(seed), [], model_step_fn(model, "cpu")
     F_model = model_step_fn(model, "cpu", disagreement=seen)
 
-    def cost(X, U):                                    # Exercise 20.2's penalty: task cost + w Σ_t d_t
+    def cost(X, U):                                    # Exercise 20.2's cost: task cost + w Σ_t d_t
         c = swingup_cost(X, U) + weight * np.sum(seen, axis=0)
         seen.clear()                                   # mppi rolls every sample out, then calls cost once
         return c
@@ -735,7 +820,7 @@ def plan_and_compare(model, weight, seed, steps):
 
 torch.set_num_threads(1)
 GAP_STEPS = scaled(70, 5)
-print("6 runs of", GAP_STEPS, "planned steps: about 30 to 40 s")
+print("6 runs of", GAP_STEPS, "planned steps: about 30 to 40 s on the build machine's CPU, under load (a laptop may differ)")
 start, gaps = time.time(), {}
 for weight in (0.0, 10.0, 100.0):
     for seed in (0, 1):
@@ -794,7 +879,8 @@ CELLS.append(code(r"""
 # threads the threads spend longer waiting for each other than computing (measured on a loaded 64-core machine:
 # 1 thread 41 s for two episodes, 4 threads did not finish in ten minutes; no other machine was measured).
 torch.set_num_threads(1)
-print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 30 s")
+print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 30 s "
+      "on the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 mb_model, mb_log = mbrl_swingup(wm_cartpole_step, scaled(15, 2), steps_per_episode=scaled(200, 20), seed=0,
                                 stop_when_upright=50 if not FAST else None, verbose=True)
@@ -812,9 +898,9 @@ pole swings up and is held for most of the final seconds. The whole thing used a
 twelve seconds of the robot's life.
 
 One seed is one sample. The next cell prints the same run for five seeds, with and without the uncertainty
-penalty of 20.5 ($w = 10$). Running them takes five to ten minutes, so with `TRAIN = False` it prints the numbers
-measured with this exact code when this Part was written (the code is deterministic for a seed; seed 0 above
-reproduces the first row). Set `TRAIN = True` to recompute them. `wm_mbrl_run` also keeps a log of every real state,
+penalty of 20.5 ($w = 10$). That is ten learning runs, far more than a cell should run, so with `TRAIN = False` it
+prints the numbers measured with this exact code when this Part was written (the code is deterministic for a seed;
+seed 0 above reproduces the first row). Set `TRAIN = True` to recompute them. `wm_mbrl_run` also keeps a log of every real state,
 so that the next cells can say where the cart was while the pole was held.
 """))
 
@@ -839,10 +925,10 @@ WM_MEASURED = {   # weight: per seed (real steps, final p of every episode, fina
            (600, [-0.88, 1.37, -9.39], -2.48, 9.39), (600, [0.96, -56.9, -24.72], -10.45, 24.72),
            (600, [14.0, -5.62, 0.42], 0.24, 1.36)],
 }
-stored = "(stored; TRAIN = True recomputes)"
+stored = "(stored; fast mode does not recompute them)" if TRAIN else "(stored; TRAIN = True recomputes)"
 if TRAIN and not FAST:
     torch.set_num_threads(1)
-    print("running 5 seeds × 2 weights: about 5 to 10 minutes")
+    print("running 5 seeds × 2 weights, ten learning runs: about 5 to 10 minutes on the build machine's CPU, under load (a laptop may differ)")
     WM_MEASURED, stored = {w: [wm_mbrl_run(s, w) for s in range(5)] for w in (0.0, 10.0)}, "(recomputed just now)"
 for w, runs in WM_MEASURED.items():
     print(f"w = {w:4.0f}: real steps until held, seeds 0-4: {[r[0] for r in runs]}   (mean {np.mean([r[0] for r in runs]):.0f})   {stored}")
@@ -868,7 +954,7 @@ Part 14's PPO solved a harder version of the task: its environment has a rail 2.
 episode, a reward with a term for staying near the centre, and 250-step episodes. The model-based runs above had
 no rail and only a small cost on the cart's position, so the next cell first checks, for each of them, where the
 cart went during the episode counted as held. With that caveat, the numbers measured when Part 14's library was
-built (five seeds, 256 parallel cart-poles, 1.5 million steps per training run, about 30 s on 4 CPU threads) are
+built (five seeds, 256 parallel cart-poles, 1.5 million steps per training run) are
 the closest comparison there is: the training return first passed 180 (of at most 250; hanging still earns about
 10) after these numbers of real steps.
 """))
@@ -903,7 +989,7 @@ with torch.no_grad():
 policy_ms = (time.time() - start)                   # 1000 calls: seconds per 1000 = milliseconds per call
 ratio = np.median(PPO_STEPS_TO_RETURN_180) / np.median(mb_steps)
 print(f"real steps: model-based {min(mb_steps)}-{max(mb_steps)} (no rail), PPO {min(PPO_STEPS_TO_RETURN_180):,.0f}-"
-      f"{max(PPO_STEPS_TO_RETURN_180):,.0f} (with a rail): {ratio:,.0f} times fewer, median against median, "
+      f"{max(PPO_STEPS_TO_RETURN_180):,.0f} (with a rail):\n   {ratio:,.0f} times fewer, median against median, "
       f"about {np.log10(ratio):.0f} orders of magnitude, on an easier version of the task")
 print(f"computation per decision on the robot: MPPI through the learned model {1000 * wm_per_decision_model:.0f} ms "
       f"(20.4), PPO's policy network {policy_ms:.3f} ms")
@@ -986,32 +1072,35 @@ CELLS.append(md(r"""
 `latent_train` unrolls the latent dynamics 5 steps from each encoded pair and asks every imagined latent to decode
 into the true future frame (weighting the pole's and cart's pixels 20 times more than the black background, which
 would otherwise dominate), to predict the reward $\cos\theta$, and to stay close to the encoding of the true future
-frames. The shipped model's 3,000 updates took about six minutes of wall time on the GPU of the machine that built
-the checkpoints, shared with other jobs; on a CPU they take far longer (two minutes of CPU training only start to
-track the pole), so this cell loads the trained model from `checkpoints/latent_cartpole.pt` unless `TRAIN = True`.
+frames. The shipped model was trained for 3,000 updates on the GPU of the machine that built the checkpoints (the
+cell prints the wall time it stored), and on a CPU retraining is far longer than a cell should run, so this cell loads
+the trained model from `checkpoints/latent_cartpole.pt` unless `TRAIN = True`.
 """))
 
 CELLS.append(code(r"""
 from r101.learn.worldmodel import (render_trajectories, estimate_angle, imagine, angle_errors,
                                    save_worldmodel, load_worldmodel)
 if TRAIN:
-    print(f"training the latent model, 3,000 updates, on {DEVICE}: about 6 minutes on the build machine's CUDA GPU "
-          "(measured, shared with other jobs); about 45 minutes on a CPU with 4 threads (extrapolated from 200 "
-          "updates on the course's build machine, under load); a Mac trains on its GPU (MPS), which was not measured")
+    wm_latent_updates = scaled(3000, 20)
+    print(f"training the latent model, {wm_latent_updates:,} updates, on {DEVICE}" + (" (fast mode)" if FAST else
+          ": the shipped model's 3,000 took about 6 minutes of wall time on the build machine's CUDA GPU, shared with "
+          "other jobs; on a CPU with 4 threads about 45 minutes (extrapolated from 200 updates on the build machine, "
+          "under load); a Mac trains on its GPU (MPS), which was not measured"))
     torch.set_num_threads(WM_THREADS)
     latent_data = trajectories(wm_cartpole_step, 400, 20, np.random.default_rng(0))  # as tools/train/nb5_worldmodel.py
     torch.manual_seed(0)
     wm_latent = LatentModel()
-    latent_train(wm_latent, latent_data, steps=scaled(3000, 20), horizon=5, seed=0)
+    latent_train(wm_latent, latent_data, steps=wm_latent_updates, horizon=5, seed=0)
     wm_latent = wm_latent.cpu()
 else:
     wm_latent = load_worldmodel("checkpoints/latent_cartpole.pt")
     m = wm_latent.metrics
     wm_trained_on = {"cuda": "CUDA GPU", "mps": "Apple GPU", "cpu": "CPU"}.get(m["device"], m["device"])
-    print(f"loaded: trained {m['steps']} updates on the build machine's {wm_trained_on} in {m['wall_seconds'] / 60:.1f} "
-          f"minutes of wall time, shared with other jobs; on its held-out set the pole angle read off the frame "
-          f"imagined 5 latent steps ahead was off by {m['angle_error_model']:.3f} rad on average "
-          f"({m['angle_sequences']} sequences), against {m['angle_error_start']:.3f} rad for 'the angle stays put'")
+    print(f"loaded: trained {m['steps']:,} updates on the build machine's {wm_trained_on} in {m['wall_seconds'] / 60:.1f} "
+          f"minutes of wall time, shared with other jobs")
+    print(f"on its held-out set ({m['angle_sequences']} sequences) the pole angle read off the frame imagined 5 latent "
+          f"steps ahead was off by {m['angle_error_model']:.3f} rad on average,\nagainst {m['angle_error_start']:.3f} rad "
+          "for 'the angle stays put'")
 wm_latent.eval()
 print("parameters:", sum(p.numel() for p in wm_latent.parameters()), "| latent state:", wm_latent.config["latent"], "numbers")
 """))
@@ -1166,10 +1255,12 @@ for seed in range(3):
     X = wm_latent_runs[seed][0]
     up = np.abs(wrap_angle(X[:, 1])) < 0.3
     left = np.argmax(np.abs(X[:, 0]) > 3.0) if (np.abs(X[:, 0]) > 3.0).any() else None
-    print(f"seed {seed}: {time.time() - start:.1f} s of computation; pole "
+    seconds = time.time() - start
+    print(f"seed {seed}: {seconds:.1f} s of computation, {1000 * seconds / DECISIONS:.0f} ms per decision; pole "
           + (f"first upright at {WM_DT * np.argmax(up):.2f} s" if up.any() else "never upright")
-          + f", upright for {100 * up[-100:].mean():.0f} % of the last 2 s; cart leaves the picture (|p| > 3 m) at "
-          + (f"{WM_DT * left:.2f} s" if left is not None else "never") + f", ends at p = {X[-1, 0]:+.1f} m")
+          + f", upright for {100 * up[-100:].mean():.0f}% of the last 2 s;\n        cart leaves the picture "
+          + "(|p| > 3 m) at " + (f"{WM_DT * left:.2f} s" if left is not None else "never")
+          + f", ends at p = {X[-1, 0]:+.1f} m")
 """))
 
 CELLS.append(code(r"""
@@ -1208,8 +1299,8 @@ CELLS.append(md(r"""
 **What to notice**
 
 * The planner, which only ever sees pictures and a 32-number latent, swings the pole up in two of the three runs
-  (the printed lines), and fast: each decision takes a few milliseconds, because nothing is decoded during
-  planning.
+  (the printed lines), and fast: each decision takes milliseconds to tens of milliseconds (printed), because
+  nothing is decoded during planning.
 * None of the runs holds the pole, and in every run the cart leaves the picture within a few seconds. The reward
   head knows only $\cos\theta$; the cart's position is worth nothing to it, so the planner pushes as hard as it
   likes. And the model was trained on data where a spring kept the cart near the centre, so it has never seen the
@@ -1226,21 +1317,21 @@ CELLS.append(md(r"""
 CELLS.append(md(r"""
 ## 20.9 The landscape
 
-Written in October 2026; the field moves fast, so treat this as a map of ideas with dates, not a ranking. Each entry
-was checked against the paper's own page (arXiv) or, for Genie 3, the announcement.
+Written in November 2026; the field moves fast, so treat this as a map of ideas with dates, not a ranking. Each
+entry was checked against the paper's own page (arXiv) or, for Genie 3, the announcement.
 
 | Year | System | What it is | What it is used for in robotics |
 |---|---|---|---|
-| 2018 | World Models (Ha and Schmidhuber) | A variational autoencoder for frames, a recurrent network for their dynamics, a small controller trained inside the "dream" | The idea and the name; shown on simulated car racing and a video game |
-| 2018 | PETS (Chua et al.) | An ensemble of probabilistic dynamics networks and sampling-based MPC through it | Sample-efficient control on simulated robots in tens of trials; the loop of 20.6 is in its style |
+| 2018 | World Models (Ha and Schmidhuber) | A variational autoencoder for frames, a recurrent network for their dynamics, a small controller on top; for the video game the controller was trained entirely inside the "dream" | The idea and the name; shown on simulated car racing and a video game |
+| 2018 | PETS (Chua et al.) | An ensemble of probabilistic dynamics networks and sampling-based MPC through it | Control of simulated robots as good as model-free methods' with far fewer samples ("in a handful of trials", its title says); the loop of 20.6 is in its style |
 | 2019 | Dreamer (Hafner et al.) | A latent model from pixels, an actor-critic trained only on imagined latent rollouts | Continuous control from images |
 | 2022 | DayDreamer (Wu et al.) | Dreamer run directly on real robots, learning online without a simulator | A quadruped learning to roll over, stand and walk; two arms picking from camera images; a wheeled robot navigating |
 | 2022 | TD-MPC (Hansen et al.) | A latent model trained without a decoder, MPPI-style planning in latent space, a learned value as terminal cost | Continuous control from states and images |
 | 2023 | DreamerV3 (Hafner et al.) | Dreamer with one fixed set of hyperparameters across very different domains | A general-purpose model-based learner |
 | 2023 | TD-MPC2 (Hansen, Su, Wang) | TD-MPC scaled up: one agent across many tasks and embodiments | Multi-task continuous control |
-| 2025 | Cosmos (NVIDIA; Agarwal et al.) | Pretrained video "world foundation models" that developers fine-tune | Generating synthetic training data and simulating futures for robots and autonomous driving |
+| 2025 | Cosmos (NVIDIA; Agarwal et al.) | Pretrained video "world foundation models" that developers fine-tune | Fine-tuned in the paper for robotic manipulation and autonomous driving; proposed for generating synthetic training data, evaluating policies and simulating futures |
 | 2025 | V-JEPA 2 (Assran et al.) | A video model trained without labels to predict in a latent space; an action-conditioned version, V-JEPA 2-AC | Planning pick-and-place on Franka arms towards an image of the goal, post-trained on unlabelled robot video, with no data from the labs it was deployed in |
-| 2025 | Genie 3 (Google DeepMind) | A model that generates interactive 3-D worlds in real time from a text prompt | A place to train and test embodied agents (DeepMind's SIMA agent acted inside its worlds) |
+| 2025 | Genie 3 (Google DeepMind) | A model that generates interactive worlds from a text prompt, navigable in real time | A place to train and test embodied agents (DeepMind's SIMA agent acted inside its worlds) |
 
 Three threads run through the table. **Where the model is used**: inside a planner (PETS, TD-MPC, V-JEPA 2-AC), or
 as a training ground for a policy (World Models, Dreamer, Genie 3's agents). **What the model predicts**: the next

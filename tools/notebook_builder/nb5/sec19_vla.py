@@ -81,12 +81,12 @@ A VLA sees what a robot has: an image, a sentence and its own hand. To see that,
 by the scripted expert of Part 16 (one per training task, from a collector seed the training set does not use),
 replayed in the simulator with the `agent` camera rendering every step. `render_episodes` records, for every step,
 the image the camera saw, the hand's four numbers, and the expert's clean action for that state: the label a VLA
-learns (the expert's moves were perturbed with noise to visit more states, and the labels are its noise-free moves,
-the DART idea of Part 16).
+learns (the expert's moves were perturbed with noise to visit more states, and the labels are its noise-free moves:
+DART, named in Part 16's "On a real robot"; Part 16's own policies learned from the noisy executed actions).
 """))
 
 CELLS.append(code(r"""
-print("collecting and rendering 4 demonstrations (about 300 camera frames): about 5 to 10 s")
+print("collecting and rendering 4 demonstrations (about 300 camera frames): about 5 to 10 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.time()
 vla_demos = collect_pick_demos(scaled(4, 2), seed=1919, tasks=VLA_TRAIN_TASKS)
 VLA_DEMO = render_episodes(vla_demos, range(len(vla_demos["seed"])))
@@ -207,11 +207,11 @@ if TRAIN:
           "cells below load the shipped checkpoints either way.\n")
 for name, stored in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     print(f"loaded tinyvla_{name}.pt: {stored['parameters']:,} parameters, {stored['steps']:,} training steps on "
-          f"{stored['frames']:,} frames of {stored['demonstrations']:,} demonstrations; stored success on the training "
-          f"tasks {stored['success']:.3f} ({stored['eval_seed_kind']} evaluation seeds, {stored['episodes_per_task']} "
-          f"episodes per task, evaluated on {stored['evaluation_device']['gpu'].split(',')[0]}; "
-          f"{stored['cpu_reevaluation']['final_seeds']['success']:.3f} on "
-          f"{stored['cpu_reevaluation']['machine'].split(',')[0]})")
+          f"{stored['frames']:,} frames of {stored['demonstrations']:,} demonstrations")
+    print(f"   stored success on the training tasks ({stored['eval_seed_kind']} evaluation seeds, "
+          f"{stored['episodes_per_task']} episodes per task): {stored['success']:.3f} on "
+          f"{stored['evaluation_device']['gpu'].split(',')[0]}, {stored['cpu_reevaluation']['final_seeds']['success']:.3f} "
+          f"on {stored['cpu_reevaluation']['machine'].split(',')[0]}")
 
 r = VLA_EP0[0]
 with torch.no_grad():
@@ -428,8 +428,8 @@ print((probabilities.max(1) * 100).round().astype(int).reshape(8, 4))
 
 CELLS.append(md(r"""
 **What to notice.** Each row is one token's distribution over the 64 bins. Almost every row is a single sharp peak
-(the printed probabilities are mostly 100 %). The exceptions are tokens of the first two steps and the last step's
-$dz$ (every printed value below 90 %): their probability spreads over a few neighbouring bins.
+(the printed probabilities are mostly 100%). The exceptions are tokens of the first two steps and the last step's
+$dz$ (every printed value below 90%): their probability spreads over a few neighbouring bins.
 Decoded and un-binned, the chunk follows the expert's next eight actions with one slip: it closes the fingers one step
 after the expert (grip, right plot) and its lift ($dz$) runs one step behind, and it is fully sure of the late grip
 all the same. In closed loop such a slip is corrected when the model plans again from the next image, four actions
@@ -451,7 +451,7 @@ def vla_time(model, repeats):
         torch.set_num_threads(threads)
     return float(np.median(times[1:]))                     # the first call warms up
 
-print("timing both heads, one chunk at a time on one CPU thread: about 3 s")
+print("timing both heads, one chunk at a time on one CPU thread: about 3 s on the build machine's CPU, under load (a laptop may differ)")
 for name, model, stored in (("tokens", VLA_TOKENS, VLA_TOKENS_STORED), ("flow", VLA_FLOW, VLA_FLOW_STORED)):
     here = vla_time(model, scaled(15, 2))
     built = stored["inference"]
@@ -530,10 +530,10 @@ TinyVLA's flow head is the same idea at a small size. Its velocity network is an
 numbers), the time $t$ (as sine and cosine features) and the read-out token's output (192 numbers), and predicts a
 velocity. As in Part 18, $t = 0$ is noise and $t = 1$ the data: training picks a demonstrated chunk $x_1$, noise
 $x_0$ and a time $t$, forms $x_t = (1 - t)\,x_0 + t\,x_1$, and regresses the velocity $x_1 - x_0$ by squared error;
-sampling starts from noise and takes Euler steps $x \leftarrow x + v_\theta(x, t)/n$ up to $t = 1$. One change from
-Part 18, taken from π0: the training times are not uniform but lean towards the noisy end, because near $t = 1$ the
-noisy chunk already shows the answer and the loss there can be lowered without looking at the image (the docstring
-of `TinyVLA.flow_loss` in 19.5). The whole chunk comes out together, after **one** pass of the transformer and a few
+sampling starts from noise and takes Euler steps $x \leftarrow x + v_\theta(x, t)/n$ up to $t = 1$ ($\theta$: the
+network's weights, as in Parts 16 to 18). One change from Part 18, taken from π0: the training times are not uniform
+but lean towards the noisy end, because near $t = 1$ the noisy chunk already shows the answer and the loss there can
+be lowered without looking at the image (the docstring of `TinyVLA.flow_loss` in 19.5). The whole chunk comes out together, after **one** pass of the transformer and a few
 passes of the small velocity network.
 """))
 
@@ -607,7 +607,8 @@ def vla_flow_chunks(n, seed):
             x = x + VLA_FLOW.flow_velocity(x, torch.full((len(x),), i / n), vla_summary) / n
     return x.clamp(-1, 1).view(-1, 8, 4).numpy()
 
-print("the flow head at six step counts and the token head, on every frame of the four demonstrations: about 5 to 10 s")
+print("the flow head at six step counts and the token head, on every frame of the four demonstrations: about 5 to "
+      "10 s on the build machine's CPU, under load (a laptop may differ)")
 step_counts = (1, 2, 3, 5, 10, 20)
 flow_errors = [vla_chunk_error(vla_flow_chunks(n, 0)) for n in step_counts]          # one noise draw per frame
 with torch.no_grad():
@@ -681,7 +682,7 @@ def vla_episode(model, sentence, task, seed, max_steps=200, steps=10):
                 steps=env.steps, lifted=lifted, left_in=left_in)
 
 VLA_FRESH = EVAL_SEED_BASE + 19_000                     # layouts no evaluation of the shipped models used
-print("one episode per training task with a single Euler step: about 5 to 10 s")
+print("one episode per training task with a single Euler step: about 5 to 10 s on the build machine's CPU, under load (a laptop may differ)")
 for k, task in enumerate(VLA_TRAIN_TASKS[:scaled(4, 1)]):
     run = vla_episode(VLA_FLOW, instruction(task), task, VLA_FRESH + k, max_steps=scaled(200, 8), steps=1)
     print(f"   {instruction(task):38s} 1 Euler step: {'success' if run['success'] else 'failed (' + run['reason'] + ')'} "
@@ -690,12 +691,13 @@ for k, task in enumerate(VLA_TRAIN_TASKS[:scaled(4, 1)]):
 
 CELLS.append(md(r"""
 **What to notice.** With a single Euler step, close to regression of the chunk (Part 18; not exactly, as the draws
-above showed), the flow head still puts the cube in the zone every time here (a handful of episodes, so this says that many steps are not what makes
-the task work, not that one step is as good as ten in general). It is the result of Part 16 again: when the right
-actions differ by no more than a step of timing, and the policy plans again from what it sees every 0.2 s, an
-averaged chunk is good enough and feedback corrects the rest. Large VLAs keep a generative head for tasks whose
-answers really differ (a cloth can be grasped at many points, a box opened from either side), where an average of two
-good grasps is a bad one.
+above showed), the flow head still puts the cube in the zone every time here (a handful of episodes, so this says that
+many steps are not what makes the task work, not that one step is as good as ten in general). That is this Part's own
+observation. Here, with chunks of 8 planned again every 4 steps (0.2 s), the draws differ only in the timing of the
+grasp, so an averaged chunk is good enough and feedback corrects the rest. It is not a rule about regressing chunks on
+this task: Part 17's chunk regression (a network that reads the state, with chunks of 16 steps run 8 steps blind)
+printed a success of 0.61 on it. Large VLAs keep a generative head for tasks whose answers really differ (a cloth can
+be grasped at many points, a box opened from either side), where an average of two good grasps is a bad one.
 """))
 
 CELLS += quiz_cells("19.2",
@@ -719,10 +721,10 @@ CELLS.append(md(r"""
 ## 19.5 The model in one cell
 
 Here is the whole of TinyVLA, after the pieces it is built from: `time_embedding` (the flow time's sine and cosine
-features, as in Part 18), `grid_position` (the patches' row and column features) and `Block` (one transformer
-layer). Read the class with the anatomy of a large VLA in mind: `stem` and `projector` are the **vision encoder**;
-`words` the **language tokens**; `state` the **proprioception projector**; `readout` the query the heads read;
-`blocks` the **backbone**; and either the action tokens (`action_words`, `to_logits`, `token_act`) or the **action
+features, like Part 18's but at other frequencies), `grid_position` (the patches' row and column features) and
+`Block` (one transformer layer). Read the class with the anatomy of a large VLA in mind: `stem` and `projector` are
+the **vision encoder**; `words` the **language tokens**; `state` the **proprioception projector**; `readout` the query
+the heads read; `blocks` the **backbone**; and either the action tokens (`action_words`, `to_logits`, `token_act`) or the **action
 expert** (`velocity`, `flow_loss`, `flow_act`).
 """))
 
@@ -740,7 +742,7 @@ for name, model in (("flow", VLA_FLOW), ("tokens", VLA_TOKENS)):
     total = sum(p.numel() for p in model.parameters())
     print(f"{name} model, {total:,} parameters:")
     for part, n in parts.items():
-        print(f"   {part:42s} {n:9,d}  ({100 * n / total:4.1f} %)")
+        print(f"   {part:42s} {n:9,d}  ({100 * n / total:4.1f}%)")
 """))
 
 CELLS.append(md(r"""
@@ -854,6 +856,7 @@ at a time):
 """))
 
 CELLS.append(code(r"""
+import textwrap                                              # to print the stored descriptions in lines
 VLA_BASELINES = VLA_FLOW_STORED["baselines_final_seeds"]      # the same entries are stored in both files
 vla_rows = {"TinyVLA, flow head": VLA_FLOW_STORED, "TinyVLA, token head": VLA_TOKENS_STORED,
             "target-state MLP": VLA_BASELINES["target-state"][2400], "full-state MLP": VLA_BASELINES["full-state"][2400]}
@@ -881,17 +884,19 @@ for name, stored in (("flow", VLA_FLOW_STORED), ("token", VLA_TOKENS_STORED)):
           for task, d in differ.items()))
 tie = VLA_TOKENS_STORED["cpu_reevaluation"]["final_seeds"]["gpu_like"]["outcomes_that_differ"][0]
 print(f"   (with the GPU's rounding imitated on the CPU, the one episode that changes is {tie['instruction']!r} number "
-      f"{tie['episode']}: at one step its two most likely action tokens are "
+      f"{tie['episode']}:\n    at one step its two most likely action tokens are "
       f"{tie['smallest_logit_margin_there']['cpu']:.4f} apart in score, and the rounding picks the other one)")
 for kind in ("target-state", "full-state"):
-    print(f"\n{kind} MLP:", VLA_BASELINES[kind][2400]["sees"])
+    print(textwrap.fill(f"{kind} MLP: " + VLA_BASELINES[kind][2400]["sees"], 116, initial_indent="\n",
+                        subsequent_indent="   "))
 earlier = VLA_TOKENS_STORED["earlier_final_runs"][0]
-print(f"\nthe token head's earlier final run, at a shift of {earlier['shift']} pixels: {earlier['success']:.3f} on the training "
-      f"tasks, {earlier['held_out_success']:.3f} held out, on the same {earlier['eval_seed_kind']} evaluation seeds. It missed "
-      "the success a head then had to reach to be shipped. The token head's bar was then made "
-      f"'{VLA_TOKENS_STORED['bar_ruling']['means']}' (it ships as the comparison, not as the model to use), and the "
-      f"shift the development seeds chose, {VLA_TOKENS_STORED['shift']} pixel, was trained and evaluated on the final "
-      "seeds once more: the shipped file, stored whatever its result.")
+print(textwrap.fill(
+    f"the token head's earlier final run, at a shift of {earlier['shift']} pixels: {earlier['success']:.3f} on the "
+    f"training tasks, {earlier['held_out_success']:.3f} held out, on the same {earlier['eval_seed_kind']} evaluation "
+    "seeds. It missed the success a head then had to reach to be shipped. The token head's bar was then made "
+    f"'{VLA_TOKENS_STORED['bar_ruling']['means']}' (it ships as the comparison, not as the model to use), and the "
+    f"shift the development seeds chose, {VLA_TOKENS_STORED['shift']} pixel, was trained and evaluated on the final "
+    "seeds once more: the shipped file, stored whatever its result.", 116, initial_indent="\n", subsequent_indent="   "))
 """))
 
 CELLS.append(md(r"""
@@ -922,7 +927,7 @@ as the cell's last lines show, even 80 depend on which layouts they are.
 
 CELLS.append(code(r"""
 print(f"both heads on fresh layouts here, one episode per training task: about {scaled(30, 3)} to {scaled(45, 5)} s "
-      "(a failed episode runs the full 10 s of simulated time)")
+      "on the build machine's CPU, under load (a laptop may differ);\na failed episode runs the full 10 s of simulated time")
 vla_live = {}
 for name, model in (("flow", VLA_FLOW), ("tokens", VLA_TOKENS)):
     vla_live[name] = [vla_episode(model, instruction(task), task, VLA_FRESH + 100 + k, max_steps=scaled(200, 8))
@@ -1000,7 +1005,8 @@ little about your machine. One gradient step on your machine says more:
 
 CELLS.append(code(r"""
 from r101.learn.vla import TinyVLA as vla_model_class
-print("one training step of a fresh flow model on a batch of 128 of the demonstration frames: about 2 to 5 s")
+print("one training step of a fresh flow model on a batch of 128 of the demonstration frames: about 2 to 5 s "
+      "on the build machine's CPU, under load (a laptop may differ)")
 torch.manual_seed(0)
 vla_fresh = vla_model_class(head="flow")
 batch = np.random.default_rng(0).choice(len(VLA_LABELS), size=min(scaled(128, 8), len(VLA_LABELS)), replace=False)
@@ -1063,7 +1069,7 @@ instructions that differ in a single word.
 
 CELLS.append(code(r"""
 vla_pair = [("red", "yellow"), ("green", "yellow")]
-print("the flow head on one layout, two instructions: about 4 s")
+print("the flow head on one layout, two instructions: about 4 s on the build machine's CPU, under load (a laptop may differ)")
 vla_twice = [vla_episode(VLA_FLOW, instruction(task), task, VLA_FRESH + 200, max_steps=scaled(200, 8)) for task in vla_pair]
 for task, run in zip(vla_pair, vla_twice):
     print(f"   {instruction(task)!r}: lifted the {run['lifted']} cube, left it in the {run['left_in']} zone, "
@@ -1145,7 +1151,8 @@ else:
     cube = next((w for w in words if w in CUBE_COLOURS), None)
     zone = next((w for w in words if w in ZONE_COLOURS), None)
     judged = (cube or "red", zone or "yellow")          # the simulator needs a task to judge success
-    print(f"running the flow head on {vla_sentence!r} (judged as {instruction(judged)!r}): about 2 to 5 s")
+    print(f"running the flow head on {vla_sentence!r} (judged as {instruction(judged)!r}): about 2 to 5 s "
+          "on the build machine's CPU, under load (a laptop may differ)")
     run = vla_episode(VLA_FLOW, vla_sentence, judged, VLA_FRESH + 300, max_steps=scaled(200, 8))
     print(f"lifted the {run['lifted']} cube, left it in: {run['left_in']}; "
           + ("success" if run["success"] else f"no success ({run['reason']})") + f" after {run['steps']} steps"
@@ -1201,7 +1208,7 @@ What does it do instead? Watch the first three final-seed episodes of each held-
 
 CELLS.append(code(r"""
 print(f"the flow head on the first {scaled(3, 1)} final-seed layouts of each held-out sentence, up to 6 s each: "
-      f"about {scaled(25, 2)} s")
+      f"about {scaled(25, 2)} s on the build machine's CPU, under load (a laptop may differ)")
 vla_failures = {}
 for task in VLA_HELD_OUT:
     vla_failures[task] = [vla_episode(VLA_FLOW, instruction(task), task, EVAL_SEED_BASE + k, max_steps=scaled(120, 8))
@@ -1283,7 +1290,7 @@ state them.
 Four practices recur across the table, each worth a paragraph.
 
 **Fine-tuning.** A pretrained VLA is a starting point, specialised to a robot and a task with a few hundred
-demonstrations or fewer. OpenVLA's authors found that low-rank adaptation (LoRA), training 1.4 % of the parameters,
+demonstrations or fewer. OpenVLA's authors found that low-rank adaptation (LoRA), training 1.4% of the parameters,
 matches full fine-tuning. Fine-tuning can change more than the weights: OpenVLA-OFT (Kim et al., *Fine-Tuning
 Vision-Language-Action Models: Optimizing Speed and Success*, 2025) replaced token-by-token decoding with parallel
 decoding of a chunk of continuous actions trained with an L1 loss, and reports 26 times the throughput, the 19.3
