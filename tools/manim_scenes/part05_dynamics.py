@@ -161,6 +161,13 @@ class Part05(R101Scene):
             self.wait(0.6)
             self.play(*run(0), *run(1), run_time=3.2)
             self.play(Indicate(counters[1][1], color=EMPH, scale_factor=1.3), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 5.8))                      # "Why the same push"
+            self.play(*[Indicate(a, color=F_C, scale_factor=1.15) for a in arcs],
+                      *[Indicate(t, color=F_C, scale_factor=1.1) for t in tags], run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.4))                      # "gives a different motion"
+            self.play(*[Indicate(a.links, color=EMPH, scale_factor=1.05) for a in arms], run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))                      # "the subject of this lesson"
+            self.play(Indicate(question, color=EMPH, scale_factor=1.08), run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration() - 0.2))
         end_act(self)
 
@@ -268,7 +275,7 @@ class Part05(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 2: felt inertia
     def inertia(self):
-        base, scale, q1 = np.array([-6.0, -1.7, 0]), 2.0, 0.45
+        base, scale, q1 = np.array([-5.8, -1.7, 0]), 2.0, 0.45     # the shoulder's torque arc keeps to x >= -6.52
 
         def picture(q2):
             """The arm, and a dashed line from the shoulder to the centre of mass of the far link."""
@@ -359,7 +366,7 @@ class Part05(R101Scene):
 
     def phase_plane(self):
         c = self.PLANE
-        axes = VGroup(Line(c + 3.1 * LEFT, c + 3.1 * RIGHT), Line(c + 2.75 * DOWN, c + 2.75 * UP)).set_stroke(MUTED, 2)
+        axes = VGroup(Line(c + 3.1 * LEFT, c + 3.1 * RIGHT), Line(c + 2.65 * DOWN, c + 2.75 * UP)).set_stroke(MUTED, 2)
         names = VGroup(label("angle", size=26).move_to(c + np.array([3.3, -0.3, 0])),    # past the field's last column
                        label("angular velocity", size=26).move_to(c + np.array([1.25, 2.95, 0])))
         hinge = VGroup(Dot(self.PIVOT, radius=0.07, color=MUTED),
@@ -381,7 +388,7 @@ class Part05(R101Scene):
             return VMobject(color=FAINT, stroke_width=2).set_points_as_corners(pts + pts[:1])
 
         levels = VGroup(*[level(a) for a in (0.5, 1.5, 2.0, 2.4)])
-        tag = label("curves of constant energy", size=26).move_to(c + np.array([0.0, -3.0, 0]))
+        tag = label("curves of constant energy", size=26).move_to(c + np.array([0.0, -2.9, 0]))   # bottom y = -3.46
         with self.say("With no friction, the energy never changes. So the point runs round one closed curve of "
                       "constant energy, again and again.") as tr:
             self.play(FadeIn(levels), FadeIn(tag), run_time=1.5)

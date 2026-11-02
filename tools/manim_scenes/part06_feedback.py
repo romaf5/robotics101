@@ -541,7 +541,7 @@ class Part06(R101Scene):
     # ------------------------------------------------------------------------------------- act 5: the block diagram
     def diagram(self):
         y = -0.2
-        target = T("target", size=30, color=REF_C).move_to([-6.0, y, 0])
+        target = T("target", size=30, color=REF_C).move_to([-5.9, y, 0])     # x >= -6.54 when indicated
         compare = Circle(radius=0.28, color=INK, stroke_width=3).move_to([-4.6, y, 0])
         minus = T("−", size=32).move_to([-4.95, y - 0.55, 0])
         feedback = box("feedback", "spring + damper", width=2.95).move_to([-1.8, y, 0])
@@ -587,16 +587,17 @@ class Part06(R101Scene):
             self.play(ShowPassingFlash(VGroup(w_out.path.copy(), w_back.path.copy()).set_color(EMPH).set_stroke(width=7), time_width=0.5),
                       run_time=max(1.0, tr.get_remaining_duration()))
 
-        rate = T("a thousand times a second", size=32, color=EMPH).move_to([0.2, -1.55, 0])
+        rate = T("hundreds of times a second", size=32, color=EMPH).move_to([0.2, -1.55, 0])   # the Panda: 500
         above = box("planner or", "learned policy", width=2.6).move_to([-5.2, 1.85, 0])
-        w_above = wire([-6.0, above.get_bottom()[1], 0], target.get_top() + 0.1 * UP)
+        w_above = wire([target.get_x(), above.get_bottom()[1], 0], target.get_top() + 0.1 * UP)
         loop = VGroup(*[w.path.copy() for w in (w_error, w_fb, w_torque, w_out, w_back)]).set_color(EMPH).set_stroke(width=7)
-        with self.say("This small loop runs a thousand times a second, underneath everything else in this course. "
-                      "Planners, and later learned policies, only send it targets.") as tr:
+        with self.say("On the arm, this small loop runs hundreds of times a second under the planners and, later, "
+                      "the learned policies: they only send it targets.") as tr:
             self.play(FadeIn(rate), run_time=1.0)
-            self.play(LaggedStart(*[ShowPassingFlash(w, time_width=0.6) for w in loop], lag_ratio=0.35), run_time=3.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 3.6))
+            self.play(LaggedStart(*[ShowPassingFlash(w, time_width=0.6) for w in loop], lag_ratio=0.35), run_time=2.6)
+            self.wait(max(0.1, tr.get_remaining_duration() - 5.0))                      # "under the planners"
             self.play(FadeIn(above), Create(w_above), run_time=1.4)
+            self.wait(max(0.1, tr.get_remaining_duration() - 1.8))                      # "they only send it targets"
             self.play(Indicate(target, color=EMPH, scale_factor=1.2), run_time=1.2)
         self.wait(1.0)
         end_act(self)

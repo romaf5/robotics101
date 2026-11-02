@@ -198,7 +198,7 @@ class Part08(R101Scene):
         names = ["cart position", "pole angle", "cart speed", "pole spin"]
         rows = VGroup(*[VGroup(T(n, size=32), T("× gain", size=30, color=MUTED), T("?", size=40, color=EMPH))
                         .arrange(RIGHT, buff=0.3) for n in names])
-        rows.arrange(DOWN, buff=0.38, aligned_edge=RIGHT).move_to([3.3, 0.6, 0])
+        rows.arrange(DOWN, buff=0.38, aligned_edge=RIGHT).move_to([3.0, 0.6, 0])   # the question under them ends at 6.45
         question = T("Who chooses the four gains?", size=40, color=LIT_C).next_to(rows, DOWN, buff=0.7)
         with self.say("To keep it up, the motor must react to four numbers: where the cart is, how far the pole "
                       "leans, and how fast each is changing. That takes four gains. In part six we tuned two by hand. "
@@ -460,7 +460,7 @@ class Part08(R101Scene):
         recipe = VGroup(*[T(text, size=30) for text in ("1   linearise along the plan", "2   backward recursion",
                                                         "3   roll out on the real system")])
         recipe.arrange(DOWN, buff=0.35, aligned_edge=LEFT)
-        fit(recipe, 4.3).move_to([4.0, 2.2, 0])
+        fit(recipe, 4.3).move_to([3.9, 2.2, 0])                # its loop arrow ends at x = 6.49
         with self.say("To swing up from there, plan a whole trajectory. Start with any plan, even doing nothing. "
                       "Linearise the dynamics along it, step by step, run the same backward recursion, and roll the "
                       "result out on the real system.") as tr:

@@ -421,7 +421,7 @@ class Part04(R101Scene):
         goal = at(base, TARGET_IN, s)
         mark = target_mark(goal)
         mark_tag = label("target", size=28, color=X_C).next_to(mark, UP, buff=0.2)
-        rows = self.step_list(3.6, 1.6)
+        rows = self.step_list(3.4, 1.6)                     # the first row ends at x = 6.42
         count = VGroup(T("step", size=32, color=MUTED), Integer(0, font_size=48))
         error = VGroup(T("error", size=32, color=MUTED), DecimalNumber(IN_E[0], num_decimal_places=2, font_size=48, color=X_C),
                        T("m", size=32, color=MUTED))
@@ -581,7 +581,7 @@ class Part04(R101Scene):
         n_hand[0].move_to([3.9, 1.5, 0])
         n_hand[1].next_to(n_hand[0], DOWN, buff=0.2)
         n_joints[1].next_to(grid, UP, buff=0.2)
-        n_hand[2].next_to(grid, RIGHT, buff=0.25)
+        n_hand[2].next_to(grid, RIGHT, buff=0.15)           # ends at x = 6.50
         j_tag = MathTex("J", "=", font_size=48).next_to(grid, LEFT, buff=0.25)
         with self.say("The same loop drives a real arm. The Panda has seven joints, and its hand has a position "
                       "and an orientation: six numbers. So the Jacobian has six rows and seven columns, and the "

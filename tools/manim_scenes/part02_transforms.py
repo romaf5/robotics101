@@ -132,7 +132,8 @@ class Part02(R101Scene):
         rob = self.robot(origin + s * proj(T_ROOM_BASE[:3, 3]), s)
         T_room = inv_T(T_ROOM_BASE)                                    # the room frame, seen from the base
         frames = [self.frame_at(rob.at, T, s, name, where, length=0.2) for T, name, where in
-                  [(T_room, "room", (0, -0.35)), (np.eye(4), "base", (0, -0.35)), (T_BASE_CAMERA, "camera", (-0.8, 0.42))]]
+                  [(T_room, "room", (0.3, -0.35)), (np.eye(4), "base", (0, -0.35)), (T_BASE_CAMERA, "camera", (-0.8, 0.42))]]
+        # "room" sits 0.3 right of its frame: under the frame, its box reached x = -6.8, outside the safe area
         rays = [dashed(rob.at(T[:3, 3]), rob.cup.get_center()) for T in (T_room, np.eye(4), T_BASE_CAMERA)]
         rows = VGroup(*[VGroup(T(name, size=30, color=MUTED), T(vec(p), size=38, color=X_C)).arrange(DOWN, buff=0.12)
                         for name, p in [("measured from the room", P_ROOM), ("measured from the base", P_BASE),
@@ -173,7 +174,8 @@ class Part02(R101Scene):
             build = lambda: Arrow(c, tip(i), buff=0, color=AXIS_COLORS[i], stroke_width=7, tip_length=0.28)
             return build() if static else always_redraw(build)
 
-        world = VGroup(Line(c + 1.45 * u * LEFT, c + 1.45 * u * RIGHT), Line(c + 1.2 * u * DOWN, c + 1.45 * u * UP))
+        # the horizontal axis is shorter on the left, where it would cross x = -6.6 (it ends at -6.53)
+        world = VGroup(Line(c + 1.3 * u * LEFT, c + 1.45 * u * RIGHT), Line(c + 1.2 * u * DOWN, c + 1.45 * u * UP))
         world.set_stroke(FAINT, 2)
         circle = DashedVMobject(Circle(radius=u, color=FAINT, stroke_width=2).move_to(c), num_dashes=48)
         names = VGroup(*[T(n, size=30, color=col, slant=ITALIC) for n, col in zip("xy", AXIS_COLORS)])
@@ -212,7 +214,7 @@ class Part02(R101Scene):
             p = tip(i)
             drops.append(VGroup(dashed(p, [p[0], c[1], 0], AXIS_COLORS[i]), dashed(p, [c[0], p[1], 0], AXIS_COLORS[i])))
             tags.append(T(vec(R[:, i]), size=30, color=AXIS_COLORS[i]).next_to(p, side, buff=0.45))
-        tags[1].shift(0.4 * LEFT)                              # clear of the vertical axis line
+        tags[1].shift(0.25 * LEFT)                             # clear of the vertical axis line, and of x = -6.6
         M.set_values(R)
         with self.say("Look at where the tip of the red arrow landed, and write its coordinates down as a column. "
                       "Then do the same for the green arrow.") as tr:
@@ -230,7 +232,9 @@ class Part02(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 5.5))
             self.play(Write(rule), run_time=2)
             self.play(Indicate(M.columns[0], color=AXIS_COLORS[0]), Indicate(tags[0], color=AXIS_COLORS[0]), run_time=1.2)
-            self.play(Indicate(M.columns[1], color=AXIS_COLORS[1]), Indicate(tags[1], color=AXIS_COLORS[1]), run_time=1.2)
+            # the green tag grows less, so that it keeps clear of the vertical axis line and of x = -6.6
+            self.play(Indicate(M.columns[1], color=AXIS_COLORS[1]), Indicate(tags[1], color=AXIS_COLORS[1], scale_factor=1.1),
+                      run_time=1.2)
 
         sym = Matrix([[r"\cos\theta", r"-\sin\theta"], [r"\sin\theta", r"\cos\theta"]], h_buff=2.3,
                      element_to_mobject_config={"font_size": 44}).set_column_colors(*AXIS_COLORS[:2])
@@ -342,14 +346,14 @@ class Part02(R101Scene):
             self.play(FadeIn(worlds[1]), FadeIn(bodies[1]), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration() - 6.0))
             quarter_turns(1)
-        mats = [num_matrix(R, places=0, size=34, colors=AXIS_COLORS, cell=(0.85, 0.55)).move_to([o[0] + 0.3, -2.5, 0])
+        mats = [num_matrix(R, places=0, size=34, colors=AXIS_COLORS, cell=(0.85, 0.55)).move_to([o[0] + 0.3, -2.45, 0])
                 for o, R in zip(stations, finals)]
         neq = MathTex(r"\neq", font_size=72, color=EMPH).move_to((mats[0].get_center() + mats[1].get_center()) / 2)
         with self.say("The two boxes end up in different poses, and the two matrices are different. In three "
                       "dimensions, the order of rotations matters.") as tr:
             self.play(Indicate(bodies[0], scale_factor=1.08, color=INK), Indicate(bodies[1], scale_factor=1.08, color=INK),
                       run_time=1.5)
-            self.play(FadeIn(mats[0], shift=0.2 * UP), FadeIn(mats[1], shift=0.2 * UP), run_time=1.2)
+            self.play(FadeIn(mats[0], shift=0.1 * UP), FadeIn(mats[1], shift=0.1 * UP), run_time=1.2)   # bottom >= -3.46
             self.play(Write(neq), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration() - 0.3))
         end_act(self)
@@ -480,7 +484,8 @@ class Part02(R101Scene):
         axis_row = VGroup(T("axis", size=34, color=MUTED), T(vec(AXIS_XZ), size=36)).arrange(RIGHT, buff=0.4)
         angle_row.move_to([3.6, 1.6, 0])
         axis_row.move_to([3.6, 0.9, 0])
-        q = VGroup(*[T(f"{v:.2f}", size=46) for v in Q_XZ]).arrange(RIGHT, buff=0.45).move_to([3.6, -1.0, 0])
+        # x 0.9..6.3, and at most 6.51 while its Indicate enlarges it
+        q = VGroup(*[T(f"{v:.2f}", size=46) for v in Q_XZ]).arrange(RIGHT, buff=0.35).move_to([3.6, -1.0, 0])
         cos_brace, sin_brace = Brace(q[0], UP, buff=0.15, color=MUTED), Brace(q[1:], DOWN, buff=0.15, color=MUTED)
         cos_tag = label("cos(angle / 2)", size=28, color=INK).next_to(cos_brace, UP, buff=0.12)
         sin_tag = label("sin(angle / 2) × axis", size=28, color=INK).next_to(sin_brace, DOWN, buff=0.12)
@@ -541,7 +546,7 @@ class Part02(R101Scene):
 
     # ------------------------------------------------------------------------------------- act 4: rigid transforms
     def pose(self):
-        o, L = np.array([-5.7, -2.5, 0]), 1.6
+        o, L = np.array([-5.4, -2.5, 0]), 1.6                     # the turning frame keeps to x >= -6.4
         world = triad(np.eye(3), length=L, labels=True).shift(o)
         world.axes.set_opacity(0.35)
         # The moving frame starts on the world triad and is as long, so it sweeps every spot near the letters; they

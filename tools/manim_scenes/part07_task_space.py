@@ -334,7 +334,8 @@ class Part07(R101Scene):
         names = VGroup(*[T(n, size=30, color=MUTED).next_to(tau_m.slots[k], LEFT, buff=1.35) for k, n in
                          enumerate(["shoulder", "elbow"])])
         unit = T("N·m", size=30, color=MUTED).next_to(tau_m, RIGHT, buff=0.25)
-        heading = T("torque  =  lever arm × force", size=32, color=EMPH).next_to(VGroup(names, tau_m, unit), UP, buff=0.5)
+        heading = T("torque  =  lever arm × force", size=32, color=EMPH).next_to(VGroup(names, tau_m, unit), UP, buff=0.3)
+        heading.shift(0.2 * LEFT)                          # inside the safe area: x 0.97..6.53, top y 3.34
         lever_tag = label("lever arm", size=28, color=EMPH).next_to(levers[0].get_center(), LEFT, buff=0.3)
         with self.say("Each joint feels that push as a torque: the force, times its lever arm, which is the "
                       "distance from the joint to the line of the force.") as tr:
@@ -535,7 +536,7 @@ class Part07(R101Scene):
     def contact(self):
         S = 35.0                                           # screen units per metre: the 2 cm ball is drawn to scale
         y_table, r = -2.2, BALL * 35.0
-        columns = [(-5.2, STIFF, "position control", "stiff joint springs", 9, 6),
+        columns = [(-5.1, STIFF, "position control", "stiff joint springs", 9, 6),   # its head, indicated, >= -6.53
                    (-1.6, SOFT, "impedance control", f"soft spring, {K_HAND:.0f} N/m", 5, 3)]
 
         def y_of(z):                                       # height of the tool point (m) -> screen y of the ball's centre
@@ -618,13 +619,16 @@ class Part07(R101Scene):
                       "along the table, gentle against it.") as tr:
             self.play(FadeOut(x_name), run_time=0.3)
             self.play(Write(moral), run_time=1.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 6.5))
+            self.wait(max(0.1, tr.get_remaining_duration() - 9.2))                      # "... into force"
             self.play(Indicate(reads[0], color=INK, scale_factor=1.2), run_time=1.2)
-            self.play(Indicate(reads[1], color=INK, scale_factor=1.2), run_time=1.2)
+            self.play(Indicate(reads[1], color=INK, scale_factor=1.2), run_time=1.2)    # "A soft hand forgives"
             sideways = VGroup(*[Arrow([x - 1.1, -0.45, 0], [x + 1.1, -0.45, 0], buff=0, color=EMPH, stroke_width=5,
                                       tip_length=0.22).add_tip(at_start=True, tip_length=0.22) for x in [-1.6]])
             firm = label("firm along the table", size=28, color=EMPH).next_to(sideways, UP, buff=0.12)
-            self.play(FadeIn(sideways), FadeIn(firm), run_time=1.2)
+            self.wait(max(0.1, tr.get_remaining_duration() - 4.6))                      # "for each direction"
+            self.play(FadeIn(sideways), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))                      # "firm along the table"
+            self.play(FadeIn(firm), run_time=0.8)
             self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(0.8)
         end_act(self)
@@ -665,8 +669,8 @@ class Part07(R101Scene):
         law = MathTex(r"\tau", "=", r"J^{\top} F", "+", "N", r"\,\tau_{0}", font_size=50).move_to([3.2, -0.9, 0])
         law[0].set_color(F_C)
         law_tags = VGroup(T("hold the hand", size=28, color=MUTED), T("swing the elbow", size=28, color=MUTED))
-        law_tags[0].move_to([law[2].get_x() - 0.5, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)
-        law_tags[1].move_to([law[4:].get_x() + 0.7, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)
+        law_tags[0].move_to([law[2].get_x() - 0.6, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)   # 0.34 from the next tag
+        law_tags[1].move_to([law[4:].get_x() + 0.6, law.get_bottom()[1] - 0.5, 0], aligned_edge=UP)   # ends at x = 6.51
         result = T(f"hand moves {1000 * HAND_DRIFT:.0f} mm,  elbow {100 * ELBOW_TRAVEL:.0f} cm", size=30, color=EMPH)
         result.move_to([3.2, -2.8, 0])
         last = len(SWING) - 1
