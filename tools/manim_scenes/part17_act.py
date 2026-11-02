@@ -13,7 +13,7 @@ the policies' plans and rollouts, ACT's posterior and decoder, the stored evalua
 states in words are asserted below.  torch is imported only to hand ACT's encoder and decoder their tensors.
 """
 from style import *
-import torch
+import torch  # only to hand ACT's own encode, decode and sample their tensors (no NumPy-level helper decodes a given z)
 
 from r101.envs.reach2d import GOAL, GOAL_TOL, OBSTACLE, START, Reach2D, rollout
 from r101.envs.tabletop import TASKS, PickPlace
@@ -41,6 +41,15 @@ BC_PATHS = [p for p, s in zip(BC_RUN["paths"], BC_RUN["sides"]) if s == -1][:4] 
            [p for p, s in zip(BC_RUN["paths"], BC_RUN["sides"]) if s == 1][:4]
 BC_FORK = BC(DEMOS["obs"][STEP == 8])                                        # its action at the decision states
 assert abs(BC_FORK[SIDE[STEP == 8] == -1, 0].mean() - BC_FORK[SIDE[STEP == 8] == 1, 0].mean()) < 0.05   # "the average"
+BC_UP = BC_FORK.mean(0)                                                      # its mean action there: straight up
+assert abs(BC_UP[0]) < 0.05 < BC_UP[1]                                       # "straight up"
+BC_WALK = BC_PATHS[0]                                                        # one closed-loop episode, walked on screen
+DECIDE = 8                                                                   # the decision: the state before action 8
+assert abs(BC_WALK[DECIDE, 0] - BC_WALK[0, 0]) < 0.05 < np.abs(BC_WALK[:, 0] - BC_WALK[0, 0]).max()   # stem, then a side
+# the demonstrations' mean first 16 steps on each side: the left plan and the right plan the regressor averages
+SIDE_PLANS = {s: np.mean([DEMOS["obs"][DEMOS["episode"] == e, :2][:H + 1] for e in np.flatnonzero(DEMOS["side"] == s)],
+                         axis=0) for s in (-1, 1)}
+assert SIDE_PLANS[-1][-1, 0] < OBSTACLE[0] - 0.1 and SIDE_PLANS[1][-1, 0] > OBSTACLE[0] + 0.1   # left, right of the disc
 
 
 def open_loop(plan_fn, start=START):
@@ -105,6 +114,16 @@ assert all(p[-1, 0] > OBSTACLE[0] and not hit for (p, hit), s in zip(SWEEP, SWEE
 assert SWEEP[40][1]                                                          # "exactly at zero ... it hits the disc"
 assert ACT_M["success"] == 0.95 and 0.55 <= ACT_M["zero_z"]["success"] <= 0.65   # "95 in 100"; "about three in five"
 assert ACT_M["collapsed"]["collision"] >= 0.95 and ACT_M["collapsed"]["kl"] < 0.001  # beta 10: "carries nothing", collides
+# where the decoder's plans from the start end, for the left codes' mean, z = 0 and the right codes' mean (stored)
+ENDS = {beta: [np.array([m["posterior"][k]["end_x"], m["posterior"][k]["end_y"]]) for k in
+               ("decode_left", "decode_zero", "decode_right")] for beta, m in (("small", ACT_M), ("ten", ACT_M["collapsed"]))}
+assert all(ACT_M["collapsed"]["posterior"][k]["collided"] for k in ("decode_left", "decode_zero", "decode_right"))
+assert np.ptp(np.array(ENDS["ten"]), axis=0).max() < 0.01                    # "the code carries nothing": one end point
+S_LEFT, S_RIGHT = ALONG[ALONG_SIDE == -1].mean(), ALONG[ALONG_SIDE == 1].mean()   # the sides' mean codes along u
+# five draws from the prior, along u, for the picture: a typical sequence (seed 1; seed 0's has draws within 0.2 of
+# zero, the rare near-boundary draws behind the 5 collisions in 100 that the number on screen shows)
+DRAWS = np.clip(np.random.default_rng(1).normal(size=5), -1.9, 1.9)
+assert {np.sign(d) for d in DRAWS} == {-1.0, 1.0} and np.abs(DRAWS).min() > 0.2   # "picks a side each time"
 
 # ---- Act 3: temporal ensembling with a fresh z every step: the plans covering step 9 of one episode
 ENS = ChunkExecutor(act_chunk_fn(ACT, ACT_NORMS, sample_z=True, seed=7), H, mode="ensemble")
@@ -120,6 +139,44 @@ AT9_PATHS = [ENS_PATH[m] + 0.05 * np.cumsum(np.clip(p, -1, 1), axis=0) for m, p 
 AT9_RIGHT = [q[-1, 0] > OBSTACLE[0] for q in AT9_PATHS]
 assert 0 < sum(AT9_RIGHT) < len(AT9_RIGHT) and ENS_INFO["collided"]          # "some go left, some go right"
 assert ACT_M["ensemble"]["success"] < 1 / 3                                  # "under a third"
+
+
+class HeldZ:
+    """A chunk function: z ~ N(0, I) drawn once per episode (new_episode) and used for every plan of it."""
+
+    def __init__(self, seed):
+        self.generator = torch.Generator().manual_seed(seed)
+        self.new_episode()
+
+    def new_episode(self):
+        self.z = torch.randn(1, ACT.latent_dim, generator=self.generator)
+
+    def __call__(self, obs):
+        x = torch.as_tensor(ACT_NORMS["obs"](np.atleast_2d(obs)))
+        return ACT_NORMS["act"].inverse(ACT.sample(x, self.z).numpy()[0])
+
+
+class HeldZExecutor(ChunkExecutor):
+    def reset(self):
+        super().reset()
+        self.policy_chunk_fn.new_episode()
+
+
+HELD = rollout(HeldZExecutor(HeldZ(12345), H, mode="ensemble"), 100, seed=12345)   # the notebook's control, 17.4
+assert HELD["success"] == 0.93 and min(np.mean(HELD["sides"] == s) for s in (-1, 1)) > 0.2   # "ninety-three"
+assert ACT_M["ensemble"]["success"] == 0.29                                  # "falls ... to twenty-nine"
+# one ensembled episode from the start with z held, and the plans covering its step 9
+_held = HeldZExecutor(HeldZ(7), H, mode="ensemble")
+_env = Reach2D(); _obs = _env.reset(start=START)
+HELD_PATH, _done = [_env.pos.copy()], False
+while not _done:
+    _obs, _, _done, HELD_INFO = _env.step(_held(_obs))
+    HELD_PATH.append(_env.pos.copy())
+    if _held.t == 9:
+        _at9 = list(_held.plans)
+HELD_PATH = np.array(HELD_PATH)
+HELD_AT9 = [(m, HELD_PATH[m] + 0.05 * np.cumsum(np.clip(p, -1, 1), axis=0)) for m, p in _at9]
+assert HELD_INFO["success"] and len({q[-1, 0] > OBSTACLE[0] for _, q in HELD_AT9}) == 1   # "the plans agree"
 WEIGHTS = np.exp(-0.01 * np.arange(5))                                       # the paper's k = 0.01, five plans
 
 # ---- Act 4: pick-and-place, stored evaluations on 100 held-out layouts, and one layout played by both policies
@@ -129,29 +186,45 @@ PICK_ROWS = [("cloning", PBC_M), ("ACT, 8 of 16", PICK_M), ("regressor,\n8 of 16
              ("regressor,\nevery step", PICK_M["chunk_mlp"]["replan_every_step"])]
 assert PBC_M["stalled"] >= 0.5 * (1 - PBC_M["success"])                      # "fails mostly by stalling"
 assert PICK_M["stalled"] == 0 and PICK_M["chunk_mlp"]["execute_8"]["stalled"] == 0   # "never stalls"; "neither does"
-assert PICK_M["chunk_mlp"]["replan_every_step"]["stalled"] == 1.0            # "stalls in every episode"
+assert PICK_M["chunk_mlp"]["replan_every_step"]["stalled"] >= 0.95           # "stalls in nearly every episode"
 assert PICK_M["collapsed"]["execute_8"]["success"] >= PICK_M["success"] > PBC_M["success"]   # "at least as well"; "more often"
 assert PICK_M["action_change"] > PBC_M["action_change"]                      # "its motion is jerkier"
+# cloning's recipe on eight training seeds (pick_bc_curve.pt), and the collapsed ACT's three (pick_act.pt): the spreads
+BC8 = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]["more_seeds_300"]
+CURVE = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
+BC_CHANGE = CURVE["action_change"][CURVE["sizes"].index(300)]                # cloning's action change, seeds 0, 1, 2
+COLLAPSED8 = PICK_M["collapsed"]["seed_runs"]["execute_8"]["success"]        # the collapsed ACT, 8 of 16, seeds 0, 1, 2
+assert len(BC8["success"]) == 8 and PBC_M["success"] in BC8["success"] and PBC_M["stalled"] in BC8["stalled"]
+assert PICK_M["success"] >= max(BC8["success"]) and PICK_M["success"] > np.median(BC8["success"])  # "more often than
+assert min(COLLAPSED8) >= PICK_M["success"]                                  # cloning usually does"; "at least as well"
+assert min(s / max(0.01, 1 - v) for s, v in zip(BC8["stalled"], BC8["success"])) > 0.5   # "fails mostly by stalling"
+assert PICK_M["action_change"] > max(BC_CHANGE)                              # "jerkier", on every seed stored
 
 
-def pick_final_frame(policy):
-    """The last frame (cropped round the table) of layout 13 of the evaluation, played by policy, and how it ended."""
+def pick_play(policy, every):
+    """Layout 13 of the evaluation, played by policy: frames (cropped round the table) every `every` steps and at
+    the end, the commanded grip at every step, and how it ended."""
     env = PickPlace()
     obs = env.reset(seed=int(eval_seeds(100, 12345)[13]), task=TASKS[13 % 6])
     if hasattr(policy, "reset"):
         policy.reset()
-    done = False
+    frames, grip, done = [env.render("front", 640, 480)[150:430, 180:460]], [], False
     while not done:
-        obs, _, done, info = env.step(policy(pick_features(obs)))
-    return env.render("front", 640, 480)[150:430, 180:460], info
+        action = np.asarray(policy(pick_features(obs)), dtype=float)
+        grip.append(action[3])
+        obs, _, done, info = env.step(action)
+        if env.steps % every == 0 or done:
+            frames.append(env.render("front", 640, 480)[150:430, 180:460])
+    return frames, np.array(grip), info, obs["instruction"]
 
 
 PICK_BC, PICK_BC_MODEL, *_ = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
 PICK_ACT, PICK_NORMS, _, _ = load_act(hub.require("pick_act.pt"), device="cpu")
-IMG_BC, INFO_BC = pick_final_frame(PICK_BC)
-IMG_ACT, INFO_ACT = pick_final_frame(ChunkExecutor(act_chunk_fn(PICK_ACT, PICK_NORMS, sample_z=True, seed=0), H,
-                                                   mode="receding", execute=8))
+FRAMES_BC, GRIP_BC, INFO_BC, TASK_WORDS = pick_play(PICK_BC, 8)
+FRAMES_ACT, GRIP_ACT, INFO_ACT, _ = pick_play(ChunkExecutor(act_chunk_fn(PICK_ACT, PICK_NORMS, sample_z=True, seed=0),
+                                                            H, mode="receding", execute=8), 4)
 assert INFO_BC["reason"] == "time limit" and INFO_ACT["success"]
+assert GRIP_BC.max() < 0 < GRIP_ACT.max()                                    # cloning "never closes"; ACT closes
 PARAMS_RATIO = PICK_M["n_parameters"] / PBC_M["n_parameters"]
 assert PICK_M["n_parameters"] == sum(p.numel() for p in PICK_ACT.parameters())
 assert PBC_M["n_parameters"] == sum(p.numel() for p in PICK_BC_MODEL.parameters())
@@ -194,6 +267,29 @@ def words(n):
     return f"{n:.2f}"
 
 
+def until(tr, phrase, lead=0.0):
+    """Seconds from now until about when `phrase` starts in the line being spoken (estimated by its share of the
+    spoken text's characters), less `lead`; negative if that moment has passed."""
+    text = tr.data["input_text"]
+    return tr.duration * text.index(phrase) / len(text) - lead - (tr.duration - tr.get_remaining_duration())
+
+
+def cue(scene, tr, phrase, lead=0.0):
+    """Wait until about when `phrase` starts in the line being spoken, less `lead` seconds (at once if passed)."""
+    scene.wait(max(0.05, until(tr, phrase, lead)))
+
+
+def walker(path, color=X_C, width=4, upto=None):
+    """build(alpha) for rebuild: the trail of `path` (positions) walked up to alpha, and a dot at its head; `upto`
+    (start, end) indices restrict the walk to that stretch, the trail before it drawn in full."""
+    a, b = upto if upto is not None else (0, len(path) - 1)
+
+    def build(alpha):
+        k = max(1, a + int(round(alpha * (b - a))))
+        return VGroup(polyline(path[:k + 1], color, width), Dot(at(path[k]), radius=0.1, color=color))
+    return build
+
+
 class Part17(R101Scene):
     def construct(self):
         title_card(self, 17)
@@ -203,32 +299,54 @@ class Part17(R101Scene):
         self.execution()
         self.pick_place()
         end_act(self)
-        with self.say("A chunk commits to a plan. That cures hesitation, and at a fork it needs a sampled latent to "
-                      "choose the way.") as tr:
+        with self.say("A chunk commits to a plan. Executing plans removed the stall here, and at a fork, a chunk "
+                      "needs a sampled latent to choose the way.") as tr:
             takeaway(self, "Chunks commit; at a fork, a sampled latent picks the way.", keep=[self.header],
                      hold=max(2.0, tr.duration - 1.2))
-        with self.say("Like cloning, a chunk policy is one network from what the robot senses to what it commands. "
-                      "Next, diffusion and flow policies represent many answers another way."):
+        with self.say("Like cloning, a chunk policy here is handed the simulator's state; a camera comes in part "
+                      "nineteen. Next, diffusion and flow policies represent many answers another way."):
             loop_outro(self, 17)
 
     # ------------------------------------------------------------------------------------- hook
     def hook(self):
-        steps = VGroup(*[Square(side_length=0.42).set_stroke(LEARN_C, 3) for _ in range(16)]).arrange(RIGHT, buff=0.08)
-        steps.move_to([0, 0.3, 0])
-        one = steps[0].copy().move_to([0, 1.6, 0])
-        one_tag = T("one action", size=30, color=MUTED).next_to(one, RIGHT, buff=0.4)
-        chunk_tag = T("a chunk of sixteen", size=30, color=MUTED).next_to(steps, DOWN, buff=0.35)
+        slots = VGroup(*[Square(side_length=0.42).set_stroke(FAINT, 2) for _ in range(16)]).arrange(RIGHT, buff=0.08)
+        slots.move_to([0, 0.3, 0])
+        steps = VGroup(*[Square(side_length=0.42).set_stroke(LEARN_C, 3).set_fill(LEARN_C, 0.3).move_to(s)
+                         for s in slots])
+        one = steps[0].copy()
+        one_tag = T("one action, then look again", size=30, color=MUTED).next_to(slots, UP, buff=0.5)
+        chunk_tag = T("a chunk of sixteen, run without looking", size=30, color=MUTED).next_to(slots, UP, buff=0.5)
+        runner = Triangle(color=EMPH).set_fill(EMPH, 1).scale(0.12).next_to(slots[0], DOWN, buff=0.15)
         question = T("Why plan sixteen steps at once?", size=40, color=LIT_C).move_to([0, -2.0, 0])
-        with self.say("A robot that copies a person usually decides one step at a time. The policy called ACT "
-                      "decides a whole stretch of motion at once, a chunk of sixteen steps, and runs it before it "
-                      "looks again.") as tr:
-            self.play(FadeIn(one), FadeIn(one_tag), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 5.0))
-            self.play(LaggedStart(*[FadeIn(s, shift=0.1 * RIGHT) for s in steps], lag_ratio=0.15), run_time=3)
-            self.play(FadeIn(chunk_tag), run_time=0.8)
+        with self.say("A robot that copies a person usually decides one step at a time.") as tr:
+            self.play(FadeIn(slots), FadeIn(one), FadeIn(one_tag), run_time=0.8)
+            done = VGroup()
+            for k in range(1, 16):                                   # one decision per step: the action box hops on
+                if tr.get_remaining_duration() < 0.6:
+                    break
+                ghost = one.copy().set_fill(LEARN_C, 0.1).set_stroke(opacity=0.35)
+                done.add(ghost)
+                self.add(ghost)
+                self.play(one.animate.move_to(slots[k]), run_time=0.3)
+                self.play(Indicate(one, color=LEARN_C, scale_factor=1.25), run_time=0.3)
+        with self.say("The policy called ACT decides a whole stretch of motion at once, a chunk of sixteen steps, "
+                      "and runs it before it looks again.") as tr:
+            self.play(FadeOut(one), FadeOut(done), FadeOut(one_tag), run_time=0.6)
+            cue(self, tr, "a whole stretch", lead=0.3)
+            self.play(LaggedStart(*[FadeIn(s, shift=0.1 * RIGHT) for s in steps], lag_ratio=0.08), run_time=1.5)
+            self.play(FadeIn(chunk_tag), FadeIn(runner), run_time=0.6)
+            cue(self, tr, "and runs it")
+            self.play(runner.animate.next_to(slots[-1], DOWN, buff=0.15), rate_func=linear,
+                      run_time=max(1.0, tr.get_remaining_duration() - 0.1))
         with self.say("Why commit to a plan? And what happens when the demonstrations show two different ways to do "
                       "the task?") as tr:
             self.play(Write(question), run_time=1.5)
+            two_ways = VGroup(Line([0, -1.45, 0], [0, -1.05, 0]),
+                              ArcBetweenPoints([0, -1.05, 0], [-0.9, -0.45, 0], angle=-PI / 3),
+                              ArcBetweenPoints([0, -1.05, 0], [0.9, -0.45, 0], angle=PI / 3)).set_stroke(REF_C, 4)
+            cue(self, tr, "two different ways", lead=0.3)
+            self.play(Create(two_ways[0]), run_time=0.4)
+            self.play(Create(two_ways[1]), Create(two_ways[2]), run_time=1.0)
             self.wait(max(0.1, tr.get_remaining_duration()))
         end_act(self)
 
@@ -237,7 +355,9 @@ class Part17(R101Scene):
         board = arena()
         demos = VGroup(*[polyline(p, REF_C, 2, 0.7) for p in DEMO_PATHS])
         stem = Brace(VGroup(Dot(at([0.42, START[1]])), Dot(at([0.42, 0.28]))), LEFT, color=MUTED)
-        stem_tag = label("shared stem", size=26).next_to(stem, LEFT, buff=0.1)
+        stem_tag = VGroup(label("shared", size=26), label("stem", size=26)).arrange(DOWN, buff=0.08, aligned_edge=RIGHT)
+        stem_tag.next_to(stem, LEFT, buff=0.1)
+        assert stem_tag.get_left()[0] > board[0].get_left()[0] + 0.1    # inside the square, clear of its border
         fork = Dot(at([0.5, 0.28]), radius=0.08, color=EMPH)
         fork_tag = label("fork", size=26, color=EMPH).next_to(fork, RIGHT, buff=0.25)
         demo_key = VGroup(Line(ORIGIN, 0.5 * RIGHT).set_stroke(REF_C, 3), T("demonstrations", size=28, color=MUTED))
@@ -246,48 +366,76 @@ class Part17(R101Scene):
                       "Half the demonstrations pass on the left, half on the right, and on the shared stem nothing "
                       "tells which way they will turn.") as tr:
             self.play(FadeIn(board), run_time=1.0)
-            self.play(LaggedStart(*[Create(d) for d in demos], lag_ratio=0.08), FadeIn(demo_key), run_time=4)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.2))
-            self.play(GrowFromCenter(stem), FadeIn(stem_tag), FadeIn(fork), FadeIn(fork_tag), run_time=1.2)
-            self.wait(1.0)
+            point = VGroup(polyline(DEMO_PATHS[0][:2], X_C, 4), Dot(at(DEMO_PATHS[0][0]), radius=0.1, color=X_C))
+            self.add(point)                                           # a point climbs to the goal, round the disc
+            self.play(rebuild(point, walker(DEMO_PATHS[0], X_C, 4), rate_func=linear),
+                      run_time=max(1.5, until(tr, "Half the demonstrations", 0.6)))
+            self.play(FadeOut(point), run_time=0.4)
+            self.play(LaggedStart(*[Create(d) for d in demos[:10]], lag_ratio=0.1), FadeIn(demo_key),
+                      run_time=max(1.5, until(tr, "half on the right", 0.2)))
+            self.play(LaggedStart(*[Create(d) for d in demos[10:]], lag_ratio=0.1),
+                      run_time=max(1.5, until(tr, "and on the shared stem", 0.2)))
+            self.play(GrowFromCenter(stem), FadeIn(stem_tag), run_time=1.0)
+            self.play(FadeIn(fork), FadeIn(fork_tag), Indicate(stem, color=EMPH), run_time=1.2)
+            self.play(Indicate(fork, color=EMPH, scale_factor=1.6), run_time=max(0.8, tr.get_remaining_duration()))
 
         bc = VGroup(*[polyline(p, LEARN_C, 3) for p in BC_PATHS])
         bc_key = VGroup(Line(ORIGIN, 0.5 * RIGHT).set_stroke(LEARN_C, 4), T("one action per step", size=28))
         bc_key.arrange(RIGHT, buff=0.2).next_to(demo_key, DOWN, buff=0.35, aligned_edge=LEFT)
         bc_rate = T(f"success {words(BC_RUN['success'])}", size=34, color=LEARN_C).next_to(bc_key, DOWN, buff=0.3,
                                                                                          aligned_edge=LEFT)
+        bc_walk = VGroup(polyline(BC_WALK[:2], LEARN_C, 4), Dot(at(BC_WALK[0]), radius=0.1, color=LEARN_C))
+        up = Arrow(at(BC_WALK[DECIDE]), at(BC_WALK[DECIDE] + 0.6 * BC_UP), buff=0, color=LEARN_C, stroke_width=5,
+                   max_tip_length_to_length_ratio=0.3)
+        up_tag = VGroup(label("arrow: its prediction at the fork,", size=26, color=LEARN_C),
+                        label("the average of the two sides", size=26, color=LEARN_C)).arrange(DOWN, buff=0.1,
+                                                                                               aligned_edge=LEFT)
+        up_tag.next_to(bc_key, DOWN, buff=0.35, aligned_edge=LEFT)
         with self.say("A policy that predicts one action at a time still gets through. At the fork it predicts the "
                       "average, straight up, but it acts again at the next step, a tiny offset tips it to one side, "
                       "and feedback carries it round.") as tr:
             self.play(demos.animate.set_stroke(opacity=0.25), FadeIn(bc_key), run_time=1.0)
-            self.play(Indicate(fork, color=EMPH, scale_factor=1.8), run_time=1.5)
-            self.wait(max(0.1, tr.get_remaining_duration() - 5.0))
-            self.play(LaggedStart(*[Create(p) for p in bc], lag_ratio=0.1), run_time=3.5)
+            self.add(bc_walk)
+            self.play(rebuild(bc_walk, walker(BC_WALK, LEARN_C, 4, (0, DECIDE)), rate_func=linear), run_time=1.8)
+            cue(self, tr, "At the fork", lead=0.3)
+            self.play(GrowArrow(up), FadeIn(up_tag), Indicate(fork, color=EMPH, scale_factor=1.6), run_time=1.0)
+            cue(self, tr, "but it acts again")
+            self.play(FadeOut(up), FadeOut(up_tag), run_time=0.4)
+            self.play(rebuild(bc_walk, walker(BC_WALK, LEARN_C, 4, (DECIDE, len(BC_WALK) - 1)), rate_func=rush_into),
+                      run_time=max(1.5, tr.get_remaining_duration() - 2.6))
+            self.play(LaggedStart(*[Create(p) for p in bc[1:]], lag_ratio=0.1), bc_walk[1].animate.set_opacity(0),
+                      run_time=1.5)
             self.play(FadeIn(bc_rate), run_time=0.8)
 
         plan = dotted(FIRST_PLAN, LEARN_C, radius=0.05)
         agent = Dot(at(START), radius=0.1, color=X_C)
-        trail = polyline(CHUNK_PATH[:2], X_C, 4)
         chunk_key = VGroup(VGroup(*[Dot(radius=0.05, color=LEARN_C) for _ in range(4)]).arrange(RIGHT, buff=0.08),
                            T("one 16-step plan", size=28))
         chunk_key.arrange(RIGHT, buff=0.2).move_to(bc_key, aligned_edge=LEFT)
         hit = crash(CHUNK_PATH[-1])
-
-        def walk(alpha):
-            k = 1 + int(round(alpha * (len(CHUNK_PATH) - 2)))
-            return VGroup(polyline(CHUNK_PATH[:k + 1], X_C, 4), Dot(at(CHUNK_PATH[k]), radius=0.1, color=X_C))
-
-        runner = VGroup(trail, agent)
+        sides = VGroup(dotted(SIDE_PLANS[-1], REF_C, radius=0.04), dotted(SIDE_PLANS[1], REF_C, radius=0.04))
+        side_tags = VGroup(VGroup(*[Dot(radius=0.04, color=REF_C) for _ in range(4)]).arrange(RIGHT, buff=0.08),
+                           T("the left plan and the right plan,", size=28),
+                           T("as demonstrated", size=28))
+        side_tags[1].next_to(side_tags[0], RIGHT, buff=0.2)
+        side_tags[2].next_to(side_tags[1], DOWN, buff=0.1, aligned_edge=LEFT)
+        side_tags.next_to(chunk_key, DOWN, buff=0.35, aligned_edge=LEFT)
+        runner = VGroup(polyline(CHUNK_PATH[:2], X_C, 4), agent)
         with self.say("Now let the same kind of network predict sixteen actions at once, trained by regression, and "
                       "run them without looking. The plan made at the start has to cover the fork. It is neither "
                       "the left plan nor the right one, but a plan between them, straight into the disc.") as tr:
-            self.play(FadeOut(bc), FadeOut(bc_rate), FadeOut(bc_key), run_time=1.0)
+            self.play(FadeOut(bc[1:]), FadeOut(bc_walk), FadeOut(bc_rate), FadeOut(bc_key), run_time=1.0)
             self.play(FadeIn(chunk_key), FadeIn(agent), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration() - 7.0))
             self.play(LaggedStart(*[FadeIn(d, scale=0.5) for d in plan], lag_ratio=0.1), run_time=2.0)
-            self.remove(agent)
+            cue(self, tr, "The plan made at the start", lead=0.2)
+            self.play(Indicate(fork, color=EMPH, scale_factor=1.8), Indicate(VGroup(*plan[DECIDE - 1:DECIDE + 3]),
+                                                                             color=EMPH), run_time=1.5)
+            cue(self, tr, "It is neither", lead=0.2)
+            self.play(FadeIn(side_tags), LaggedStart(FadeIn(sides[0]), FadeIn(sides[1]), lag_ratio=0.5), run_time=1.5)
+            cue(self, tr, "but a plan between them", lead=0.2)
             self.add(runner)
-            self.play(rebuild(runner, walk, rate_func=linear), run_time=3.0)
+            self.play(rebuild(runner, walker(CHUNK_PATH, X_C, 4), rate_func=linear),
+                      run_time=max(1.5, tr.get_remaining_duration() - 0.7))
             self.play(Create(hit), run_time=0.6)
 
         chart = self.horizon_chart()
@@ -298,11 +446,16 @@ class Part17(R101Scene):
         with self.say("Trained on one side only, the same network succeeds every time. So the trouble is the two "
                       "ways, and it grows with the chunk: no collisions with one step, almost all of them with "
                       "sixteen.") as tr:
-            self.play(FadeIn(one_side), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.5))
+            self.play(FadeOut(sides), FadeOut(side_tags), run_time=0.4)
+            self.play(FadeIn(one_side), run_time=0.8)
+            cue(self, tr, "So the trouble", lead=0.2)
+            self.play(demos.animate.set_stroke(opacity=0.8), run_time=0.8)          # the two ways
+            self.play(demos.animate.set_stroke(opacity=0.25), run_time=0.6)
+            cue(self, tr, "and it grows", lead=0.2)
             self.play(FadeIn(chart.frame), run_time=0.8)
             self.play(LaggedStart(*[GrowFromEdge(b, DOWN) for b in chart.bars], lag_ratio=0.25),
-                      LaggedStart(*[FadeIn(v) for v in chart.values], lag_ratio=0.25), run_time=3.0)
+                      LaggedStart(*[FadeIn(v) for v in chart.values], lag_ratio=0.25),
+                      run_time=max(2.0, tr.get_remaining_duration() - 0.1))
         self.wait(1.0)
         end_act(self)
 
@@ -343,22 +496,41 @@ class Part17(R101Scene):
         prior = MathTex(r"z \sim \mathcal N(0, I)", font_size=44, color=LEARN_C).move_to([0.8, -1.7, 0])
         pull = Arrow(prior.get_top(), z.get_bottom(), buff=0.15, color=EMPH, stroke_width=3, tip_length=0.2)
         pull_tag = label("a penalty pulls the code here", size=26, color=EMPH).next_to(prior, DOWN, buff=0.25)
+        z_tag = label("latent variable", size=26, color=LEARN_C).next_to(z, UP, buff=0.8)
+        info = Dot(radius=0.09, color=EMPH).move_to(arrows[1].get_start())
         with self.say("ACT fixes this with a latent variable. During training, an encoder reads the demonstrated "
                       "chunk, so it knows which way the demonstrator went, and writes that into a small code, z. The "
                       "decoder predicts the chunk from the observation and z.") as tr:
-            self.play(FadeIn(obs), FadeIn(demo), run_time=1.0)
-            self.play(GrowArrow(arrows[0]), GrowArrow(arrows[1]), FadeIn(enc), run_time=1.2)
-            self.play(GrowArrow(arrows[2]), Write(z), run_time=1.0)
-            self.play(Create(train_only), FadeIn(train_tag), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.6))
+            self.play(Write(z), FadeIn(z_tag), run_time=1.0)
+            cue(self, tr, "During training", lead=0.2)
+            self.play(FadeIn(demo), FadeIn(obs), run_time=0.8)
+            self.play(GrowArrow(arrows[0]), GrowArrow(arrows[1]), FadeIn(enc), Create(train_only), FadeIn(train_tag),
+                      run_time=1.4)
+            cue(self, tr, "so it knows which way", lead=0.2)
+            self.play(FadeIn(info, scale=0.5), run_time=0.3)
+            self.play(MoveAlongPath(info, Line(arrows[1].get_start(), arrows[1].get_end())), Indicate(demo, color=EMPH),
+                      run_time=1.4)
+            self.play(Indicate(enc, color=EMPH), run_time=0.8)
+            cue(self, tr, "and writes that", lead=0.2)
+            self.play(GrowArrow(arrows[2]), FadeOut(z_tag), run_time=0.8)
+            self.play(MoveAlongPath(info, Line(arrows[2].get_start(), arrows[2].get_end())), run_time=0.9)
+            self.play(FadeOut(info, scale=0.5), Indicate(z, color=EMPH), run_time=0.8)
+            cue(self, tr, "decoder predicts", lead=0.6)
             self.play(GrowArrow(arrows[3]), FadeIn(dec), FadeIn(obs2), GrowArrow(arrows[5]), run_time=1.3)
             self.play(GrowArrow(arrows[4]), FadeIn(out), run_time=1.0)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         with self.say("A penalty pulls the code towards a standard normal distribution, so that at test time, with "
                       "no demonstration to read, z can be drawn from it.") as tr:
             self.play(FadeIn(prior), GrowArrow(pull), FadeIn(pull_tag), run_time=1.5)
-            self.wait(max(0.1, tr.get_remaining_duration() - 1.5))
-            self.play(VGroup(train_only, train_tag, enc, demo, obs, arrows[0], arrows[1]).animate.set_opacity(0.3),
+            self.play(Indicate(prior, color=EMPH), run_time=max(0.8, until(tr, "so that at test time", 0.2)))
+            self.play(VGroup(train_only, train_tag, enc, demo, obs, arrows[0], arrows[1]).animate.fade(0.7),
                       run_time=1.2)
+            cue(self, tr, "can be drawn", lead=0.4)
+            draw = Dot(radius=0.09, color=EMPH).move_to(pull.get_start())
+            self.play(FadeIn(draw, scale=0.5), run_time=0.3)
+            self.play(MoveAlongPath(draw, Line(pull.get_start(), pull.get_end())), run_time=0.9)
+            self.play(FadeOut(draw, scale=0.5), Indicate(z, color=EMPH), run_time=0.8)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         end_act(self)
 
         # ---- the codes of the stem rows on the line from left to right, and the sweep of z along it
@@ -382,12 +554,16 @@ class Part17(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 1.0))
             self.play(FadeIn(left_tag), FadeIn(right_tag), FadeIn(sides_tag), run_time=1.0)
 
-        def sweep_view(alpha):
-            k = int(round(alpha * (len(SWEEP_S) - 1)))
+        def view_at(s):
+            """The decoded plan for z = s u (the nearest swept s), its end, and the marker on the line."""
+            k = int(np.argmin(np.abs(SWEEP_S - s)))
             path, hit = SWEEP[k]
             end = Dot(at(path[-1]), radius=0.12 if hit else 0.09, color=EMPH if hit else LEARN_C)
             marker = Triangle(color=EMPH).set_fill(EMPH, 1).scale(0.14).rotate(PI).move_to(line.n2p(SWEEP_S[k]) + 0.95 * UP)
             return VGroup(polyline(path, LEARN_C, 4), end, marker)
+
+        def sweep_view(alpha):
+            return view_at(SWEEP_S[0] + alpha * (SWEEP_S[-1] - SWEEP_S[0]))
 
         view = sweep_view(0.0)
         with self.say("Slide z along that line, and the decoded plan swings from the left way round to the right way "
@@ -403,27 +579,61 @@ class Part17(R101Scene):
                                         ("z drawn for every chunk:", ACT_M["success"]))])
         rows.arrange(DOWN, buff=0.35, aligned_edge=RIGHT).move_to([3.4, 2.1, 0])
         rows_tag = label("success, 100 episodes", size=26).next_to(rows, UP, buff=0.3)
+        zero_path = SWEEP[40][0]
+        zero_walk = VGroup(polyline(zero_path[:2], X_C, 4), Dot(at(zero_path[0]), radius=0.1, color=X_C))
         with self.say("The paper sets z to zero at test time, which suits demonstrations that vary around one way of "
                       "doing a task. At a fork, zero is the boundary, and here it succeeds in only about three runs "
                       "out of five. Drawing a fresh z for every chunk picks a side each time, and succeeds in "
                       "ninety-five runs out of a hundred.") as tr:
-            self.play(Create(stuck), run_time=0.8)
+            self.add(zero_walk)                                       # the point runs the z = 0 plan into the disc
+            self.play(rebuild(zero_walk, walker(zero_path, X_C, 4), rate_func=linear), run_time=2.5)
+            self.play(Create(stuck), run_time=0.6)
+            cue(self, tr, "At a fork", lead=0.2)
+            self.play(Indicate(view[2], color=EMPH, scale_factor=1.6), Indicate(stuck, color=EMPH), run_time=1.2)
+            cue(self, tr, "and here it succeeds", lead=0.2)
             self.play(FadeIn(rows_tag), FadeIn(rows[0]), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 5.5))
-            self.play(FadeOut(stuck), rebuild(view, lambda a: sweep_view(0.5 + 0.3 * a)), run_time=1.0)
-            self.play(rebuild(view, lambda a: sweep_view(0.8 - 0.6 * a)), run_time=1.5)
+            cue(self, tr, "Drawing a fresh", lead=0.2)
+            self.play(FadeOut(stuck), FadeOut(zero_walk), run_time=0.5)
+            for s in DRAWS:                                           # a draw from the prior: a jump, not a slide
+                view.become(view_at(s))
+                self.play(Indicate(view[2], color=EMPH, scale_factor=1.5), run_time=0.7)
+            cue(self, tr, "and succeeds in", lead=0.2)
             self.play(FadeIn(rows[1]), run_time=1.0)
-            self.wait(1.0)
+            self.wait(max(0.1, tr.get_remaining_duration()))
+
+        k_left, k_right = (int(np.argmin(np.abs(SWEEP_S - s))) for s in (S_LEFT, S_RIGHT))
+        small = VGroup(*[polyline(SWEEP[k][0], LEARN_C, 3, 0.8) for k in (k_left, 40, k_right)])
+        small_ends = VGroup(*[Dot(at(SWEEP[k][0][-1]), radius=0.09, color=LEARN_C) for k in (k_left, 40, k_right)])
+        ten_ends = VGroup(*[Dot(at(e), radius=0.09, color=EMPH) for e in ENDS["ten"]])
+        small_tag = VGroup(T("weight 0.01: plans for a left code,", size=28, color=MUTED),
+                           T("for zero and for a right code", size=28, color=MUTED)).arrange(DOWN, buff=0.12)
+        small_tag.move_to([3.4, 2.0, 0])
         beta = VGroup(T("with the paper's weight, 10:", size=28, color=MUTED),
                       T(f"gap between the sides {ACT_M['collapsed']['posterior']['gap']:.3f}", size=28, color=MUTED),
+                      T("every code's plan ends in the disc", size=28, color=MUTED),
                       T(f"collisions {words(ACT_M['collapsed']['collision'])}", size=34, color=EMPH))
-        beta.arrange(DOWN, buff=0.15).move_to([3.4, 0.55, 0])
+        beta.arrange(DOWN, buff=0.15).move_to([3.4, 0.0, 0])
+        # the plain regressor's plan from the start (act 1), which runs into the disc next to where these plans end
+        assert np.linalg.norm(CHUNK_PATH[-1] - ENDS["ten"][1]) < 0.05
+        regressor = VGroup(polyline(CHUNK_PATH[:2], X_C, 4), Dot(at(CHUNK_PATH[0]), radius=0.1, color=X_C))
+        regressor_key = VGroup(Line(ORIGIN, 0.5 * RIGHT).set_stroke(X_C, 4),
+                               T("the plain regressor's plan", size=28, color=MUTED)).arrange(RIGHT, buff=0.2)
+        regressor_key.next_to(beta, DOWN, buff=0.45)
         with self.say("The weight of that penalty matters too. With the paper's weight of ten, the code carries "
                       "nothing, and ACT collides like the plain regressor.") as tr:
-            self.play(FadeOut(VGroup(left_tag, right_tag, sides_tag)), run_time=0.6)
-            self.play(codes.animate.move_to(line.n2p(0) + 0.5 * UP).scale(0.05), FadeIn(beta[:2]), run_time=2.0)
-            self.play(FadeIn(beta[2]), run_time=0.8)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            self.play(FadeOut(VGroup(view, codes, line, line_tag, left_tag, right_tag, sides_tag, rows, rows_tag)),
+                      run_time=0.6)
+            self.play(Create(small), FadeIn(small_ends), FadeIn(small_tag), run_time=1.2)
+            cue(self, tr, "With the paper", lead=0.2)
+            self.play(FadeIn(beta[:2]), small.animate.set_stroke(opacity=0.15), small_tag.animate.set_opacity(0.4),
+                      run_time=0.8)
+            self.play(Transform(small_ends, ten_ends), FadeIn(beta[2]), run_time=1.5)
+            cue(self, tr, "collides like", lead=0.2)
+            self.play(Create(crash(ENDS["ten"][1])), FadeIn(beta[3]), run_time=0.8)
+            self.add(regressor)                                       # the regressor's plan runs into the disc too
+            self.play(FadeIn(regressor_key), rebuild(regressor, walker(CHUNK_PATH, X_C, 4), rate_func=linear),
+                      run_time=max(1.2, tr.get_remaining_duration() - 0.1))
+        self.wait(1.0)
         end_act(self)
 
     # ------------------------------------------------------------------------------------- act 3
@@ -479,72 +689,172 @@ class Part17(R101Scene):
         plans = VGroup(*[polyline(np.vstack([ENS_PATH[m], q]), LEARN_C, 2, 0.8) for (m, _), q in zip(AT9, AT9_PATHS)])
         walked = polyline(ENS_PATH, X_C, 5)
         hit = crash(ENS_PATH[-1])
-        rates = VGroup(*[VGroup(T(name, size=30, color=MUTED), T(words(v), size=40, color=LEARN_C)).arrange(RIGHT, buff=0.4)
-                         for name, v in (("run each plan to its end:", ACT_M["success"]),
-                                         ("plan every step, average:", ACT_M["ensemble"]["success"]))])
-        rates.arrange(DOWN, buff=0.35, aligned_edge=RIGHT).move_to([3.2, 0.6, 0])
-        rates_tag = label("ACT, z drawn per plan: success, 100 episodes", size=26).next_to(rates, UP, buff=0.35)
-        plans_tag = label(f"the {len(AT9)} plans that cover step 9", size=26, color=LEARN_C).move_to([3.2, -1.6, 0])
+        rates = VGroup(*[VGroup(T(name, size=28, color=MUTED), T(words(v), size=40, color=LEARN_C)).arrange(RIGHT, buff=0.4)
+                         for name, v in (("new z per plan, to the end:", ACT_M["success"]),
+                                         ("new z per plan, averaged:", ACT_M["ensemble"]["success"]),
+                                         ("z held per episode, averaged:", HELD["success"]))])
+        rates.arrange(DOWN, buff=0.35, aligned_edge=RIGHT)
+        rates.move_to([3.45, 0.9, 0])
+        assert rates.get_right()[0] <= 6.6 and rates.get_left()[0] > -0.5   # inside the safe area, clear of the arena
+        rates_tag = label("ACT: success, 100 episodes", size=26).next_to(rates, UP, buff=0.35)
+        plans_tag = VGroup(Line(ORIGIN, 0.5 * RIGHT).set_stroke(LEARN_C, 3),
+                           label(f"the {len(AT9)} plans that cover step 9", size=26, color=LEARN_C),
+                           Line(ORIGIN, 0.5 * RIGHT).set_stroke(X_C, 5), label("executed", size=26, color=X_C))
+        plans_tag[1].next_to(plans_tag[0], RIGHT, buff=0.2)
+        plans_tag[2].next_to(plans_tag[0], DOWN, buff=0.35)
+        plans_tag[3].next_to(plans_tag[2], RIGHT, buff=0.2)
+        plans_tag.move_to([3.4, -1.7, 0])
         with self.say("With a fresh z at every step, those plans disagree. Some go left, some go right, and their "
-                      "average goes straight up again. Success falls from ninety-five in a hundred to under a "
-                      "third.") as tr:
+                      "average goes straight up again. Success falls from ninety-five in a hundred to "
+                      "twenty-nine.") as tr:
             self.play(FadeIn(board), run_time=0.8)
             self.play(LaggedStart(*[Create(p) for p in plans], lag_ratio=0.15), FadeIn(plans_tag), run_time=2.5)
+            cue(self, tr, "and their average", lead=0.2)
             self.play(Create(walked), run_time=2.0)
             self.play(Create(hit), run_time=0.6)
-            self.wait(max(0.1, tr.get_remaining_duration() - 2.0))
-            self.play(FadeIn(rates_tag), FadeIn(rates), run_time=1.5)
+            cue(self, tr, "Success falls", lead=0.2)
+            self.play(FadeIn(rates_tag), FadeIn(rates[0]), run_time=1.0)
+            self.play(FadeIn(rates[1]), run_time=max(0.8, tr.get_remaining_duration() - 0.1))
+        held_plans = VGroup(*[polyline(np.vstack([HELD_PATH[m], q]), LEARN_C, 2, 0.8) for m, q in HELD_AT9])
+        held_tag = plans_tag.copy()
+        held_tag[1].become(label(f"z held: the {len(HELD_AT9)} plans at step 9 agree", size=26, color=LEARN_C)
+                           .next_to(held_tag[0], RIGHT, buff=0.2))
+        held_walk = VGroup(polyline(HELD_PATH[:2], X_C, 5), Dot(at(HELD_PATH[0]), radius=0.1, color=X_C))
+        with self.say("Hold one z for the whole episode instead, and the plans agree: ensembling succeeds again, "
+                      "ninety-three times in a hundred.") as tr:
+            self.play(FadeOut(plans), FadeOut(walked), FadeOut(hit), FadeOut(plans_tag), run_time=0.6)
+            self.play(LaggedStart(*[Create(p) for p in held_plans], lag_ratio=0.15), FadeIn(held_tag), run_time=1.6)
+            self.add(held_walk)
+            self.play(rebuild(held_walk, walker(HELD_PATH, X_C, 5), rate_func=linear),
+                      run_time=max(1.5, tr.get_remaining_duration() - 1.2))
+            self.play(FadeIn(rates[2]), run_time=1.0)
         self.wait(1.0)
         end_act(self)
 
     # ------------------------------------------------------------------------------------- act 4
+    def play_frames(self, frames, where, total, trace=None):
+        """Show `frames` (images) one after another at `where`, over `total` seconds; `trace` = (mob, build) is
+        redrawn alongside, build(x) for x frames shown so far.  Returns the image left on screen."""
+        imgs = [ImageMobject(f).set_height(4.4).move_to(where) for f in frames]
+        dt = total / max(1, len(imgs) - 1)
+        current = imgs[0]
+        self.add(current)
+        for k, im in enumerate(imgs[1:], 1):
+            self.remove(current)
+            self.add(im)
+            current = im
+            if trace is not None:
+                self.play(rebuild(trace[0], lambda a, k=k: trace[1](k - 1 + a), rate_func=linear), run_time=dt)
+            else:
+                self.wait(dt)
+        return current
+
     def pick_place(self):
-        imgs = Group()
-        for img, name in ((IMG_BC, "cloning: hovers, never closes"), (IMG_ACT, "ACT: cube in the zone")):
-            im = ImageMobject(img).set_height(4.4)
-            imgs.add(Group(im, T(name, size=28, color=MUTED).next_to(im, DOWN, buff=0.2)))
-        imgs.arrange(RIGHT, buff=0.8).move_to([0, -0.1, 0])
+        left, right = np.array([-3.3, -0.1, 0]), np.array([3.3, -0.1, 0])
+        bc_name = T("cloning (Part 16)", size=28, color=MUTED).move_to(left + 2.55 * DOWN)
+        task = T(f"in the observation: {TASK_WORDS}", size=26, color=MUTED).move_to([0, -3.15, 0])
+        fit(task, 12.6)
+        x0, x1, y0, y1 = 0.9, 6.2, -2.2, 0.8                         # the grip chart: steps 0..200, grip -1..1
+        steps = len(GRIP_BC)
+
+        def gx(t):
+            return x0 + (x1 - x0) * t / 200
+
+        def gy(g):
+            return y0 + (y1 - y0) * (g + 1) / 2
+
+        frame = VGroup(Line([x0, y0, 0], [x1, y0, 0]).set_stroke(MUTED, 2),
+                       Line([x0, y0, 0], [x0, y1, 0]).set_stroke(MUTED, 2),
+                       DashedLine([x0, gy(0), 0], [x1, gy(0), 0], color=EMPH, stroke_width=2),
+                       label("closes above this line", size=26, color=EMPH).move_to([(x0 + x1) / 2, gy(0) + 0.3, 0]),
+                       label("open", size=26).next_to([x0, gy(-1), 0], LEFT, buff=0.15),
+                       label("step", size=26).next_to([x1, y0, 0], DOWN, buff=0.15),
+                       T("cloning's grip command", size=28, color=MUTED).move_to([(x0 + x1) / 2, y1 + 0.55, 0]))
+
+        def grip_trace(x):
+            n = int(np.clip(round(8 * x), 1, steps - 1))
+            return VMobject().set_points_as_corners([[gx(t), gy(GRIP_BC[t]), 0] for t in range(n + 1)]).set_stroke(
+                LEARN_C, 4)
+
+        trace = grip_trace(0)
         with self.say("Back to the arm. On pick and place, the observation names the cube and the zone, so there is "
                       "no hidden fork. Part sixteen's cloned policy fails mostly by stalling: the hand hovers over "
                       "the cube and never closes.") as tr:
-            self.play(FadeIn(imgs[0]), run_time=1.2)
-            self.wait(max(0.1, tr.get_remaining_duration()))
+            first = ImageMobject(FRAMES_BC[0]).set_height(4.4).move_to(left)
+            self.play(FadeIn(first), FadeIn(bc_name), run_time=1.0)
+            cue(self, tr, "the observation names", lead=0.2)
+            self.play(FadeIn(task, shift=0.1 * UP), run_time=0.8)
+            self.play(Indicate(task, color=EMPH, scale_factor=1.05), run_time=1.0)
+            cue(self, tr, "cloned policy fails", lead=0.6)
+            self.play(FadeIn(frame), run_time=0.6)
+            self.remove(first)
+            self.add(trace)
+            bc_img = self.play_frames(FRAMES_BC, left, max(2.0, tr.get_remaining_duration() - 0.1),
+                                      (trace, grip_trace))
 
         chart = self.stall_chart().move_to([0, 0.2, 0])
+        assert chart.get_left()[0] >= -6.6 and chart.get_right()[0] <= 6.6        # inside the safe area
+        act_name = T("ACT, 8 of 16", size=28, color=MUTED).move_to(right + 2.55 * DOWN)
         with self.say("ACT, on the same demonstrations, never stalls. Neither does a plain chunk regressor that "
                       "executes eight steps of each plan, while the same regressor planning a new chunk at every "
-                      "step stalls in every episode. Executing a plan is what cures the stall.") as tr:
-            self.play(FadeIn(imgs[1]), run_time=1.0)
-            self.wait(1.2)
-            self.play(FadeOut(imgs), run_time=0.6)
-            self.play(FadeIn(chart.frame), run_time=0.8)
-            for i in range(4):
-                self.play(GrowFromEdge(chart.bars[i], DOWN), FadeIn(chart.values[i]),
-                          run_time=max(0.8, (tr.get_remaining_duration() - 3.5) / (4 - i) - 0.2))
-            self.play(Indicate(chart.names[2], color=EMPH), Indicate(chart.names[3], color=EMPH), run_time=1.5)
+                      "step stalls in nearly every episode. Executing a plan is what cures the stall.") as tr:
+            self.play(FadeOut(frame), FadeOut(trace), FadeOut(task), FadeIn(act_name), run_time=0.6)
+            act_img = self.play_frames(FRAMES_ACT, right, 3.0)
+            self.wait(0.4)
+            self.play(FadeOut(bc_img), FadeOut(act_img), FadeOut(bc_name), FadeOut(act_name), run_time=0.5)
+            self.play(FadeIn(chart.frame), GrowFromEdge(chart.bars[0], DOWN), FadeIn(chart.values[0]),
+                      GrowFromEdge(chart.bars[1], DOWN), FadeIn(chart.values[1]), run_time=1.0)
+            cue(self, tr, "Neither does", lead=0.2)
+            self.play(GrowFromEdge(chart.bars[2], DOWN), FadeIn(chart.values[2]), Indicate(chart.names[2], color=EMPH),
+                      run_time=1.2)
+            cue(self, tr, "while the same", lead=0.2)
+            self.play(Indicate(chart.names[3], color=EMPH), run_time=1.0)
+            self.play(GrowFromEdge(chart.bars[3], DOWN), FadeIn(chart.values[3]), rate_func=linear,
+                      run_time=max(1.5, until(tr, "Executing a plan", 0.2)))
+            cue(self, tr, "Executing a plan", lead=0.2)
+            self.play(Indicate(VGroup(chart.bars[1], chart.bars[2], chart.values[1], chart.values[2]), color=EMPH),
+                      run_time=1.2)
             self.wait(max(0.1, tr.get_remaining_duration()))
         end_act(self)
 
         rows = [("cloning", PBC_M["success"]), ("ACT", PICK_M["success"]),
                 ("ACT, latent collapsed", PICK_M["collapsed"]["execute_8"]["success"])]
         table = VGroup(*[VGroup(T(n, size=32, color=MUTED), T(words(v), size=40, color=LEARN_C)).arrange(RIGHT, buff=0.5)
-                         for n, v in rows]).arrange(DOWN, buff=0.35, aligned_edge=RIGHT).move_to([-2.6, 0.3, 0])
+                         for n, v in rows])
+        spreads = VGroup(label(f"eight training seeds: {words(min(BC8['success']))} to {words(max(BC8['success']))}",
+                               size=26),
+                         label(f"three training seeds: {words(min(COLLAPSED8))} to {words(max(COLLAPSED8))}", size=26))
+        blocks = VGroup(VGroup(table[0], spreads[0]).arrange(DOWN, buff=0.12, aligned_edge=RIGHT), VGroup(table[1]),
+                        VGroup(table[2], spreads[1]).arrange(DOWN, buff=0.12, aligned_edge=RIGHT))
+        blocks.arrange(DOWN, buff=0.4, aligned_edge=RIGHT).move_to([-3.5, 0.2, 0])   # a row, and its seeds under it
+        assert blocks.get_left()[0] >= -6.6 and blocks.get_right()[0] < 0.4
         table_tag = label("success, 100 held-out layouts", size=26).next_to(table, UP, buff=0.35)
-        terms = VGroup(T(f"{PARAMS_RATIO:.1f} times the parameters", size=30),
+        terms = VGroup(T(f"{PARAMS_RATIO:.1f} times the parameters", size=28),
                        T(f"{PICK_M['train_wall_seconds'] / PBC_M['train_wall_seconds']:.0f} times the training time",
-                         size=30),
-                       T(f"{PICK_M['gradient_steps'] / PBC_M['gradient_steps']:.1f} times the gradient steps", size=30),
-                       T(f"motion {PICK_M['action_change'] / PBC_M['action_change']:.1f} times as jerky", size=30))
-        terms.arrange(DOWN, buff=0.3, aligned_edge=LEFT).move_to([3.4, 0.0, 0])
+                         size=28),
+                       T(f"{PICK_M['gradient_steps'] / PBC_M['gradient_steps']:.1f} times the gradient steps", size=28),
+                       T(f"action change per step {PICK_M['action_change']:.2f},", size=28),
+                       T(f"cloning's {min(BC_CHANGE):.2f} to {max(BC_CHANGE):.2f} on three seeds", size=28))
+        terms.arrange(DOWN, buff=0.28, aligned_edge=LEFT)
+        fit(terms, 5.4)
+        terms.move_to([3.4, 0.0, 0])
         terms_tag = label("ACT against cloning", size=26).next_to(terms, UP, buff=0.35)
         with self.say("And the latent is not what helps here: with the paper's weight, the collapsed ACT does at "
-                      "least as well. ACT also succeeds more often than cloning, but it is a bigger network, trained "
-                      "for longer, and its motion is jerkier.") as tr:
-            self.play(FadeIn(table_tag), FadeIn(table[:2]), run_time=1.0)
-            self.play(FadeIn(table[2]), run_time=0.8)
+                      "least as well. ACT also succeeds more often than cloning usually does, but it is a bigger "
+                      "network, trained for longer, and its motion is jerkier.") as tr:
+            self.play(FadeIn(table_tag), FadeIn(table[1]), run_time=1.0)
+            cue(self, tr, "the collapsed", lead=0.2)
+            self.play(FadeIn(table[2], shift=0.1 * UP), FadeIn(spreads[1], shift=0.1 * UP), run_time=0.8)
             self.play(Indicate(table[2][1], color=EMPH), run_time=1.0)
-            self.wait(max(0.1, tr.get_remaining_duration() - 4.0))
-            self.play(FadeIn(terms_tag), LaggedStart(*[FadeIn(t) for t in terms], lag_ratio=0.4), run_time=3.0)
+            cue(self, tr, "succeeds more often than cloning", lead=0.2)
+            self.play(FadeIn(table[0], shift=0.1 * UP), FadeIn(spreads[0], shift=0.1 * UP), run_time=0.8)
+            cue(self, tr, "a bigger network", lead=0.2)
+            self.play(FadeIn(terms_tag), FadeIn(terms[0]), run_time=0.7)
+            cue(self, tr, "trained for longer", lead=0.2)
+            self.play(FadeIn(terms[1]), FadeIn(terms[2]), run_time=0.7)
+            cue(self, tr, "its motion is jerkier", lead=0.2)
+            self.play(FadeIn(terms[3]), FadeIn(terms[4]), run_time=0.7)
+            self.wait(max(0.1, tr.get_remaining_duration()))
         self.wait(1.0)
 
     def stall_chart(self):
@@ -557,7 +867,10 @@ class Part17(R101Scene):
             v = m["stalled"]
             bars.add(Rectangle(width=w, height=max(hmax * v, 0.02)).set_stroke(width=0).set_fill(EMPH, 0.9)
                      .move_to([x, max(hmax * v, 0.02) / 2, 0]))
-            names.add(VGroup(*[T(part, size=26, color=MUTED) for part in name.split("\n")]).arrange(DOWN, buff=0.1)
+            parts = name.split("\n")
+            if m is PBC_M:                                            # cloning: its eight training seeds
+                parts += ["eight seeds:", f"{words(min(BC8['stalled']))} to {words(max(BC8['stalled']))}"]
+            names.add(VGroup(*[T(part, size=26, color=MUTED) for part in parts]).arrange(DOWN, buff=0.1)
                       .move_to([x, -0.55, 0], aligned_edge=UP).shift(0.3 * UP))
             values.add(T(words(v), size=30).move_to([x, hmax * v + 0.3, 0]))
         title = T("share of episodes that stall", size=30, color=MUTED).move_to([base.get_center()[0], hmax + 0.9, 0])

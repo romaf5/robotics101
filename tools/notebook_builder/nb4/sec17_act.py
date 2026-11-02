@@ -13,15 +13,19 @@ CELLS.append(md(r"""
 
 Part 16 ended on a cloned policy that does most of pick-and-place and then, in most of its failures, **stalls**:
 the hand hangs still a centimetre or two from the cube, gripper open, until the episode times out.
-The policy acts one step at a time, and at the cube, at the moment it should commit to closing the gripper, its
-single predicted action is not decisive enough to carry it on.
+The policy acts one step at a time. Why it hangs there, at the moment it should commit to closing the gripper, was
+not measured; one reading is that its single predicted action is not decisive enough to carry it on.
 
 This Part changes one thing about the policy: instead of the next action, it predicts the next $H$ actions, a
 **chunk**, and executes several of them before it looks again. That is what ACT (Action Chunking with
-Transformers) does, the policy behind the low-cost bimanual robot ALOHA. Chunks fix the stall. They also create a
-new failure, which the 2-D reaching task of Part 16 shows in a picture: when the demonstrations go two ways round
-an obstacle, a chunk predicted by regression is a plan *between* the two ways, straight into the obstacle. ACT's
-answer is a latent variable that picks the plan.
+Transformers) does, the policy behind the low-cost bimanual robot ALOHA. Executing chunks removes the stall
+(17.6 measures it). Chunks also create a new failure, which the 2-D reaching task of Part 16 shows in a picture:
+when the demonstrations go two ways round an obstacle, a chunk predicted by regression is a plan *between* the two
+ways, straight into the obstacle. ACT's answer is a latent variable that picks the plan.
+
+**What the policies see.** Like Part 16's cloned policy, every policy in this Part is handed the simulator's state:
+a short vector of numbers (positions, the goal, on pick-and-place the cube and the zone), not a camera image.
+Policies that see through a camera come in Part 19.
 
 **What you build**
 
@@ -99,16 +103,20 @@ error that is the average; with the absolute error (L1, used later in this Part)
 with two equal clusters can sit anywhere between them. Either way the prediction goes **straight up**, which is
 neither demonstrated action.
 
-Part 16's single-step cloning policy was trained exactly this way, on these demonstrations. Load it, ask it what to
-do at the decision step, and then let it drive.
+Part 16's single-step cloning policy was trained exactly this way, on these demonstrations. Train it again (it
+takes seconds), ask it what to do at the decision step, and then let it drive.
 """))
 
 CELLS.append(code(r"""
-from r101.learn.bc import load_bc
+from r101.learn.bc import bc_train
 
-# Part 16 trained this policy (an MLP, 60 epochs, mean squared error, about 15 s); here its shipped copy is loaded.
-p17_bc, *_, p17_bc_metrics = load_bc(hub.require("reach_bc.pt"), device="cpu")
-print("stored metric: success", p17_bc_metrics["success"])
+torch.set_num_threads(2)
+p17_n = scaled(100, 5)                                                  # evaluation episodes (5 in fast mode)
+print(f"training single-step cloning as Part 16 did (an MLP, {scaled(60, 2)} epochs, mean squared error, "
+      "training seed 1): about 5-15 s on a laptop CPU ...")
+p17_bc, _, _, p17_bc_log = bc_train(p17_demos["obs"], p17_demos["action"], scaled(60, 2), 256, 1e-3, (256, 256),
+                                    "cpu", seed=1, loss="mse")         # the settings of the shipped reach_bc.pt
+print(f"done in {p17_bc_log['seconds']:.0f} s")
 
 print("sideways speed vx, mean over the demonstrations' states of each side, at each step:")
 print("step   demonstrated (left, right)   cloning's prediction there (left, right)")
@@ -118,18 +126,20 @@ for k in (7, 8, 9, 10):
     cloned = [p17_bc(p17_demos["obs"][r])[:, 0].mean() for r in rows]
     print(f"{k:4d}   {shown[0]:+.2f}  {shown[1]:+.2f}                {cloned[0]:+.2f}  {cloned[1]:+.2f}")
 
-p17_bc_run = rollout(p17_bc, scaled(100, 5), seed=12345)              # 100 fresh starts, one action per step
-print(f"closed loop, 100 episodes: success {p17_bc_run['success']:.2f}, collision {p17_bc_run['collision']:.2f}, "
+p17_bc_run = rollout(p17_bc, p17_n, seed=12345)                        # fresh starts, one action per step
+print(f"closed loop, {p17_n} episodes: success {p17_bc_run['success']:.2f}, collision {p17_bc_run['collision']:.2f}, "
       f"left {np.mean(p17_bc_run['sides'] == -1):.2f}, right {np.mean(p17_bc_run['sides'] == 1):.2f}")
 """))
 
 CELLS.append(code(r"""
 fig, ax = plt.subplots(figsize=(4.6, 4.6))
 draw(ax)
+shown = 0
 for side, colour in ((-1, P17_LEFT), (1, P17_RIGHT)):
     paths = [p for p, s in zip(p17_bc_run["paths"], p17_bc_run["sides"]) if s == side][:20]
     draw_paths(ax, paths, color=colour)
-finish(ax, "Single-step cloning, closed loop: 40 episodes")
+    shown += len(paths)
+finish(ax, f"Single-step cloning, closed loop: {shown} episodes")
 plt.show()
 """))
 
@@ -154,7 +164,7 @@ CELLS += quiz_cells("17.1",
     "half on the right, with nothing in the start observation that tells which. A network is trained by mean "
     "squared error to output the whole 2-second trajectory from the start observation, and the robot then executes "
     "that trajectory without looking. What does it do?",
-    ["It drives at the pillar: the loss is lowest for the mean of the two paths",
+    ["It drives at the pillar, because squared error is lowest at the mean of the two paths, which runs through it",
      "It picks one of the two demonstrated paths at random each time it is run, so it succeeds every time",
      "It follows the side that appears slightly more often in the data, since regression picks the most "
      "frequent answer",
@@ -287,16 +297,17 @@ from r101.learn.act import act_train, act_chunk_fn, ChunkExecutor    # sources i
 
 torch.set_num_threads(2)
 P17_H = 16
-print("training a ChunkMLP on both sides (100 epochs): about 10-20 s on a laptop CPU ...")
+p17_epochs = scaled(100, 2)                                             # 2 in fast mode
+print(f"training a ChunkMLP on both sides ({p17_epochs} epochs): about 10-20 s on a laptop CPU ...")
 p17_chunk_mlp, p17_chunk_norms, p17_chunk_log = act_train(
-    p17_demos["obs"], p17_demos["action"], p17_demos["episode"], P17_H, epochs=scaled(100, 2), use_latent=False,
+    p17_demos["obs"], p17_demos["action"], p17_demos["episode"], P17_H, epochs=p17_epochs, use_latent=False,
     device="cpu", seed=0)
 print(f"done in {p17_chunk_log['seconds']:.0f} s; L1 per action number: {p17_chunk_log['recon'][0]:.3f} -> "
       f"{p17_chunk_log['recon'][-1]:.3f} (in units of the actions' standard deviation)")
 
 p17_chunk_plan = act_chunk_fn(p17_chunk_mlp, p17_chunk_norms, sample_z=False)   # obs -> (16, 2) actions
-p17_chunk_run = rollout(ChunkExecutor(p17_chunk_plan, P17_H, mode="receding", execute=16), scaled(100, 5), seed=12345)
-print(f"each plan run open loop, 100 episodes: success {p17_chunk_run['success']:.2f}, "
+p17_chunk_run = rollout(ChunkExecutor(p17_chunk_plan, P17_H, mode="receding", execute=16), p17_n, seed=12345)
+print(f"each plan run open loop, {p17_n} episodes: success {p17_chunk_run['success']:.2f}, "
       f"collision {p17_chunk_run['collision']:.2f}")
 """))
 
@@ -309,13 +320,14 @@ CELLS.append(code(r"""
 from r101.envs.reach2d import collect_reach_demos
 
 p17_left_demos = collect_reach_demos(scaled(200, 10), seed=0, sides=(-1,))   # 200 demonstrations, all on the left
-print("training a ChunkMLP on the left side only: about 10-20 s ...")
+print(f"training a ChunkMLP on {len(p17_left_demos['side'])} demonstrations, all on the left ({p17_epochs} epochs): "
+      "about 10-20 s ...")
 p17_left_mlp, p17_left_norms, _ = act_train(p17_left_demos["obs"], p17_left_demos["action"],
-                                            p17_left_demos["episode"], P17_H, epochs=scaled(100, 2),
+                                            p17_left_demos["episode"], P17_H, epochs=p17_epochs,
                                             use_latent=False, device="cpu", seed=0)
 p17_left_plan = act_chunk_fn(p17_left_mlp, p17_left_norms, sample_z=False)
-p17_left_run = rollout(ChunkExecutor(p17_left_plan, P17_H, mode="receding", execute=16), scaled(100, 5), seed=12345)
-print(f"one side only, open loop, 100 episodes: success {p17_left_run['success']:.2f}, "
+p17_left_run = rollout(ChunkExecutor(p17_left_plan, P17_H, mode="receding", execute=16), p17_n, seed=12345)
+print(f"one side only, open loop, {p17_n} episodes: success {p17_left_run['success']:.2f}, "
       f"collision {p17_left_run['collision']:.2f}")
 """))
 
@@ -376,13 +388,13 @@ chunks (1, 2, 4 and 8 steps, each run open loop to its end).
 """))
 
 CELLS.append(code(r"""
-print("training four more ChunkMLPs (chunks of 1, 2, 4 and 8 steps): about 40-60 s ...")
+print(f"training four more ChunkMLPs (chunks of 1, 2, 4 and 8 steps, {p17_epochs} epochs each): about 40-60 s ...")
 p17_by_h = {}
 for h in (1, 2, 4, 8):
-    model, norms, _ = act_train(p17_demos["obs"], p17_demos["action"], p17_demos["episode"], h, epochs=scaled(100, 2),
+    model, norms, _ = act_train(p17_demos["obs"], p17_demos["action"], p17_demos["episode"], h, epochs=p17_epochs,
                                 use_latent=False, device="cpu", seed=0)
     p17_by_h[h] = rollout(ChunkExecutor(act_chunk_fn(model, norms, sample_z=False), h, mode="receding", execute=h),
-                          scaled(100, 5), seed=12345)
+                          p17_n, seed=12345)
 p17_by_h[16] = p17_chunk_run
 for h, r in p17_by_h.items():
     print(f"chunk of {h:2d}: success {r['success']:.2f}  collision {r['collision']:.2f}")
@@ -392,30 +404,41 @@ hs = list(p17_by_h)
 ax.plot(hs, [p17_by_h[h]["success"] for h in hs], "o-", label="success")
 ax.plot(hs, [p17_by_h[h]["collision"] for h in hs], "s-", color=PALETTE[7], label="collision")
 ax.set_xscale("log", base=2); ax.set_xticks(hs, [str(h) for h in hs]); ax.set_ylim(-0.03, 1.03)
-finish(ax, "Chunk regression on two-sided data, each chunk run open loop", "chunk length H (steps)", "share of 100 episodes")
+finish(ax, "Chunk regression on two-sided data, each chunk run open loop", "chunk length H (steps)",
+       f"share of {p17_n} episodes")
 plt.show()
 """))
 
 CELLS.append(md(r"""
 This is one training seed. The registry that built the checkpoints (`tools/train/nb4.py reach_chunk`) ran the
-same sweep on three seeds; its numbers, from `tools/train/README.md`:
+same sweep on three seeds. The shipped `reach_chunk.pt` holds seed 0's sweep; seeds 1 and 2 are in no shipped
+file, so their values are copied from the registry's record:
 """))
 
 CELLS.append(code(r"""
-# success, open loop, 100 episodes each; measured by tools/train/nb4.py on training seeds 0, 1, 2 (README, "The reaching task")
-p17_sweep_seeds = {1: (1.00, 1.00, 0.99), 2: (0.91, 0.94, 0.94), 4: (0.65, 0.69, 0.83), 8: (0.07, 0.07, 0.06),
-                   16: (0.01, 0.03, 0.00)}
-for h, s in p17_sweep_seeds.items():
-    print(f"chunk of {h:2d}: success on seeds 0, 1, 2 =", "  ".join(f"{v:.2f}" for v in s))
+# success, open loop, 100 episodes each, training seeds 0, 1, 2. Seed 0: read from the shipped reach_chunk.pt.
+# Seeds 1 and 2: recorded values, copied from tools/train/README.md (table "The reaching task", all seeds).
+p17_chunk_file = hub.load_checkpoint("reach_chunk.pt")["metrics"]["by_horizon"]
+p17_sweep_recorded = {1: (1.00, 0.99), 2: (0.94, 0.94), 4: (0.69, 0.83), 8: (0.07, 0.06), 16: (0.03, 0.00)}
+for h, (s1, s2) in p17_sweep_recorded.items():
+    print(f"chunk of {h:2d}: success on training seeds 0, 1, 2 = "
+          f"{p17_chunk_file[str(h)]['success']:.2f}  {s1:.2f}  {s2:.2f}")
+
+p17_after = (p17_t >= 8) & (p17_t < 16)                                 # the decision and the 7 steps after it
+p17_vy = p17_demos["action"][p17_after, 1].mean()                      # both sides together: what regression averages
+print(f"\nupward speed vy over steps 8 to 15, mean of both sides: {p17_vy:.2f}; one step lasts 0.05 s, so an "
+      f"averaged plan climbs about {0.05 * p17_vy:.3f} of the square per step")
+print(f"height of the decision points (mean): {p17_demos['obs'][p17_decide, 1].mean():.2f};  "
+      f"the disc's lowest point: {OBSTACLE[1] - OBSTACLE[2]:.2f}")
 """))
 
 CELLS.append(md(r"""
 **What to notice.** A chunk of one step is single-step cloning, and it succeeds. Collisions grow with the chunk
 length on every seed, and from 8 steps on almost nothing gets through. Why there? Whatever the chunk length, some
 chunk is planned on the stem, at or before the decision, where the regressor must put one plan for two kinds of
-demonstration; that averaged plan climbs straight on (about 0.35 × 0.05 ≈ 0.02 of the square per step, the
-average printed in 17.1) and runs blind for up to $H$ steps. The disc's lowest point is 0.13 above the fork
-(0.41 against 0.28): 4 blind steps stop short of it, 8 reach it. Short chunks give back the feedback, and with it
+demonstration; that averaged plan climbs straight on, about 0.02 of the square per step (the last lines above),
+and runs blind for up to $H$ steps. The disc's lowest point is about 0.14 above the decision points (printed):
+4 blind steps stop short of it, 8 reach it. Short chunks give back the feedback, and with it
 the single-step policy's weakness. **The thing that makes chunks worth having, committing to several steps, is exactly what makes the
 average of two plans fatal.** A chunk policy needs a way to pick one plan.
 """))
@@ -461,10 +484,12 @@ from r101.learn.bc import Normalizer          # act_train above standardises wit
 
 p17_act_settings = {"horizon": 16, "epochs": 40, "beta": 0.01, "d_model": 32}
 if TRAIN:
-    print("training ACT on the reaching task (40 epochs, beta 0.01): about 2-3 minutes on a laptop CPU ...")
+    p17_act_epochs = scaled(40, 2)                                      # 2 in fast mode
+    print(f"training ACT on the reaching task ({p17_act_epochs} epochs, beta 0.01): about 2-3 minutes on a laptop "
+          "CPU for 40 epochs ...")
     torch.set_num_threads(2)
     p17_act, p17_act_norms, p17_act_log = act_train(
-        p17_demos["obs"], p17_demos["action"], p17_demos["episode"], 16, scaled(40, 2), beta=0.01, d_model=32,
+        p17_demos["obs"], p17_demos["action"], p17_demos["episode"], 16, p17_act_epochs, beta=0.01, d_model=32,
         device="cpu", seed=2)
     p17_act_metrics = None                                              # measured below instead
     print(f"done in {p17_act_log['seconds']:.0f} s; final KL {p17_act_log['kl'][-1]:.2f} nats")
@@ -533,11 +558,12 @@ for s in p17_sweep:
         if done:
             break
     p17_sweep_ends.append((s, env.pos[0], hit))
-    ax.plot(*np.array(path).T, color=plt.cm.coolwarm((s + 2) / 4), lw=1.5)
-    ax.plot(*path[-1], "X" if hit else "o", ms=6, color=plt.cm.coolwarm((s + 2) / 4))
+    colour = INK if abs(s) < 1e-9 else plt.cm.coolwarm((s + 2) / 4)       # s = 0 in black: coolwarm's middle is pale
+    ax.plot(*np.array(path).T, color=colour, lw=2.5 if abs(s) < 1e-9 else 1.5)
+    ax.plot(*path[-1], "X" if hit else "o", ms=9 if hit else 6, color=colour, mec=INK, mew=0.8)
 fig.colorbar(plt.cm.ScalarMappable(cmap="coolwarm", norm=plt.Normalize(-2, 2)), ax=ax, label="s, where z = s u",
              shrink=0.8)
-finish(ax, "Plans from the start, z = s u")
+finish(ax, "Plans from the start, z = s u (black: s = 0)")
 plt.show()
 print("s:        ", " ".join(f"{s:+.1f}" for s, _, _ in p17_sweep_ends))
 print("plan ends:", " ".join("  hit" if hit else (" left" if x < 0.5 else "right") for _, x, hit in p17_sweep_ends))
@@ -560,30 +586,36 @@ So what does each test-time choice of $z$ do?
 
 CELLS.append(code(r"""
 p17_act_sampled = rollout(ChunkExecutor(act_chunk_fn(p17_act, p17_act_norms, sample_z=True, seed=12345), 16,
-                                        mode="receding", execute=16), scaled(100, 5), seed=12345)
+                                        mode="receding", execute=16), p17_n, seed=12345)
 p17_act_zero = rollout(ChunkExecutor(act_chunk_fn(p17_act, p17_act_norms, sample_z=False), 16,
-                                     mode="receding", execute=16), scaled(100, 5), seed=12345)
+                                     mode="receding", execute=16), p17_n, seed=12345)
+print(f"plans run open loop, {p17_n} episodes:")
 for name, r in (("z sampled for every chunk", p17_act_sampled), ("z = 0 (the paper's choice)", p17_act_zero)):
     print(f"ACT, {name:27s}: success {r['success']:.2f}  collision {r['collision']:.2f}  "
           f"left {np.mean(r['sides'] == -1):.2f}  right {np.mean(r['sides'] == 1):.2f}")
 
-fig, axes = plt.subplots(1, 2, figsize=(8.4, 4.2))
+fig, axes = plt.subplots(1, 2, figsize=(8.4, 4.4))
 for ax, (title, r) in zip(axes, (("z sampled per chunk", p17_act_sampled), ("z = 0", p17_act_zero))):
     draw(ax)
-    for side, colour, name in ((-1, P17_LEFT, "passed left"), (1, P17_RIGHT, "passed right"), (0, PALETTE[7], "collided")):
+    for side, colour, name in ((-1, P17_LEFT, "passed left"), (1, P17_RIGHT, "passed right"), (0, INK, "collided")):
         draw_paths(ax, [p for p, s in zip(r["paths"], r["sides"]) if s == side][:20], color=colour, label=name)
-    finish(ax, f"ACT, {title}: 20 of each kind at most")
+    finish(ax, title)
     ax.legend(loc="lower left", fontsize=8)
+fig.suptitle("ACT on the reaching task, plans run open loop (at most 20 paths of each kind)")
 plt.tight_layout(); plt.show()
 """))
 
 CELLS.append(md(r"""
-On these seeds of training and evaluation, the registry measured (100 episodes each, `tools/train/README.md`):
+The registry trained ACT on three seeds (100 episodes each). The shipped file is seed 2; seeds 0 and 1 are in no
+shipped file, so their values are copied from the registry's record:
 """))
 
 CELLS.append(code(r"""
-# ACT on the reaching task, beta 0.01, plans run open loop; training seeds 0, 1, 2 (the shipped file is seed 2)
-p17_act_seeds = {"z sampled per chunk": (0.92, 0.97, 0.95), "z = 0": (0.47, 0.77, 0.58)}
+# ACT on the reaching task, beta 0.01, plans run open loop; training seeds 0, 1, 2. Seed 2: read from the shipped
+# reach_act.pt. Seeds 0 and 1: recorded values, copied from tools/train/README.md (table "The reaching task").
+p17_reach_m = hub.load_checkpoint("reach_act.pt")["metrics"]
+p17_act_seeds = {"z sampled per chunk": (0.92, 0.97, p17_reach_m["success"]),
+                 "z = 0": (0.47, 0.77, p17_reach_m["zero_z"]["success"])}
 for name, s in p17_act_seeds.items():
     print(f"{name:20s} success on seeds 0, 1, 2 =", "  ".join(f"{v:.2f}" for v in s))
 """))
@@ -592,8 +624,8 @@ CELLS.append(md(r"""
 **What to notice**
 
 * With $z$ sampled for every chunk ACT succeeds in most episodes and uses **both** sides: each draw lands on one
-  side of the boundary and the decoder turns it into a clean plan round that side. The few collisions are draws
-  that land near the boundary.
+  side of the boundary and the decoder turns it into a clean plan round that side. The few collisions fit draws
+  that land near the boundary (in the sweep only $s$ near 0 hits the disc), a reading this cell does not test.
 * With $z = 0$ the policy is deterministic, and what it does is an accident of training: here it goes left in
   about half the episodes, right in a few, and collides in the rest, because $z = 0$ decodes to the left plan
   for some observations and to the colliding boundary for others. Across seeds $z = 0$ succeeds anywhere from
@@ -619,13 +651,15 @@ if p17_act_metrics is not None:
           f"success {p17_collapsed['success']:.2f} (z sampled), {p17_collapsed['zero_z']['success']:.2f} (z = 0), "
           f"gap {p17_collapsed['posterior']['gap']:.3f}")
     print(f"the latent saves {p17_l1_saved:.3f} of L1 for {p17_act_metrics['kl']:.2f} nats: "
-          f"it pays for itself while beta < {p17_l1_saved / p17_act_metrics['kl']:.2f}")
+          f"at first order it pays for itself while beta < {p17_l1_saved / p17_act_metrics['kl']:.2f}")
     p17_c8 = p17_collapsed["execute_8"]
     print(f"beta = 10, re-planning every 8 steps: success {p17_c8['success']:.2f} (left {p17_c8['left']:.2f}, "
           f"right {p17_c8['right']:.2f})")
-    # recorded by tools/train/nb4.py reach_act on training seeds 0, 1, 2 (tools/train/README.md)
+    # Seed 2 is the shipped file. Seeds 0 and 1: recorded values, in no shipped file, copied from tools/train/README.md
+    # (table "Collapsed ACT (beta 10) on the reaching task").
     print("beta = 10, re-planning every 8 steps, success on training seeds 0, 1, 2:",
-          "  ".join(f"{v:.2f}" for v in (0.58, 0.89, 0.85)), "(seeds 0 and 1 pass on both sides, seed 2 on the left only)")
+          "  ".join(f"{v:.2f}" for v in (0.58, 0.89, p17_c8["success"])),
+          "(seeds 0 and 1 recorded: they pass on both sides)")
 else:
     print("TRAIN = True: the beta = 10 control is not retrained here; run python tools/train/nb4.py reach_act "
           "for it (about 5 minutes)")
@@ -639,8 +673,9 @@ same data, only $\beta$ differs. Re-planning every 8 steps lets the collapsed mo
 side only in the shipped file and on both on the other seeds; why a plan made again from nearer the fork gets round
 is not measured (the later observation may already lean to one side). Without a latent, getting round depends on
 such accidents of feedback; with one, it is a choice.
-The side is worth about the printed L1 for about one nat, so any $\beta$ above the printed break-even makes
-encoding it a loss; on this task that is far below 10. On ALOHA's tasks $\beta = 10$ worked; the right weight
+The side is worth about the printed L1 for about one nat, so a $\beta$ above roughly the printed break-even makes
+encoding it a loss. That is a first-order estimate: it prices the KL of the $\beta = 0.01$ solution, and a cheaper
+encoding of one binary choice may exist. Either way, on this task the break-even is far below 10. On ALOHA's tasks $\beta = 10$ worked; the right weight
 depends on how much of the chunk the latent can explain. Here only the chunks planned on the stem (9 of about 40
 rows per episode) depend on the hidden side, and a fork is one binary choice.
 """))
@@ -648,7 +683,8 @@ rows per episode) depend on the hidden side, and a fork is one binary choice.
 CELLS += quiz_cells("17.2",
     "You train ACT on demonstrations of opening a drawer, where operators differ only in speed and in how far they "
     "pull, and you raise the KL weight from 0.01 to 10. Which change do you expect?",
-    ["The posterior moves towards the prior and the decoder at z = 0 gives one typical, average-speed opening",
+    ["The posterior moves towards the prior, z carries little about the chunk, and the decoder at z = 0 gives one "
+     "typical, average-speed opening",
      "Training diverges: a weight of 10 on the KL makes the loss unbounded below, since the KL can be negative",
      "Sampled latents now produce a wider variety of speeds, because a larger weight forces z to carry more "
      "information about the chunk",
@@ -755,9 +791,10 @@ p17_modes = {"open loop (16 of 16)": dict(mode="receding", execute=16), "recedin
 p17_exec = {("ChunkMLP", "open loop (16 of 16)"): p17_chunk_run,            # run in 17.2 and 17.3 already
             ("ACT, z sampled", "open loop (16 of 16)"): p17_act_sampled}
 for name, how in list(p17_modes.items())[1:]:
-    p17_exec["ChunkMLP", name] = rollout(ChunkExecutor(p17_chunk_plan, 16, **how), scaled(100, 5), seed=12345)
+    p17_exec["ChunkMLP", name] = rollout(ChunkExecutor(p17_chunk_plan, 16, **how), p17_n, seed=12345)
     p17_exec["ACT, z sampled", name] = rollout(
-        ChunkExecutor(act_chunk_fn(p17_act, p17_act_norms, sample_z=True, seed=12345), 16, **how), scaled(100, 5), seed=12345)
+        ChunkExecutor(act_chunk_fn(p17_act, p17_act_norms, sample_z=True, seed=12345), 16, **how), p17_n, seed=12345)
+print(f"{p17_n} episodes each:")
 for (policy, name), r in p17_exec.items():
     print(f"{policy:15s} {name:21s}: success {r['success']:.2f}  left {np.mean(r['sides'] == -1):.2f}  "
           f"right {np.mean(r['sides'] == 1):.2f}")
@@ -798,44 +835,112 @@ print(f"plans covering step 9: {len(p17_at9)}, of which {p17_rights} go right;  
 """))
 
 CELLS.append(md(r"""
+One episode illustrates; a control tests the cause. If what breaks ensembling is that the plans it averages were
+drawn with different $z$, then ensembling plans that all share one $z$ should work. The next cell draws $z$ once
+per episode, holds it for every plan of that episode, and runs that policy both ways, plans to their end and
+ensembled, on the same episodes as above. It decodes with the model's own `sample(x, z)`.
+"""))
+
+CELLS.append(code(r"""
+class P17HeldZ:
+    '''A chunk function for ChunkExecutor: z ~ N(0, I) drawn once per episode (new_episode), every plan decoded
+    with it.'''
+    def __init__(self, model, norms, seed):
+        self.model, self.norms = model, norms
+        self.generator = torch.Generator().manual_seed(seed)
+        self.new_episode()
+
+    def new_episode(self):
+        self.z = torch.randn(1, self.model.latent_dim, generator=self.generator)
+
+    def __call__(self, obs):
+        x = torch.as_tensor(self.norms["obs"](np.atleast_2d(obs)))
+        return self.norms["act"].inverse(self.model.sample(x, self.z).numpy()[0])
+
+
+class P17HeldZExecutor(ChunkExecutor):
+    '''A ChunkExecutor whose reset (called at the start of every episode) also draws the episode's z.'''
+    def reset(self):
+        super().reset()
+        self.policy_chunk_fn.new_episode()
+
+
+p17_threads = torch.get_num_threads()
+torch.set_num_threads(1)                    # one small network call per step: one thread is the fastest (about 5 s)
+try:
+    p17_held = {name: rollout(P17HeldZExecutor(P17HeldZ(p17_act, p17_act_norms, seed=12345), 16, **p17_modes[name]),
+                              p17_n, seed=12345) for name in ("open loop (16 of 16)", "temporal ensembling")}
+finally:
+    torch.set_num_threads(p17_threads)
+print(f"ACT, {p17_n} episodes each")
+p17_fresh_ens = p17_exec["ACT, z sampled", "temporal ensembling"]
+for z_how, name, r in (("a fresh z for every plan", "temporal ensembling", p17_fresh_ens),
+                       ("z drawn once per episode", "temporal ensembling", p17_held["temporal ensembling"]),
+                       ("z drawn once per episode", "open loop (16 of 16)", p17_held["open loop (16 of 16)"])):
+    print(f"{z_how:25s} {name:21s}: success {r['success']:.2f}  left {np.mean(r['sides'] == -1):.2f}  "
+          f"right {np.mean(r['sides'] == 1):.2f}")
+"""))
+
+CELLS.append(md(r"""
+And the paper's own setting, $z = 0$ for every plan (deterministic plans), with ensembling:
+"""))
+
+CELLS.append(code(r"""
+p17_zero_ens = rollout(ChunkExecutor(act_chunk_fn(p17_act, p17_act_norms, sample_z=False), 16, mode="ensemble"),
+                       p17_n, seed=12345)
+print(f"ACT, z = 0, {p17_n} episodes:")
+for name, r in (("open loop (16 of 16)", p17_act_zero), ("temporal ensembling", p17_zero_ens)):
+    print(f"z = 0  {name:21s}: success {r['success']:.2f}  left {np.mean(r['sides'] == -1):.2f}  "
+          f"right {np.mean(r['sides'] == 1):.2f}")
+"""))
+
+CELLS.append(md(r"""
 **What to notice**
 
 * Run open loop or receding, ACT with sampled $z$ succeeds and uses both sides; re-planning every 8 steps costs a
-  little (a new draw half-way can switch sides at a bad moment).
-* With temporal ensembling, ACT's success falls to under a third. Every step drew its own $z$, so
-  the plans covering the decision disagree, some left, some right (the figure), and their weighted average is the
-  averaged plan of 17.2 again, made this time by the executor instead of the network. Ensembling averages
-  *actions*, and averaging is precisely what a multimodal policy must not do across modes.
+  little. One reading, not tested here: a new draw half-way can switch sides at a bad moment.
+* With temporal ensembling and a fresh $z$ for every plan, ACT's success falls to under a third here (over three
+  training seeds the registry measured 0.29 to 0.41, printed in 17.5). In the episode drawn above, the plans
+  covering the decision disagree, some left, some right, and their weighted average is the averaged plan of 17.2
+  again, made this time by the executor instead of the network.
+* The control says that this is the cause: with $z$ drawn once per episode and held, ensembling succeeds about as
+  often as running the plans to their end, on both sides. Ensembling averages *actions*; averaged across modes, two
+  good plans make a bad one.
 * ChunkMLP fails in all three ways: its plans are already averages, and no way of executing them can choose a side
   (re-planning half-way helps a little, through feedback, as shorter chunks did in 17.2).
 
-Ensembling works when the plans it averages agree on the mode: for a deterministic decoder (ACT with $z = 0$, as
-in the paper) whose plans change smoothly from step to step. On pick-and-place, below, that holds for some trained
-networks and not for others.
+Ensembling needs plans that agree on the mode. A deterministic decoder ($z = 0$, as in the paper) gives such plans,
+but on this task $z = 0$ itself sits between the modes, and with ensembling it succeeds less often than plans run to
+their end and passes on one side only (the last cell). On pick-and-place, below, ensembling with $z = 0$ works for
+some trained networks and not for others.
 """))
 
 CELLS += quiz_cells("17.3",
     "Demonstrators put a cup on whichever of two identical free shelves they liked, left or right; nothing in the "
     "observation favours either. An ACT policy trained on this samples a fresh z for every plan, and the engineers "
-    "switch its executor from receding horizon (8 of 16) to temporal ensembling to get smoother motion. What is "
-    "the risk?",
-    ["The hand heads between the shelves, as plans for both shelves are averaged",
-     "The motion becomes jerky, because a new plan every step means a new jump in the commanded action",
-     "None: each plan on its own puts the cup on a shelf, so their weighted average does too",
-     "The robot reacts late when a shelf fills up, because the oldest plans weigh most in the average"], "A",
+    "switch its executor from receding horizon (8 of 16) to temporal ensembling with k = 0.01 to get smoother "
+    "motion. What happens to where the cups end up?",
+    ["Many cups head for the gap between the shelves, since plans for the left and the right shelf get averaged",
+     "Cups still go to both shelves, with jerkier motion, since each new plan makes a jump in the command",
+     "Cups still go to both shelves: each plan puts the cup on a shelf, so their weighted average does too",
+     "Every cup goes to the shelf of the episode's first plan, since the oldest plan weighs most in the average"],
+    "A",
     "Ensembling averages the actions of all the plans that cover a step, and each was made with its own sampled z. "
     "Since the observation leaves the shelf open, some draws plan for the left shelf and some for the right, and "
     "the weighted average of their actions heads for the gap between them: the colliding mean of the reaching task, "
     "made by the executor instead of the network. Each plan alone is fine, but an average of two good plans is not "
-    "a good plan. Ensembling makes motion smoother, not jerkier (that was its purpose). Slower reactions are a real "
-    "cost of weighing old plans most, but not the failure that sampling plus averaging creates.")
+    "a good plan. 'Jerkier motion' has it backwards: averaging many plans smooths the command, which was the point "
+    "of ensembling (17.6 measures it for plans made with z = 0), and the shelves are lost either way. 'The shelf of "
+    "the first plan' gives the oldest plan far more say than it has: with k = 0.01 the weights are 1, 0.99, 0.98, "
+    "..., so up to sixteen plans count almost equally, and the first plan drops out of the average after sixteen "
+    "steps anyway.")
 
 # ------------------------------------------------------------------------------------------------------ 17.5
 CELLS.append(md(r"""
 ## 17.5 The ablations, in one table
 
-Everything on the reaching task, the same 100 evaluation episodes for every row (the collapsed ACT comes from the
-shipped file's stored control).
+Everything on the reaching task, the same evaluation episodes for every row (the collapsed ACT comes from the
+shipped file's stored control, evaluated on the same 100 episodes).
 """))
 
 CELLS.append(code(r"""
@@ -846,15 +951,22 @@ p17_table = [("single step (cloning, Part 16)", p17_bc_run["success"]),
              ("ACT, z sampled, open loop", p17_exec["ACT, z sampled", "open loop (16 of 16)"]["success"]),
              ("ACT, z sampled, receding 8 of 16", p17_exec["ACT, z sampled", "receding (8 of 16)"]["success"]),
              ("ACT, z sampled, ensembling", p17_exec["ACT, z sampled", "temporal ensembling"]["success"]),
-             ("ACT, z = 0, open loop", p17_act_zero["success"])]
+             ("ACT, z held per episode, open loop", p17_held["open loop (16 of 16)"]["success"]),
+             ("ACT, z held per episode, ensembling", p17_held["temporal ensembling"]["success"]),
+             ("ACT, z = 0, open loop", p17_act_zero["success"]),
+             ("ACT, z = 0, ensembling", p17_zero_ens["success"])]
 p17_table.insert(2, ("chunk regression, receding 8 of 16", p17_exec["ChunkMLP", "receding (8 of 16)"]["success"]))
 if p17_act_metrics is not None:
     p17_table.append(("ACT, beta = 10 (latent collapsed), open loop", p17_act_metrics["collapsed"]["success"]))
     p17_table.append(("ACT, beta = 10, receding 8 of 16", p17_act_metrics["collapsed"]["execute_8"]["success"]))
+print(f"success, {p17_n} episodes" + (" (the stored beta = 10 rows: 100)" if p17_n != 100 else ""))
 for name, s in p17_table:
     print(f"{name:46s} {s:5.2f}  " + "#" * int(round(40 * s)))
-# recorded by tools/train/nb4.py reach_act on training seeds 0, 1, 2 (tools/train/README.md)
-print("\nACT, z sampled, ensembling, on training seeds 0, 1, 2:", "  ".join(f"{v:.2f}" for v in (0.41, 0.33, 0.29)))
+# Seed 2 is the shipped reach_act.pt (read from it). Seeds 0 and 1 are in no shipped file: recorded values, copied
+# from tools/train/README.md (table "The reaching task", all seeds).
+print("\nACT, z sampled, ensembling, on training seeds 0, 1, 2:",
+      "  ".join(f"{v:.2f}" for v in (0.41, 0.33, p17_reach_m["ensemble"]["success"])),
+      "(seeds 0 and 1 recorded)")
 """))
 
 CELLS.append(md(r"""
@@ -862,8 +974,9 @@ CELLS.append(md(r"""
 Chunks without a latent average: run to their end they collide unless the data has one way only, and re-planning
 half-way rescues them only as far as feedback happens to tip them (a little for the regressor, often for the
 collapsed ACT, though in the shipped file on one side only). A latent
-that is used (small $\beta$) and sampled lets a chunk commit to one way, provided the executor does not average the
-plans again. Two settings of the paper, $z = 0$ and $\beta = 10$, do not carry over to a two-way fork. The table is
+that is used (small $\beta$) and sampled lets a chunk commit to one way, provided the executor does not average
+plans drawn with different $z$ (held for the episode, ensembling works). Two settings of the paper, $z = 0$ and
+$\beta = 10$, do not carry over to this fork. The table is
 one training seed per policy; the spreads over three seeds were printed in 17.2 and 17.3, and the one for
 ensembling with sampled $z$ under the table.
 """))
@@ -873,30 +986,44 @@ CELLS.append(md(r"""
 ## 17.6 Back to pick-and-place: what chunks cure
 
 Pick-and-place has no fork of the reaching task's kind: which cube, which zone and where they are all appear in
-the 21-number observation (state and task). Part 16's cloning policy (300 demonstrations) fails there mostly by
-**stalling** next to the cube. The shipped `pick_act` is ACT trained on the same 300 demonstrations (with the
-reaching task's small KL weight, $\beta = 0.01$, not the paper's), `d_model` 64, 30 epochs, $z$ sampled per plan,
-executing 8 of each 16-step plan. Training it takes about 15 minutes on a CPU, so it is loaded; both files carry
-their evaluation on the same 100 held-out layouts.
+the 21-number observation. That observation is the simulator's state and the task, handed to the policy as numbers,
+as for every policy of this Part and of Part 16; there is no camera, and no estimating, until Part 19.
+
+Part 16's cloning policy (300 demonstrations) fails there mostly by **stalling** next to the cube. The shipped
+`pick_act` is ACT trained on the same 300 demonstrations (with the reaching task's small KL weight, $\beta = 0.01$,
+not the paper's), `d_model` 64, 30 epochs, $z$ sampled per plan, executing 8 of each 16-step plan. Training it
+takes about 15 minutes on a CPU, so it is loaded. Retraining the cloning policy takes under a minute, but what this
+section compares is each policy's evaluation on the same 100 held-out layouts, which the two files carry and which
+takes about two minutes per policy to repeat; so both are loaded unless `TRAIN = True`.
 """))
 
 CELLS.append(code(r"""
+from r101.learn.bc import bc_train, load_bc
+
 p17_pick_settings = {"horizon": 16, "epochs": 30, "beta": 0.01, "d_model": 64, "execute": 8}
 hub.load_checkpoint("pick_act.pt", p17_pick_settings)                   # missing or stale: a clear error
+p17_pick_m = hub.load_checkpoint("pick_act.pt")["metrics"]              # stored evaluations, 100 layouts
+p17_pick_bc_m = hub.load_checkpoint("pick_bc_300.pt")["metrics"]
 if TRAIN:
     from r101.learn.bc import pick_dataset
-    print("training ACT on 300 pick-and-place demonstrations (30 epochs): about 15 minutes on a laptop CPU ...")
     torch.set_num_threads(2)
     p17_pick_data, _, _ = hub.load_demos("pick_demos.npz")
     p17_pick_x, p17_pick_y = pick_dataset(p17_pick_data)
-    p17_pick_act, p17_pick_norms, _ = act_train(p17_pick_x, p17_pick_y, p17_pick_data["episode"], 16, scaled(30, 1),
+    p17_bc_epochs, p17_pick_epochs = scaled(99, 1), scaled(30, 1)        # 1 and 1 in fast mode
+    print(f"training cloning as Part 16 did (300 demonstrations, {p17_bc_epochs} epochs = "
+          f"{p17_bc_epochs * -(-len(p17_pick_x) // 256):,} Adam steps, training seed 2): about 30-60 s on a laptop "
+          "CPU for 99 epochs ...")
+    p17_pick_bc, p17_pick_bc_model, _, _ = bc_train(p17_pick_x, p17_pick_y, p17_bc_epochs, 256, 1e-3, (256, 256),
+                                                    "cpu", seed=2, loss="mse")
+    print(f"training ACT on 300 pick-and-place demonstrations ({p17_pick_epochs} epochs): about 15 minutes on a "
+          "laptop CPU for 30 epochs ...")
+    p17_pick_act, p17_pick_norms, _ = act_train(p17_pick_x, p17_pick_y, p17_pick_data["episode"], 16, p17_pick_epochs,
                                                 beta=0.01, d_model=64, device="cpu", seed=0)
-    print("the comparison below still reads the shipped file's stored evaluation (100 layouts, about 2 minutes "
+    print("the comparison below still reads the shipped files' stored evaluations (100 layouts, about 2 minutes "
           "per policy to repeat with r101.learn.bc.evaluate_pick)")
 else:
     p17_pick_act, p17_pick_norms, _, _ = load_act(hub.require("pick_act.pt"), device="cpu")
-p17_pick_m = hub.load_checkpoint("pick_act.pt")["metrics"]
-p17_pick_bc, p17_pick_bc_model, *_, p17_pick_bc_m = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
+    p17_pick_bc, p17_pick_bc_model, *_ = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
 
 print(f"{'(100 held-out layouts)':42s} success  stalled  lifted  steps  action change")
 def p17_row(name, m):
@@ -904,15 +1031,27 @@ def p17_row(name, m):
           f"{m['action_change']:13.3f}")
 p17_row("cloning, one action per step (Part 16)", p17_pick_bc_m)
 p17_row("ACT, z sampled, 8 of 16", p17_pick_m)
+p17_bc8 = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]["more_seeds_300"]   # cloning's recipe, seeds 0 to 7
+print(f"cloning on training seeds 0 to 7 (pick_bc_curve.pt, printed in full below): success "
+      f"{min(p17_bc8['success']):.2f} to {max(p17_bc8['success']):.2f} (mean {p17_bc8['mean']['success']:.2f}), "
+      f"stalled {min(p17_bc8['stalled']):.2f} to {max(p17_bc8['stalled']):.2f}; ACT's {p17_pick_m['success']:.2f} is "
+      f"above {sum(p17_pick_m['success'] > s for s in p17_bc8['success'])} of the 8 seeds and equal to "
+      f"{sum(p17_pick_m['success'] == s for s in p17_bc8['success'])}")
 """))
 
 CELLS.append(md(r"""
-Same demonstrations, same layouts: ACT succeeds more often, and it **never stalls**. But ACT differs from cloning in
-many ways at once: chunks, a latent, L1 instead of squared error, a transformer, a different training budget. The
-controls stored in the file take them apart one at a time.
+Same demonstrations, same layouts: ACT succeeds more often than the shipped cloning policy, and more often than
+cloning does on most of its training seeds (the last line); and it **never stalls**. But ACT differs from cloning in
+many ways at once: it executes plans, it has a latent, it is trained with L1 instead of squared error, it is a
+transformer, and its size and training budget differ. The controls stored in the file separate two of these:
+executing a plan against asking for a new plan at every step (the same network run both ways), and a used latent
+against a collapsed one (the same network with $\beta = 10$). The chunk regressor, an MLP trained with the same L1
+loss as ACT, has neither a latent nor a transformer. Architecture, capacity and training budget stay confounded.
 """))
 
 CELLS.append(code(r"""
+import inspect
+
 p17_controls = [("ACT, z sampled, open loop (16 of 16)", p17_pick_m["open_loop"]),
                 ("ACT, z sampled, a new plan every step (1 of 16)", p17_pick_m["replan_every_step"]),
                 ("ACT, z = 0, 8 of 16", p17_pick_m["zero_z"]),
@@ -926,6 +1065,9 @@ print(f"{'(100 held-out layouts)':48s} success  stalled  lifted")
 for name, m in p17_controls:
     print(f"{name:48s} {m['success']:7.2f}  {m['stalled']:7.2f}  {m['lifted']:6.2f}")
 print(f"\nACT's KL: {p17_pick_m['kl']:.2f} nats;  with beta = 10: {p17_pick_m['collapsed']['kl']:.5f} nats")
+print("ChunkMLP's reconstruction loss, stored in its settings:", p17_pick_m["chunk_mlp"]["settings"]["recon"])
+print("ACT's is not stored in pick_act.pt; act_train's default, which tools/train/nb4.py leaves as it is for ACT:",
+      inspect.signature(act_train).parameters["recon"].default)
 """))
 
 CELLS.append(md(r"""
@@ -934,35 +1076,74 @@ CELLS.append(md(r"""
 * **Executing a plan is what removes the stall.** Every row that executes 8 or 16 steps of a plan stalls in no
   episode, among them two deterministic chunk predictors, the chunk regressor and the collapsed ACT. The same two
   networks asked for a new plan at every step (so they act on the first action of each plan, like cloning) stall:
-  the regressor in every episode, almost never lifting the cube, the collapsed ACT in about a quarter of them. ACT
+  the regressor in every episode here, almost never lifting the cube, the collapsed ACT in about a quarter of them
+  (over three training seeds, printed below: the regressor 0.99 to 1.00, the collapsed ACT 0.11 to 0.24). ACT
   with sampled $z$ re-planning every step does not stall but mostly fails at the grasp or after it (it lifts the
   cube in most episodes and finishes few). Why the per-step action stalls is not measured here; a plausible reading is
   that near the cube the demonstrations close the gripper at slightly different moments, and the per-step
   prediction there is an average of "still open" and "closing" that never commits, while a plan carries the
   closing through.
 * **The latent is not what helps here.** With $\beta = 10$ the latent collapses (KL near zero), and ACT executing 8
-  of 16 does at least as well as the shipped one. That fits 17.3: here the observation names the task, so there is
-  no hidden choice for $z$ to carry. With $\beta = 0.01$, $z = 0$ is unreliable again. Temporal ensembling (with
+  of 16 does at least as well as the shipped one. A reading that fits 17.3, not a measurement: the observation names
+  the task, so there is no hidden choice of the reaching task's kind for $z$ to carry. The shipped ACT's $z$ does
+  carry something (its KL is printed above), but whatever it carries is not needed for success. With
+  $\beta = 0.01$, $z = 0$ is unreliable again. Temporal ensembling (with
   $z = 0$, so the plans it averages are deterministic) works well for the shipped network and fails completely
   for the collapsed one, which lifts the cube in every episode and succeeds in none: whether ensembling helps
   depends on the trained network, not only on the method.
 * **Getting past the cube is not the whole task.** The chunk regressor lifts the cube in nearly every episode but
-  fails to place it far more often than ACT. What makes the difference (the L1 loss, the transformer, its capacity)
-  is not separated by these runs.
+  fails to place it far more often than ACT. Both are trained with L1, so the loss is not the difference; what is
+  (the transformer, its capacity, the training budget) is not separated by these runs.
 
-Across three training seeds the registry measured (`tools/train/README.md`):
+Across training seeds (eight for cloning, three for the chunk policies) the registry measured:
 """))
 
 CELLS.append(code(r"""
-# success on 100 held-out layouts, training seeds 0, 1, 2 (pick_act's shipped seed is 0, pick_bc_300's is 2)
-p17_pick_seeds = {"cloning, 300 demonstrations": (0.72, 0.88, 0.77), "ACT, z sampled, 8 of 16": (0.94, 0.92, 0.95),
-                  "ACT, beta = 10, 8 of 16": (0.99, 1.00, 1.00), "ChunkMLP, 8 of 16": (0.61, 0.41, 0.02),
-                  "ACT, z = 0, 8 of 16": (0.03, 0.56, 0.73), "ACT, z = 0, ensembling": (1.00, 0.70, 0.95),
-                  "ACT, beta = 10, every step": (0.76, 0.82, 0.89)}
+# Training seeds on the 100 held-out layouts, read from the files by key wherever a file holds them:
+# pick_bc_curve.pt holds cloning's eight seeds (more_seeds_300); pick_act.pt holds seed 0 of every control and
+# seeds 0, 1, 2 of the collapsed ACT (collapsed.seed_runs: recorded runs, whose source the file states).
+# The values written in below are in no shipped file: recorded by tools/train/nb4.py on the build machine, copied
+# from tools/train/README.md (the pick-and-place table of all seeds); they are marked * when printed.
+p17_more = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]["more_seeds_300"]
+P17_REC = object()                                                       # marks the start of the recorded values
+p17_c, p17_m = p17_pick_m["collapsed"], p17_pick_m["chunk_mlp"]
+p17_runs = p17_c["seed_runs"]                                            # seeds 0, 1, 2 of the collapsed ACT
+p17_pick_seeds = {                                                       # name: (seed 0, seed 1, seed 2)
+    "ACT, z sampled, 8 of 16": (p17_pick_m["success"], P17_REC, 0.92, 0.95),
+    "ACT, beta = 10, 8 of 16": tuple(p17_runs["execute_8"]["success"]),
+    "ChunkMLP, 8 of 16": (p17_m["execute_8"]["success"], P17_REC, 0.41, 0.02),
+    "ACT, z = 0, 8 of 16": (p17_pick_m["zero_z"]["success"], P17_REC, 0.56, 0.73),
+    "ACT, z = 0, ensembling": (p17_pick_m["zero_z_ensemble"]["success"], P17_REC, 0.70, 0.95),
+    "ACT, beta = 10, every step": tuple(p17_runs["replan_every_step"]["success"])}
+p17_stall_seeds = {
+    "ChunkMLP, every step": (p17_m["replan_every_step"]["stalled"], P17_REC, 0.99, 1.00),
+    "ACT, beta = 10, every step": tuple(p17_runs["replan_every_step"]["stalled"]),
+    "ACT, beta = 10, 8 of 16": tuple(p17_runs["execute_8"]["stalled"])}
+
+
+def p17_seed_row(values):
+    '''"0.94  0.92* 0.95*": the values after P17_REC are recorded ones, marked *.'''
+    out, star = [], " "
+    for v in values:
+        if v is P17_REC:
+            star = "*"
+        else:
+            out.append(f"{v:.2f}{star}")
+    return "  ".join(out)
+
+
+print(f"cloning, 300 demonstrations, training seeds {p17_more['seeds'][0]} to {p17_more['seeds'][-1]}:")
+print("  success", "  ".join(f"{v:.2f}" for v in p17_more["success"]), f"(mean {p17_more['mean']['success']:.2f})")
+print("  stalled", "  ".join(f"{v:.2f}" for v in p17_more["stalled"]), f"(mean {p17_more['mean']['stalled']:.2f})")
+print("success, training seeds 0, 1, 2")
 for name, s in p17_pick_seeds.items():
-    print(f"{name:29s}", "  ".join(f"{v:.2f}" for v in s))
-print("stalled: cloning 0.24 / 0.09 / 0.20; ChunkMLP every step 1.00 / 0.99 / 1.00; ACT beta = 10 every step "
-      "0.24 / 0.18 / 0.11;\n         every chunk policy run 8 or 16 of 16: 0.00 on every seed")
+    print(f"  {name:29s}", p17_seed_row(s))
+print("stalled, training seeds 0, 1, 2")
+for name, s in p17_stall_seeds.items():
+    print(f"  {name:29s}", p17_seed_row(s))
+print("  every other chunk policy run 8 or 16 of 16: 0.00* on every seed (seed 0: the controls printed above)")
+print("* recorded value, in no shipped file (tools/train/README.md)")
+print("the collapsed ACT's seeds, as the file states:", p17_runs["source"])
 """))
 
 CELLS.append(md(r"""
@@ -996,8 +1177,8 @@ print("task:", p17_pick_env.reset(seed=p17_layout, task=p17_task)["instruction"]
       f"| one action lasts {1000 / p17_pick_env.control_hz:.0f} ms = "
       f"{round(1 / (p17_pick_env.control_hz * p17_pick_env.model.opt.timestep))} physics steps of "
       f"{1000 * p17_pick_env.model.opt.timestep:.0f} ms")
-p17_cam = mujoco.MjvCamera()                                            # a free camera, closer than "front"
-p17_cam.lookat[:] = [0.5, 0.0, 0.12]; p17_cam.azimuth, p17_cam.elevation, p17_cam.distance = 180, -40, 1.1
+p17_cam = mujoco.MjvCamera()                                            # a free camera, close to the cubes and zones
+p17_cam.lookat[:] = [0.5, 0.0, 0.06]; p17_cam.azimuth, p17_cam.elevation, p17_cam.distance = 180, -50, 0.75
 
 def p17_play(policy, every=4, size=(320, 240)):
     '''One episode on the chosen layout: frames every `every` steps, the actions, and how it ended.'''
@@ -1030,7 +1211,7 @@ for k in range(max(len(f) for f, *_ in p17_plays.values())):
         show.set_data(f[min(k, len(f) - 1)])
     frames.append(fig_to_frame(fig))
 plt.close(fig)
-show_video(frames + [frames[-1]] * 10, fps=12, width=480)
+show_video(frames + [frames[-1]] * 8, fps=8, width=480)                 # slowed down: 1.6 s of the task per second
 """))
 
 CELLS.append(code(r"""
@@ -1040,10 +1221,11 @@ for ax, (name, (_, acts, _, _)) in zip(axes, p17_plays.items()):
     ax.plot(acts[:, 3], label="grip (> 0 closes)", color=PALETTE[7])
     if name != "cloning":
         for b in range(0, len(acts), 8):
-            ax.axvline(b, color=GRID, lw=1, zorder=0)                      # a new plan every 8 steps
+            ax.axvline(b, color=MUTED, lw=0.8, ls=":", zorder=0)           # a new plan every 8 steps
     ax.set_ylim(-1.1, 1.1)
     finish(ax, name, None, "action")
-axes[1].set_xlabel("step (20 per second); thin lines: where ACT makes a new plan")
+    ax.grid(axis="x", visible=False)                                    # vertical lines mark only the new plans
+axes[1].set_xlabel("step (20 per second); dotted lines: where ACT makes a new plan")
 axes[0].legend(loc="upper right", ncol=2)
 plt.tight_layout(); plt.show()
 
@@ -1057,8 +1239,6 @@ print("ACT: the grip command changes sign at steps", p17_flips.tolist())
 print("     the cube's centre there, height (cm):", [round(100 * float(s[6]), 1) for s in p17_act_states[p17_flips]],
       " distance from the zone's centre (cm):",
       [round(100 * float(np.linalg.norm(s[4:6] - s[7:9])), 1) for s in p17_act_states[p17_flips]])
-print("mean change of the commanded motion per step on 100 layouts (stored): cloning "
-      f"{p17_pick_bc_m['action_change']:.3f}, ACT {p17_pick_m['action_change']:.3f}")
 """))
 
 CELLS.append(md(r"""
@@ -1066,17 +1246,54 @@ CELLS.append(md(r"""
 
 * Cloning brings the hand down over the cube and then hovers a centimetre or two above the cube's centre, still
   to the millimetre, with its vertical command at zero. Its grip command creeps up from fully open and stops
-  half-way, never crossing zero, the sign that would close the gripper: the picture of a per-step prediction that
-  never commits.
+  half-way, never crossing zero, the sign that would close the gripper. That is what the reading of the stall
+  above (a per-step prediction that never commits) would look like; the trace shows it, it does not prove it.
 * ACT's grip command flips from open to fully closed within a step or two, at each of its decisions. In this
   episode it is not a clean run: it lowers the cube and lets go of it short of the zone (the second sign change:
   the cube almost down on the table, more than the success radius of 4 cm from the zone's centre), grasps it
   again and carries it the rest of the way. A plan that commits can also commit to a mistake, and a later plan
   can repair it.
-* ACT's commands change in steps where a new plan starts, and over 100 layouts its motion changes more per step
-  than cloning's: more than twice as jerky by this measure. The demonstrations themselves carry noise (Part 16's
-  expert adds it on purpose), and a fresh $z$ every 8 steps can start a slightly different plan. Smoothness is not
-  what chunks bought here; finishing the task is.
+* ACT's commands change in steps where a new plan starts. Is it jerkier than cloning over all 100 layouts?
+
+How smooth is each way of running a policy? The files store, for every evaluation, the mean change of the
+commanded motion from one step to the next over the 100 layouts (`action_change`; larger is jerkier):
+"""))
+
+CELLS.append(code(r"""
+p17_smooth = [("cloning, one action per step", p17_pick_bc_m),
+              ("ACT, z sampled, 16 of 16", p17_pick_m["open_loop"]),
+              ("ACT, z sampled, 8 of 16 (the shipped way)", p17_pick_m),
+              ("ACT, z sampled, a new plan every step", p17_pick_m["replan_every_step"]),
+              ("ACT, z = 0, 8 of 16", p17_pick_m["zero_z"]),
+              ("ACT, z = 0, temporal ensembling", p17_pick_m["zero_z_ensemble"]),
+              ("ACT, beta = 10, 8 of 16", p17_pick_m["collapsed"]["execute_8"]),
+              ("ACT, beta = 10, z = 0, temporal ensembling", p17_pick_m["collapsed"]["zero_z_ensemble"]),
+              ("ChunkMLP, 8 of 16", p17_pick_m["chunk_mlp"]["execute_8"])]
+print(f"{'(100 held-out layouts, stored)':44s} action change  success")
+for name, m in p17_smooth:
+    print(f"{name:44s} {m['action_change']:13.3f}  {m['success']:7.2f}")
+p17_curve = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
+print("cloning from 300 demonstrations, action change on training seeds 0, 1, 2 (pick_bc_curve.pt):",
+      "  ".join(f"{v:.3f}" for v in p17_curve["action_change"][p17_curve["sizes"].index(300)]))
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* ACT, run the shipped way, changes its command per step more than twice as much as the shipped cloning policy:
+  jerkier. (On its other training seeds, last line, cloning reaches 0.09, so "twice" holds for this pair only;
+  "jerkier" holds for all three.)
+* Every chunk policy that executes 8 or 16 steps of its plans is jerkier than cloning, the deterministic ones too
+  (ACT with $z = 0$, the collapsed ACT, the chunk regressor), so a fresh $z$ every 8 steps is not needed for the jerkiness. Why
+  executed plans are jerkier here was not tested. One reading: each plan reproduces the noise Part 16's expert adds
+  to its demonstrations, and a new plan need not continue the old one where they meet.
+* Asking ACT for a new plan at every step (with sampled $z$) is the jerkiest of all, and finishes few tasks.
+* Temporal ensembling is the smoothest way to run the same network: with $z = 0$, ensembling changes the command
+  less per step than executing 8 of 16, for the shipped ACT and for the collapsed one. That is the smoothness the
+  paper wanted from it. (Note that a smoother command is not a better policy: the collapsed ACT with ensembling is
+  the smoothest row and succeeds in no episode.) How quickly each way reacts to a disturbance, a push in the middle
+  of a plan, was not measured.
+* Smoothness is not what chunks bought here; finishing the task is.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 17.7
@@ -1155,11 +1372,18 @@ CELLS.append(md(r"""
 >
 > **Choosing H and the executor.** The chunk should be long enough to cover a decision the observation does not
 > settle and short enough that the world does not change much while it runs blind. Receding horizon with half the
-> chunk executed is a robust default; temporal ensembling is smoother but averages whatever its plans disagree
-> on, so use it only with plans that agree (a deterministic decoder, or one sample of $z$ held for a while).
+> chunk executed worked on both tasks here. Temporal ensembling gave the smoothest commands on pick-and-place
+> (17.6), but it averages whatever its plans disagree on: use it only with plans that agree on the mode. On the
+> reaching task, $z$ drawn once per episode and held made ensembling work (17.4); $z = 0$, deterministic, did not
+> (it decodes to plans at the boundary between the modes, 17.3). How quickly each executor reacts to a push was not
+> measured here.
 >
-> **Software.** ACT ships with the original ALOHA code and in Hugging Face's LeRobot library, among its imitation
-> learning policies, with the paper's defaults: check $\beta$ and the test-time $z$ against your data.
+> **Software.** ACT ships with the original ALOHA code and in Hugging Face's LeRobot library. LeRobot's ACT
+> configuration (`ACTConfig`, looked up in November 2026) defaults to chunks of 100 actions all executed before the
+> next plan (`chunk_size` and `n_action_steps` 100), a KL weight of 10 (`kl_weight`) and a 32-dimensional latent;
+> temporal ensembling is off unless you set its coefficient (`temporal_ensemble_coeff`, for which the code's
+> comment gives ACT's 0.01, with a new plan every step); and at inference its model uses $z = 0$. Check $\beta$ and
+> the test-time $z$ against your data.
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways
@@ -1172,11 +1396,12 @@ CELLS.append(md(r"""
   predicted by regression is a plan between them. Single-step policies escape by feedback; chunks run blind.
 * **ACT** makes the chunk predictor the decoder of a conditional VAE: the latent carries what the observation does
   not say. Whether it does depends on $\beta$; whether a chosen $z$ is any good depends on where it falls among
-  the posterior's clusters. At a fork, sample $z$; $z = 0$ is the point between the modes.
+  the posterior's clusters. At this fork, sample $z$: $z = 0$ lies between the two clusters.
 * **Execution matters.** Open loop and receding horizon keep a plan's commitment; temporal ensembling averages
-  plans again, which undoes a sampled latent.
-* On pick-and-place, executing a plan is what cures Part 16's stall. The latent does not help there, because the
-  observation names everything.
+  plans again, which undoes a $z$ sampled for every plan (held for the episode, it worked).
+* On pick-and-place, executing a plan is what removed Part 16's stall (why the per-step policy stalls is a reading,
+  not a measurement). A collapsed latent did at least as well as a used one there; the reading is that the
+  observation names everything the task needs.
 
 **Next: Part 18, diffusion and flow-matching policies.** ACT represents several answers with one latent that a
 small Gaussian prior must cover, and needed care with $\beta$ and $z$. Diffusion and flow policies take another
