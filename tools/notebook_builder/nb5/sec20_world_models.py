@@ -346,7 +346,7 @@ box, with the same number of updates, and compares their imagined rollouts with 
 """))
 
 CELLS.append(code(r"""
-print("training two more ensembles (1,000 and 5,000 transitions): about 15 to 20 s on the build machine's CPU, under load (a laptop may differ)")
+print("training two more ensembles (1,000 and 5,000 transitions): about 12 to 20 s on the build machine's CPU, under load (a laptop may differ)")
 start, drift = time.time(), {}
 for n in (1000, 5000):
     small, _ = wm_fit(wm_box_transitions(scaled(n, n // 10), seed=0), WM_GRAD_STEPS)

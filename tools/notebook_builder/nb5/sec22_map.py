@@ -490,7 +490,7 @@ def map_mbrl(l, seed=0, horizon=30):
     return model, log["real_steps"][-1], [round(p, 1) for p in log["final_p"]]
 
 
-print("model-based learning on the pole as built, then one test episode: about 25 to 30 s on the build machine's CPU, under load (a laptop may differ)")
+print("model-based learning on the pole as built, then one test episode: about 20 to 30 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.perf_counter()
 map_learned, map_mbrl_steps, map_mbrl_ends = map_mbrl(0.5)
 map_learned_step = MapCounted(model_step_fn(map_learned, "cpu"))
@@ -515,7 +515,7 @@ horizons over five seeds).
 """))
 
 CELLS.append(code(r"""
-print("the long pole: the old model, then learning again with a 1 s horizon: about 70 to 80 s on the build machine's CPU, under load (a laptop may differ)")
+print("the long pole: the old model, then learning again with a 1 s horizon: about 60 to 80 s on the build machine's CPU, under load (a laptop may differ)")
 start = time.perf_counter()
 map_mbrl_runs["pole 50% longer, model for 0.5 m"] = map_run(
     map_mppi(MapCounted(model_step_fn(map_learned, "cpu")), horizon=30, seed=0), map_long, map_starts(1))
