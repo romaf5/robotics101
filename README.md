@@ -120,12 +120,12 @@ CPU of the same computer (8 threads, at a load average of 6 to 9 from other work
 6 when it was first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61
 and 68 seconds in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
-Notebook 5 took 5 minutes 53 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 11 from
-other work; 5 minutes 54 and 5 minutes 57 seconds in two earlier rebuilds of 2026-11-02 at loads 6 to 13): Part 19
-about a minute and a half, Part 20 the same, Part 21 about 35 seconds and Part 22 a little over two minutes. Its
-slowest cells run learning and planning live: Part 22's model-based learner on the longer pole (about 75 seconds)
-and Part 19's eight closed-loop episodes of the two TinyVLA heads (about 35 seconds). In fast mode it took 90
-seconds. A laptop was not measured.
+Notebook 5 took 5 minutes 43 seconds on the CPU of the same computer (8 threads, at a load average of 5 to 9 from
+other work; from 5 minutes 26 seconds at a load of 1 to 4 to 5 minutes 57 seconds at loads up to 13 in four earlier
+rebuilds of 2026-11-02): Part 19 about a minute and a half, Part 20 the same, Part 21 about 35 seconds and Part 22 a
+little over two minutes. Its slowest cells run learning and planning live: Part 22's model-based learner on the
+longer pole (about 70 seconds) and Part 19's eight closed-loop episodes of the two TinyVLA heads (about 35 seconds).
+In fast mode it took 80 to 90 seconds. A laptop was not measured.
 
 ## On a MacBook
 
