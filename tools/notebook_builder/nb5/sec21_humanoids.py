@@ -1323,6 +1323,36 @@ def _tests(fn):
                                   + 0.2 * np.maximum(0, 1 - 10.0 * (v[:, 0] - rv[:, 0]) ** 2)
                                   + 0.1 * np.maximum(0, 1 - 40.0 * (q[:, 1] - rq[:, 1]) ** 2)
                                   + 0.1 * np.maximum(0, 1 - 0.1 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1))),
+        "the rates term compares the rates of the seven angles, qvel[:, 2:9]: the torso's pitch rate, qvel[:, 2], as "
+        "well as the six joints'":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 3:9], rv[:, 3:9])[0],
+        "the height term falls to weight / e when the squared error reaches 0.025 m² (that is 16 cm off): divide the "
+        "squared error by 0.025, not by 0.16":
+            lambda q, v, rq, rv: (0.6 * np.exp(-((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1) / 0.5)
+                                  + 0.2 * np.exp(-(v[:, 0] - rv[:, 0]) ** 2 / 0.1)
+                                  + 0.1 * np.exp(-(q[:, 1] - rq[:, 1]) ** 2 / 0.16)
+                                  + 0.1 * np.exp(-((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1) / 10.0)),
+        "the speed term falls to weight / e when the squared error reaches 0.1 (m/s)² (that is 0.32 m/s off): divide "
+        "the squared error by 0.1, not by 0.32":
+            lambda q, v, rq, rv: (0.6 * np.exp(-((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1) / 0.5)
+                                  + 0.2 * np.exp(-(v[:, 0] - rv[:, 0]) ** 2 / 0.32)
+                                  + 0.1 * np.exp(-(q[:, 1] - rq[:, 1]) ** 2 / 0.025)
+                                  + 0.1 * np.exp(-((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1) / 10.0)),
+        "the speed and height terms divide the squared error by the table's last column, 0.1 (m/s)² and 0.025 m², "
+        "not by the distances off, 0.32 m/s and 0.16 m":
+            lambda q, v, rq, rv: (0.6 * np.exp(-((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1) / 0.5)
+                                  + 0.2 * np.exp(-(v[:, 0] - rv[:, 0]) ** 2 / 0.32)
+                                  + 0.1 * np.exp(-(q[:, 1] - rq[:, 1]) ** 2 / 0.16)
+                                  + 0.1 * np.exp(-((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1) / 10.0)),
+        "the speed and height scales are swapped: the speed term divides by 0.1 (m/s)², the height term by 0.025 m²":
+            lambda q, v, rq, rv: (0.6 * np.exp(-((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1) / 0.5)
+                                  + 0.2 * np.exp(-(v[:, 0] - rv[:, 0]) ** 2 / 0.025)
+                                  + 0.1 * np.exp(-(q[:, 1] - rq[:, 1]) ** 2 / 0.1)
+                                  + 0.1 * np.exp(-((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1) / 10.0)),
+        "the reward is the sum of the four terms (at most 1, the sum of the weights), not their mean":
+            lambda q, v, rq, rv: library_reward(q[:, 2:9], rq[:, 2:9], v[:, 0], rv[:, 0], q[:, 1], rq[:, 1],
+                                                v[:, 2:9], rv[:, 2:9])[0] / 4,
     }
     lookups = {
         "right": None,
