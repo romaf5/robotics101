@@ -267,6 +267,8 @@ Notebook
 2. You have read every output and looked at every figure and at several frames of every clip.
 3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
 4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
+   After any edit to a section, assemble and execute its notebook again and commit it: `tests/test_builder.py`
+   checks that every committed notebook has exactly the cells, sources and metadata its sections build today.
    `python -m pytest -q tests/test_cross_part_names.py` passes: no cell reads a name that a later Part rebinds
    (the test lists each cell, name and rebinding cell). Every assembled notebook has two checks: the static test
    of names (`tests/test_cross_part_names.py`, with the stricter rule for the notebooks in `_STRICT`) and an
