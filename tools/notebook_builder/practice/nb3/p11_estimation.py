@@ -30,8 +30,8 @@ CELLS.append(code(r"""
 from r101.geometry import wrap_angle
 from r101.kinematics import numeric_jacobian
 from r101.estimation import (kf_predict, kf_update, ekf_predict, ekf_update, unicycle_jacobians,
-                             range_bearing_jacobian, pf_weights, systematic_resample, effective_sample_size,
-                             pf_estimate, nees)
+                             range_bearing_jacobian, pf_predict, pf_weights, systematic_resample,
+                             effective_sample_size, pf_estimate, nees)
 from r101.envs.unicycle import unicycle_step, range_bearing, LANDMARKS, drive, observe, figure_eight
 
 def offset_range_bearing(x, landmark, offset):
@@ -42,7 +42,7 @@ def offset_range_bearing(x, landmark, offset):
     d = np.array([c * dx + s * dy - offset[0], -s * dx + c * dy - offset[1]])     # the landmark in the sensor's frame
     return np.array([np.hypot(d[0], d[1]), np.arctan2(d[1], d[0])])
 
-print("tools: kf_predict, kf_update, ekf_predict, ekf_update, pf_weights, systematic_resample, ... "
+print("tools: kf_predict, kf_update, ekf_predict, ekf_update, pf_predict, pf_weights, systematic_resample, ... "
       "offset_range_bearing")
 """))
 
@@ -251,12 +251,15 @@ CELLS += practice_cells("P11.3", "The tracker that runs ahead", 2, "debug",
     r"""
 A colleague's Kalman filter tracks a person walking across a room from a camera that reports their position.
 The state is $(x, y, v_x, v_y)$ with a constant-velocity model and random accelerations, and the camera reads
-$(x, y)$. The filter is wrong in two ways that only show in the numbers: its covariance stops being a covariance,
-and on a person walking at constant speed it settles a step *ahead* of them. The function has **two bugs**.
-Delete its first line, run the tests, then find and fix both.
+$(x, y)$. Since x and y move independently, the colleague runs one small filter per axis, on (position, velocity),
+with its 2×2 matrix algebra written out by hand ("faster, and it reads like the maths"). That is exact here: nothing
+couples the axes. But within a few steps its covariance stops being a covariance, and once that is fixed, on a
+person walking at constant speed it settles a step *ahead* of them. The function has **two bugs**, and the second
+shows only once the first is fixed. Delete its first line, run the tests, then find and fix both.
 
 * **Receives** the readings `zs` (one row $(x, y)$ per step), `dt`, the acceleration noise `sigma_a` (m/s²), the
-  camera noise `sigma_z` (m), and the first belief `mu0`, `P0`.
+  camera noise `sigma_z` (m), and the first belief `mu0`, `P0` (`P0` couples neither the axes nor, in the tests,
+  position and velocity).
 * **Returns** `(means, covs)`: the belief after each step's update, shapes `(T, 4)` and `(T, 4, 4)`. Each step is
   one predict, then one update with that step's reading. The tests compare with `kf_predict` and `kf_update`,
   which are switched off while your function runs.
@@ -264,25 +267,26 @@ Delete its first line, run the tests, then find and fix both.
     r"""
 def track(zs, dt, sigma_a, sigma_z, mu0, P0):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
-    A = np.eye(4)
-    A[0, 2] = A[1, 3] = dt                                         # positions advance by velocity times dt
-    G = np.array([[dt**2 / 2, 0.0], [0.0, dt**2 / 2], [dt, 0.0], [0.0, dt]])
-    Q = sigma_a**2 * G @ G.T                                       # random accelerations held for one step
-    H = np.eye(2, 4)                                               # the camera reads x and y
-    R = sigma_z**2 * np.eye(2)
-    mu, P = np.array(mu0, dtype=float), np.array(P0, dtype=float)
-    means, covs = [], []
-    for z in zs:
-        y = z - H @ mu                                             # innovation
-        mu = A @ mu                                                # predict
-        P = A @ P @ A + Q
-        S = H @ P @ H.T + R                                        # update
-        K = P @ H.T @ np.linalg.inv(S)
-        mu = mu + K @ y
-        P = (np.eye(4) - K @ H) @ P
-        means.append(mu)
-        covs.append(P)
-    return np.array(means), np.array(covs)
+    zs, mu0, P0 = np.asarray(zs, dtype=float), np.asarray(mu0, dtype=float), np.asarray(P0, dtype=float)
+    q_pp, q_pv, q_vv = sigma_a**2 * dt**4 / 4, sigma_a**2 * dt**3 / 2, sigma_a**2 * dt**2   # Q for one axis
+    r = sigma_z**2
+    means, covs = np.zeros((len(zs), 4)), np.zeros((len(zs), 4, 4))
+    for a in (0, 1):                                               # one filter per axis: x, then y
+        p, v = mu0[a], mu0[a + 2]                                  # position and velocity along this axis
+        Ppp, Ppv, Pvv = P0[a, a], P0[a, a + 2], P0[a + 2, a + 2]
+        for k, z in enumerate(zs[:, a]):
+            y = z - p                                              # innovation
+            p = p + dt * v                                         # predict: A = [[1, dt], [0, 1]]
+            Ppp = Ppp + dt * Ppv + dt**2 * Pvv + q_pp              #   A P Aᵀ + Q, written out
+            Ppv = Ppv + dt * Pvv + q_pv
+            Pvv = Pvv + q_vv
+            kp, kv = Ppp / (Ppp + r), Ppv / (Ppp + r)              # update: the gain for H = [1, 0]
+            p, v = p + kp * y, v + kv * y
+            Ppp, Ppv, Pvv = (1 - kp) * Ppp, (1 - kp) * Ppv, Pvv - kv * Ppv
+            means[k, a], means[k, a + 2] = p, v
+            covs[k, a, a], covs[k, a + 2, a + 2] = Ppp, Pvv
+            covs[k, a, a + 2] = covs[k, a + 2, a] = Ppv
+    return means, covs
 """,
     r"""
 def _tests(fn):
@@ -313,7 +317,9 @@ def _tests(fn):
                 f"{P[2, 0]:.5f}): a covariance carried through the model A must stay symmetric. Which product of the "
                 "predict step is not symmetric for a matrix A that is not?")
         assert np.all(np.linalg.eigvalsh((P + P.T) / 2) > 0), (
-            f"after step {k + 1} the covariance is not positive definite")
+            f"after step {k + 1} the covariance is not positive definite (eigenvalues "
+            f"{np.linalg.eigvalsh((P + P.T) / 2).round(6)}): a variance or a covariance went wrong in the predict or "
+            "the update. Print, for one axis, Ppp, Ppv, Pvv and Ppp Pvv - Ppv² after every step")
     offset = means[-1, :2] - truth[-1, :2]
     if np.allclose(offset, dt * walker[2:], atol=1e-3):
         raise AssertionError(
@@ -337,42 +343,48 @@ def _tests(fn):
     for k, z in enumerate(zs):
         mu, P = kf_predict(mu, P, A, sigma_a**2 * G @ G.T)
         mu, P, _ = kf_update(mu, P, z, np.eye(2, 4), sigma_z**2 * np.eye(2))
-        assert np.allclose(covs[k], P, atol=1e-8), (
-            f"on a noisy walk, the covariance after step {k + 1} differs from kf_predict followed by kf_update:\n"
-            f"{covs[k].round(5)}\ninstead of\n{P.round(5)}\nThe predict step is P <- A P Aᵀ + Q, exactly")
+        if not np.allclose(covs[k], P, atol=1e-8):
+            which = [tuple(int(i) for i in e) for e in np.argwhere(~np.isclose(covs[k], P, atol=1e-8))]
+            raise AssertionError(
+                f"on a noisy walk, the covariance after step {k + 1} differs from kf_predict followed by kf_update "
+                f"in the entries {which} (0, 1: x and y; 2, 3: their velocities):\n{covs[k].round(5)}\ninstead of\n"
+                f"{P.round(5)}\nWrite A P Aᵀ + Q out for one axis on paper, entry by entry, and compare")
         assert np.allclose(means[k], mu, atol=1e-8), (
             f"on a noisy walk, the mean after step {k + 1} differs from kf_predict followed by kf_update: "
             f"{means[k].round(4)} instead of {mu.round(4)}")
 """,
-    [r"""Delete the first line and run the tests. The first message is about the covariance: write out the predict
-step of 11.2 and compare it, symbol by symbol, with the code. The second is about the order of the steps: which
-mean does the update correct?""",
-     r"""Bug 1: `A @ P @ A` should be `A @ P @ A.T`; A is not symmetric (it has $dt$ above the diagonal only), so the
-product without the transpose is not even symmetric. Bug 2: the innovation is computed before the predict, so it
-compares the reading with last step's mean and adds the motion of this step a second time.""",
-     r"""Move `y = z - H @ mu` below the predict (after `mu = A @ mu` and the new `P`), and write
-`P = A @ P @ A.T + Q`."""],
+    [r"""Delete the first line and run the tests. The first message is about the covariance: multiply $A P A^\top$
+out by hand for $A = \begin{pmatrix} 1 & dt \\ 0 & 1 \end{pmatrix}$, entry by entry, and compare with the code. The
+second is about where the estimate settles: which position is the reading compared with, the one before this step's
+predict or after it?""",
+     r"""Bug 1: in $A P A^\top$ the position-velocity term appears twice, $P_{pp} + 2\,dt\,P_{pv} + dt^2 P_{vv}$; the
+code has it once, and the variance of the position falls behind its covariance with the velocity. Bug 2: the
+innovation `y = z - p` is computed before the predict moves `p`, so the reading is compared with last step's
+position, and this step's motion is added on top: a step ahead.""",
+     r"""Write `Ppp = Ppp + 2 * dt * Ppv + dt**2 * Pvv + q_pp`, and move `y = z - p` below the three predict lines
+(after `p = p + dt * v` and the new variances)."""],
     r"""
 def track(zs, dt, sigma_a, sigma_z, mu0, P0):
-    A = np.eye(4)
-    A[0, 2] = A[1, 3] = dt                                         # positions advance by velocity times dt
-    G = np.array([[dt**2 / 2, 0.0], [0.0, dt**2 / 2], [dt, 0.0], [0.0, dt]])
-    Q = sigma_a**2 * G @ G.T                                       # random accelerations held for one step
-    H = np.eye(2, 4)                                               # the camera reads x and y
-    R = sigma_z**2 * np.eye(2)
-    mu, P = np.array(mu0, dtype=float), np.array(P0, dtype=float)
-    means, covs = [], []
-    for z in zs:
-        mu = A @ mu                                                # predict
-        P = A @ P @ A.T + Q                                        # bug 1: A P Aᵀ, the covariance of A x
-        y = z - H @ mu                                             # bug 2: the innovation of the predicted mean
-        S = H @ P @ H.T + R                                        # update
-        K = P @ H.T @ np.linalg.inv(S)
-        mu = mu + K @ y
-        P = (np.eye(4) - K @ H) @ P
-        means.append(mu)
-        covs.append(P)
-    return np.array(means), np.array(covs)
+    zs, mu0, P0 = np.asarray(zs, dtype=float), np.asarray(mu0, dtype=float), np.asarray(P0, dtype=float)
+    q_pp, q_pv, q_vv = sigma_a**2 * dt**4 / 4, sigma_a**2 * dt**3 / 2, sigma_a**2 * dt**2   # Q for one axis
+    r = sigma_z**2
+    means, covs = np.zeros((len(zs), 4)), np.zeros((len(zs), 4, 4))
+    for a in (0, 1):                                               # one filter per axis: x, then y
+        p, v = mu0[a], mu0[a + 2]                                  # position and velocity along this axis
+        Ppp, Ppv, Pvv = P0[a, a], P0[a, a + 2], P0[a + 2, a + 2]
+        for k, z in enumerate(zs[:, a]):
+            p = p + dt * v                                         # predict: A = [[1, dt], [0, 1]]
+            Ppp = Ppp + 2 * dt * Ppv + dt**2 * Pvv + q_pp          # bug 1: the cross term of A P Aᵀ, twice
+            Ppv = Ppv + dt * Pvv + q_pv
+            Pvv = Pvv + q_vv
+            y = z - p                                              # bug 2: the reading against the predicted p
+            kp, kv = Ppp / (Ppp + r), Ppv / (Ppp + r)              # update: the gain for H = [1, 0]
+            p, v = p + kp * y, v + kv * y
+            Ppp, Ppv, Pvv = (1 - kp) * Ppp, (1 - kp) * Ppv, Pvv - kv * Ppv
+            means[k, a], means[k, a + 2] = p, v
+            covs[k, a, a], covs[k, a + 2, a + 2] = Ppp, Pvv
+            covs[k, a, a + 2] = covs[k, a + 2, a] = Ppv
+    return means, covs
 """, "track")
 
 # ------------------------------------------------------------------------------------------------------ P11.4
@@ -519,50 +531,78 @@ def associate_and_update(mu, P, readings, landmarks, R, gate=9.21):
 """, "associate_and_update")
 
 # ------------------------------------------------------------------------------------------------------ P11.5
-CELLS += practice_cells("P11.5", "The particles that stopped resampling", 3, "debug",
+CELLS += practice_cells("P11.5", "The particles that crowd to the front", 3, "debug",
     r"""
-A colleague's particle filter tracks the unicycle of 11.4 from a known start, and loses it within half a
-minute. Its weights are computed with `pf_weights` and its estimate with `pf_estimate`, both correct; the loop
-around them has **two bugs**, and the second shows only once the first is fixed. Delete the first line, run
-the tests, then find and fix both.
+A colleague wrote their own particle filter for the unicycle of 11.4. It keeps its weights as **logarithms**, so
+that a run of unlikely readings can never underflow them to zero, and it resamples by hand, the systematic way: $N$
+pointers spaced $1/N$ apart from one random offset, laid against the cumulative weights. It tracks the robot from a
+known start and loses it within half a minute. The function has **two bugs**, and the second shows only once the
+first is fixed. Delete its first line, run the tests to see the symptoms, then find and fix both.
 
 * **Receives** the initial `particles` (an `(N, 3)` array of poses), the commands `U` (one $(v, \omega)$ per step),
   the readings `Z` (for each step, a list of `(landmark index, z)` pairs as `observe` returns them), the
   `landmarks`, `dt`, the filter's `motion_noise` $(\sigma_v, \sigma_\omega)$, the measurement covariance `R` and a
   generator `rng`.
-* **Returns** `(estimates, particles, weights)`: the estimate after each step (`(T, 3)`), and the final cloud
-  and weights. It must not modify the array of particles it is given.
+* **Returns** `(estimates, particles, weights)`: the estimate (the weighted mean pose) after each step (`(T, 3)`),
+  and the final cloud and its weights (summing to 1). It must not modify the array of particles it is given.
 * Each step: move every particle with its own noisy copy of the command, weight by every reading, take the
   estimate, and resample (weights reset to $1/N$) when the effective sample size is below $N/2$.
+
+The colleague's lines all look like 11.6's; the bugs are in what the numbers they handle mean.
 """,
     r"""
 def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
     N = len(particles)
-    particles, weights = particles.copy(), np.full(N, 1.0 / N)
+    particles, log_w = particles.copy(), np.zeros(N)              # log-weights: they can never underflow
+    R_inv = np.linalg.inv(R)
     estimates = []
     for u, readings in zip(U, Z):
-        u_noisy = u + rng.normal(0.0, motion_noise)                   # predict: the wheels slip
-        particles = unicycle_step(particles, u_noisy, dt)
-        for index, z in readings:                                     # update: one reading at a time
-            weights, _ = pf_weights(particles, weights, z, landmarks[index], R)
-        estimates.append(pf_estimate(particles, weights))
-        if effective_sample_size(weights) < N / 2:                    # resample when the weight sits on a few
-            systematic_resample(particles, weights, rng)
-            weights = np.full(N, 1.0 / N)
-    return np.array(estimates), particles, weights
+        particles = unicycle_step(particles, u + rng.normal(0.0, motion_noise, (N, 2)), dt)   # predict
+        for index, z in readings:                                 # update: add the log-likelihoods
+            e = z - range_bearing(particles, landmarks[index])
+            e[:, 1] = wrap_angle(e[:, 1])
+            log_w = log_w - 0.5 * np.sum(e @ R_inv * e, axis=1)
+        w = np.exp(log_w - np.max(log_w))                         # the largest weight becomes 1: no overflow
+        p = w / w.sum()                                           # the weights as probabilities
+        estimates.append(p @ particles)                           # the weighted mean pose
+        if 1.0 / np.sum(p ** 2) < N / 2:                          # effective sample size
+            pointers = (rng.uniform() + np.arange(N)) / N         # systematic resampling
+            picked = np.minimum(np.searchsorted(np.cumsum(w), pointers, side="right"), N - 1)
+            particles, log_w = particles[picked], np.zeros(N)
+    w = np.exp(log_w - np.max(log_w))
+    return np.array(estimates), particles, w / w.sum()
 """,
     r"""
 def _tests(fn):
     dt, steps, x0 = 0.1, 300, np.array([5.0, 5.0, 0.0])
+    R, noise = np.diag([0.2, 0.06]) ** 2, np.array([0.2, 0.2])
+    # One step standing still: 700 particles far from the robot first, 300 around it last.
+    far = np.array([2.0, 7.0, 1.0]) + np.random.default_rng(4).normal(0.0, [0.05, 0.05, 0.02], (700, 3))
+    near = x0 + np.random.default_rng(5).normal(0.0, [0.02, 0.02, 0.01], (300, 3))
+    two = np.vstack([far, near])
+    out = fn(two.copy(), np.zeros((1, 2)), [[(4, range_bearing(x0, LANDMARKS[4]))]], LANDMARKS, dt,
+             np.zeros(2), R, np.random.default_rng(6))
+    assert out is not None and len(out) == 3, "return (estimates, particles, weights)"
+    cloud = np.asarray(out[1], dtype=float)
+    assert cloud.shape == (1000, 3), "return the final (N, 3) cloud"
+    left = len(np.unique(cloud, axis=0))
+    if left < 100:
+        raise AssertionError(
+            f"one step standing still, 700 particles far from the robot first and 300 around it last, a reading "
+            f"that only the 300 explain: after the resampling only {left} distinct poses are left, though the "
+            "weight is spread evenly over the 300 and each should be drawn about 3 times. Print the indices the "
+            "resampling picks, and the cumulative weights the pointers are laid against")
+    assert np.all(np.linalg.norm(cloud[:, :2] - x0[:2], axis=1) < 0.2), (
+        "after that resampling every particle must be one of the 300 that explain the reading")
+
     U = figure_eight(steps, dt)
     world = np.random.default_rng(7)
     X = drive(x0, U, dt, np.array([0.1, 0.1]), world)                  # the true robot, slipping
     Z = [observe(X[k + 1], LANDMARKS, np.array([0.1, 0.03]), world, max_range=3.0) for k in range(steps)]
     particles = x0 + np.random.default_rng(3).normal(0.0, [0.05, 0.05, 0.03], size=(1000, 3))
     kept = particles.copy()
-    result = fn(particles, U, Z, LANDMARKS, dt, np.array([0.2, 0.2]), np.diag([0.2, 0.06]) ** 2,
-                np.random.default_rng(1))
+    result = fn(particles, U, Z, LANDMARKS, dt, noise, R, np.random.default_rng(1))
     assert result is not None and len(result) == 3, "return (estimates, particles, weights)"
     estimates, cloud, weights = (np.asarray(a, dtype=float) for a in result)
     assert np.array_equal(particles, kept), "the particles passed in were modified: work on a copy"
@@ -570,61 +610,56 @@ def _tests(fn):
     assert cloud.shape == (1000, 3) and weights.shape == (1000,), "return the final (N, 3) cloud and its N weights"
     assert np.isclose(weights.sum(), 1.0), "the weights must sum to 1"
     error = np.linalg.norm(estimates[:, :2] - X[1:, :2], axis=1)
-    spread = np.sqrt(weights @ np.sum((cloud[:, :2] - estimates[-1, :2]) ** 2, axis=1))
-    distinct = len(np.unique(cloud, axis=0))
-    if effective_sample_size(weights) < 5:
-        raise AssertionError(
-            f"at the end the effective sample size is {effective_sample_size(weights):.1f} of 1000: nearly all the "
-            "weight sits on one or two particles. Resample (and reset the weights to 1/N) whenever it drops below N "
-            "/ 2")
-    if spread > 0.3:
-        raise AssertionError(
-            f"after 30 s the cloud is spread over {spread:.2f} m (weighted rms distance from its mean), although "
-            f"landmarks were in view most of the time, and the estimate is {error[-1]:.2f} m off: the readings do "
-            "not keep the cloud narrow. Print the spread and the number of distinct particles just before and just "
-            "after each resampling")
-    if spread < 0.005 or distinct < 50:
-        raise AssertionError(
-            f"the cloud has collapsed to {distinct} distinct poses, {spread * 1000:.1f} mm across, and the estimate "
-            f"is {error[-1]:.2f} m off. Print the number of distinct particles, len(np.unique(particles, axis=0)), "
-            "after each predict")
     assert error[-100:].mean() < 0.1, (
-        f"over the last 10 s the estimate is {error[-100:].mean():.2f} m off on average; a working filter stays within "
-        "a few centimetres here")
-    sharp = [[(4, range_bearing(X[1], LANDMARKS[4]))]]                  # one step, one reading sharp enough to resample
-    out = fn(particles, U[:1], sharp, LANDMARKS, dt, np.array([0.2, 0.2]), np.diag([0.01, 0.003]) ** 2,
-             np.random.default_rng(2))
-    assert np.allclose(np.asarray(out[2], dtype=float), 1.0 / 1000), (
+        f"over the last 10 s the estimate is {error[-100:].mean():.2f} m off on average; a working filter stays "
+        "within a few centimetres here")
+    heading = np.abs(wrap_angle(estimates[:, 2] - X[1:, 2]))
+    k = int(np.argmax(heading))
+    if heading[k] > 0.3:
+        raise AssertionError(
+            f"the position is tracked (within {error.max():.2f} m all along), but at step {k + 1} the estimate's "
+            f"heading is {estimates[k, 2]:+.2f} rad where the robot's is {X[k + 1, 2]:+.2f}: {heading[k]:.2f} rad "
+            f"off. It goes wrong at some steps only: print the particles' headings and the estimate's at step "
+            f"{k + 1}")
+    one = fn(particles, U[:1], [[(4, range_bearing(X[1], LANDMARKS[4]))]], LANDMARKS, dt, noise,
+             np.diag([0.01, 0.003]) ** 2, np.random.default_rng(2))      # a reading sharp enough to resample
+    assert np.allclose(np.asarray(one[2], dtype=float), 1.0 / 1000), (
         "one step with a reading sharp enough to force a resampling: the weights after it must all be 1/N. A copy "
         "made by resampling stands for the weight it was drawn with; keeping its old weight too counts the reading "
         "twice")
 """,
-    [r"""Delete the first line and run the tests: the first message describes the cloud. Print, before and after the
-resampling line, the number of distinct poses, `len(np.unique(particles, axis=0))`: after a resampling there should
-be far fewer than N. Are the particles actually replaced by the resampled set?""",
-     r"""Bug 1: `systematic_resample` returns a new array and the code throws it away, so the weights are reset to
-$1/N$ without the particles being replaced: every resampling forgets what the measurements said. Bug 2 shows once
-that is fixed, as a cloud that collapses: does every particle get its own draw of the noise?
-`rng.normal(0.0, motion_noise)` draws **one** noise for the whole cloud, so the copies made by resampling move
-together for ever.""",
-     r"""`particles = systematic_resample(particles, weights, rng)`, and
-`u_noisy = u + rng.normal(0.0, motion_noise, size=(N, 2))` (one row of noise per particle; `unicycle_step` is
-batched over the rows)."""],
+    [r"""Delete the first line and run the tests: the first message is about what a resampling leaves. Print, at
+that resampling, `np.cumsum(w)[-1]` and the pointers' range, and the indices `picked`: which particles do pointers
+between 0 and 1 land on?""",
+     r"""Bug 1: `w` is scaled so that its largest entry is 1, not so that it sums to 1. Its cumulative sum climbs to
+Σw (somewhere between 1 and N), so every pointer, all of them below 1, lands among the first particles that carry
+any weight. Bug 2 shows once that is fixed: `p @ particles` averages the headings as numbers. Where the
+particles' headings straddle ±pi (the robot facing the -x direction), the mean of +3.1 and -3.1 is 0.""",
+     r"""Lay the pointers against `np.cumsum(p)`, the probabilities. For the estimate, average x and y as before, and
+the heading as a direction: `np.arctan2(p @ np.sin(particles[:, 2]), p @ np.cos(particles[:, 2]))` (what
+`pf_estimate` does)."""],
     r"""
 def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
     N = len(particles)
-    particles, weights = particles.copy(), np.full(N, 1.0 / N)
+    particles, log_w = particles.copy(), np.zeros(N)              # log-weights: they can never underflow
+    R_inv = np.linalg.inv(R)
     estimates = []
     for u, readings in zip(U, Z):
-        u_noisy = u + rng.normal(0.0, motion_noise, size=(N, 2))      # bug 2: every particle its own noise
-        particles = unicycle_step(particles, u_noisy, dt)
-        for index, z in readings:
-            weights, _ = pf_weights(particles, weights, z, landmarks[index], R)
-        estimates.append(pf_estimate(particles, weights))
-        if effective_sample_size(weights) < N / 2:
-            particles = systematic_resample(particles, weights, rng)  # bug 1: keep the resampled set
-            weights = np.full(N, 1.0 / N)
-    return np.array(estimates), particles, weights
+        particles = unicycle_step(particles, u + rng.normal(0.0, motion_noise, (N, 2)), dt)   # predict
+        for index, z in readings:                                 # update: add the log-likelihoods
+            e = z - range_bearing(particles, landmarks[index])
+            e[:, 1] = wrap_angle(e[:, 1])
+            log_w = log_w - 0.5 * np.sum(e @ R_inv * e, axis=1)
+        w = np.exp(log_w - np.max(log_w))                         # the largest weight becomes 1: no overflow
+        p = w / w.sum()                                           # the weights as probabilities
+        heading = np.arctan2(p @ np.sin(particles[:, 2]), p @ np.cos(particles[:, 2]))
+        estimates.append(np.r_[p @ particles[:, :2], heading])    # bug 2: the heading averaged as a direction
+        if 1.0 / np.sum(p ** 2) < N / 2:                          # effective sample size
+            pointers = (rng.uniform() + np.arange(N)) / N         # systematic resampling
+            picked = np.minimum(np.searchsorted(np.cumsum(p), pointers, side="right"), N - 1)   # bug 1: sums to 1
+            particles, log_w = particles[picked], np.zeros(N)
+    w = np.exp(log_w - np.max(log_w))
+    return np.array(estimates), particles, w / w.sum()
 """, "run_particle_filter")
 
 # ------------------------------------------------------------------------------------------------------ P11.6
@@ -650,7 +685,8 @@ the predicted measurement and its covariance ($S$, with $R$ added), and, in plac
 * **Predict**: the command's noise is uncertainty to push through `unicycle_step` too, so the sigma points are
   those of the five numbers (pose, noise on $v$, noise on $\omega$), with mean $(\mu, 0, 0)$ and covariance
   $\begin{pmatrix} P & 0 \\ 0 & M \end{pmatrix}$.
-* **Update** with each reading in turn, with fresh sigma points ($n = 3$) of the belief so far.
+* **Update** with the step's readings: one at a time, each with fresh sigma points ($n = 3$) of the belief so far,
+  or all at once as one stacked measurement (both are right; one at a time is the usual way).
 * **Returns** `(mu, P)` after the step, the heading wrapped to $[-\pi, \pi)$.
 
 Headings and bearings are angles: where they straddle $\pm\pi$, their mean is not the mean of the numbers, and every
@@ -732,7 +768,10 @@ def _tests(fn):
                              "of the five numbers (pose, noise on v and omega) and add each point's noise to u")
     assert np.allclose(mu, mu_e, atol=1e-4) and close(P, P_e, 1e-3), (
         f"one step of driving, nearly linear: the predict must agree with the EKF's, mu {mu_e.round(5)} and P\n"
-        f"{P_e.round(7)}\ngot mu {mu.round(5)} and P\n{P.round(7)}")
+        f"{P_e.round(7)}\ngot mu {mu.round(5)} and P\n{P.round(7)}"
+        + ("\nThe mean agrees, the covariance does not: is P the weighted spread of the moved sigma points, with the "
+           "command's noise riding along in them (it reaches the pose only through the motion, not added to P)?"
+           if np.allclose(mu, mu_e, atol=1e-4) else ""))
 
     small = np.diag([4e-4, 4e-4, 1e-4])
     for x, landmark, where in [([2.0, 3.0, 0.4], [5.0, 4.0], "ahead"),
@@ -750,8 +789,22 @@ def _tests(fn):
         assert np.abs(wrap_angle(mu - mu_e)).max() < 1e-4 and close(P, P_e, 1e-3), (
             f"one reading of a landmark {where}, nearly linear: the update must agree with the EKF's, mu "
             f"{mu_e.round(5)} and P\n{P_e.round(7)}\ngot mu {mu.round(5)} and P\n{P.round(7)}"
-            + ("\n(Is the gain the cross-covariance times S⁻¹, and P reduced by K S Kᵀ?)" if not np.allclose(mu, x) else
+            + ("\n(Is S the weighted spread of the sigma points' predicted readings plus R, the gain the "
+               "cross-covariance times S⁻¹, and P reduced by K S Kᵀ?)" if not np.allclose(mu, x) else
                "\n(The belief did not move: is the reading used at all?)"))
+    x, landmark = np.array([5.0, 5.0, 0.0]), np.array([2.0, 4.97])    # predicted bearing -3.1316 ...
+    z = range_bearing(np.array([5.0, 5.0, 0.02]), landmark)            # ... measured +3.1316: across the seam
+    mu, P = run(x, small, still, [(0, z)], [landmark], tiny, 1.0)
+    mu_e, P_e = ekf_update(x, small, z, landmark, R)
+    if abs(wrap_angle(mu[2] - mu_e[2])) > 0.3:
+        raise AssertionError(f"a landmark behind the robot, measured at bearing {z[1]:+.4f} where "
+                             f"{range_bearing(x, landmark)[1]:+.4f} was predicted: the update turned the heading to "
+                             f"{mu[2]:+.3f} rad (the EKF: {mu_e[2]:+.3f}). The two bearings are 0.02 rad apart "
+                             "as directions and 6.26 apart as numbers: wrap the bearing of the innovation z - ẑ")
+    assert np.abs(wrap_angle(mu - mu_e)).max() < 1e-4 and close(P, P_e, 1e-3), (
+        f"a reading across the ±pi seam (bearing {z[1]:+.4f}, predicted {range_bearing(x, landmark)[1]:+.4f}): "
+        f"expected mu {mu_e.round(5)} (the EKF's), got {mu.round(5)}. Is the mean of the sigma points' bearings a "
+        "mean direction, and is every bearing difference wrapped?")
 
     x, P3 = np.array([4.0, 4.0, -2.9]), np.diag([0.01, 0.01, 0.004])     # two readings, one after the other
     truth = x + [0.05, -0.04, 0.03]
@@ -763,7 +816,8 @@ def _tests(fn):
         mu_e, P_e = ekf_update(mu_e, P_e, z, LANDMARKS[i], R)
     assert np.abs(wrap_angle(mu - mu_e)).max() < 3e-3 and close(P, P_e, 5e-3), (
         f"two readings in one step: expected about mu {mu_e.round(4)} (the EKF's), got {mu.round(4)}. Update with "
-        "each reading in turn, with fresh sigma points of the belief after the previous one")
+        "each reading in turn, with fresh sigma points of the belief after the previous one, or with all of them "
+        "stacked into one measurement")
 
     # 11.5's banana: 3 m straight ahead, the heading uncertain by 0.5 rad, against 20,000 simulated robots.
     mu_u, P_u = np.zeros(3), np.diag([1e-4, 1e-4, 0.25])
@@ -785,6 +839,12 @@ def _tests(fn):
         f"the banana: the robots end on average at {where.round(3)}; your belief's mean is {mu_u[:2].round(3)}, the "
         f"EKF's {mu_e[:2].round(3)}. The predicted mean is the weighted mean of the sigma points after the motion, "
         "not the motion of the mean")
+    mu_2, P_2 = np.zeros(3), np.diag([1e-4, 1e-4, 0.25])                # the same with kappa = 2
+    for _ in range(30):
+        mu_2, P_2 = run(mu_2, P_2, go, [], LANDMARKS, M, 2.0)
+    assert not (np.allclose(mu_2, mu_u, atol=1e-6) and np.allclose(P_2, P_u, atol=1e-9)), (
+        "the banana with kappa = 0 and with kappa = 2 gives exactly the same belief: kappa sets the weights and the "
+        "spread of the sigma points, and on a curved model it changes the result (a little)")
     assert ours < 50, (
         f"the banana: the NEES of your belief's position averages {ours:.1f} over 20,000 robots (the EKF's: "
         f"{theirs:.0f}; under 50 is expected): the predicted covariance is too small somewhere. Is it the weighted "
@@ -834,5 +894,6 @@ def ukf_step(mu, P, u, readings, landmarks, dt, M, R, kappa):
         mu[2] = wrap_angle(mu[2])
         P = P - K @ S @ K.T
         P = (P + P.T) / 2
+    mu[2] = wrap_angle(mu[2])                                  # [-pi, pi), also after a step without readings
     return mu, P
 """, "ukf_step")

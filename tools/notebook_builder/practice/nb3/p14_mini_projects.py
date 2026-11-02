@@ -26,7 +26,7 @@ CELLS.append(code(r"""
 from r101.geometry import wrap_angle, make_T, rotz
 from r101.planning import astar
 from r101.envs.unicycle import unicycle_step, range_bearing
-from r101.estimation import systematic_resample, effective_sample_size, pf_estimate
+from r101.estimation import pf_predict, systematic_resample, effective_sample_size, pf_estimate
 from r101.perception import depth_to_world, ransac_plane, euclidean_clusters, box_pose_from_points
 
 CELL = 0.1                                   # M1's map: 10 m x 10 m in cells of 10 cm
@@ -335,17 +335,19 @@ Now the whole loop of Part 1, with every box filled by something you wrote. Writ
 The robot knows `OCCUPIED`, `BEACONS`, `BEACON_RANGE`, `ROBOT_RADIUS`, `DT`, `BEACON_NOISE` and `SLIP`, not where it
 starts. A plan that works (it reached the goal in all of 220 runs from 23 starts):
 
-1. **Localise.** A particle filter: Part 11's predict, your `beacon_weights`, `systematic_resample` when the
-   effective sample size drops under N/2. Start it with **20,000 particles**, uniform over the free part of the
-   room and over all headings. That many are needed: the true pose is one small spot among all positions and
-   headings, and with a few thousand particles now and then none lands near it, so the cloud settles on a place
-   that only looks similar. The filter assumes more noise than the world has, three times `BEACON_NOISE` and twice
-   `SLIP` (a filter that trusts its readings too much locks onto the first place that fits them), and a particle
-   where the robot cannot stand (its disc would overlap a wall) gets weight 0. **Spin on the spot** (the beacons
+1. **Localise.** A particle filter: Part 11's predict (`pf_predict`), your `beacon_weights`,
+   `systematic_resample` when the effective sample size drops under N/2. Start it with **20,000 particles**, uniform
+   over the free part of the room and over all headings. That many are needed: the true pose is one small spot
+   among all positions and headings, and with a few thousand particles now and then none lands near it, so the
+   cloud settles on a place that only looks similar. The filter assumes more noise than the world has, three times
+   `BEACON_NOISE` and twice `SLIP` (a filter that trusts its readings too much locks onto the first place that fits
+   them), and a particle where the robot cannot stand (its disc would overlap a wall) gets weight 0. Look the
+   particles up in a grid of where the robot may stand, the map grown by `ROBOT_RADIUS`: `robot_collides`, one
+   particle at a time, takes a third of a second per step for 20,000 of them. **Spin on the spot** (the beacons
    are seen all round, so turning costs nothing) until the cloud is tight: its weighted rms distance from the
-   estimate under 0.15 m, after at least 20 steps.
-   While it spins, give every particle a little extra noise of its own at each step (2 cm, 0.02 rad): a cloud
-   that stands still cannot otherwise creep from a place that is nearly right to the right one.
+   estimate under 0.15 m, after at least 20 steps. While it spins, give every particle a little extra noise of its
+   own at each step (2 cm, 0.02 rad): a cloud that stands still cannot otherwise creep from a place that is nearly
+   right to the right one.
 2. **Plan once**, from the estimate, with your `plan_path` and a radius of 0.4 m, which leaves room for the
    estimate's error (if the robot stands too close to a wall for that, try a smaller radius, above
    `ROBOT_RADIUS`). From here on 1,000 particles are plenty, and much faster: draw them from the cloud in
@@ -378,7 +380,7 @@ def _tests(fn):
         n, run = calls[0], f"start {start}, seed {seed}"
         assert estimates.shape == (n, 3), f"one estimate per call of step: ({n}, 3), got {estimates.shape}"
         off = np.hypot(*(estimates[:, :2] - poses[1:, :2]).T)          # estimate t against the pose after step t
-        away = np.flatnonzero(np.hypot(*(poses[1:, :2] - poses[0, :2]).T) > 0.1)
+        away = np.flatnonzero(np.hypot(*(poses[1:, :2] - poses[0, :2]).T) > 0.3)   # (slip alone drifts less)
         if len(away) and off[away[0]] > 0.5:                          # it set off from the wrong place
             k = away[0]
             where = (f"{run}: the robot set off (step {k + 1}) believing it stood at {estimates[k, :2].round(2)}, "
@@ -411,17 +413,22 @@ def _tests(fn):
             if not len(away):
                 raise AssertionError(
                     f"{run}: the robot never left its start in {n} steps. Did the cloud ever become tight enough "
-                    "to plan (print its spread every 20 steps of the spin), and does plan_path find a path from "
+                    "to plan (print its spread every 10 steps of the spin), and does plan_path find a path from "
                     "the estimate (print what it returns)?")
             if np.hypot(*(estimates[-1, :2] - goal)) < 0.3:
                 raise AssertionError(
                     f"{run}: your estimate says the robot reached the goal, but it stopped {miss:.2f} m from it: "
-                    f"the estimate drifted {off[-1]:.2f} m from the truth while the robot drove")
+                    f"the estimate drifted {off[-1]:.2f} m from the truth while the robot drove. Does the filter "
+                    "assume more noise than the world has (the statement's 3 x BEACON_NOISE and 2 x SLIP), and does "
+                    "it keep enough particles while driving (1,000)?")
             raise AssertionError(
                 f"{run}: the robot stopped {miss:.2f} m from the goal after {n} steps"
                 + (" (all of them: is it too slow, or circling round a waypoint it cannot reach?)" if n == 900
                    else " (your program returned early)"))
-        assert off[-1] < 0.2, f"{run}: the robot arrived, but the last estimate is {off[-1]:.2f} m from it"
+        assert off[-1] < 0.2, (
+            f"{run}: the robot arrived, but the last estimate is {off[-1]:.2f} m from it. Does the filter assume more "
+            "noise than the world has (the statement's 3 x BEACON_NOISE and 2 x SLIP), and does it keep enough "
+            "particles while driving (1,000)?")
 """,
     [r"""Write it as three phases in one loop over the steps: localise (spin, filter), plan (once), follow (drive,
 filter). Get each to work on its own first: run the spin and print the cloud's spread every ten steps (and plot

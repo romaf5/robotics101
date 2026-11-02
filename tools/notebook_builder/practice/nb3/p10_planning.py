@@ -287,35 +287,48 @@ def cost_to_go(occupied, goal, diagonal=True):
 """, "cost_to_go")
 
 # ------------------------------------------------------------------------------------------------------ P10.3
-CELLS += practice_cells("P10.3", "The tree that never leaves home", 2, "debug",
+CELLS += practice_cells("P10.3", "The tree that grew as a chain", 2, "debug",
     r"""
-A colleague wrote an RRT from memory. On the test world (a point robot in the unit square, and a thin wall from
-$y = 0$ to $y = 0.7$ in the middle, with the way round above it) it never finds a path, and once that is fixed,
-the paths it finds are wrong in a way that a plot shows at once. The function below has **two bugs**. Delete its
-first line, run the tests to see the symptoms, then find and fix both.
+A colleague wrote an RRT with plain loops ("easier to read than NumPy", they say). On the test world (a point robot
+in the unit square, and a thin wall from $y = 0$ to $y = 0.7$ in the middle, with the way round above it) its tree
+does not branch: it grows as one long chain. Once that is fixed, the paths it finds cross the wall, which a plot
+shows at once. The function has **two bugs**, and the second shows only once the first is fixed. Delete its first
+line, run the tests to see the symptoms, then find and fix both.
 
 * **Receives** `start`, `goal`, `sample(rng)`, `is_free(q)`, the `step_size` of the tree, `max_iters`, a generator
   `rng` and the `goal_bias`, as the package's `rrt`.
 * **Returns** `(path, info)`: the path as an array of configurations from `start` to `goal` (or `None`), and
   `info` with the tree's `"nodes"` and `"parent"` arrays and the number of `"iters"`.
-* Every segment of the tree, and so of the path, must be free, checked with `edge_free(..., step=0.01)`.
+* Every segment of the tree, and so of the path, must be free, checked at points at most 1 cm apart, both ends
+  included, as `edge_free(..., step=0.01)` checks it. The tests judge every segment that way.
 """,
     r"""
 def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=0.05):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
     start, goal = np.asarray(start, dtype=float), np.asarray(goal, dtype=float)
     nodes, parent = [start], [-1]
+
+    def nearest(q):                                               # the node closest to q, by a plain loop
+        best_k, best_d = 0, math.inf
+        for k, node in enumerate(nodes):
+            d = math.dist(node, q)
+            if d < best_d:
+                best_k = k
+        return best_k
+
+    def segment_free(a, b):                                       # the branch from a to b: its ends and its middle
+        return all(is_free(a + s * (b - a)) for s in (0.0, 0.5, 1.0))
+
     for it in range(1, max_iters + 1):
         target = goal if rng.random() < goal_bias else sample(rng)
-        tree = np.array(nodes)
-        near = int(np.argmin(np.linalg.norm(tree - target)))         # the node nearest to the target
-        gap = np.linalg.norm(target - tree[near])
-        q_new = target if gap <= step_size else tree[near] + step_size * (target - tree[near]) / gap
-        if not is_free(q_new):                                        # only free steps join the tree
+        k = nearest(target)
+        gap = math.dist(nodes[k], target)
+        q_new = target if gap <= step_size else nodes[k] + step_size * (target - nodes[k]) / gap
+        if not segment_free(nodes[k], q_new):
             continue
         nodes.append(q_new)
-        parent.append(near)
-        if np.linalg.norm(goal - q_new) <= step_size and edge_free(q_new, goal, is_free, step=0.01):
+        parent.append(k)
+        if math.dist(q_new, goal) <= step_size and segment_free(q_new, goal):
             nodes.append(goal)
             parent.append(len(nodes) - 2)
             path = [len(nodes) - 1]
@@ -336,13 +349,13 @@ def _tests(fn):
         assert result is not None and len(result) == 2, "return (path, info)"
         path, info = result
         nodes, parent = np.asarray(info["nodes"], dtype=float), np.asarray(info["parent"])
+        if len(nodes) > 20 and np.all(parent[1:-1] == np.arange(len(nodes) - 2)):
+            raise AssertionError(
+                f"seed {seed}: each of the {len(nodes) - 1} nodes hangs off the node added just before it: the tree "
+                "is one long chain, a random walk, and not a tree. Print, for a few iterations, the index nearest() "
+                "returns and the distances it compares")
         if path is None:
             far = np.linalg.norm(nodes - start, axis=1).max()
-            if len(nodes) > 10 and np.all(parent[1:] == 0):
-                raise AssertionError(
-                    f"seed {seed}: no path in 4000 iterations, and all {len(nodes) - 1} nodes hang directly off the "
-                    f"root (no node is farther than {far:.2f} from the start): the 'nearest' node is always node 0. "
-                    "Print the distances the nearest-node line computes: one per node?")
             raise AssertionError(f"seed {seed}: no path in 4000 iterations; the tree reached {far:.2f} from the start")
         path = np.asarray(path, dtype=float)
         assert np.allclose(path[0], start) and np.allclose(path[-1], goal), (
@@ -351,39 +364,50 @@ def _tests(fn):
         assert np.all(steps <= 0.1 + 1e-9), (
             f"a step of the path is {steps.max():.3f} long; the tree's steps are at most 0.1")
         for a, b in zip(path[:-1], path[1:]):
-            if not edge_free(a, b, is_free, step=0.002):
+            if not edge_free(a, b, is_free, step=0.01):
                 raise AssertionError(
                     f"seed {seed}: the path jumps through the wall between {a.round(3)} and {b.round(3)}. Both ends "
-                    "are free, the segment between them is not: a step joins the tree only if the whole segment "
-                    "from its parent is free")
+                    "are free, the segment between them is not. How many points of a branch does the colleague's "
+                    "check look at, how far apart are they, and how thick is the wall?")
         for k in range(1, len(nodes)):
-            assert 0 <= parent[k] < k and edge_free(nodes[parent[k]], nodes[k], is_free, step=0.002), (
-                f"seed {seed}: the branch from node {parent[k]} to node {k} of the tree is not free")
+            assert 0 <= parent[k] < k and edge_free(nodes[parent[k]], nodes[k], is_free, step=0.01), (
+                f"seed {seed}: the branch from node {parent[k]} to node {k} of the tree is not free (checked at "
+                "points 1 cm apart)")
         assert path[:, 1].max() > 0.7, "to get round the wall the path must pass above y = 0.7"
 """,
-    [r"""Delete the first line and run the tests: the first message names a symptom. For the first one, print, inside
-the loop, the array the nearest-node line takes the minimum of, and its shape: the tree has many nodes, so how
-many distances should there be?""",
-     r"""`np.linalg.norm(tree - target)` without an `axis` is the norm of the whole matrix, one number, so `argmin`
-always returns 0 and every node grows from the root. The second bug is in the collision check: `is_free(q_new)`
-says the new node is free, not that the way to it is.""",
-     r"""`near = int(np.argmin(np.linalg.norm(tree - target, axis=1)))` (one distance per node), and
-`if not edge_free(tree[near], q_new, is_free, step=0.01): continue` (the whole branch must be free)."""],
+    [r"""Delete the first line and run the tests: the first message describes the shape of the tree. Print, for a
+few iterations, the index `nearest()` returns and the distances it compared on the way: is it the closest node?""",
+     r"""Bug 1: `nearest()` never lowers `best_d`, so every node beats infinity and the last one wins: each new node
+grows from the newest. Bug 2 shows once that is fixed: `segment_free` looks at 3 points of a 10 cm branch, 5 cm
+apart, and a wall 2 cm thick fits between them.""",
+     r"""Add `best_d = d` beside `best_k = k`. Make `segment_free` look at points at most 1 cm apart, both ends
+included: `return edge_free(a, b, is_free, step=0.01)`."""],
     r"""
 def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=0.05):
     start, goal = np.asarray(start, dtype=float), np.asarray(goal, dtype=float)
     nodes, parent = [start], [-1]
+
+    def nearest(q):                                               # the node closest to q, by a plain loop
+        best_k, best_d = 0, math.inf
+        for k, node in enumerate(nodes):
+            d = math.dist(node, q)
+            if d < best_d:
+                best_k, best_d = k, d                             # bug 1: remember the distance to beat
+        return best_k
+
+    def segment_free(a, b):                                       # bug 2: points at most 1 cm apart, not 3 points
+        return edge_free(a, b, is_free, step=0.01)
+
     for it in range(1, max_iters + 1):
         target = goal if rng.random() < goal_bias else sample(rng)
-        tree = np.array(nodes)
-        near = int(np.argmin(np.linalg.norm(tree - target, axis=1)))  # bug 1: one distance per node (axis=1)
-        gap = np.linalg.norm(target - tree[near])
-        q_new = target if gap <= step_size else tree[near] + step_size * (target - tree[near]) / gap
-        if not edge_free(tree[near], q_new, is_free, step=0.01):      # bug 2: the whole branch, not only its end
+        k = nearest(target)
+        gap = math.dist(nodes[k], target)
+        q_new = target if gap <= step_size else nodes[k] + step_size * (target - nodes[k]) / gap
+        if not segment_free(nodes[k], q_new):
             continue
         nodes.append(q_new)
-        parent.append(near)
-        if np.linalg.norm(goal - q_new) <= step_size and edge_free(q_new, goal, is_free, step=0.01):
+        parent.append(k)
+        if math.dist(q_new, goal) <= step_size and segment_free(q_new, goal):
             nodes.append(goal)
             parent.append(len(nodes) - 2)
             path = [len(nodes) - 1]
@@ -680,9 +704,10 @@ def _tests(fn):
         x = run(start, goal, c_best, 100000, d)
         took = time.perf_counter() - t0
         assert took < 1.0, (
-            f"d = {d}: 100,000 points took {took:.1f} s. Drawing from a box and keeping the points inside the set "
-            "needs ever more draws as d grows (about 3,000 per point in 12 dimensions): draw from the unit ball "
-            "directly, and stretch, turn and shift it")
+            f"d = {d}: 100,000 points took {took:.1f} s. Two things make it this slow: a Python loop over the "
+            "points (draw all of them at once, as arrays), or drawing from a box and keeping the points inside the "
+            "set, which needs ever more draws as d grows (about 3,000 per point in 12 dimensions: draw from the "
+            "unit ball directly, then stretch, turn and shift it)")
         total = np.linalg.norm(x - start, axis=1) + np.linalg.norm(x - goal, axis=1)
         offset = x - (start + goal) / 2
         along = offset @ (goal - start) / c_min

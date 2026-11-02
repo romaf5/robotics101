@@ -249,10 +249,14 @@ def edge_jacobians(xi, xj, z):
 # ------------------------------------------------------------------------------------------------------ P12.3
 CELLS += practice_cells("P12.3", "The scan matcher that turns the wrong way", 2, "debug",
     r"""
-A colleague wrote their own ICP. It cannot even align a scan with a copy of itself shifted by a few centimetres:
-the result comes out turned. Once that is fixed it aligns copies perfectly, shifted or turned, but on two real
-scans of the L-shaped room it still lands a third of a metre from the truth. The function has **two bugs**, and
-the second shows only once the first is fixed. Delete its first line, run the tests, then find and fix both.
+A colleague wrote their own ICP for the plane. Instead of an SVD they use the closed form that only 2-D allows: with
+both point sets centred, the best rotation angle is
+$\delta\theta = \operatorname{atan2}\big(\sum (a_x b_y - a_y b_x),\ \sum (a_x b_x + a_y b_y)\big)$ for the
+pairs $(a, b)$ (source, target), and they keep the guess as three numbers $(x, y, \theta)$. It turns everything the
+wrong way: a scan and a copy of itself turned by a few degrees end up further apart than they started. Once that is
+fixed it aligns copies perfectly, shifted or turned, but on two real scans of the L-shaped room it lands a quarter
+of a metre from the truth. The function has **two bugs**, and the second shows only once the first is fixed. Delete
+its first line, run the tests, then find and fix both.
 
 * **Receives** `source` and `target`, two scans (`(n, 2)` arrays of points, each in its robot's frame), and `iters`.
 * **Returns** the 3×3 transform $T$ with $p_\text{target} \approx T\,p_\text{source}$, as `icp_2d` does.
@@ -262,21 +266,21 @@ The tests compare with the truth, not with `icp_2d`.
     r"""
 def match_scans(source, target, iters=40):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
-    T = np.eye(3)
+    x, y, th = 0.0, 0.0, 0.0                                          # the guess, as three numbers
+    centre_t = target.mean(axis=0)                                    # (the target never moves)
     for _ in range(iters):
-        moved = source @ T[:2, :2].T + T[:2, 2]
-        d2 = np.sum((target[:, None, :] - moved[None, :, :]) ** 2, axis=2)    # d2[a, b]: target a to moved point b
-        partner = target[np.argmin(d2, axis=1)]                                  # each point's nearest target
-        mu_s, mu_t = moved.mean(axis=0), partner.mean(axis=0)
-        U, _, Vt = np.linalg.svd((moved - mu_s).T @ (partner - mu_t))           # cross-covariance of the pairs
-        R = U @ Vt
-        if np.linalg.det(R) < 0:                                                 # a reflection: flip one axis
-            Vt[-1] *= -1
-            R = U @ Vt
-        step = np.eye(3)
-        step[:2, :2], step[:2, 2] = R, mu_t - R @ mu_s
-        T = step @ T                                                             # the correction, on top of the guess
-    return T
+        c, s = np.cos(th), np.sin(th)
+        moved = source @ np.array([[c, -s], [s, c]]).T + [x, y]       # the source under the guess
+        d2 = np.sum((moved[:, None, :] - target[None, :, :]) ** 2, axis=2)
+        partner = target[np.argmin(d2, axis=1)]                       # each moved point's nearest target point
+        centre_s = moved.mean(axis=0)
+        a, b = moved - centre_s, partner - centre_t                   # both sets centred
+        dth = np.arctan2(np.sum(a[:, 1] * b[:, 0] - a[:, 0] * b[:, 1]), np.sum(a * b))   # the best turn, 2-D
+        c, s = np.cos(dth), np.sin(dth)
+        R = np.array([[c, -s], [s, c]])
+        x, y = R @ [x, y] + centre_t - R @ centre_s                   # the correction on top of the guess
+        th = th + dth
+    return v2t([x, y, th])
 """,
     r"""
 def _tests(fn):
@@ -295,21 +299,20 @@ def _tests(fn):
     pose_i, pose_j = np.array([1.5, 1.2, 0.2]), np.array([1.9, 1.4, 0.35])        # 12.6's two poses
     scan_i, scan_j = lidar_scan(pose_i, rng), lidar_scan(pose_j, rng)
     shifted = scan_i + np.array([0.06, -0.04])                                  # an exact copy, shifted
-    mm, deg = wrong_by(run(shifted, scan_i), v2t([-0.06, 0.04, 0.0]))
-    if mm > 5 or deg > 0.2:
-        raise AssertionError(f"a scan and a copy of it shifted by 7 cm: the result is {mm:.0f} mm and {deg:.1f}° off. "
-                             "With matches this easy, the closed-form step is the suspect: does the rotation it "
-                             "computes undo the turn of the pairs, or repeat it? (Try a copy turned by 0.1 rad and "
-                             "look at the sign of the angle you get.)")
     T_turn = v2t([0.05, 0.02, 0.15])
     mm, deg = wrong_by(run(scan_i @ T_turn[:2, :2].T + T_turn[:2, 2], scan_i), np.linalg.inv(T_turn))
-    assert mm < 5 and deg < 0.2, f"a copy turned by 0.15 rad and shifted: the result is {mm:.0f} mm and {deg:.2f}° off"
+    if mm > 5 or deg > 0.2:
+        raise AssertionError(f"a scan and a copy of it turned by 0.15 rad (8.6°) and shifted: the result is "
+                             f"{mm:.0f} mm and {deg:.1f}° off. With matches this easy the step itself is the "
+                             "suspect: print th after every iteration. Does it move towards -0.15 or away from it?")
+    mm, deg = wrong_by(run(shifted, scan_i), v2t([-0.06, 0.04, 0.0]))
+    assert mm < 5 and deg < 0.2, f"a copy shifted by 7 cm: the result is {mm:.0f} mm and {deg:.2f}° off"
     mm, deg = wrong_by(run(scan_j, scan_i), v2t(relative_pose(pose_i, pose_j)))
     if mm > 50:
         raise AssertionError(f"two real scans of the room, taken 0.45 m apart: the result is {mm:.0f} mm and "
-                             f"{deg:.1f}° from the true relative pose, although copies align. Real scans hit the "
-                             "walls at different points: every source point needs its own nearest target point. "
-                             "Print the shape of d2 and think about which axis argmin runs over")
+                             f"{deg:.1f}° from the true relative pose, although copies align. Real scans see "
+                             "different stretches of wall, so the points that are matched are not the whole of "
+                             "either scan: which points does each of the two centres average?")
     assert mm < 15 and deg < 0.3, (
         f"two real scans: {mm:.0f} mm and {deg:.2f}° from the true relative pose (ICP gets ~1 cm)")
     for seed, pose_k in [(1, np.array([1.7, 1.0, 0.0])), (2, np.array([1.3, 1.5, 0.5]))]:
@@ -317,33 +320,31 @@ def _tests(fn):
         mm, deg = wrong_by(run(scan_k, scan_i), v2t(relative_pose(pose_i, pose_k)))
         assert mm < 20 and deg < 0.5, f"scans from {pose_i} and {pose_k}: {mm:.0f} mm and {deg:.2f}° from the truth"
 """,
-    [r"""Delete the first line and run the tests; read the first message. Then make a test of your own that isolates
-the closed-form step: a scan and a copy of it turned by 0.1 rad. Which sign does the angle of the result have,
-and which sign should it have?""",
-     r"""Bug 1 (the first message): with cross-covariance $\sum (p - \bar p)(q - \bar q)^\top = U S V^\top$, the
-rotation that best turns the $p$ onto the $q$ is $V U^\top$; `U @ Vt` is its transpose, the opposite turn. Bug 2: `d2`
-has one row per *target* point, so `argmin(d2, axis=1)` gives, for each target point, its nearest source point, and
-those indices are then used to pick target points: the pairs are scrambled. Exact copies hide it; real scans do
-not.""",
-     r"""`R = Vt.T @ U.T` (both times), and `partner = target[np.argmin(d2, axis=0)]` (for each moved point, the row of
-its nearest target point)."""],
+    [r"""Delete the first line and run the tests; read the first message. Then make a test of your own: a scan and a
+copy of it turned by 0.1 rad, and print `th` after every iteration. Which way does it go, and which way should it?""",
+     r"""Bug 1: the angle that turns the centred source points $a$ onto their partners $b$ is
+$\operatorname{atan2}\big(\sum (a_x b_y - a_y b_x), \sum a \cdot b\big)$; the code has $b \times a$ in place of
+$a \times b$, the opposite turn. Bug 2 shows on real scans: `centre_t` is the centre of the whole target scan, but
+the step aligns the moved points with their partners, so it needs the partners' centre, which changes every
+iteration.""",
+     r"""`dth = np.arctan2(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]), np.sum(a * b))`, and inside the loop
+`centre_t = partner.mean(axis=0)`, before `a, b` are formed (it is used for the translation too)."""],
     r"""
 def match_scans(source, target, iters=40):
-    T = np.eye(3)
+    x, y, th = 0.0, 0.0, 0.0                                          # the guess, as three numbers
     for _ in range(iters):
-        moved = source @ T[:2, :2].T + T[:2, 2]
-        d2 = np.sum((target[:, None, :] - moved[None, :, :]) ** 2, axis=2)    # d2[a, b]: target a to moved point b
-        partner = target[np.argmin(d2, axis=0)]                                  # bug 2: min over the targets
-        mu_s, mu_t = moved.mean(axis=0), partner.mean(axis=0)
-        U, _, Vt = np.linalg.svd((moved - mu_s).T @ (partner - mu_t))
-        R = Vt.T @ U.T                                                           # bug 1: V Uᵀ, not its transpose
-        if np.linalg.det(R) < 0:
-            Vt[-1] *= -1
-            R = Vt.T @ U.T
-        step = np.eye(3)
-        step[:2, :2], step[:2, 2] = R, mu_t - R @ mu_s
-        T = step @ T
-    return T
+        c, s = np.cos(th), np.sin(th)
+        moved = source @ np.array([[c, -s], [s, c]]).T + [x, y]       # the source under the guess
+        d2 = np.sum((moved[:, None, :] - target[None, :, :]) ** 2, axis=2)
+        partner = target[np.argmin(d2, axis=1)]                       # each moved point's nearest target point
+        centre_s, centre_t = moved.mean(axis=0), partner.mean(axis=0)  # bug 2: the partners' centre, every time
+        a, b = moved - centre_s, partner - centre_t                   # both sets centred
+        dth = np.arctan2(np.sum(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]), np.sum(a * b))   # bug 1: a x b
+        c, s = np.cos(dth), np.sin(dth)
+        R = np.array([[c, -s], [s, c]])
+        x, y = R @ [x, y] + centre_t - R @ centre_s                   # the correction on top of the guess
+        th = th + dth
+    return v2t([x, y, th])
 """, "match_scans")
 
 # ------------------------------------------------------------------------------------------------------ P12.4

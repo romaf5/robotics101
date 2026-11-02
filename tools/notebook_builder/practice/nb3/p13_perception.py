@@ -229,26 +229,30 @@ def camera_height_and_tilt(n, d):
 CELLS += practice_cells("P13.3", "A real sensor's depth image", 2, "debug",
     r"""
 Real depth cameras do not return metres and infinities: they return `uint16` images in **millimetres**, with **0**
-where they have no reading (a shiny surface, a shadow next to an edge, out of range). A colleague adapted 13.3's
-back-projection to such a sensor. On the robot's camera the table no longer comes out flat, and there is a blob of
-points at the camera itself. The function has **two bugs**. Delete its first line, run the tests, then find and fix
-both.
+where they have no reading (a shiny surface, a shadow next to an edge) and **65535** where the surface is beyond
+their range. A colleague adapted 13.3's back-projection to such a sensor, working on the flattened image. On the
+robot's camera there is a blob of points at the camera itself, and once that is fixed the table comes out tilted
+instead of flat. The function has **two bugs**, and the second shows only once the first is fixed. Delete its
+first line, run the tests, then find and fix both.
 
-* **Receives** `depth_mm` (an `(H, W)` `uint16` array, millimetres, 0 = no reading), `K` and `T_world_cam`.
-* **Returns** the `(M, 3)` world points of the pixels that have a reading, in the order of the pixels row by row
-  (as `np.nonzero` lists them).
+* **Receives** `depth_mm` (an `(H, W)` `uint16` array: millimetres, 0 = no reading, 65535 = beyond range), `K` and
+  `T_world_cam`.
+* **Returns** the `(M, 3)` world points of the pixels that have a reading, in the order of the pixels row by row.
 
 `backproject` and `depth_to_world` are switched off while it runs: the colleague's code is what you fix.
 """,
     r"""
 def cloud_from_sensor(depth_mm, K, T_world_cam):
     raise NotImplementedError("delete this line, run the tests, then find and fix the two bugs below")
-    valid = np.isfinite(depth_mm)                                  # pixels with a reading
-    u, v = np.nonzero(valid)                                       # their pixel coordinates
-    z = depth_mm[valid] / 1000.0                                   # millimetres -> metres
-    x = (u + 0.5 - K[0, 2]) * z / K[0, 0]                          # invert the pinhole model through pixel centres
-    y = (v + 0.5 - K[1, 2]) * z / K[1, 1]
-    return transform_points(T_world_cam, np.column_stack([x, y, z]))
+    H, W = depth_mm.shape
+    flat = depth_mm.ravel()
+    idx = np.flatnonzero(flat < 65535)                             # 65535: beyond the sensor's range
+    rows, cols = np.unravel_index(idx, (H, W))                     # each kept pixel's row and column
+    z = flat[idx] / 1000.0                                         # millimetres -> metres
+    x = (cols + 0.5 - K[0, 2]) * z / K[0, 0]                       # through the pixel's centre
+    y = (rows + 0.5 - K[1, 2]) * z / K[1, 1]
+    cam = np.column_stack([x, y, z])                               # one point per row, in the camera frame
+    return cam @ T_world_cam[:3, :3] + T_world_cam[:3, 3]          # into the world
 """,
     r"""
 def _tests(fn):
@@ -279,46 +283,53 @@ def _tests(fn):
     rng = np.random.default_rng(0)
     depth_mm[rng.random(depth_mm.shape) < 0.05] = 0                   # 5% of the pixels without a reading
     depth_mm[100:140, 500:560] = 0                                    # and a patch the sensor cannot see
+    depth_mm[0:24, 0:80] = 65535                                      # and a corner it reports as beyond range
     points = run(depth_mm, K_CAM, T_cam)
     assert points.ndim == 2 and points.shape[1] == 3, f"return an (M, 3) array, got shape {points.shape}"
-    assert np.abs(points).max() < 20, (f"points come out up to {np.abs(points).max():.0f} m away: the image holds "
-                                       "millimetres, and the cloud is in metres")
+    far = np.linalg.norm(points - T_cam[:3, 3], axis=1).max()
+    assert far < 60, (f"points come out {far:.1f} m from the camera: 65535 is the sensor's 'beyond range', not a "
+                      "distance")
+    assert far < 20, f"points come out up to {far:.0f} m away: the image holds millimetres, and the cloud is in metres"
     at_camera = np.linalg.norm(points - T_cam[:3, 3], axis=1) < 0.01
     if at_camera.any():
         raise AssertionError(f"{at_camera.sum()} points sit at the camera itself: a pixel without a reading holds 0, "
-                             "and 0 mm back-projects to the lens. Which pixels does the validity test keep, for an "
-                             "integer image?")
-    assert len(points) == 289614, f"289614 pixels have a reading (counted offline); you returned {len(points)} points"
+                             "and 0 mm back-projects to the lens. Which values of the image does the colleague's "
+                             "test let through?")
+    assert len(points) == 287802, (
+        f"287802 pixels have a reading (counted offline); you returned {len(points)} points")
     table = points[np.linalg.norm(points[:, :2] - box[:2], axis=1) > 0.1]       # well away from the box
     if np.abs(table[:, 2]).max() > 0.002:
         raise AssertionError(f"the table is not flat: its points range from z = {table[:, 2].min():.3f} to "
-                             f"{table[:, 2].max():.3f} m. Each point must come from its own pixel's ray: print the "
-                             "pixel coordinates the code uses for one pixel of the image and compare with its row and "
-                             "column")
+                             f"{table[:, 2].max():.3f} m. Take one pixel through by hand: its point in the camera "
+                             "frame first (is it right?), then in the world")
     top = points[points[:, 2] > 0.055]
     assert np.allclose(top[:, :2].mean(axis=0), box[:2], atol=0.003), (
         f"the top of the box comes out centred at {top[:, :2].mean(axis=0).round(3)}, it stands at {box[:2]}")
-    for k, want in [(0, [-0.284146, -0.540412, -0.000166]), (144807, [0.247515, 0.258646, 0.000167]),
+    for k, want in [(0, [-0.284146, -0.405097, -0.000166]), (143901, [0.250801, -0.179763, 0.000021]),
                     (-1, [0.579564, 0.342439, -0.000403])]:                # worked out offline
         assert np.allclose(points[k], want, atol=1e-5), (
             f"point {k} should be {want} (worked out offline), got {points[k].round(6)}: is each pixel "
             "back-projected through its centre, and do the points come in the order of the pixels, row by row?")
 """,
-    [r"""Delete the first line and run the tests: the first message is about points at the camera. What does
-`np.isfinite` say about an integer image? The second is about which pixel each point comes from: what does
-`np.nonzero` return first, rows or columns?""",
-     r"""Bug 1: `np.isfinite` is `True` for every integer, so the zeros (no reading) are kept and land at the lens; the
-validity test for this sensor is `depth_mm > 0`. Bug 2: `np.nonzero` returns `(rows, columns)`, that is
-`(v, u)`, not `(u, v)`.""",
-     r"""`valid = depth_mm > 0` and `v, u = np.nonzero(valid)`."""],
+    [r"""Delete the first line and run the tests: the first message is about points at the camera. Which values of
+the image does `idx` keep? The second is about the table: take one pixel through by hand, its point in the camera
+frame first, then in the world.""",
+     r"""Bug 1: only 65535 is dropped; a 0, no reading, back-projects to depth 0, the lens itself. Bug 2: for points
+stored as rows, $p_\text{world} = R\,p_\text{cam} + t$ becomes `cam @ R.T + t`; `cam @ R` turns them by $R^\top$,
+the other way.""",
+     r"""`idx = np.flatnonzero((flat > 0) & (flat < 65535))`, and
+`return cam @ T_world_cam[:3, :3].T + T_world_cam[:3, 3]`."""],
     r"""
 def cloud_from_sensor(depth_mm, K, T_world_cam):
-    valid = depth_mm > 0                                           # bug 1: 0 is no reading (integers are all finite)
-    v, u = np.nonzero(valid)                                       # bug 2: np.nonzero gives (rows, columns) = (v, u)
-    z = depth_mm[valid] / 1000.0                                   # millimetres -> metres
-    x = (u + 0.5 - K[0, 2]) * z / K[0, 0]                          # invert the pinhole model through pixel centres
-    y = (v + 0.5 - K[1, 2]) * z / K[1, 1]
-    return transform_points(T_world_cam, np.column_stack([x, y, z]))
+    H, W = depth_mm.shape
+    flat = depth_mm.ravel()
+    idx = np.flatnonzero((flat > 0) & (flat < 65535))              # bug 1: 0 is no reading, 65535 beyond range
+    rows, cols = np.unravel_index(idx, (H, W))                     # each kept pixel's row and column
+    z = flat[idx] / 1000.0                                         # millimetres -> metres
+    x = (cols + 0.5 - K[0, 2]) * z / K[0, 0]                       # through the pixel's centre
+    y = (rows + 0.5 - K[1, 2]) * z / K[1, 1]
+    cam = np.column_stack([x, y, z])                               # one point per row, in the camera frame
+    return cam @ T_world_cam[:3, :3].T + T_world_cam[:3, 3]        # bug 2: rows times Rᵀ, which is R p per point
 """, "cloud_from_sensor")
 
 # ------------------------------------------------------------------------------------------------------ P13.4
