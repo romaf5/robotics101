@@ -483,7 +483,7 @@ class Part16(R101Scene):
         ticks = VGroup(*[T(str(n), size=28, color=MUTED).next_to(ax.c2p(i, 0), DOWN, buff=0.2)
                          for i, n in enumerate(SIZES)])
         x_tag = label("demonstrations", size=28).next_to(ticks, DOWN, buff=0.2)
-        y_ticks = VGroup(*[T(f"{v:.0%}".replace("%", " %"), size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.2)
+        y_ticks = VGroup(*[T(pct(v), size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.2)
                            for v in (0.5, 1.0)])
         y_tag = label("success", size=28).rotate(PI / 2).next_to(y_ticks, LEFT, buff=0.3)
         rows = [*SUCCESS[:-1], SEEDS_300]
@@ -659,7 +659,7 @@ class Part16(R101Scene):
         ticks = VGroup(*[T(str(r), size=28, color=MUTED).next_to(ax.c2p(r, 0), DOWN, buff=0.2) for r in range(rounds)])
         r0 = label(f"cloning, {ROUND0_STEPS:,} steps", size=26).next_to(ticks[0], DOWN, buff=0.15).align_to(ticks[0], LEFT)
         x_tag = label("round of DAgger", size=28).next_to(r0, DOWN, buff=0.12).set_x(ax.get_center()[0])
-        y_ticks = VGroup(*[T(f"{v:.0%}".replace("%", " %"), size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.2)
+        y_ticks = VGroup(*[T(pct(v), size=26, color=MUTED).next_to(ax.c2p(0, v), LEFT, buff=0.2)
                            for v in (0.5, 1.0)])
         title = VGroup(label("hand passed over the cube", size=28, color=LEARN_C),
                        label("DAgger's own evaluation", size=26),

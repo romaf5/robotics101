@@ -127,9 +127,9 @@ for i, (name, colour) in enumerate(zip(["dx", "dy", "dz"], PALETTE)):
     ax.plot(t, actions[:, i], color=colour, lw=1.4, label=name)
 ax.plot(t, actions[:, 3], color=INK2, lw=2, ls="--", label="grip (> 0 closes)")
 closes, opens = np.flatnonzero(actions[:, 3] > 0)[[0, -1]]
-for step, what in [(closes, "fingers close"), (opens + 1, "fingers open")]:
-    ax.axvline(step, color=MUTED, lw=1, ls=":")
-    ax.text(step + 0.8, 1.08, what, color=MUTED, fontsize=9)
+for step, what, side in [(closes, "fingers close", "left"), (opens + 1, "fingers open", "right")]:
+    ax.axvline(step, color=MUTED, lw=1, ls=":")                  # each tag on the inner side of its line
+    ax.text(step + (0.8 if side == "left" else -0.8), 1.08, what, color=MUTED, fontsize=9, ha=side)
 ax.set_ylim(-1.15, 1.25)
 finish(ax, "Demonstration 0: the expert's four action numbers at every step", "step (20 per second)", "action")
 ax.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
@@ -212,7 +212,7 @@ CELLS.append(src("learn.bc", "MLPPolicy", "make_policy_fn", "bc_train"))
 
 CELLS.append(md(r"""
 **Split by episode, not by step.** To measure how well a network fits, hold some data out. The obvious way, a
-random 20 % of the rows, is wrong here: consecutive rows of one episode are nearly the same row (the hand moves
+random 20% of the rows, is wrong here: consecutive rows of one episode are nearly the same row (the hand moves
 at most 2 cm per step), so a held-out row almost always has its twin in the training set, and the score measures
 memory. The next cell trains the same network twice on 60 demonstrations, once with a random split by step and
 once with whole episodes held out, and compares the error on the held-out part.
@@ -223,7 +223,7 @@ print("two trainings on 60 demonstrations: 6 to 8 seconds on a laptop CPU")
 obs60, act60 = pick_dataset(demos, episodes=60)
 episode60 = demos["episode"][demos["episode"] < 60]
 rng = np.random.default_rng(0)
-splits = {"by step (20 % of rows)": rng.random(len(obs60)) < 0.2,
+splits = {"by step (20% of rows)": rng.random(len(obs60)) < 0.2,
           "by episode (12 of 60 episodes)": np.isin(episode60, rng.permutation(60)[:12])}
 for name, held in splits.items():
     fit_fn, *_ = bc_train(obs60[~held], act60[~held], scaled(60, 2), device=DEVICE, seed=0)
@@ -397,7 +397,8 @@ if TRAIN:
     curve_seeds = cfg["seeds"][:scaled(len(cfg["seeds"]), 1)]
     extra_seeds = [s for s in cfg.get("more_seeds_300", []) if s not in curve_seeds][:scaled(99, 1)]
     print(f"TRAIN: retraining {len(curve_sizes) * len(curve_seeds) + len(extra_seeds)} networks and evaluating each "
-          f"on {scaled(100, 2)} layouts; the shipped run took {curve['wall_seconds'] / 60:.0f} minutes")
+          f"on {scaled(100, 2)} layouts; the shipped run took {curve['wall_seconds'] / 60:.0f} minutes on the build "
+          "machine, under load (a laptop may differ)")
 
     def curve_point(n, seed):
         '''Cloning from the first n demonstrations, about cfg["adam_steps"] Adam steps; its rates on the layouts.'''
@@ -504,8 +505,9 @@ policy_20, _, _, config_20, metrics_20 = load_bc(hub.require("pick_bc_20.pt"), d
 source_20, layouts_20 = "pick_bc_20.pt", config_20["evaluation"]["episodes"]
 if TRAIN:
     print(f"TRAIN: retraining from {config_20['episodes']} demonstrations ({config_20['epochs']:,} epochs, seed "
-          f"{config_20['seed']}): the shipped run trained in {metrics_20['train_wall_seconds']:.0f} s; then "
-          f"{scaled(100, 2)} evaluation episodes, about {0.6 * scaled(100, 2):.0f} s")
+          f"{config_20['seed']}): the shipped run trained in {metrics_20['train_wall_seconds']:.0f} s on the build "
+          f"machine, under load (a laptop may differ); then {scaled(100, 2)} evaluation episodes, about "
+          f"{0.6 * scaled(100, 2):.0f} s")
     obs_20, act_20 = pick_dataset(demos, episodes=config_20["episodes"])
     policy_20, *_ = bc_train(obs_20, act_20, scaled(config_20["epochs"], 2), config_20["batch_size"], config_20["lr"],
                              tuple(config_20["hidden"]), DEVICE, config_20["seed"], config_20["loss"])
@@ -843,13 +845,12 @@ their own; after half a centimetre, fewer than half of them do; after a push of 
 hand comes back down to where it rested. The counts depend on the step at which the push is made: pushed one step
 earlier, the same 26 stalls gave 23, 13 and 0 when this Part was reviewed. One reading of these counts: where the
 learner's motion stops, its own grip would close a few millimetres lower, so the learner is not lost at a stall
-but rests at a fixed point just above where its grip would take over. Why the fixed point sits there (the
-rounded-off step above) is a reading too.
+but rests at a fixed point just above where its grip would take over.
 
 The demonstrations are not silent at those heights, though: a centimetre or so above the cube's centre, the
-teacher's labels in the figure above still say "descend, slowly" (its dots left of zero). Why the network's motion
-is zero there all the same is what the rounded-off step would explain; that is the reading, and it is not tested
-here. One low stall and its push, as a clip (every step, at half speed):
+teacher's labels in the figure above still say "descend, slowly" (their dots lie left of zero). Why the network's
+motion is zero there all the same is what the rounded-off step would explain; that is the reading, and it is not
+tested here. One low stall and its push, as a clip (every step, at half speed):
 """))
 
 CELLS.append(code(r"""
@@ -867,9 +868,9 @@ else:
 """))
 
 CELLS += quiz_cells("16.2",
-    "A cloned policy for inserting a peg into a hole succeeds in 60 % of trials. With an expert controller deciding "
-    "the arm's motion and the policy deciding only when to release the peg, success is 62 %; with the expert "
-    "deciding the release and the policy moving the arm, it is 97 %. Where should more data or a better model go?",
+    "A cloned policy for inserting a peg into a hole succeeds in 60% of trials. With an expert controller deciding "
+    "the arm's motion and the policy deciding only when to release the peg, success is 62%; with the expert "
+    "deciding the release and the policy moving the arm, it is 97%. Where should more data or a better model go?",
     ["Into the release decision: the policy lets go at the wrong moment, though it brings the peg to the hole",
      "Into the motion: the arm does not bring the peg to where releasing is right, even though it knows when "
      "to let go",
@@ -877,7 +878,7 @@ CELLS += quiz_cells("16.2",
      "Into neither: the hybrids show the policy is already as good as its expert in each component taken alone"],
     "A",
     "The hybrid that hands one component to the expert measures how much is lost in that component. Here giving "
-    "the expert the motion barely helps (60 to 62 %), while giving it the release almost solves the task (97 %): "
+    "the expert the motion barely helps (60 to 62%), while giving it the release almost solves the task (97%): "
     "the motion is fine and the release is the failure. This is the mirror image of the pick-and-place result, "
     "where the expert's motion helped and the expert's grip did not. If both components were failing, both hybrids "
     "would help; here only one does. And if the policy were as good as the expert in each component, neither hybrid "
@@ -943,6 +944,12 @@ def _tests(fn):
             "executed is a blend (beta * expert + (1 - beta) * learner); execute one policy's whole action")
         assert np.allclose(executed, expert) or np.allclose(executed, learner), (
             "executed mixes components of the two actions; draw one coin per call, not one per component")
+    by_seed = [np.allclose(fn(expert, learner, 0.5, np.random.default_rng(s))[0], expert) for s in range(20)]
+    assert len(set(by_seed)) > 1, (
+        f"every rng gives the same choice (with beta = 0.5, generators of 20 different seeds all let "
+        f"{'the expert' if by_seed[0] else 'the learner'} act): you ignored rng. Draw rng.random() < beta from the "
+        "rng you are given; a generator made inside the function, such as np.random.default_rng(0), draws the same "
+        "number on every call")
     labels = np.array([label for _, label in results])
     assert not np.allclose(labels, np.array([e for e, _ in results])), (
         "the label is the executed action; it must be the expert's action whoever acted, since that is the whole "
@@ -1034,19 +1041,20 @@ the fingers do not sweep the table". Where the learner has closed its fingers on
 is "open them" with no motion at all, so those states carry no arrow. Both are exactly the pairs the
 demonstrations lack.
 
-Running the full algorithm takes several minutes (four rounds of 20 rollouts, five trainings, an evaluation per
-round; the next cell prints how long the shipped run took), so it was run ahead of time; `pick_dagger.pt` holds the
-final policy and every round's log. The fair comparison is cloning from the same 20 demonstrations **trained for as
-many Adam steps** as DAgger's final network, also stored in the file; against cloning trained for fewer steps DAgger
-would look better than it is. With `TRAIN = True` the cell runs both again.
+Running the full algorithm takes several minutes (four rounds of 20 rollouts, five trainings, and after each
+training an evaluation on 100 layouts), so it was run ahead of time; `pick_dagger.pt` holds the final policy and
+every round's log. The fair comparison is cloning from the same 20 demonstrations **trained for as many Adam
+steps** as DAgger's final network, also stored in the file; against cloning trained for fewer steps DAgger would
+look better than it is. With `TRAIN = True` the cell runs both again.
 """))
 
 CELLS.append(code(r"""
 policy_dagger, _, _, config_dagger, metrics_dagger = load_bc(hub.require("pick_dagger.pt"), device=DEVICE)
 if TRAIN:
     print(f"TRAIN: running DAgger and the matched cloning again; the shipped run took "
-          f"{metrics_dagger['wall_seconds'] / 60:.0f} minutes ({metrics_dagger['train_wall_seconds'] / 60:.0f} for "
-          "DAgger with its own evaluations, the rest for the matched cloning and the 200 evaluation episodes)")
+          f"{metrics_dagger['wall_seconds'] / 60:.0f} minutes on the build machine, under load (a laptop may "
+          f"differ): {metrics_dagger['train_wall_seconds'] / 60:.0f} for DAgger with its own evaluations, the rest "
+          "for the matched cloning and the 200 evaluation episodes")
     c = config_dagger
     obs_dagger, act_dagger = pick_dataset(demos, episodes=c["demos"])
     epochs_dagger = scaled(c["epochs"], 2)
@@ -1090,14 +1098,12 @@ for name, m in [(f"cloning, {matched['adam_steps']:,} Adam steps", matched), ("D
 print(f"DAgger's stalls end (median) {100 * metrics_dagger['stall_distance']:.1f} cm sideways and "
       f"{100 * metrics_dagger['stall_height']:.1f} cm above the cube's centre")
 moved = metrics_dagger.get("parked_to_stalled")
-if isinstance(moved, dict) and "count" in moved:
-    table = moved["ends"]["counts"]                     # rows: how matched cloning ended; columns: how DAgger ended
-    elsewhere = [row for end, row in table.items() if end != "parked"]
-    n_else, stalled_else = sum(sum(r.values()) for r in elsewhere), sum(r["stalled"] for r in elsewhere)
+if isinstance(moved, dict) and "dagger_stall_share" in moved:
+    shares = moved["dagger_stall_share"]                # DAgger's stall share on each group of layouts, as stored
     print(f"layout by layout: of the {moved['cloning_parked']} layouts on which matched cloning parks, DAgger stalls "
-          f"on {moved['count']} ({moved['count'] / moved['cloning_parked']:.2f}); of the other {n_else}, on "
-          f"{stalled_else} ({stalled_else / n_else:.2f}); on all {moved['layouts']}, on {moved['dagger_stalled']} "
-          f"({moved['dagger_stalled'] / moved['layouts']:.2f})")
+          f"on {moved['count']} ({shares['where_cloning_parked']:.2f}); of the other {moved['cloning_did_not_park']}, "
+          f"on {moved['dagger_stalled_where_cloning_did_not_park']} ({shares['where_cloning_did_not_park']:.2f}); on "
+          f"all {moved['layouts']}, on {moved['dagger_stalled']} ({shares['all_layouts']:.2f})")
 else:
     print("(a layout-by-layout count of where cloning parks and DAgger stalls is not in this file)")
 runs = metrics_dagger["seed_runs"]
