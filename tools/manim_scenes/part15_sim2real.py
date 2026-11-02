@@ -71,6 +71,7 @@ HOOK_STEPS, POLE_DT = 1000, 0.02
 SIM_X, SIM_U = rollout(NOMINAL_POLICY, envs(1, episode_steps=HOOK_STEPS + 1), HOOK_STEPS)
 REAL_X, REAL_U = rollout(NOMINAL_POLICY, envs(1, REAL, episode_steps=HOOK_STEPS + 1), HOOK_STEPS)
 HOOK_N = 100
+WIDE_N = 400                                                      # robots of the wide family in every wide score
 SIM_SHARE, REAL_SHARE = share(NOMINAL_POLICY, envs(HOOK_N)), share(NOMINAL_POLICY, envs(HOOK_N, REAL))
 assert SIM_SHARE == 1.0 and REAL_SHARE == 0.0                    # "in every episode", "in none"
 assert NOM_M["upright"] == 1.0 and NOM_M["real"] == 0.0           # the stored values agree
@@ -171,6 +172,10 @@ EST = torch.stack(_est_trace).numpy()                             # (100, 5): me
 EST_GAIN, EST_L = EST[:, 3], EST[:, 2]
 assert abs(EST_GAIN[4] - LONG_WEAK["gain"]) < 0.05                # the gain "within a tenth of a second"
 assert abs(EST_L[12] - LONG_WEAK["l"]) < 0.05                     # the length "within a quarter of a second"
+TEACHER_POLICY = ppo_policy(_tm, _tn, lambda e: e.privileged())
+WIDE_POLICY = ppo_policy(_wm, _wn)
+assert abs(share(TEACHER_POLICY, envs(WIDE_N, family=WIDE)) - TEACHER_M["wide"]) < 1e-9   # the bars' "400 robots"
+assert abs(share(WIDE_POLICY, envs(WIDE_N, family=WIDE)) - WIDE_M["wide"]) < 1e-9
 TEACHER_SEEDS, WIDE_SEEDS = TEACHER_M["seed_runs"]["wide"], WIDE_M["seed_runs"]["wide"]
 STUDENT_SEEDS = STUDENT_M["seed_runs"]["wide"]
 assert TEACHER_M["seed_runs"]["seeds"] == WIDE_M["seed_runs"]["seeds"] == STUDENT_M["seed_runs"]["seeds"] == [0, 1, 2]
@@ -697,7 +702,7 @@ class Part15(R101Scene):
             keys.add(VGroup(square, words))
         keys.arrange(DOWN, aligned_edge=LEFT, buff=0.2)
         keys.move_to([bars.get_right()[0] + 0.45, 0.6, 0], aligned_edge=LEFT)
-        title = T("success on 400 robots of a much wider family", size=30).next_to(ax, UP, buff=0.3)
+        title = T(f"success on {WIDE_N} robots of a much wider family", size=30).next_to(ax, UP, buff=0.3)
         family = VGroup(label(f"motors ×{WIDE['gain'][0]:g} to ×{WIDE['gain'][1]:g}", size=26),
                         label(f"poles {WIDE['l'][0]:g} to {WIDE['l'][1]:g} m", size=26))
         family.arrange(DOWN, aligned_edge=LEFT, buff=0.1).next_to(keys, DOWN, buff=0.4).align_to(keys, LEFT)
@@ -748,7 +753,7 @@ class Part15(R101Scene):
         right = picture(WALK_DR[0], height).move_to([3.3, 1.2, 0])
         left_tag = label("trained in the nominal world", size=26).next_to(left, UP, buff=0.12)
         right_tag = label("randomised", size=26, color=LEARN_C).next_to(right, UP, buff=0.12)
-        robot = label(f"both robots: commands two steps ({1000 * FILMED.delay * WALK_DT:.0f} ms) late", size=26)
+        robot = label(f"both robots: commands {FILMED.delay} steps ({1000 * FILMED.delay * WALK_DT:.0f} ms) late", size=26)
         robot.move_to([0, -0.35, 0])
         (m_lo, m_hi), (f_lo, f_hi), (s_lo, s_hi), (d_lo, d_hi), (n_lo, n_hi) = (
             WALK_RANGES[k] for k in ("mass_scale", "friction", "motor_scale", "delay", "obs_noise"))
@@ -847,8 +852,10 @@ class Part15(R101Scene):
         corner_text = VGroup(label("all three shaded:", size=26, color=EMPH),
                              label(f"1 draw in {1 / CORNER:,.0f}", size=26, color=EMPH))
         corner_text.arrange(DOWN, aligned_edge=LEFT, buff=0.1).move_to([3.3, lines[1].get_y(), 0], aligned_edge=LEFT)
-        delay_text = label(f"{FILMED.delay} steps: 1 draw in {1 / DELAY_2:.0f}", size=26, color=EMPH)
-        delay_text.move_to([3.3, lines[3].get_y(), 0], aligned_edge=LEFT)
+        delay_text = VGroup(label(f"ringed: 1 draw in {1 / DELAY_2:.0f}", size=26, color=EMPH),
+                            label(f"(the {FILMED.delay}-step robot)", size=26, color=EMPH))
+        delay_text.arrange(DOWN, aligned_edge=LEFT, buff=0.1)
+        delay_text.move_to([3.3, lines[3].get_y() - 0.1, 0], aligned_edge=LEFT)
         three = VGroup(*[VGroup(names[k], lines[k], ends[k]) for k in range(3)])
         delay_row = VGroup(names[3], lines[3], ends[3], delay_dots)
         inside(corner_title, three, delay_row, tenths, dots, corner_text, delay_text)

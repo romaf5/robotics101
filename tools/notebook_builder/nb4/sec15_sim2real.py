@@ -1006,7 +1006,7 @@ if TRAIN:
                                   ("wide randomised", wide_config, wide_metrics)]:
         print(f"TRAIN: the {label}, {scaled(config['total_steps'], 65_536):,} steps (the shipped run's training: "
               f"{stored['train_wall_seconds'] / 60:.1f} minutes of wall time on 2 threads, measured on the build "
-              "machine under load)")
+              "machine under load; a laptop may take longer)")
     extra = lambda e: e.privileged()
     teacher_model, teacher_norm, _ = ppo_train(
         Redrawn(BatchedCartPole(teacher_config["n_envs"], seed=teacher_config["seed"]), WIDE_FAMILY),
@@ -1075,7 +1075,9 @@ print(f"stored, 400 robots of the wide family: {student_stored['wide']:.4f} (its
       "machine under load)")
 if TRAIN:
     print(f"TRAIN: the student, {scaled(student_config['iterations'], 2)} iterations of 256 episodes, "
-          "on the teacher above")
+          "on the teacher above (the shipped run's training: "
+          f"{student_stored['train_wall_seconds'] / 60:.1f} minutes of wall time on 2 threads, measured on the "
+          "build machine under load; a laptop may take longer)")
     torch.set_num_threads(2)
     n_valid = scaled(student_config["validate_episodes"], 8)
     student_estimator, student_log = train_student(
