@@ -14,6 +14,11 @@ _spec = importlib.util.spec_from_file_location("nb4_registry", ROOT / "tools" / 
 nb4 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(nb4)
 REGISTRY = nb4.REGISTRY
+walker = nb4.walker  # tools/train/nb4_walker.py: the walker entries' settings, training and bars
+# the four walker files as the walker script wrote them before their entries joined the registry, kept bit for bit
+# (weights, normaliser, config): they hold no run fields (seed, threads, fast, ...)
+WRITTEN_BEFORE_THE_REGISTRY = {"walker_velocity_only", "walker_nominal", "walker_pd", "walker_dr"}
+WALKERS = list(walker.ENTRIES)
 
 
 def _cpu_env():
@@ -33,7 +38,11 @@ def test_registry_output_exists_loads_safely_and_meets_its_thresholds(name):
     path = hub.require(entry.output)
     assert path.stat().st_size <= entry.size_limit, f"{entry.output}: {path.stat().st_size / 1e6:.2f} MB"
     config, metrics = nb4.read_file(path)  # weights_only=True for .pt, allow_pickle=False for .npz
-    assert config["entry"] == name and config["seed"] == entry.seed and metrics["fast"] is False
+    assert config[entry.name_key] == name and config["seed"] == entry.seed
+    if "fast" in metrics:  # a full build, not a --fast one
+        assert metrics["fast"] is False
+    else:  # a file written before the registry: its config holds the entry's full step count
+        assert name in WRITTEN_BEFORE_THE_REGISTRY and config["total_steps"] == walker.ENTRIES[name]["steps"]
     context = nb4.Context(entry.seed, "cpu", False, hub.CHECKPOINTS)  # for bounds relative to another shipped file
     for key, op, value, bound, ok in nb4.check(entry, metrics, context):
         assert ok, f"{name}: {key} = {value} misses {op} {bound}"
@@ -58,7 +67,7 @@ def test_every_entry_names_its_output_metric_thresholds_and_trainer():
     for name, e in REGISTRY.items():
         assert e.name == name and e.output.startswith(name + ".") and e.output.endswith((".pt", ".npz"))
         assert e.metric and e.thresholds and callable(e.train)
-        assert all(op in (">=", "<=", "<") for _, op, _ in e.thresholds)
+        assert all(op in (">=", "<=", "<", ">") for _, op, _ in e.thresholds)
 
 
 def test_require_on_a_missing_name_raises_the_rebuild_message():
@@ -110,6 +119,9 @@ def test_a_strict_threshold_misses_at_its_bound():
     entry = nb4.Entry("fake", "fake.pt", "a number", [("x", "<", 0.5)], None)
     assert [ok for *_, ok in nb4.check(entry, {"x": 0.5})] == [False]
     assert [ok for *_, ok in nb4.check(entry, {"x": 0.49})] == [True]
+    above = nb4.Entry("fake", "fake.pt", "a number", [("x", ">", 0.0)], None)
+    assert [ok for *_, ok in nb4.check(above, {"x": 0.0})] == [False]
+    assert [ok for *_, ok in nb4.check(above, {"x": 0.01})] == [True]
     assert ("sweep_min", "<", 0.5) in REGISTRY["cartpole_nominal"].thresholds  # the brief: "below 0.5 somewhere"
 
 
@@ -210,16 +222,18 @@ def test_an_entry_that_passes_writes_its_file_with_config_and_metrics(tmp_path):
     assert [p.name for p in tmp_path.iterdir()] == ["fake.pt"]  # no partial file left behind
 
 
-def test_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path):
+@pytest.mark.parametrize("name", ["cartpole_swingup", "walker_no_symmetry"])
+def test_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path, name):
     before = _snapshot(hub.CHECKPOINTS)
     out = tmp_path / "out"
-    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), "--fast", "cartpole_swingup",
+    result = subprocess.run([sys.executable, str(ROOT / "tools" / "train" / "nb4.py"), "--fast", name,
                              "--out", str(out)], env=_cpu_env(), capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "thresholds not checked" in result.stdout
-    assert [p.name for p in out.iterdir()] == ["cartpole_swingup.pt"]
-    config, metrics = nb4.read_file(out / "cartpole_swingup.pt")
-    assert metrics["fast"] is True and config["entry"] == "cartpole_swingup"
+    assert [p.name for p in out.iterdir()] == [f"{name}.pt"]
+    config, metrics = nb4.read_file(out / f"{name}.pt")
+    assert metrics["fast"] is True and config[REGISTRY[name].name_key] == name
+    assert metrics["threads"] == REGISTRY[name].threads  # the walker entries: one thread, as the shipped files
     assert _snapshot(hub.CHECKPOINTS) == before
 
 
@@ -302,7 +316,7 @@ def test_record_on_the_shipped_files_has_nothing_left_to_add(tmp_path, capsys):
     assert "differs from" not in out and "NOT written" not in out
 
 
-RECORDED_ENTRIES = [name for name, e in REGISTRY.items() if e.recorded]
+RECORDED_ENTRIES = [name for name, e in REGISTRY.items() if e.recorded and "seed_runs" in e.recorded]
 # how the shipped seed was chosen (tools/train/README.md): the best value of the metric, ties to the higher return,
 # for the cart-pole entries; the median of the first metric (seeds sorted by value, then seed) for the imitation ones
 SHIPPED_BY = {"cartpole_nominal": ("upright", "best"), "cartpole_dr": ("range", "best"),
@@ -397,3 +411,97 @@ def test_the_live_trained_policies_rebuild_and_pass_their_thresholds(name, tmp_p
     # seeds the returns of these entries span about 15).
     assert metrics["upright"] >= 0.9
     assert metrics["return"] == pytest.approx(shipped_metrics["return"], abs=15.0)
+
+
+# ------------------------------------------------------------------------------------- the walker entries
+
+
+def test_the_walker_entries_are_built_in_the_order_their_files_need():
+    # the walking entries' cost-of-transport bar reads walker_velocity_only.pt; walker_dr continues from
+    # walker_nominal.pt: nb4.py all builds in the registry's order
+    names = list(REGISTRY)
+    assert [n for n in names if n.startswith("walker_")] == WALKERS
+    assert names.index("walker_velocity_only") < names.index("walker_nominal") < names.index("walker_dr")
+    assert walker.ENTRIES["walker_dr"]["init"] == "walker_nominal.pt"
+    assert all(REGISTRY[n].threads == 1 and REGISTRY[n].name_key == "name" for n in WALKERS)
+
+
+@pytest.mark.parametrize("name", WALKERS)
+def test_a_walker_entrys_thresholds_are_its_bars(name):
+    thresholds = REGISTRY[name].thresholds
+    assert thresholds == walker.acceptance(name)
+    accept = walker.ENTRIES[name]["accept"]
+    keys = {"gait": walker.GAIT_BARS, "limp": walker.LIMP_BARS, "progress": ["distance"]}[accept]
+    assert {k for k, _, _ in thresholds} - {"randomised_world.no_fall", "two_leg_bars_missed"} == set(keys)
+    assert (("speed", ">=", 1.0) in thresholds and ("speed", "<=", 1.4) in thresholds) == (accept != "progress")
+    assert (("randomised_world.no_fall", ">=", 0.9) in thresholds) == (name == "walker_dr")
+    assert (("two_leg_bars_missed", ">=", 1) in thresholds) == (name == "walker_no_symmetry")
+
+
+@pytest.mark.parametrize("name", WALKERS)
+def test_the_registry_writes_a_walker_file_with_the_config_the_shipped_file_holds(name):
+    # what run_entry stores (the entry's name and seed, the training function's config) and save_policy adds
+    entry, shipped = REGISTRY[name], hub.load_checkpoint(f"{name}.pt")
+    init = walker.ENTRIES[name]["init"]
+    config, _ = walker.settings(name, entry.seed, init=init)
+    built = {entry.name_key: name, "seed": entry.seed, **config}
+    sizes = ("obs_dim", "act_dim", "hidden", "extra_dim")
+    assert built == {k: v for k, v in shipped["config"].items() if k not in sizes}
+    assert [shipped["config"][k] for k in sizes] == [19, 6, [64, 64], 0]
+
+
+def test_the_no_symmetry_walker_is_walker_nominal_without_the_symmetry_loss():
+    nominal, contrast = (hub.load_checkpoint(f"{n}.pt")["config"] for n in ("walker_nominal", "walker_no_symmetry"))
+    differ = {k for k in nominal if nominal[k] != contrast[k]}
+    assert differ == {"name", "seed", "ppo"} and set(nominal) == set(contrast)
+    assert {k for k in nominal["ppo"] if nominal["ppo"][k] != contrast["ppo"][k]} == {"mirror_coef"}
+    assert (nominal["ppo"]["mirror_coef"], contrast["ppo"]["mirror_coef"]) == (4.0, 0.0)
+
+
+def test_the_no_symmetry_walker_walks_and_limps():
+    # Part 14: the walking reward alone gives a walk at the command that does not share the work between the legs
+    _, metrics = nb4.read_file(hub.require("walker_no_symmetry.pt"))
+    assert metrics["episodes"] == 100 and metrics["no_fall"] >= 0.9 and 1.0 <= metrics["speed"] <= 1.4
+    assert metrics["two_leg_bars_missed"] == walker.two_leg_bars_missed(metrics) >= 1
+    assert metrics["step_ratio"] < 0.8 or max(metrics[k] for k in ("mirror_hip", "mirror_knee", "mirror_ankle")) >= 0.25
+    _, nominal = nb4.read_file(hub.require("walker_nominal.pt"))
+    assert walker.two_leg_bars_missed(nominal) == 0  # the same reward with the symmetry loss: two walking legs
+
+
+def test_the_velocity_only_walker_stores_its_falls_on_fresh_starts():
+    _, metrics = nb4.read_file(hub.require("walker_velocity_only.pt"))
+    fresh = metrics["fresh_starts"]
+    assert fresh == hub.plain(nb4.VELOCITY_ONLY_FRESH) and fresh["source"].startswith("Recorded constants")
+    assert fresh["episodes"] == 100 * len(fresh["starts"]) and walker.EVAL_SEED not in fresh["starts"]
+    assert fresh["no_fall"] == round(sum(fresh["no_fall_by_start"]) / len(fresh["starts"]), 4)
+    assert metrics["no_fall"] == 0.8  # the acceptance starts: a single sample of 100
+
+
+@pytest.mark.slow
+def test_the_velocity_only_walkers_fresh_starts_re_measure():
+    model, obs_norm, config, metrics = hub.load_ppo("walker_velocity_only.pt")
+    fresh = metrics["fresh_starts"]
+    for start, recorded in zip(fresh["starts"], fresh["no_fall_by_start"]):
+        # exact on the build machine; another machine's float rounding may change an episode or two
+        assert walker.measure(model, obs_norm, config, seed=start)["no_fall"] == pytest.approx(recorded, abs=0.02)
+
+
+def test_a_walker_trial_is_checked_against_its_entrys_bars_and_written_where_asked(tmp_path, capsys):
+    threads, before = torch.get_num_threads(), _snapshot(hub.CHECKPOINTS)
+    try:
+        assert walker.main(["walker_no_symmetry", "--fast", "--force", "--out", str(tmp_path / "t.pt")]) == 0
+    finally:
+        torch.set_num_threads(threads)  # a trial trains on one thread, as the shipped files were
+    out = capsys.readouterr().out
+    assert "two_leg_bars_missed >= 1" in out and "acceptance " in out and "wrote" in out
+    config, metrics = nb4.read_file(tmp_path / "t.pt")
+    assert config["name"] == "walker_no_symmetry" and config["total_steps"] == 20_000 and "threshold_met" in metrics
+    assert [p.name for p in tmp_path.iterdir()] == ["t.pt"] and _snapshot(hub.CHECKPOINTS) == before
+
+
+def test_the_walker_trials_are_never_written_under_checkpoints(capsys):
+    for argv in (["walker_nominal"], ["walker_nominal", "--out", str(hub.CHECKPOINTS / "walker_nominal.pt")],
+                 ["walker_dr", "--out", str(hub.CHECKPOINTS / "trials" / "a.pt")]):
+        with pytest.raises(SystemExit):
+            walker.main(argv)
+        assert "python tools/train/nb4.py walker_" in capsys.readouterr().err

@@ -228,8 +228,14 @@ def test_a_symmetry_loss_teaches_the_mirror_image_of_what_the_reward_teaches():
     assert abs(a_plain[0] - 0.6) < 0.15 and abs(a_sym[0] - 0.6) < 0.15  # both learn the half that pays
     assert abs(a_sym[1] + 0.6) < 0.15 and abs(a_plain[1] + 0.6) > 0.3  # only the symmetric one knows the other half
     assert all(math.isfinite(v) for v in log["mirror_loss"])
-    # off by default: no mirror, the same result as without the argument, bit for bit
+    # off by default: the same weights as ppo_train had before the symmetry loss existed. PRE_MIRROR is the sum of
+    # |weights| after this run with r101/learn/ppo.py of commit 6aa2601 (one thread; today's ppo_train gives it to
+    # the last bit). The tolerance allows other float rounding (three threads move the sum by 2e-6, a nudge of 1e-7
+    # to one initial weight by 4e-7) and refuses a symmetry loss of weight 1e-3 (4e-2) or another minibatch order
+    # (1.3).
+    PRE_MIRROR = 1229.899227468496
     a, _, log_a = ppo_train(LevelsEnv(), 1_280, n_steps=10, seed=3)
+    assert sum(float(v.double().abs().sum()) for v in a.state_dict().values()) == pytest.approx(PRE_MIRROR, abs=1e-4)
     b, _, log_b = ppo_train(LevelsEnv(), 1_280, n_steps=10, seed=3, mirror=None)
     assert all(torch.equal(p, q) for p, q in zip(a.state_dict().values(), b.state_dict().values()))
     assert log_a == log_b and "mirror_loss" not in log_a

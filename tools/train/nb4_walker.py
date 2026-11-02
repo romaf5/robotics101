@@ -1,23 +1,28 @@
-"""Train the walker policies of notebook 4 (Parts 14 and 15) with the course's PPO; a later task folds these entries
-into the registry tools/train/nb4.py.
+"""The walker policies of notebook 4 (Parts 14 and 15): their settings, their training with the course's PPO, their
+measures and their bars. The registry tools/train/nb4.py builds the shipped files with these functions:
 
-    python tools/train/nb4_walker.py <name> [--fast] [--seed S] [--steps N] [--out PATH] [--force]
+    python tools/train/nb4.py walker_nominal               # checkpoints/walker_nominal.pt, refused below its bars
+
+and this script runs trials, which it writes only elsewhere, never under checkpoints/:
+
+    python tools/train/nb4_walker.py <name> --out PATH [--fast] [--seed S] [--steps N] [--force]
                                             [--ppo KEY=VALUE] [--reward KEY=VALUE] [--gait-period T] [--init PATH]
-    python tools/train/nb4_walker.py perturbations      # Part 15's table from the saved checkpoints
+    python tools/train/nb4_walker.py perturbations         # Part 15's table from the shipped files
 
-<name> is one of walker_nominal, walker_velocity_only, walker_pd, walker_dr. Each entry trains with explicit PPO
-settings on the CPU (deterministic for a seed), measures the deterministic policy's gait (r101.envs.walker's
-record_gait and gait_measures) over 100 episodes of 1,000 control steps in the nominal environment with an
-evaluation seed no training run or seed selection uses, prints the measures, and writes checkpoints/<name>.pt only
-when the entry's acceptance is met (or with --force). walker_dr is also measured on its training distribution of
-physical parameters (100 more episodes), and, when written to checkpoints/, stores Part 15's perturbation table
-(walker_nominal against walker_dr, 100 episodes per row and policy). The gait acceptance (walker_nominal,
-walker_pd, walker_dr) needs the cost of transport of checkpoints/walker_velocity_only.pt, and walker_dr continues
-from checkpoints/walker_nominal.pt: build them in the order walker_velocity_only, walker_nominal, walker_pd,
-walker_dr. Without arguments each entry reproduces its shipped checkpoint (the same seed, steps and starting point;
-training is deterministic on the CPU).
+<name> is one of walker_velocity_only, walker_nominal, walker_pd, walker_dr, walker_no_symmetry (ENTRIES). Each entry
+trains with explicit PPO settings on the CPU (deterministic for a seed and a thread count: the shipped files were
+trained on one thread), measures the deterministic policy's gait (r101.envs.walker's record_gait and gait_measures)
+over 100 episodes of 1,000 control steps in the nominal environment with an evaluation seed no training run or seed
+selection uses, and checks the entry's bars (acceptance). walker_dr is also measured on its training distribution of
+physical parameters (100 more episodes), and its registry build stores Part 15's perturbation table (walker_nominal
+against walker_dr, 100 episodes per row and policy; not run for a trial). The gait bars need the cost of transport
+of walker_velocity_only.pt, and walker_dr continues from walker_nominal.pt: build them in the order
+walker_velocity_only, walker_nominal, walker_pd, walker_dr (the registry's order; walker_no_symmetry needs neither).
+A trial is written to PATH only when the entry's bars are met, or with --force; a trial reads the files it needs
+from checkpoints/.
 """
 import argparse
+import importlib.util
 import pathlib
 import sys
 import time
@@ -30,6 +35,7 @@ import torch  # noqa: E402
 
 from r101.envs.walker import (DEFAULT_RANGES, TorchEnv, VecWalker, WalkerParams, gait_measures,  # noqa: E402
                               make_walker, record_gait)
+from r101.learn import hub  # noqa: E402
 from r101.learn.ppo import load_policy, ppo_train, save_policy  # noqa: E402
 
 EVAL_SEED = 777_777  # evaluation environments' seed; training seeds are small integers
@@ -48,22 +54,27 @@ PPO = dict(n_steps=64, gamma=0.99, lam=0.95, lr=3e-4, hidden=(64, 64), epochs=10
 WALK = dict(VecWalker.REWARD_WEIGHTS)  # the walking specification: the environment's default weights
 VELOCITY_ONLY = {k: 0.0 for k in WALK} | {"forward": 1.0}  # forward speed, nothing else
 ENTRIES = {
-    # name: environment settings, the acceptance ("gait" or "progress"), and the shipped run's steps, seed, the
-    # checkpoint it continued from (init) and its PPO settings where they differ from PPO. Seeds were chosen by a
-    # rule fixed before the runs: among the seeds meeting every bar on validation episodes, the most episodes
-    # without a fall (walker_dr: on its training distribution), then the smaller largest mirror error (README).
-    # The walking entries train with the symmetry loss (ppo_train's mirror option): with the same reward and without
-    # it, every one of four seeds limped (README).
-    "walker_nominal": dict(action_mode="torque", reward_weights=WALK, randomised=False, accept="gait",
-                           steps=3_000_000, seed=0, init=None, ppo=dict(mirror_coef=4.0)),
+    # name: environment settings, the acceptance ("gait", "progress" or "limp"), and the shipped run's steps, seed,
+    # the checkpoint it continued from (init: a file name, found by the caller) and its PPO settings where they
+    # differ from PPO; in the registry's build order. The walking entries' seeds were chosen by a rule fixed before
+    # the runs: among the seeds meeting every bar on validation episodes, the most episodes without a fall
+    # (walker_dr: on its training distribution), then the smaller largest mirror error (README). The walking entries
+    # train with the symmetry loss (ppo_train's mirror option): with the same reward and without it, every one of
+    # four seeds limped (walker_no_symmetry, README).
     "walker_velocity_only": dict(action_mode="torque", reward_weights=VELOCITY_ONLY, randomised=False,
                                  accept="progress", steps=2_000_000, seed=0, init=None),
+    "walker_nominal": dict(action_mode="torque", reward_weights=WALK, randomised=False, accept="gait",
+                           steps=3_000_000, seed=0, init=None, ppo=dict(mirror_coef=4.0)),
     "walker_pd": dict(action_mode="pd", reward_weights=WALK, randomised=False, accept="gait", steps=3_000_000,
                       seed=2, init=None, ppo=dict(mirror_coef=4.0)),
-    # Randomised physics from scratch gave crouched, lopsided gaits (round 1, 5M steps); fine-tuning the walking
-    # nominal policy at a small learning rate keeps its gait while it learns to cope: train walker_nominal first.
+    # Randomised physics from scratch (5M steps, with an earlier reward and wider ranges) gave crouched, lopsided
+    # gaits; fine-tuning the walking nominal policy at a small learning rate keeps its gait while it learns to cope.
     "walker_dr": dict(action_mode="torque", reward_weights=WALK, randomised=True, accept="gait", steps=3_000_000,
-                      seed=2, init=ROOT / "checkpoints" / "walker_nominal.pt", ppo=dict(lr=1e-4, mirror_coef=4.0)),
+                      seed=2, init="walker_nominal.pt", ppo=dict(lr=1e-4, mirror_coef=4.0)),
+    # walker_nominal's specification without the symmetry loss (Part 14's contrast): it walks, and limps. Seed 2 of
+    # the four, whose limp is the plainest to see: the largest mirror errors of the four and no fall on validation.
+    "walker_no_symmetry": dict(action_mode="torque", reward_weights=WALK, randomised=False, accept="limp",
+                               steps=3_000_000, seed=2, init=None),
 }
 GAIT_PERIOD = 0.8  # s: the gait clock of every entry (velocity-only sees it too but is not paid for using it)
 COMMAND_SPEED = 1.2  # m/s
@@ -84,7 +95,13 @@ GAIT_BARS = {
     "cot": ("<", "velocity_only"),  # cost of transport below the velocity-only policy's
 }  # double support (gait_measures' "double") is reported but has no bar: the PD walk has 5-11 %, the torque walks
 #    11-26 % (README), so no one value both means something and is met comfortably by every shipped walk
-# Part 15's rows: the edges of the training ranges, alone and together, and one row beyond them.
+TWO_LEGS = ("step_ratio", "mirror_hip", "mirror_knee", "mirror_ankle")  # the bars of two legs that share the work
+# walker_no_symmetry's acceptance: it walks (GAIT_BARS' speed, flight and no-fall bars) and misses at least one of
+# the two-leg bars (TWO_LEGS: a step ratio under 0.8 or a mirror error of 0.25 rad or more)
+LIMP_BARS = ("speed", "flight", "no_fall")
+# Part 15's rows: each physical change alone (mass x1.15 and motors x0.9 at the edge of their training ranges,
+# friction 0.75 near the low end of 0.7 to 1.3), one step of delay (the middle of 0 to 2) and two (its edge), the
+# three physical changes together, with and without one step of delay, and one row beyond the ranges.
 PERTURBATIONS = {
     "nominal world": WalkerParams(),
     "mass x1.15": WalkerParams(mass_scale=1.15),
@@ -167,43 +184,48 @@ def randomised_params(n, seed):
     return [WalkerParams.sample(rng) for _ in range(n)]
 
 
-def velocity_only_cot():
-    """The cost of transport stored with checkpoints/walker_velocity_only.pt (the bar for the walking entries); NaN,
-    which no value passes, with a warning when that checkpoint is missing or older than the gait measures."""
-    path = ROOT / "checkpoints" / "walker_velocity_only.pt"
-    metrics = torch.load(path, map_location="cpu", weights_only=True)["metrics"] if path.is_file() else {}
-    if "cot" not in metrics:
-        print(f"  warning: {path.name} is missing or has no cost of transport: train walker_velocity_only first")
-    return float(metrics.get("cot", float("nan")))
+def velocity_only_cot(ctx):
+    """The cost of transport stored in walker_velocity_only.pt, the bar of the walking entries: the file ctx.find
+    gives (ctx: the registry's Context; its file in --out if there is one, else the shipped one, else
+    FileNotFoundError naming the command that builds it)."""
+    path = ctx.find("walker_velocity_only.pt")
+    return float(torch.load(path, map_location="cpu", weights_only=True)["metrics"]["cot"])
 
 
-def check(metrics, accept):
-    """{bar: (value, met)} for an entry's acceptance: "gait" (GAIT_BARS in the nominal world, and no fall in at least
-    90 % of the episodes on the training distribution when metrics has "randomised_world") or "progress" (forward
-    progress)."""
-    if accept == "progress":
-        return {"distance > 0": (metrics["distance"], metrics["distance"] > 0)}
-    out = {}
-    if "randomised_world" in metrics:
-        v = metrics["randomised_world"]["no_fall"]
-        out["no_fall >= 0.9 on the training ranges"] = (v, v >= 0.9)
-    for key, (op, bar) in GAIT_BARS.items():
-        bar = velocity_only_cot() if bar == "velocity_only" else bar
-        v = metrics[key]
+_MET = {">=": lambda v, b: v >= b, "<=": lambda v, b: v <= b, "<": lambda v, b: v < b, ">": lambda v, b: v > b}
+
+
+def two_leg_bars_missed(metrics):
+    """How many of the two-leg bars (the TWO_LEGS of GAIT_BARS) the gait measures miss: 0 for two legs that share
+    the work, up to 4."""
+    return sum(not _MET[GAIT_BARS[k][0]](metrics[k], GAIT_BARS[k][1]) for k in TWO_LEGS)
+
+
+def acceptance(name):
+    """The bars of entry `name` as the registry's thresholds (metric key, op, bound), op one of >=, <=, < and >:
+    "gait" is GAIT_BARS (a range as two thresholds; the cost-of-transport bound is velocity_only_cot, a function of
+    the registry's Context) and, for walker_dr, no fall in at least 90 % of the episodes on its training
+    distribution ("randomised_world.no_fall"); "progress" is forward progress; "limp" is LIMP_BARS of GAIT_BARS and
+    at least one two-leg bar missed."""
+    entry = ENTRIES[name]
+    if entry["accept"] == "progress":
+        return [("distance", ">", 0.0)]
+    out = [("randomised_world.no_fall", ">=", 0.9)] if entry["randomised"] else []
+    for key in LIMP_BARS if entry["accept"] == "limp" else GAIT_BARS:
+        op, bar = GAIT_BARS[key]
         if op == "in":
-            met = bar[0] <= v <= bar[1]
+            out += [(key, ">=", bar[0]), (key, "<=", bar[1])]
         else:
-            met = {"<=": v <= bar, ">=": v >= bar, "<": v < bar, ">": v > bar}[op]
-        out[f"{key} {op} {bar if not isinstance(bar, float) else round(bar, 3)}"] = (v, bool(met))
+            out.append((key, op, velocity_only_cot if bar == "velocity_only" else bar))
+    if entry["accept"] == "limp":
+        out.append(("two_leg_bars_missed", ">=", 1))
     return out
 
 
-def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_overrides=None,
-          gait_period=GAIT_PERIOD, init=None):
-    """Train entry `name` (PPO settings PPO updated by ppo_overrides, reward weights by reward_overrides), from
-    scratch or, with init (a checkpoint path), onwards from that policy and its normaliser; returns
-    (model, obs_norm, config, metrics)."""
-    torch.set_num_threads(1)
+def settings(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_overrides=None,
+             gait_period=GAIT_PERIOD, init=None):
+    """(config, ppo) of a run of entry `name` (train's arguments): the config its file stores (save_policy adds the
+    network's sizes) and its PPO settings, PPO updated by the entry's and by ppo_overrides."""
     entry = ENTRIES[name]
     ppo = {**PPO, **entry.get("ppo", {}), **(ppo_overrides or {})}
     steps = 20_000 if fast else steps or entry["steps"]
@@ -217,6 +239,18 @@ def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_ov
               "total_steps": steps, "ppo": {k: list(v) if isinstance(v, tuple) else v for k, v in ppo.items()},
               "init": None if init is None else pathlib.Path(init).name,
               "init_std": None if init is None else INIT_STD}
+    return config, ppo
+
+
+def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_overrides=None,
+          gait_period=GAIT_PERIOD, init=None):
+    """Train entry `name` (PPO settings PPO updated by ppo_overrides, reward weights by reward_overrides), from
+    scratch or, with init (a checkpoint path), onwards from that policy and its normaliser, with the torch threads
+    the caller set (the shipped files: one); fast: 20,000 steps and 4 evaluation episodes. Returns (model, obs_norm,
+    config, metrics)."""
+    entry = ENTRIES[name]
+    config, ppo = settings(name, seed, steps, fast, ppo_overrides, reward_overrides, gait_period, init)
+    steps, seed = config["total_steps"], config["seed"]
     options = {}  # for ppo_train: the policy to continue from, the mirror maps of the symmetry loss
     if init is not None:
         model, obs_norm, init_config, _ = load_policy(init)
@@ -239,7 +273,8 @@ def train(name, seed=None, steps=None, fast=False, ppo_overrides=None, reward_ov
           ", ".join(f"{k} {v:.3g}" for k, v in last.items()), flush=True)
     episodes = 4 if fast else EVAL_EPISODES
     metrics = measure(model, obs_norm, config, episodes=episodes)
-    metrics.update({"train_seconds": round(wall), "eval_seed": EVAL_SEED})
+    metrics.update({"two_leg_bars_missed": two_leg_bars_missed(metrics), "train_seconds": round(wall),
+                    "eval_seed": EVAL_SEED})
     if entry["randomised"]:  # also on its own training distribution: physics drawn with a seed of its own
         metrics["randomised_world"] = measure(model, obs_norm, config, randomised_params(episodes, EVAL_SEED + 1),
                                               episodes)
@@ -278,52 +313,57 @@ def _overrides(items, allowed, parser, what):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("name", choices=[*ENTRIES, "perturbations"])
+    parser.add_argument("--out", type=pathlib.Path, default=None,
+                        help="the trial's file (needed to train; never under checkpoints/, which nb4.py writes)")
     parser.add_argument("--fast", action="store_true", help="a few thousand steps: checks that the entry runs")
     parser.add_argument("--seed", type=int, default=None, help="default: the seed of the shipped checkpoint")
     parser.add_argument("--steps", type=int, default=None, help="default: the entry's steps")
-    parser.add_argument("--out", type=pathlib.Path, default=None, help="default: checkpoints/<name>.pt")
-    parser.add_argument("--force", action="store_true", help="write the checkpoint even below the acceptance")
+    parser.add_argument("--force", action="store_true", help="write the trial even below the entry's bars")
     parser.add_argument("--ppo", action="append", default=[], metavar="KEY=VALUE",
-                        help="override a PPO setting, e.g. --ppo lr=1e-3 (recorded in the checkpoint's config)")
+                        help="override a PPO setting, e.g. --ppo lr=1e-3 (recorded in the trial's config)")
     parser.add_argument("--reward", action="append", default=[], metavar="KEY=VALUE",
                         help="override a reward weight, e.g. --reward flight=0 (recorded in the config)")
     parser.add_argument("--init", type=pathlib.Path, default=None,
-                        help="continue training from this checkpoint's policy (default: the entry's init, if any)")
+                        help="continue training from this checkpoint's policy (default: the entry's init, if any, "
+                             "from checkpoints/)")
     parser.add_argument("--gait-period", type=float, default=GAIT_PERIOD,
                         help="s, the gait clock's period (0: no clock; then pass --reward clock=0 too)")
     args = parser.parse_args(argv)
     ppo = _overrides(args.ppo, PPO, parser, "PPO setting")
     reward = _overrides(args.reward, {k: 0.0 for k in WALK}, parser, "reward weight")
-    torch.set_num_threads(1)
+    if args.name != "perturbations" and args.out is None:
+        parser.error("a trial needs --out PATH; the shipped files are built by: python tools/train/nb4.py "
+                     f"{args.name}")
+    if args.name != "perturbations" and args.out.resolve().is_relative_to(hub.CHECKPOINTS.resolve()):
+        parser.error("a trial is never written under checkpoints/ (nb4.py is its only writer): give --out "
+                     f"elsewhere, or build the shipped file with: python tools/train/nb4.py {args.name}")
+    torch.set_num_threads(1)  # as the shipped files were trained (the registry's default for these entries)
     if args.name == "perturbations":
-        policies = [load_policy(ROOT / "checkpoints" / f"{n}.pt")[:3] for n in ("walker_nominal", "walker_dr")]
+        policies = [hub.load_ppo(f"{n}.pt")[:3] for n in ("walker_nominal", "walker_dr")]
         perturbation_table(*policies)
         return 0
+    init = args.init or (hub.require(ENTRIES[args.name]["init"]) if ENTRIES[args.name]["init"] else None)
     model, obs_norm, config, metrics = train(args.name, args.seed, args.steps, args.fast, ppo, reward,
-                                             args.gait_period or None, args.init or ENTRIES[args.name]["init"])
+                                             args.gait_period or None, init)
     print(f"{args.name} seed {config['seed']} over {metrics['episodes']} episodes: " +
           ", ".join(f"{k} {v:.3g}" for k, v in metrics.items() if isinstance(v, float)), flush=True)
     if "randomised_world" in metrics:
         print("  on the training distribution: " + ", ".join(
             f"{k} {v:.3g}" for k, v in metrics["randomised_world"].items() if isinstance(v, float)), flush=True)
-    bars = check(metrics, ENTRIES[args.name]["accept"])
-    passed = all(met for _, met in bars.values())
-    for bar, (value, met) in bars.items():
-        print(f"  {bar:28s} {value:8.3f}  {'met' if met else 'MISSED'}")
+    # the registry, loaded from its file (the name nb4 may be another module's): a trial meets its entry's bars
+    spec = importlib.util.spec_from_file_location("nb4_registry", ROOT / "tools" / "train" / "nb4.py")
+    nb4 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(nb4)
+    rows = nb4.check(nb4.REGISTRY[args.name], metrics, nb4.Context(config["seed"], "cpu", args.fast, hub.CHECKPOINTS))
+    passed = all(ok for *_, ok in rows)
+    for key, op, value, bound, ok in rows:
+        print(f"  {key} {op} {bound:.4g}".ljust(36) + f"{value:8.3f}  {'met' if ok else 'MISSED'}")
     print(f"acceptance {'met' if passed else 'MISSED'}", flush=True)
-    if args.fast and args.out is None:
-        print("--fast: not written (a smoke test never replaces a shipped checkpoint; pass --out to keep it)")
-        return 0
     if not passed and not args.force:
         print("not written (use --force to write it anyway)")
         return 1
-    out = args.out or ROOT / "checkpoints" / f"{args.name}.pt"
-    if ENTRIES[args.name]["randomised"] and args.out is None:  # Part 15's table, against walker_nominal
-        print("perturbations, against checkpoints/walker_nominal.pt:", flush=True)
-        nominal = load_policy(ROOT / "checkpoints" / "walker_nominal.pt")[:3]
-        metrics["perturbations"] = perturbation_table(nominal, (model, obs_norm, config))
-    save_policy(out, model, obs_norm, config, {**metrics, "threshold_met": passed})
-    print(f"wrote {out} ({out.stat().st_size / 1e3:.0f} kB)")
+    save_policy(args.out, model, obs_norm, config, {**metrics, "threshold_met": passed})
+    print(f"wrote {args.out} ({args.out.stat().st_size / 1e3:.0f} kB)")
     return 0
 
 

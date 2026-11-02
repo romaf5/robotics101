@@ -8,16 +8,19 @@
 Each entry names its output file, its metric, its thresholds and the function that trains it, which calls the same
 r101.learn function the notebook shows. An entry prints its metrics and refuses to write a file that misses a
 threshold, saying by how much. --seed defaults to the seed of the shipped file, --device to cpu (these small networks
-train faster on a CPU than on a GPU), --threads to 2 (the fastest of 1, 2 and 4 for a batched cart-pole run), and
---out to checkpoints/. --fast shrinks every loop through r101.core.scaled, skips the thresholds and never writes into
-checkpoints/ (it writes only with --out elsewhere). A run is deterministic for a seed, a device type, a thread count
-and a machine and library build. An entry's recorded metrics (Entry.recorded: other training seeds' results, each
-with its source) are stored by every build; --record adds them to a file that does not hold them yet.
+train faster on a CPU than on a GPU), --threads to the entry's (2, the fastest of 1, 2 and 4 for a batched cart-pole
+run; 1 for the walker entries, whose shipped files were trained on one thread), and --out to checkpoints/. --fast
+shrinks every loop through r101.core.scaled (the walker entries: 20,000 steps and 4 evaluation episodes), skips the
+thresholds and never writes into checkpoints/ (it writes only with --out elsewhere). A run is deterministic for a
+seed, a device type, a thread count and a machine and library build. An entry's recorded metrics (Entry.recorded:
+other training seeds' results, each with its source) are stored by every build; --record adds them to a file that
+does not hold them yet.
 
 Adding an entry (stage B): write its training function, which takes a Context and returns Built(config, metrics,
 write), and append Entry(...) to REGISTRY below. tests/test_checkpoints.py then checks its file automatically.
 """
 import argparse
+import importlib.util
 import json
 import pathlib
 import sys
@@ -33,6 +36,12 @@ import torch  # noqa: E402
 
 import r101.core as core  # noqa: E402
 from r101.learn import hub  # noqa: E402
+
+# tools/train/nb4_walker.py, the walker entries' settings and training, loaded from its file: tools/train on sys.path
+# would let this file shadow the notebook builder's package of the same name (tools/notebook_builder/nb4)
+_walker_spec = importlib.util.spec_from_file_location("nb4_walker", ROOT / "tools" / "train" / "nb4_walker.py")
+walker = importlib.util.module_from_spec(_walker_spec)
+_walker_spec.loader.exec_module(walker)
 
 MB = 1_000_000
 SIZE_LIMIT = {".pt": 5 * MB, ".npz": 20 * MB}  # per file (Global Constraints)
@@ -70,11 +79,15 @@ class Entry:
     name: str
     output: str  # file name, written into --out (checkpoints/ by default)
     metric: str  # what is measured, in words
-    thresholds: list  # (metric key, ">=", "<=" or "<", bound); bound a number, or a callable(context) -> number
+    # (metric key, ">=", "<=", "<" or ">", bound); the key may name a nested value ("randomised_world.no_fall");
+    # bound a number, or a callable(context) -> number
+    thresholds: list
     train: Callable  # train(context) -> Built
     seed: int = 0  # the seed of the shipped file: the default of --seed
     brief: str = ""  # the brief's prediction, where measurement replaced it
     device: str = "cpu"  # the default of --device
+    threads: int = 2  # the default of --threads
+    name_key: str = "entry"  # the config key that names the entry ("name" in the walker files, as they were shipped)
     note: Callable = None  # note(metrics) -> lines printed under the thresholds (none in a --fast run)
     # metrics measured outside the run that writes the file (other training seeds, with their source): stored by
     # every build, and added to an existing file by record_entry (nb4.py <name> --record) without training
@@ -86,12 +99,15 @@ class Entry:
 
 
 def check(entry, metrics, context=None):
-    """(key, op, value, bound, ok) for each threshold of entry, measured in metrics."""
+    """(key, op, value, bound, ok) for each threshold of entry, measured in metrics (a dotted key: a nested value)."""
     rows = []
     for key, op, bound in entry.thresholds:
         bound = bound(context) if callable(bound) else bound
-        value = metrics[key]
-        rows.append((key, op, value, bound, {">=": value >= bound, "<=": value <= bound, "<": value < bound}[op]))
+        value = metrics
+        for part in key.split("."):
+            value = value[part]
+        ok = {">=": value >= bound, "<=": value <= bound, "<": value < bound, ">": value > bound}[op]
+        rows.append((key, op, value, bound, ok))
     return rows
 
 
@@ -105,10 +121,12 @@ def read_file(path):
     return checkpoint["config"], checkpoint["metrics"]
 
 
-def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
+def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=None):
     """Train one entry, print its metrics and thresholds, and write its file if it passes; True if written or fast.
-    fast shrinks every loop (r101.core.FAST, which r101.core.scaled reads, is set for the training call)."""
+    fast shrinks every loop (r101.core.FAST, which r101.core.scaled reads, is set for the training call). threads
+    (default: the entry's) is the torch thread count the caller set, stored in the metrics."""
     seed = entry.seed if seed is None else seed
+    threads = entry.threads if threads is None else threads
     out = pathlib.Path(out) if out is not None else hub.CHECKPOINTS
     context = Context(seed, device or entry.device, fast, out)
     print(f"== {entry.name}: seed {seed}, device {context.device}, {threads} threads"
@@ -120,7 +138,7 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
     finally:
         core.FAST = was_fast
     wall, cpu = time.time() - wall, time.process_time() - cpu
-    config = {"entry": entry.name, "seed": seed, **built.config}
+    config = {entry.name_key: entry.name, "seed": seed, **built.config}
     metrics = {**hub.plain(built.metrics), "seed": seed, "device": torch.device(context.device).type,
                "threads": threads, "wall_seconds": round(wall, 1), "cpu_seconds": round(cpu, 1), "fast": fast,
                "torch": str(torch.__version__)}
@@ -148,8 +166,9 @@ def run_entry(entry, seed=None, device=None, fast=False, out=None, threads=2):
     else:
         missed = [(key, op, value, bound) for key, op, value, bound, ok in rows if not ok]
         if missed:
-            why = "; ".join(f"{key} {value:.4g} is {abs(value - bound):.4g} {'below' if op == '>=' else 'above'} "
-                            f"the threshold {bound:.4g}" for key, op, value, bound in missed)
+            why = "; ".join(f"{key} {value:.4g} is {abs(value - bound):.4g} "
+                            f"{'below' if op in ('>=', '>') else 'above'} the threshold {bound:.4g}"
+                            for key, op, value, bound in missed)
             print(f"   NOT written: {why}")
             return False
     out.mkdir(parents=True, exist_ok=True)
@@ -195,7 +214,7 @@ def recorded_lines(entry, metrics, subject="this run"):
     lines = []
     for key, runs in (entry.recorded or {}).items():
         lines.append(f"recorded metrics[{key!r}], not measured by {subject}: {runs['source']}")
-        if metrics["seed"] in runs.get("seeds", []):
+        if metrics.get("seed") in runs.get("seeds", []):  # (the walker files written before the registry: no seed)
             pairs = list(seed_run_pairs(runs, metrics, runs["seeds"].index(metrics["seed"])))
             off = [".".join(p) for p, recorded, got in pairs if recorded_round(p[-1], got) != recorded]
             lines.append(f"{subject} {'differs from' if off else 'reproduces'} seed {metrics['seed']}'s recorded "
@@ -251,7 +270,7 @@ def listing():
     """One line per entry: name, output, thresholds, metric."""
     for e in REGISTRY.values():
         limits = ", ".join(f"{k} {op} {b if not callable(b) else '(relative)'}" for k, op, b in e.thresholds)
-        print(f"{e.name:18s} {e.output:22s} seed {e.seed}  {limits}\n{'':18s} {e.metric}")
+        print(f"{e.name:20s} {e.output:24s} seed {e.seed}  {limits}\n{'':20s} {e.metric}")
 
 
 def main(argv=None):
@@ -261,7 +280,7 @@ def main(argv=None):
     ap.add_argument("--device", default=None)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--out", default=None, help="directory to write into (default: checkpoints/)")
-    ap.add_argument("--threads", type=int, default=2)
+    ap.add_argument("--threads", type=int, default=None, help="default: the entry's (2; the walker entries 1)")
     ap.add_argument("--record", action="store_true",
                     help="train nothing: add the entry's recorded metrics (other seeds' results, with their source) "
                          "to its existing file in --out")
@@ -280,9 +299,13 @@ def main(argv=None):
         if failed:
             print(f"failed: {', '.join(failed)}")
         return 1 if failed else 0
-    torch.set_num_threads(args.threads)
     torch.backends.cudnn.deterministic, torch.backends.cudnn.benchmark = True, False
-    failed = [n for n in names if not run_entry(REGISTRY[n], args.seed, args.device, fast, args.out, args.threads)]
+    failed = []
+    for n in names:
+        threads = REGISTRY[n].threads if args.threads is None else args.threads
+        torch.set_num_threads(threads)
+        if not run_entry(REGISTRY[n], args.seed, args.device, fast, args.out, threads):
+            failed.append(n)
     if failed:
         print(f"failed: {', '.join(failed)}")
     return 1 if failed else 0
@@ -1821,6 +1844,62 @@ REGISTRY.update({e.name: e for e in [
     Entry("pick_flow", "pick_flow.pt", "flow-matching policy (10 Euler steps), 8 of each 16-step plan executed: "
           + PICK_WORDS, [("success", ">=", lambda ctx: _shipped(ctx, "pick_bc_300.pt", "success") - 0.05),
                          ("success", ">=", 0.85)], _pick_chunk_entry("flow"), seed=0, note=_flow_note),
+]})
+
+# ------------------------------------------------------------------------------ the walker: Parts 14 and 15
+# The planar walker's policies. tools/train/nb4_walker.py holds their settings, training, measures and bars (its
+# command line runs trials, which it never writes under checkpoints/). They train on the CPU with one torch thread,
+# as their shipped files were, and their files name themselves under "name" in the config, as those files do: a
+# rebuild here gives the shipped weights, normaliser and config again. Build order: walker_velocity_only (the
+# walking entries' cost-of-transport bar is read from its file), walker_nominal (walker_dr continues from it),
+# walker_pd, walker_dr, walker_no_symmetry; the registry's order.
+
+FRESH_STARTS = [913_579, 271_828, 161_803]  # nominal-world start seeds that no selection or acceptance used
+VELOCITY_ONLY_FRESH = {  # the acceptance starts' 100 episodes alone give 80 % without a fall
+    "source": "Recorded constants, not measured by the run that wrote this file: the shipped weights (seed 0, "
+              "2,000,000 steps) measured with nb4_walker.measure on 100 nominal-world episodes from each start seed "
+              "of starts (the build machine, 1 thread, PyTorch 2.14.1, 2026-11-01)",
+    "starts": FRESH_STARTS, "episodes": 300, "no_fall": 0.7333, "no_fall_by_start": [0.77, 0.73, 0.7]}
+
+
+def _walker_entry(name):
+    """A training function: nb4_walker.train for the walker entry `name` on the CPU (walker_dr continues from
+    walker_nominal.pt, found by ctx.find), then, for the randomised entry, Part 15's perturbation table against
+    ctx.find("walker_nominal.pt")."""
+    def train(ctx):
+        from r101.learn.ppo import load_policy, save_policy
+        if torch.device(ctx.device).type != "cpu":
+            raise ValueError(f"{name} trains on the CPU only, as its shipped file was: --device cpu")
+        init = walker.ENTRIES[name]["init"]
+        model, obs_norm, config, metrics = walker.train(name, ctx.seed, fast=ctx.fast,
+                                                        init=ctx.find(init) if init else None)
+        if walker.ENTRIES[name]["randomised"]:
+            print(f"perturbations, against {ctx.find('walker_nominal.pt')}:", flush=True)
+            nominal = load_policy(ctx.find("walker_nominal.pt"))[:3]
+            metrics["perturbations"] = walker.perturbation_table(nominal, (model, obs_norm, config),
+                                                                 metrics["episodes"])
+        return Built(config, metrics, lambda path, c, m: save_policy(path, model, obs_norm, c, m))
+    return train
+
+
+GAIT_WORDS = "gait measures of 100 nominal-world episodes (nb4_walker.measure) against the gait bars (GAIT_BARS)"
+_WALKER = dict(threads=1, name_key="name")
+
+REGISTRY.update({e.name: e for e in [
+    Entry("walker_velocity_only", "walker_velocity_only.pt", "PPO on forward speed alone (Part 14's contrast): gait "
+          "measures of 100 nominal-world episodes; forward progress", walker.acceptance("walker_velocity_only"),
+          _walker_entry("walker_velocity_only"), seed=0, recorded={"fresh_starts": VELOCITY_ONLY_FRESH}, **_WALKER),
+    Entry("walker_nominal", "walker_nominal.pt", "the walking specification, torque actions (Parts 14 and 15): "
+          + GAIT_WORDS, walker.acceptance("walker_nominal"), _walker_entry("walker_nominal"), seed=0, **_WALKER),
+    Entry("walker_pd", "walker_pd.pt", "the walking specification, PD joint targets as actions (Part 14): "
+          + GAIT_WORDS, walker.acceptance("walker_pd"), _walker_entry("walker_pd"), seed=2, **_WALKER),
+    Entry("walker_dr", "walker_dr.pt", "walker_nominal fine-tuned on randomised physics (Part 15): " + GAIT_WORDS
+          + "; no fall on 100 episodes of its training distribution; Part 15's perturbation table",
+          walker.acceptance("walker_dr"), _walker_entry("walker_dr"), seed=2, **_WALKER),
+    Entry("walker_no_symmetry", "walker_no_symmetry.pt", "walker_nominal's specification without the symmetry loss "
+          "(Part 14's contrast): it walks (the speed, flight and no-fall bars of GAIT_BARS, 100 nominal-world "
+          "episodes) and limps (at least one two-leg bar missed: step ratio, mirror errors)",
+          walker.acceptance("walker_no_symmetry"), _walker_entry("walker_no_symmetry"), seed=2, **_WALKER),
 ]})
 
 if __name__ == "__main__":

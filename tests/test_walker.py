@@ -1,12 +1,10 @@
-import pathlib
 
 import numpy as np, pytest, torch
 
 from r101.envs.walker import (DEFAULT_RANGES, WALKER_XML, TorchEnv, VecWalker, WalkerParams, gait_measures,
                               record_gait)
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-CHECKPOINTS = ["walker_nominal", "walker_velocity_only", "walker_pd", "walker_dr"]
+CHECKPOINTS = ["walker_nominal", "walker_velocity_only", "walker_pd", "walker_dr", "walker_no_symmetry"]
 ONLY = lambda **w: {k: 0.0 for k in VecWalker.REWARD_WEIGHTS} | w  # noqa: E731  (these weights, others 0)
 DEVICES = [d for d, ok in (("cuda", torch.cuda.is_available()), ("mps", torch.backends.mps.is_available())) if ok]
 
@@ -558,12 +556,10 @@ def test_pasted_sources_run_in_a_namespace_with_only_the_notebook_names():
 @pytest.mark.parametrize("name", CHECKPOINTS)
 def test_shipped_checkpoint_rebuilds_its_environment_and_stays_up(name):
     from r101.envs.walker import make_walker
-    from r101.learn.ppo import load_policy
-    path = ROOT / "checkpoints" / f"{name}.pt"
-    if not path.is_file():
-        pytest.skip(f"{path.name} not trained yet")
+    from r101.learn import hub
+    path = hub.require(f"{name}.pt")  # missing: the error names python tools/train/nb4.py <name>
     assert path.stat().st_size < 5e6
-    model, obs_norm, config, metrics = load_policy(path)
+    model, obs_norm, config, metrics = hub.load_ppo(f"{name}.pt")  # torch.load(..., weights_only=True)
     assert set(torch.load(path, map_location="cpu", weights_only=True)) == {"state_dict", "config", "metrics"}
     env = TorchEnv(make_walker(config, n_envs=1, seed=123), "cpu")
     assert env.obs_dim == config["obs_dim"]
