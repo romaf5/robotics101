@@ -154,7 +154,7 @@ assert CURVE["rows"][_i100] < LOG["dataset_size"][-1] and 0.35 <= MEAN[_i100] <=
 # ---- Act 4: cloning from 300 demonstrations: stalls, the hybrid test, the probe of one low stall, the push test
 POLICY_300, *_, METRICS_300 = load_bc(hub.require("pick_bc_300.pt"), device="cpu")
 assert METRICS_300["expert_grip"]["success"] <= METRICS_300["success"]  # "the grip: success does not improve"
-assert METRICS_300["expert_motion"]["success"] >= 0.95                 # "it succeeds in almost every episode"
+assert METRICS_300["expert_motion"]["success"] == 1.0                  # "it succeeds in every episode"
 assert METRICS_300["reached"] >= 0.9                                    # "the hand reaches the cube"
 assert METRICS_300["stalled"] > 0.5 * (1 - METRICS_300["success"])      # "most of the failures left are stalls"
 RUNS_300 = evaluate_pick(POLICY_300, 20, seed=EVAL_SEED)["episodes"]
@@ -806,7 +806,7 @@ class Part16(R101Scene):
         box = SurroundingRectangle(table[2], color=EMPH, buff=0.15, stroke_width=3)
         verdict = T("the problem is the motion", size=34, color=EMPH).move_to([0, -1.9, 0])
         with self.say("Swap in the teacher for one part at a time. If the teacher decides the grip, success does not "
-                      "improve. If the teacher moves the hand, it succeeds in almost every episode. So the "
+                      "improve. If the teacher moves the hand, it succeeds in every episode. So the "
                       "problem is the motion.") as tr:
             self.play(FadeIn(hybrid_head), FadeIn(table[0]), run_time=1.0)
             self.until(tr, 0.22)
