@@ -1083,20 +1083,22 @@ and most of those policies learned one thing: to **follow a reference motion**. 
 Training that on the G1 would take a GPU and hours. This section uses Part 14's planar walker instead (a torso on two
 legs of thigh, shin and foot, moving in a vertical plane, six motors) and Part 14's PPO. Its reference is not human
 motion capture but a walk the robot already has: Part 14's `walker_nominal` policy, recorded and played 1.5 times
-slower. The file `checkpoints/walker_reference.npz` holds it:
+slower. It ships in `checkpoints/walker_reference.npz`, beside the policy trained to follow it,
+`checkpoints/walker_track.pt`; `load_tracking` loads the two together and refuses a pair that does not belong
+together (a policy follows only the motion it was trained on):
 """))
 
 CELLS.append(code(r"""
 from r101.learn import hub
-from r101.envs.walker import VecWalker, TorchEnv
+from r101.envs.walker import VecWalker, TorchEnv, load_tracking
 
-track_ref, track_ref_config, track_ref_info = hub.load_demos("walker_reference.npz")   # (arrays, config, metrics)
-print(f"the reference: the walk of {track_ref_config['source']} in {track_ref_config['envs']} walkers, "
-      f"{track_ref_info['cycles']} gait cycles averaged into one, played {track_ref_config['slow']:g} times slower")
-print(f"one cycle lasts {track_ref_info['period']:.2f} s (the walk it came from: {float(track_ref['source_period']):.2f} s) "
-      f"and is stored as {track_ref_info['samples']} samples, one per control step of {1000 * float(track_ref['dt']):.0f} ms")
-print(f"stride {track_ref_info['stride']:.2f} m per cycle, mean speed {track_ref_info['mean_speed']:.2f} m/s")
-print("arrays:", {k: v.shape for k, v in track_ref.items() if v.ndim})
+track_model, track_norm, track_config, track_metrics, track_ref = load_tracking()   # policy, its files, the motion
+print(f"the reference: the walk of {track_config['reference_source']}, {track_ref['cycles']} gait cycles averaged into "
+      f"one, played {track_ref['slow']:g} times slower")
+print(f"one cycle lasts {track_ref['period']:.2f} s (the walk it came from: {track_ref['source_period']:.2f} s) and is "
+      f"stored as {len(track_ref['phase'])} samples, one per control step of {1000 * track_ref['dt']:.0f} ms")
+print(f"stride {track_ref['stride']:.2f} m per cycle, mean speed {track_ref['speed'].mean():.2f} m/s")
+print("arrays:", {k: v.shape for k, v in track_ref.items() if np.ndim(v)})
 half = len(track_ref["phase"]) // 2                      # half a cycle, in samples
 print("mirror error (each right joint against the left one half a cycle later), hip, knee, ankle:",
       [round(float(np.abs(track_ref["joints"][:, k] - np.roll(track_ref["joints"][:, 3 + k], -half)).mean()), 3)
@@ -1240,7 +1242,7 @@ CELLS.append(md(r"""
   (1 rad², where the pose term has fallen to $0.6\,e^{-2} \approx 0.08$): the walker has **lost the reference**, and
   what it would do next teaches nothing about the motion.
 
-`render` draws the reference's pose as a translucent green ghost over the walker.
+`render` draws the reference's pose as a see-through white ghost, in front of the walker.
 """))
 
 CELLS.append(src("envs.walker", "_periodic_interp", "TrackingWalker", "make_tracking_walker"))
@@ -1279,7 +1281,6 @@ retrains it with the same settings and seed.
 CELLS.append(code(r"""
 from r101.learn.ppo import ppo_train
 
-track_model, track_norm, track_config, track_metrics = hub.load_ppo("walker_track.pt")
 if TRAIN:
     track_steps = scaled(track_config["total_steps"], 20_000)
     print(f"Training the tracking policy: {track_steps:,} PPO steps in {track_config['n_envs']} walkers, one CPU "
@@ -1294,8 +1295,8 @@ if TRAIN:
     torch.set_num_threads(track_threads)
     print(f"done in {time.time() - start:.0f} s; the numbers printed below are the shipped file's")
 else:
-    print(f"loaded walker_track.pt: {track_config['total_steps']:,} PPO steps, {track_config['n_envs']} walkers, "
-          f"seed {track_config['seed']}; PPO settings {track_config['ppo']}")
+    print(f"walker_track.pt (loaded above): {track_config['total_steps']:,} PPO steps, {track_config['n_envs']} "
+          f"walkers, seed {track_config['seed']}; PPO settings {track_config['ppo']}")
 
 m = track_metrics
 print(f"measured by the training script on {m['episodes']} episodes of {track_config['episode_steps']} control steps:")
@@ -1374,7 +1375,7 @@ show_video(frames, fps=16, width=480)                        # 16 frames per sec
 """))
 
 CELLS.append(code(r"""
-t = float(track_ref["dt"]) * np.arange(1, 301)                 # the 300 control steps of the clip
+t = track_ref["dt"] * np.arange(1, 301)                        # the 300 control steps of the clip
 fig, (a, b) = plt.subplots(1, 2, figsize=(12, 3.3))
 for k, (column, name) in enumerate([(2, "right knee"), (1, "right hip")]):   # q: pitch, right hip, knee, ankle, left ...
     a.plot(t, track_log["q"][:, column], color=PALETTE[k], label=f"{name}, walker")
@@ -1393,8 +1394,8 @@ plt.tight_layout(); plt.show()
 """))
 
 CELLS.append(md(r"""
-**What to notice.** In the clip the green ghost and the walker move as one, so closely that the ghost reads as a
-tint; it shows where a limb is slightly off, for instance the right knee folding a little further than the reference's at the top of its swing (in the plot,
+**What to notice.** In the clip the see-through ghost and the walker move as one, so closely that the walker
+mostly shows through it, paler; it shows where a limb is slightly off, for instance the right knee folding a little further than the reference's at the top of its swing (in the plot,
 the solid knee curve peaks above the dashed one). Otherwise the walker's knee and hip lie on the reference's dashed
 curves, and the reward's terms stay close to their weights. The rates term dips in short spikes, each where a foot
 lands (the dashed lines): an impact makes the joint velocities jump.

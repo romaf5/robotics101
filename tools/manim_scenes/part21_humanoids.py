@@ -6,7 +6,8 @@ the capture point says, at the instant of a shove, whether the ankles can stop t
 measured push thresholds against the capture point's bound.
 Act 2: walking as a plan for the zero-moment point, footprint to footprint, and the centre of mass weaving between
 them, the push always inside the feet on the ground.
-Act 3: a reference walk drawn as a ghost, the tracking reward's four terms, the learned walker following its ghost;
+Act 3: a reference walk drawn as a see-through white ghost (as the notebook's renderer draws it), the tracking
+reward's four terms, the learned walker following its ghost;
 started from standing it lurches after it.
 Act 4: two rates: while a slow model thinks, the capture point runs away; the measured TinyVLA times and two published
 systems' rates against the shove that can still be caught.
@@ -23,7 +24,7 @@ from r101.viz import render
 from r101.walking import (lipm_exact, capture_point, footsteps, zmp_reference, preview_control, stance_feet,
                           support_polygon, support_margin, stand)
 from r101.learn import hub
-from r101.envs.walker import VecWalker, TrackingWalker, make_tracking_walker
+from r101.envs.walker import VecWalker, TrackingWalker, make_tracking_walker, load_tracking
 
 torch.set_num_threads(1)
 
@@ -92,8 +93,7 @@ MARGIN = min(support_margin(ZMP_PATH[k], support_polygon(stance_feet(STEPS, 0.8,
 assert 0.025 < MARGIN < 0.035                                             # "with three centimetres to spare"
 
 # ---- act 3: the tracking walker (the notebook's 21.6)
-TRACK_REF, _, _ = hub.load_demos("walker_reference.npz")
-_model, _norm, TRACK_CONFIG, TRACK_METRICS = hub.load_ppo("walker_track.pt")
+_model, _norm, TRACK_CONFIG, TRACK_METRICS, TRACK_REF = load_tracking()   # the policy and its motion, checked
 assert round(100 * TRACK_METRICS["track_reward"]) == 98 and TRACK_METRICS["lost"] == 0   # "ninety eight percent", "never loses"
 assert TRACK_CONFIG["total_steps"] == 5_000_000                           # "five million steps"
 
@@ -403,8 +403,8 @@ class Part21(R101Scene):
                              if -6.3 < X3 + S3 * (m - x0) < -0.9][:16])
             while len(ticks) < 16:
                 ticks.add(Line(ORIGIN, ORIGIN, stroke_opacity=0))
-            return VGroup(ticks, stick(run["ghost"][k], x0, REF_C, 22, opacity=0.5),
-                          stick(run["walker"][k], x0, LEARN_C, 7))
+            return VGroup(ticks, stick(run["walker"][k], x0, LEARN_C, 9),
+                          stick(run["ghost"][k], x0, INK, 18, opacity=0.35))      # see-through, in front
 
         weights = (0.6, 0.2, 0.1, 0.1)
         names = ("pose", "speed", "height", "rates")
@@ -428,10 +428,10 @@ class Part21(R101Scene):
         heading = label("reward this step, against each weight", size=26).move_to([3.1, 1.2, 0])
         walker = scene_at(TRACKING, 0)
         bars = bars_at(TRACKING["terms"][0])
-        ghost_tag = label("the reference: a ghost", size=26, color=REF_C).move_to([-3.6, 2.6, 0])
+        ghost_tag = label("the reference: a see-through ghost", size=26, color=INK).move_to([-3.6, 2.6, 0])
         walker_tag = label("the learned walker", size=26, color=LEARN_C).move_to([-3.6, 2.1, 0])
         with self.say("Many of today's learned controllers learn something simpler: to follow a motion. Here, a walk "
-                      "is drawn as a ghost, and the walker is paid at every step for being where the ghost "
+                      "is drawn as a see-through ghost, and the walker is paid at every step for being where the ghost "
                       "is.") as tr:
             self.play(Create(floor), FadeIn(walker), FadeIn(ghost_tag), FadeIn(walker_tag), run_time=1.5)
             self.play(UpdateFromAlphaFunc(walker, lambda m, a: m.become(scene_at(TRACKING, int(a * 149)))),
