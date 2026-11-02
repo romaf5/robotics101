@@ -549,7 +549,7 @@ threshold = 0.004                                             # 4 mm: a point th
 with Timer("RANSAC on every point"):
     normal, d, on_table = ransac_plane(points, 100, threshold, np.random.default_rng(0))
 print(f"plane: normal = {normal.round(3) + 0.0} (tilted {np.rad2deg(np.arccos(normal[2])):.3f}° from vertical), d = {1000 * d:.3f} mm")
-print(f"inliers: {on_table.sum()} of {len(points)} points ({100 * on_table.mean():.1f} %)")
+print(f"inliers: {on_table.sum()} of {len(points)} points ({100 * on_table.mean():.1f}%)")
 
 left = rgb.copy()
 left[pixels[on_table, 1], pixels[on_table, 0]] = 255          # paint the table's pixels white
@@ -562,19 +562,19 @@ plt.show()
 CELLS.append(md(r"""
 **What to notice.** The normal is $(0, 0, 1)$ to within a hundredth of a degree and $d$ is zero to a hundredth
 of a millimetre: RANSAC has found
-the plane $z = 0$ without being told that the table is horizontal or where it is. About 99 % of the points are
+the plane $z = 0$ without being told that the table is horizontal or where it is. About 99% of the points are
 inliers, and what remains in the image is the three cubes and nothing else. The two zones are gone too: a disc
 1 mm thick is within the 4 mm threshold, so to this pipeline it *is* table.
 
 How many random samples are enough? If a fraction $w$ of the points are inliers, three random points are all
 inliers with probability $w^3$, and the chance that $N$ samples in a row all fail is $(1 - w^3)^N$. Solve for
-the $N$ that gives a 99.9 % chance of at least one clean sample:
+the $N$ that gives a 99.9% chance of at least one clean sample:
 """))
 
 CELLS.append(code(r"""
 for w in [0.99, 0.7, 0.5, 0.2]:
     N = np.log(1 - 0.999) / np.log(1 - w ** 3)
-    print(f"inlier fraction {w:4.2f}:  a sample of 3 is clean with probability {w ** 3:5.3f}  ->  {int(np.ceil(N)):4d} samples for 99.9 %")
+    print(f"inlier fraction {w:4.2f}:  a sample of 3 is clean with probability {w ** 3:5.3f}  ->  {int(np.ceil(N)):4d} samples for 99.9%")
 """))
 
 CELLS.append(md(r"""
@@ -638,7 +638,7 @@ for name, cloud in [("overhead, cubes only", points), ("front, arm in view", poi
     n_ls, d_ls = fit_plane(cloud)
     n_rs, d_rs, _ = ransac_plane(voxel_downsample(cloud, 0.01), 100, threshold, np.random.default_rng(0))
     fits[name] = (n_ls, d_ls, n_rs, d_rs)
-    print(f"{name:21s} {100 * not_table:13.1f} % {1000 * height_at(n_ls, d_ls, 0.55, 0.0):15.2f}"
+    print(f"{name:21s} {100 * not_table:14.1f}% {1000 * height_at(n_ls, d_ls, 0.55, 0.0):15.2f}"
           f" {1000 * height_at(n_rs, d_rs, 0.55, 0.0):8.2f}")
 """))
 
@@ -659,12 +659,12 @@ plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* In the overhead cloud less than 1 % of the points are cubes, and least squares is wrong by less than half a
+* In the overhead cloud less than 1% of the points are cubes, and least squares is wrong by less than half a
   millimetre. Honesty first: *in this scene a plain least-squares fit would have worked.* A table with three
   small cubes on it is nearly all table. The size of the error can be predicted: the least-squares plane
   passes through the centroid of the points, so outliers lift it by about their fraction times their height,
   here $0.009 \times 40$ mm $\approx 0.4$ mm.
-* In the front camera's cloud the arm and the cubes are only about 3 % of the points, but the arm's points are
+* In the front camera's cloud the arm and the cubes are only about 3% of the points, but the arm's points are
   tens of centimetres above the table, and squared distances make far points count for much more than their
   number. The same estimate, a fraction of 0.03 times a typical height of half a metre, gives a centimetre or
   two, and the fit tilts as well. The least-squares plane floats about 2 cm above the table: in the slice it passes through the middle of the
@@ -678,18 +678,18 @@ CELLS.append(md(r"""
 """))
 
 CELLS += quiz_cells("13.2",
-    "A depth camera looks down at a warehouse floor. A large crate with a flat top, 50 cm high, covers 30 % of the "
+    "A depth camera looks down at a warehouse floor. A large crate with a flat top, 50 cm high, covers 30% of the "
     "points. One plane is fitted with RANSAC (samples of 3 points, a 2 cm threshold, 100 iterations). What comes back?",
-    ["The floor: its plane collects the most inliers, since 70 % of the points lie within 2 cm of that plane",
-     "A plane between the floor and the top of the crate, pulled 30 % of the way up by the crate's points",
-     "Nothing reliable: with 30 % outliers most samples of 3 points hold an outlier, so RANSAC breaks down",
+    ["The floor: its plane collects the most inliers, since 70% of the points lie within 2 cm of that plane",
+     "A plane between the floor and the top of the crate, pulled 30% of the way up by the crate's points",
+     "Nothing reliable: with 30% outliers most samples of 3 points hold an outlier, so RANSAC breaks down",
      "The top of the crate: it is nearer the camera, so its points are denser and are sampled more often"], "A",
-    "The floor holds 70 % of the points, so its plane has the largest consensus; the top of the crate is also a "
-    "plane, but with 30 %. A plane 'pulled part of the way up' is what least squares returns: in RANSAC a point "
+    "The floor holds 70% of the points, so its plane has the largest consensus; the top of the crate is also a "
+    "plane, but with 30%. A plane 'pulled part of the way up' is what least squares returns: in RANSAC a point "
     "outside the threshold contributes nothing. It is true that most samples contain an outlier (a sample is clean "
     "with probability 0.7 cubed, about 0.34), but RANSAC needs only one clean sample, and 100 tries make that "
-    "certain. Nearer surfaces do get more pixels per square metre, but here the crate still covers only 30 % of the "
-    "points, which is what counts. (If the crate covered 60 % of them, RANSAC would return the crate's top: it "
+    "certain. Nearer surfaces do get more pixels per square metre, but here the crate still covers only 30% of the "
+    "points, which is what counts. (If the crate covered 60% of them, RANSAC would return the crate's top: it "
     "finds the largest plane, not 'the floor'.)")
 
 # ------------------------------------------------------------------------------------------------------ 13.5
@@ -966,8 +966,9 @@ commands by the same inverse kinematics of Part 4 (`ik_dls`), and carries on to 
 differs from the pipeline here in two respects. It reads the cubes' true positions from the simulator instead of
 estimating them from a camera image: it uses no camera and no perception (and no motion planner either). And it
 reads them again at every control step, instead of once before it moves. The policies trained on its
-demonstrations cannot read the simulator. They have to get what they need to know from their inputs: a
-low-dimensional state throughout notebook 4, and camera images from Part 19 on.
+demonstrations see only their inputs: in notebook 4 the simulator still hands them the true state, as a short
+list of numbers, and in Part 19 a camera image takes its place (with a sentence and the hand's own state), from
+which the network has to work out where the cubes are.
 
 One thing the reach above did not do is look again. The camera took one picture, and the arm then moved with
 its eyes shut ("look, then move"). And look at what the overhead camera sees now:
@@ -1166,7 +1167,7 @@ each year is that of the peer-reviewed publication, which for some is a year aft
 * **Depth from one image.** Monocular depth networks (MiDaS, 2020; Depth Anything, 2024) estimate dense depth
   from a single RGB image, from learned priors about how the world looks. What a single image leaves open in
   13.1 is still open, so the scale of such depth has to be learned or anchored; the newer "metric" versions
-  are typically 5 to 20 per cent off on scenes they have not seen, which at one metre is centimetres, not
+  are typically 5% to 20% off on scenes they have not seen, which at one metre is centimetres, not
   millimetres.
 * **Learned stereo and 3-D reconstruction.** Networks solve the correspondence problem of 13.7 (RAFT-Stereo,
   2021; FoundationStereo, 2025), and models such as DUSt3R (2024) and VGGT (2025) output point clouds *and*
@@ -1246,8 +1247,8 @@ CELLS.append(md(r"""
 its surroundings (13): every box of the loop from Part 1 has an explicit, inspectable algorithm in it, and each
 of those algorithms needed someone to write down a model first.
 
-**Next: notebook 4, learning to act, starting with Part 14, reinforcement learning for robots.** There the
-models are no longer written down. A policy is trained in thousands of simulated robots at once, and later
-policies copy a scripted expert. Throughout notebook 4 they act on a low-dimensional state; later in the
-course (Part 19) policies take camera images directly. The loop stays; what fills its boxes changes.
+**Next: notebook 4, learning to act, starting with Part 14, RL for robots.** There the models are no longer
+written down. A policy is trained in many simulated robots at once, and later policies copy a scripted
+expert. Throughout notebook 4 they act on a low-dimensional state; later in the course (Part 19) policies take
+camera images directly. The loop stays; what fills its boxes changes.
 """))

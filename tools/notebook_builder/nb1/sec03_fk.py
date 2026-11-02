@@ -556,6 +556,7 @@ And this is the arm those matrices describe, rendered by MuJoCo. The clip turns 
 """))
 
 CELLS.append(code(r"""
+# 36 frames drawn by MuJoCo: about 6 to 10 s on the build machine's CPU, under load (a laptop may differ)
 swing = 0.6 * np.sin(np.linspace(0, 2 * np.pi, 12))         # out, back, the other way, back
 clip = []
 for joint in [0, 3, 5]:                                     # joints 1, 4 and 6
@@ -634,7 +635,8 @@ Away from the edges, every point of the ring is reached by two different configu
 to the other). Forward kinematics maps both to the same hand position; undoing that is Part 4's problem.
 
 The same experiment on the Panda, with its real joint limits. Every sample is one call of `fk`, seven matrix
-products in Python, so this cell uses 5,000 configurations to stay around a second.
+products in Python, so this cell uses 5,000 configurations: about 1 to 2 s on the build machine's CPU, under load
+(a laptop may differ).
 """))
 
 CELLS.append(code(r"""

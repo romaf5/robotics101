@@ -699,20 +699,20 @@ its numbers relate to the world. In 1.1 the model was `fk_planar`, together with
 | 2 Physics and control | 5 Dynamics and simulation | model | what torques do: the equations a simulator integrates |
 | | 6 Feedback control | control | PID, gravity compensation: the `control` box done properly |
 | | 7 Task-space and impedance control | control | controlling the hand, and how it pushes on the world |
-| | 8 LQR and iLQR | plan, control | controllers computed by optimisation |
+| | 8 Optimal control: LQR and iLQR | plan, control | controllers computed by optimisation |
 | | 9 MPC and MPPI | plan, control | re-planning at every step |
 | 3 Planning and estimation | 10 Motion planning | plan | paths round obstacles in configuration space |
 | | 11 State estimation | estimate | Bayes, Kalman and particle filters |
 | | 12 SLAM | estimate | building the map while locating yourself in it |
 | | 13 Perception | sense | cameras, depth, point clouds |
-| 4 Learning to act | 14 RL for robots | plan, control | a policy trained in thousands of parallel simulations |
-| | 15 Sim-to-real | plan, control | making that policy survive the real world |
-| | 16 Imitation learning | plan, control | a network copies demonstrations, from the state to a command |
+| 4 Learning to act | 14 RL for robots | plan, control | a policy trained in many simulations run at once |
+| | 15 Sim-to-real | plan, control | making that policy work on a robot it was not trained on |
+| | 16 Imitation: behaviour cloning and DAgger | plan, control | a network copies demonstrations, from the state to a command |
 | | 17 Action chunking and ACT | plan, control | predicting a stretch of motion at a time |
-| | 18 Diffusion and flow policies | plan, control | generating actions by denoising |
+| | 18 Diffusion and flow-matching policies | plan, control | generating actions by denoising |
 | 5 The frontier | 19 Vision-language-action models | sense → control | a small model from camera images and words to actions |
 | | 20 World models | model | a learned model of the world, to plan inside |
-| | 21 Humanoids | plan, control | balance and whole-body motion |
+| | 21 Humanoids and whole-body control | plan, control | balance and whole-body motion |
 | | 22 The map | all of them | everything compared, and where to go next |
 
 "sense → control" means the four boxes sense, estimate, plan and control at once: one network maps what a camera
@@ -723,13 +723,16 @@ camera images, and with them the sense and estimate boxes, is the small vision-l
 No row fills the **act** box, and that is deliberate: act is the motors and the world, which you do not write
 but which a simulator plays for you. Part 5 explains what the simulator computes when it plays that part.
 
-Three threads run through the table. The **cart-pole** is solved five times (Parts 5, 8, 9, 14 and 20), so that
-you can compare methods on one system. The inverse kinematics of Part 4 later becomes the **teacher**: a
+Three threads run through the table. The **cart-pole** is solved five ways, all on the model Part 5 derives, so
+that you can compare methods on one system: LQR balances it and iLQR swings it up (Part 8), and MPPI (Part 9),
+PPO (Part 14) and planning in a learned model (Part 20) swing it up too; Part 22 sets the four swing-ups and
+LQR's balance side by side. The inverse kinematics of Part 4 later becomes the **teacher**: a
 scripted pick-and-place expert (hand-written waypoints, computed from the simulator's true state and turned into
 joint commands by that inverse kinematics) generates the demonstrations the learned policies of Parts 16 to 19
-are trained on. And the simple
-feedback controller of Part 6 stays in service **underneath** every learned policy from Part 14 on, as the layer
-that turns a network's output into motor torques.
+are trained on. And on the arm, the simple feedback controller of Part 6 stays in service **underneath**: the
+arm's planners send it targets, and so do the learned arm policies of Parts 16 to 19 (through Part 4's inverse
+kinematics and the tabletop's position servos), as does Part 14's walker in its PD mode. The cart-pole policies
+and the walkers that drive their motors directly command forces and torques themselves.
 """))
 
 # ------------------------------------------------------------------------------------------------------ real robot

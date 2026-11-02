@@ -16,11 +16,13 @@ You implement each idea, watch it run in MuJoCo, and test yourself along the way
 
 ### How to use this notebook
 
-* **Run it top to bottom.** Every Part reuses helpers from the Parts before it. `Kernel -> Restart & Run All`
-  runs the whole notebook in a couple of minutes on a laptop CPU.
-* **Watch the lesson, then read the code.** Each Part opens with a narrated video (captions included).
-  The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the same
-  code later notebooks import.
+* **Run it top to bottom.** `Kernel -> Restart & Run All` runs the whole notebook in about a minute on the CPU it
+  was built on, under load (a laptop may differ). Each Part also runs on its own after the setup cells, since it
+  imports what it uses from `r101`, but the Parts build on each other's ideas: Part 3 chains Part 2's rigid
+  transforms into forward kinematics, and Part 4 runs forward kinematics backwards. Read them in order.
+* **Watch the lesson, then read the code.** Each Part opens with a narrated video (run its cell; captions
+  included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the
+  same code later notebooks import.
 * **Test your knowledge.** Cells that start with `register_quiz(...)` ask a question; type your answer into
   the `answer(...)` cell below it. Exercises ask you to implement a function; `check(...)` runs the tests
   and `solution(...)` reveals a reference implementation.

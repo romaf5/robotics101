@@ -51,7 +51,7 @@ CELLS.append(md(r"""
 First the pieces. The whole Part talks to the cart-pole through **one function**, `cartpole_step`: give it a
 state and a control, and it returns the state one time step later. It also accepts a *batch*: `N` states and `N`
 controls in, `N` next states out, computed together by NumPy. Every planner below needs nothing else from the
-robot. (Remember this signature. In Part 20 the same planners run on a neural network with exactly this
+robot. (Remember this signature. In Part 20 this Part's MPPI runs on a neural network with exactly this
 signature, in place of the equations of motion.)
 
 The second function is the **world**. Here it is the same cart-pole, except that somebody pushes the cart with a

@@ -21,8 +21,10 @@ numbers, and Part 13 starts from pixels.
 
 ### How to use this notebook
 
-* **Run it top to bottom.** Every Part reuses helpers from the Parts before it. `Kernel -> Restart & Run All`
-  runs the whole notebook on a laptop CPU.
+* **Run it top to bottom.** `Kernel -> Restart & Run All` runs the whole notebook in about a minute on the CPU it
+  was built on, under load (a laptop may differ). Each Part also runs on its own after the setup cells, since it
+  imports what it uses from `r101`, but each Part takes away something the one before was handed (above). Read
+  them in order.
 * **Watch the lesson, then read the code.** Each Part opens with a narrated video (run its cell; captions
   included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the
   same code later notebooks import.

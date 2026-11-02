@@ -34,10 +34,14 @@ difference.** That is feedback, and this Part builds it up one term at a time. I
 * Computed torque, which uses the whole model to turn every joint into the same simple system (6.5).
 * The four things that limit every real controller: torque limits, delay, sensor noise and model error (6.6).
 
-**Why it matters later.** The PD controller of this Part never goes away. The learned policies of Parts 14 to 19
-do not output torques: they output joint *targets*, twenty to fifty times a second, and a PD loop like the one
-below turns each target into torque a thousand times a second. When such a robot overshoots or trembles, the
-cause is often in these few lines and not in the network.
+**Why it matters later.** The PD controller of this Part never goes away. On the arm it stays in service under
+everything else in the course: a motion planner (Part 10) sends it targets, and so do the learned pick-and-place
+policies of Parts 16 to 19, which output a small move of the hand twenty times a second; Part 4's inverse
+kinematics turns each move into joint *targets*, and the arm's joint servos, a PD loop like the one below, turn
+the targets into torque at every 2 ms step of the simulator. Part 14's walker has a mode that works the same way.
+(The cart-pole policies and the walkers that drive their motors directly command forces and torques themselves.)
+When a robot with a PD loop underneath overshoots or trembles, the cause is often in these few lines and not in
+the network.
 
 **Notation.** $q$ is a joint angle and $q_\text{des}$ its target ("desired"); the **error** is
 $e = q_\text{des} - q$, positive when the joint has to move in the positive direction. $\tau$ is a joint torque
@@ -616,6 +620,7 @@ First, hold the home pose with the same gains as above, without and with the mod
 """))
 
 CELLS.append(code(r"""
+# two 2 s runs with clips: about 10 to 11 s on the build machine's CPU, under load (a laptop may differ)
 from r101.robots import load_panda, PANDA_HOME, PANDA_TORQUE_LIMITS
 from r101.control import simulate
 
@@ -682,6 +687,7 @@ error stays small the whole way.
 """))
 
 CELLS.append(code(r"""
+# two 3 s runs, one clip: about 9 s on the build machine's CPU, under load (a laptop may differ)
 Q_B = np.array([0.9, 0.3, -0.3, -1.3, 0.2, 1.8, 0.3])                    # a pose reaching forward and to the left
 T_GLIDE = scaled(2.0, 0.5)                                                # seconds the glide takes (fast mode: less)
 
@@ -706,8 +712,8 @@ CELLS.append(md(r"""
 distance, the spring asks for more torque than the motors have (several of them hit their limits), and the arm
 whips across at several radians per second. The glide keeps the target just ahead of the arm, so the same gains
 ask for moderate torques and the arm moves the way the clip shows. This is why a robot is never given a distant
-target directly: something upstream (a trajectory generator here, a planner in Part 10, a policy that outputs
-small steps in Part 14) feeds the PD loop targets it can follow.
+target directly: something upstream (a trajectory generator here, a planner in Part 10, a learned policy that
+moves the hand in small steps in Parts 16 to 19) feeds the PD loop targets it can follow.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 6.5
@@ -1085,11 +1091,13 @@ CELLS.append(md(r"""
 > float. The simulated Panda of this Part has no such layer, which is why we add `mj_bias` ourselves. Hobby servos and most industrial arms accept only position targets; the PD loop is inside,
 > with gains you may not be able to change.
 >
-> **PD underneath.** From Part 14 on, policies output joint position targets, and
-> $\tau = k_p\,(q_\text{target} - q) - k_d\,\dot q$ turns them into torque. The gains are part of the robot the
-> policy experiences: too soft and it cannot hold a pose, too stiff and every small error in the policy's output
-> becomes a jolt. Published results for legged robots and humanoids list $k_p$ and $k_d$ per joint next to the
-> network architecture, for this reason.
+> **PD underneath.** On the arm, this loop runs under everything else in the course: its planners, and later its
+> learned policies (Parts 16 to 19, through Part 4's inverse kinematics), only send it joint targets, and
+> $\tau = k_p\,(q_\text{target} - q) - k_d\,\dot q$ turns them into torque. Part 14's walker in its PD mode works the
+> same way; the cart-pole policies and the walkers that drive their motors directly have no such layer. The gains
+> are part of the robot the policy experiences: too soft and it cannot hold a pose, too stiff and every small
+> error in the policy's output becomes a jolt. Published results for legged robots and humanoids list $k_p$ and
+> $k_d$ per joint next to the network architecture, for this reason.
 >
 > **Derivative on the measurement.** `PID` differentiates the error. If the target jumps, the error jumps, and
 > its derivative is a spike (the "derivative kick"). Practical controllers use $-k_d\,\dot q$, the measured

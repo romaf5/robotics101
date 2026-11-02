@@ -31,7 +31,8 @@ against it. In the loop of Part 1 this Part works on the thing in the middle tha
   term by term against MuJoCo, and the Panda's 7 × 7 mass matrix rebuilt from its bodies.
 * **Inverse dynamics**: the torques the motors must supply to hold a pose or follow a motion.
 * One step of a physics engine carried out by hand, and what contact and friction add to it.
-* The **cart-pole**, the system that Parts 8, 9, 14 and 20 will balance and swing up in four different ways.
+* The **cart-pole**, which the course then solves five ways on this Part's model: LQR balances it and iLQR swings
+  it up (Part 8), and MPPI (Part 9), PPO (Part 14) and planning in a learned model (Part 20) swing it up too.
 
 **Notation.** $q$ is the vector of joint angles (radians), $\dot q$ its rate of change (rad/s), $\ddot q$ the
 joint accelerations (rad/s²), and $\tau$ the joint torques (N·m). SI units throughout; gravity is 9.81 m/s².
@@ -1243,8 +1244,9 @@ print("the two agree:", np.allclose(x[:2], cart_data.qpos, atol=1e-6))
 """))
 
 CELLS.append(md(r"""
-The model that Part 8 linearises, Part 9 plans through and Part 14 trains a policy on is the function
-`cartpole_dynamics` you have just read, and it agrees with MuJoCo.
+The model that Part 8 linearises and Part 9 plans through is the function `cartpole_dynamics` you have just read,
+and it agrees with MuJoCo. Part 14 trains its policies on the same two equations, rewritten in PyTorch so that
+hundreds of cart-poles step at once, and Part 20 learns a model of them from data.
 """))
 
 # ------------------------------------------------------------------------------------------------------ real robot
@@ -1254,7 +1256,7 @@ CELLS.append(md(r"""
 > **The model is never exact.** Masses and centres of mass come from CAD files and are off by a few percent;
 > cables, grippers and payloads are often missing altogether. Manufacturers and labs *identify* the parameters by
 > moving the robot along exciting trajectories and fitting them: the manipulator equation is linear in the masses
-> and inertias, so this is a least-squares problem. Expect a good model to predict torques to within 5 to 10 percent.
+> and inertias, so this is a least-squares problem. Expect a good model to predict torques to within 5% to 10%.
 >
 > **Friction and gears dominate small robots.** Most arms drive each joint through a gearbox with a ratio of 50
 > to 160. A gearbox multiplies the motor's torque by its ratio $N$ and the motor's own rotor inertia by $N^2$,

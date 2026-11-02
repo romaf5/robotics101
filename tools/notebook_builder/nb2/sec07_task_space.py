@@ -582,6 +582,7 @@ by 0.8 rad. Run it twice: once with the posture torque projected through $N$, on
 """))
 
 CELLS.append(code(r"""
+# 3 s simulated, with a clip: about 11 to 12 s on the build machine's CPU, under load (a laptop may differ)
 def hold_hand_swing_elbow(project):
     '''Hold the hand at T_home; pull the joints towards a posture that swings. project: send the pull through N.'''
     def controller(model, data, t):
@@ -1002,7 +1003,7 @@ def _tests(fn):
           f"your prediction: {predicted_force:.2f} N, {1000 * predicted_dent:.2f} mm")
     assert not log["diverged"], "the simulation diverged"
     assert abs(900.0 * pressed - predicted_force) < 0.03 * predicted_force, (
-        "the robot's force differs from your prediction by more than 3 %")
+        "the robot's force differs from your prediction by more than 3%")
 """,
     r"""
 def press_into_soft_surface(K_hand, K_surface, depth):
@@ -1036,6 +1037,7 @@ normal and motion along the surface, is called hybrid force/motion control.)
 """))
 
 CELLS.append(code(r"""
+# 4 s simulated, with a clip: about 15 to 16 s on the build machine's CPU, under load (a laptop may differ)
 F_PRESS = 10.0                                                     # the force target along the normal (N)
 
 def wipe(model, data, t):
@@ -1120,7 +1122,7 @@ CELLS.append(md(r"""
 > a target pose for the hand, a few times per second, handed to a controller of exactly this kind running at
 > 500 to 1000 Hz. Libraries: `franka_ros` and `libfranka` ship a Cartesian impedance controller; `robosuite`
 > calls its version `OSC_POSE`; Drake and Pinocchio compute $M$, $J$ and the bias terms for any robot. This
-> course's own tabletop task (Parts 14 to 19) takes a simpler road: each action moves a target for the hand,
+> course's own tabletop task (Parts 16 to 19) takes a simpler road: each action moves a target for the hand,
 > `ik_dls` of Part 4 turns it into joint angles, and joint position servos track them, a joint PD with the
 > gravity torque folded into its target, as in Part 6.
 """))
@@ -1152,9 +1154,9 @@ CELLS.append(md(r"""
 | + null-space posture | $\ldots + N \tau_0$ | $J$, $M$ | redundant arms: elbow, joint limits |
 | Hybrid force/motion | $J^\top(K e - D v + F_\text{des}) + \text{bias}$, $K = 0$ along the normal | $J$ | wiping, polishing, insertion |
 
-**Next: Part 8, optimal control.** Every controller so far came with numbers that were chosen by hand: $k_p$ and
-$k_d$, $K$ and $D$, the posture gains. They worked because each direction could be tuned on its own, as a
-spring and a damper. On a system where everything is coupled and there are fewer motors than things to control
-(the cart-pole of Part 5), that stops working. Part 8 replaces "choose the gains" by "choose a cost" and lets
-the mathematics produce the gains.
+**Next: Part 8, optimal control: LQR and iLQR.** Every controller so far came with numbers that were chosen by
+hand: $k_p$ and $k_d$, $K$ and $D$, the posture gains. They worked because each direction could be tuned on its
+own, as a spring and a damper. On a system where everything is coupled and there are fewer motors than things to
+control (the cart-pole of Part 5), that stops working. Part 8 replaces "choose the gains" by "choose a cost" and
+lets the mathematics produce the gains.
 """))

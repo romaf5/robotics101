@@ -57,7 +57,7 @@ Start with the smallest unstable system there is, one number $x$ that grows when
 
 $$x_{t+1} = a\,x_t + b\,u_t, \qquad a = 1.05,\quad b = 0.1 .$$
 
-Think of $x$ as how far a balanced stick leans: every step the lean grows by 5 %, and a push $u$ changes it by
+Think of $x$ as how far a balanced stick leans: every step the lean grows by 5%, and a push $u$ changes it by
 $b\,u$. A feedback law $u = -k\,x$ turns the system into $x_{t+1} = (a - b\,k)\,x_t$, which shrinks to zero
 whenever $|a - b\,k| < 1$, that is for any gain between 0.5 and 20.5. So which gain? Stability alone does not
 say. To choose, you have to say what you care about, and the standard way to say it is a **cost** added up
@@ -71,7 +71,7 @@ much effort an error is worth. The squares make large errors and large pushes di
 """))
 
 CELLS.append(code(r"""
-a, b = 1.05, 0.1                  # x_next = a x + b u: left alone, x grows by 5 % per step
+a, b = 1.05, 0.1                  # x_next = a x + b u: left alone, x grows by 5% per step
 q, r = 1.0, 0.1                   # cost per step: ½ (q x² + r u²)
 
 def total_cost(k, x0, steps=400):
@@ -465,7 +465,7 @@ for tolerance in [0.01, 0.10]:
 
 CELLS.append(md(r"""
 **What to notice.** For the first second the two curves are one. The printed lines put numbers on it: the
-linear model stays within 1 % and within 10 % of the truth up to the two angles shown. Beyond them it keeps
+linear model stays within 1% and within 10% of the truth up to the two angles shown. Beyond them it keeps
 accelerating without limit, while the real pole swings through the bottom (the dotted line) and slows down on
 its way up the other side. A controller designed on $A$ and $B$ is designed for the left part of this plot.
 """))
@@ -906,13 +906,14 @@ idea applied inside the backward pass:
 prove an optimum (a tiny step also leaves the cost standing still), so it also computes the gradient of the
 true cost with respect to every control, by one more backward sweep (`cost_gradient`), and reports
 `info["converged"] = True` only when that gradient says there is next to nothing left to gain: no step of the
-model could lower the cost by more than `10 * tol` of its value, which is 1 % with the `tol=1e-3` used below.
+model could lower the cost by more than `10 * tol` of its value, which is 1% with the `tol=1e-3` used below.
 """))
 
 CELLS.append(src("optimal", "cost_gradient", "ilqr_gain_bound", "ilqr"))
 
 CELLS.append(code(r"""
-t0 = time.time()                                                         # the slowest cell of this Part: several seconds
+# the slowest cell of this Part: about 3 s on the build machine's CPU, under load (a laptop may differ)
+t0 = time.time()
 X_swing, U_swing, info = ilqr(cartpole, x_down, np.zeros((N_SWING, 1)), Q_s, R_s, Qf_s, x_goal,
                               angle_indices=(1,), iters=200, tol=1e-3, u_limit=FORCE_LIMIT)
 costs = np.array(info["costs"])
@@ -963,7 +964,7 @@ CELLS.append(md(r"""
   to get there in two seconds.
 * The plan ends at an angle of 0° or 360°, depending on which way it swings: both are upright, and the wrapped
   error printed above is what counts.
-* `converged: True` means the gradient test passed: no further step could gain more than about 1 % of the
+* `converged: True` means the gradient test passed: no further step could gain more than about 1% of the
   cost, so to that tolerance this plan is a local optimum. It is not a promise of the global one. iLQR is a local method, and from another first plan it may settle on a different swing-up.
 """))
 
@@ -1048,14 +1049,14 @@ attraction, and LQR has little left to do.
 There is a catch in that success: the plan was computed with the model and then played on *the same model*.
 `U_swing` is a list of forces indexed by time. It does not look at the state, so it is **open loop**, and
 8.5 already hinted how little an open-loop plan can afford to be wrong: it has to deliver the pole inside the
-region of attraction. Play the same plan on a cart-pole whose pole is 10 % heavier than the model believes.
+region of attraction. Play the same plan on a cart-pole whose pole is 10% heavier than the model believes.
 
 iLQR has something to offer here. The backward pass produced the gains $K_t$ of a **time-varying LQR around
 the plan** (they are in `info["K"]`), and they cost nothing extra. Use them: $u_t = \bar u_t + K_t\,(x_t - \bar x_t)$.
 """))
 
 CELLS.append(code(r"""
-heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), TIME_STEP)  # pole 10 % heavier
+heavy_F = discretize(lambda x, u: cartpole_dynamics(x, u, CartPoleParams(mp=0.11)), TIME_STEP)  # pole 10% heavier
 heavy_step = lambda x, u: heavy_F(x, u[..., 0])
 
 for name, feedback in [("plan alone (open loop), then LQR      ", False),
@@ -1066,7 +1067,7 @@ for name, feedback in [("plan alone (open loop), then LQR      ", False),
 """))
 
 CELLS.append(md(r"""
-**What to notice.** A 10 % error in one mass and the open-loop plan delivers the pole far from upright, outside
+**What to notice.** A 10% error in one mass and the open-loop plan delivers the pole far from upright, outside
 the region of attraction; LQR takes over a lost cause and chases it down the rail. With the gains $K_t$ the
 same plan arrives where it should, and LQR finishes the job. A plan with its local feedback gains is how
 trajectories from an optimiser are usually run on hardware.
@@ -1132,7 +1133,7 @@ CELLS.append(md(r"""
 | Computed | once, offline | iteratively, per start state |
 | Valid | near the equilibrium | near the planned trajectory |
 
-**Next: Part 9, model-predictive control.** A plan made once goes stale as soon as the world disagrees with the
+**Next: Part 9, MPC and MPPI.** A plan made once goes stale as soon as the world disagrees with the
 model. The fix is blunt and powerful: plan, apply only the first control, look at where you really are, and plan
 again. And once you re-plan at every step, the planner no longer has to be iLQR, or to need derivatives at all.
 """))

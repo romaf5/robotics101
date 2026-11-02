@@ -878,6 +878,7 @@ positions and rendering; nothing is simulated yet (forces and motors are the sub
 """))
 
 CELLS.append(code(r"""
+# 36 IK solves and frames: about 6 to 10 s on the build machine's CPU, under load (a laptop may differ)
 centre, radius = np.array([0.45, 0.0, 0.45]), 0.15
 q_path, iterations, q = [], [], PANDA_HOME
 for angle in np.linspace(0, 2 * np.pi, 36):
@@ -912,10 +913,11 @@ CELLS.append(md(r"""
   iterations. Warm starts make iterative IK cheap and dependable, and that is how it is used in practice.
 * A circle for the hand is seven smooth curves for the joints, and none of them looks like a circle. Joints 4
   and 6 (the elbow and the wrist) do most of the work here.
-* **This is the teacher taking shape.** The scripted pick-and-place expert of notebook 4 works exactly like
-  this cell: a short list of hand poses (above the cube, down, lift, above the zone), computed from the cube's
-  true position in the simulator, then `ik_dls` from the previous solution, and the joint angles that come out
-  are what the arm is told to follow. The policies of Parts 16 to 19 learn by imitating its demonstrations.
+* **This is the teacher taking shape.** The scripted pick-and-place expert of notebook 4 works like this
+  cell: a short list of hand positions (above the cube, down, lift, above the zone), computed from the cube's
+  true position in the simulator and approached a small step at a time; at every step `ik_dls`, started from the
+  joint angles the arm has now, turns the next hand position into joint angles, and those are what the arm is
+  told to follow. The policies of Parts 16 to 19 learn by imitating its demonstrations.
 """))
 
 # ------------------------------------------------------------------------------------------------------ 4.6
@@ -971,6 +973,7 @@ print(f"largest movement of the hand along the way: {1000 * np.abs(hand_poses[:,
 """))
 
 CELLS.append(code(r"""
+# MuJoCo draws every 12th configuration: about 6 to 10 s on the build machine's CPU, under load (a laptop may differ)
 there_and_back = np.r_[sweep[::12], sweep[::-12]]                   # every 12th configuration, forwards then backwards
 clip = []
 for q in there_and_back:
