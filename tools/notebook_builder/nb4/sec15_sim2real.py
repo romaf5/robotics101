@@ -1638,7 +1638,8 @@ CELLS.append(md(r"""
   in about half the episodes.
 * In the loop of Part 1 these policies fill **plan** and **control**, as in Part 14: they are handed the state (14.1).
 
-**Next: Part 16, imitation learning.** Everything so far learned from a reward. Part 16 learns from demonstrations
-instead, with a scripted expert built on Part 4's inverse kinematics as the teacher, and meets on its home ground
-the compounding error that DAgger, the student's training here, was built to guard against.
+**Next: Part 16, imitation: behaviour cloning and DAgger.** Everything so far learned from a reward. Part 16
+learns from demonstrations instead, with a scripted expert built on Part 4's inverse kinematics as the teacher,
+and meets on its home ground the compounding error that DAgger, the student's training here, was built to guard
+against.
 """))

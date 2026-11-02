@@ -302,7 +302,7 @@ class VecWalker:
             "upright": -w["upright"] * pitch**2,
             # step in time with the clock, each foot on its own (the mean of the two feet): a foot on the floor in
             # its own half of the cycle (the right foot's is the first half, the left's the second) earns 1, and one
-            # on the floor in the middle 60 % of the other half, its swing, costs 1. In the tenth of a cycle at
+            # on the floor in the middle 60% of the other half, its swing, costs 1. In the tenth of a cycle at
             # either end of its swing a foot on the floor neither earns nor costs: both feet may stand for up to
             # 0.1 cycle (80 ms) either side of each change of foot at no charge, while a double support in the middle
             # of a stance costs the swinging foot's 1

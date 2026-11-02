@@ -12,7 +12,7 @@ run, and test yourself along the way.
 |---|---|
 | 14. RL for robots | A batched PyTorch cart-pole; continuous-action PPO with GAE, trained live to balance and swing up; a planar walker and what its reward specifies; torques against PD targets |
 | 15. Sim-to-real | The reality gap, measured sim-to-sim; domain randomisation; system identification; a teacher and a student that adapts online; the walker on other robots |
-| 16. Imitation learning | A scripted pick-and-place expert; behaviour cloning; compounding error; DAgger |
+| 16. Imitation: behaviour cloning and DAgger | A scripted pick-and-place expert; behaviour cloning; compounding error; DAgger |
 | 17. Action chunking and ACT | Demonstrations that fork; action chunks; open loop, receding horizon and temporal ensembling; ACT (a CVAE with a transformer) |
 | 18. Diffusion and flow-matching policies | DDPM, DDIM and flow matching on a 2-D toy; diffusion and flow chunk policies; cloning, ACT, diffusion and flow compared on pick-and-place |
 
