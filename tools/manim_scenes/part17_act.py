@@ -10,15 +10,20 @@ cures, and the controls that say the latent is not what helps there.
 
 Everything on screen is computed by r101 from the shipped checkpoints when the scene renders: the demonstrations,
 the policies' plans and rollouts, ACT's posterior and decoder, the stored evaluations.  The facts the narration
-states in words are asserted below.  torch is imported only to hand ACT's encoder and decoder their tensors.
+states in words are asserted below.  torch is imported to hand ACT's encoder and decoder their tensors and to count
+the arithmetic (FLOPs) of one training example, as the notebook does.
 """
 from style import *
-import torch  # only to hand ACT's own encode, decode and sample their tensors (no NumPy-level helper decodes a given z)
+import copy
+
+import torch  # to hand ACT's own encode, decode and sample their tensors (no NumPy-level helper decodes a given z),
+from torch.nn.attention import SDPBackend, sdpa_kernel  # and to count the arithmetic of one training example
+from torch.utils.flop_counter import FlopCounterMode
 
 from r101.envs.reach2d import GOAL, GOAL_TOL, OBSTACLE, START, Reach2D, rollout
 from r101.envs.tabletop import TASKS, PickPlace
 from r101.learn import hub
-from r101.learn.act import ChunkExecutor, act_chunk_fn, load_act, make_chunks
+from r101.learn.act import ChunkExecutor, act_chunk_fn, act_loss, load_act, make_chunks
 from r101.learn.bc import eval_seeds, load_bc, pick_features
 
 torch.set_num_threads(2)
@@ -228,7 +233,31 @@ assert GRIP_BC.max() < 0 < GRIP_ACT.max()                                    # c
 PARAMS_RATIO = PICK_M["n_parameters"] / PBC_M["n_parameters"]
 assert PICK_M["n_parameters"] == sum(p.numel() for p in PICK_ACT.parameters())
 assert PBC_M["n_parameters"] == sum(p.numel() for p in PICK_BC_MODEL.parameters())
-assert PARAMS_RATIO > 2 and PICK_M["train_wall_seconds"] > 5 * PBC_M["train_wall_seconds"]   # "bigger", "longer"
+
+
+def train_flops(model, loss_of):
+    """FLOPs of one training example, forward and backward, through a copy of `model`, as PyTorch counts them (the
+    notebook's count, 17.6); attention runs as plain matrix products so that the counter sees it."""
+    model = copy.deepcopy(model).train()
+    with torch.random.fork_rng(devices=[]), sdpa_kernel(SDPBackend.MATH), FlopCounterMode(display=False) as count:
+        loss_of(model).backward()
+    return count.get_total_flops()
+
+
+def act_example_loss(model, obs=torch.zeros(1, PICK_ACT.obs_dim), chunk=torch.zeros(1, H, PICK_ACT.act_dim),
+                     mask=torch.zeros(1, H, dtype=torch.bool)):
+    pred, mu, logvar = model(obs, chunk, mask)
+    return act_loss(pred, chunk, mask, mu, logvar, beta=0.01)[0]
+
+
+# the arithmetic of training: FLOPs per example times the epochs (both runs see the same 300 demonstrations' rows once
+# per epoch), a count that no machine load changes, unlike the stored wall times
+ACT_FLOPS = train_flops(PICK_ACT, act_example_loss)
+BC_FLOPS = train_flops(PICK_BC_MODEL, lambda m: torch.nn.functional.mse_loss(
+    m(torch.zeros(1, PICK_ACT.obs_dim)), torch.zeros(1, PICK_ACT.act_dim)))
+TRAIN_ARITH = ACT_FLOPS * hub.load_checkpoint("pick_act.pt")["config"]["epochs"] / (BC_FLOPS * PBC_M["epochs"])
+assert PICK_M["gradient_steps"] < PBC_M["gradient_steps"]                    # fewer steps, each far heavier:
+assert PARAMS_RATIO > 2 and TRAIN_ARITH > 5                                  # "bigger", "trained for longer"
 
 # ---- drawing helpers
 SQ_O, SQ_S = np.array([-3.5, -0.5, 0.0]), 5.2                                # the reaching task's square on screen
@@ -265,6 +294,14 @@ def crash(p, o=SQ_O, s=SQ_S, size=0.22):
 def words(n):
     """A share as on-screen text: 0.95 -> "0.95"."""
     return f"{n:.2f}"
+
+
+def inside(*mobs):
+    """Assert that every mobject lies in the safe area (|x| <= 6.6, |y| <= 3.5)."""
+    for m in mobs:
+        assert m.get_left()[0] >= -6.6 and m.get_right()[0] <= 6.6, (m, m.get_left(), m.get_right())
+        assert m.get_bottom()[1] >= -3.5 and m.get_top()[1] <= 3.5, (m, m.get_bottom(), m.get_top())
+    return mobs[0]
 
 
 def until(tr, phrase, lead=0.0):
@@ -341,9 +378,10 @@ class Part17(R101Scene):
         with self.say("Why commit to a plan? And what happens when the demonstrations show two different ways to do "
                       "the task?") as tr:
             self.play(Write(question), run_time=1.5)
+            # a stem and two branches that leave it upward and outward, then turn up, as the demonstrations do
             two_ways = VGroup(Line([0, -1.45, 0], [0, -1.05, 0]),
-                              ArcBetweenPoints([0, -1.05, 0], [-0.9, -0.45, 0], angle=-PI / 3),
-                              ArcBetweenPoints([0, -1.05, 0], [0.9, -0.45, 0], angle=PI / 3)).set_stroke(REF_C, 4)
+                              *[CubicBezier([0, -1.05, 0], [s * 0.4, -0.78, 0], [s * 0.7, -0.62, 0], [s * 0.7, -0.35, 0])
+                                for s in (-1, 1)]).set_stroke(REF_C, 4)
             cue(self, tr, "two different ways", lead=0.3)
             self.play(Create(two_ways[0]), run_time=0.4)
             self.play(Create(two_ways[1]), Create(two_ways[2]), run_time=1.0)
@@ -415,11 +453,12 @@ class Part17(R101Scene):
         hit = crash(CHUNK_PATH[-1])
         sides = VGroup(dotted(SIDE_PLANS[-1], REF_C, radius=0.04), dotted(SIDE_PLANS[1], REF_C, radius=0.04))
         side_tags = VGroup(VGroup(*[Dot(radius=0.04, color=REF_C) for _ in range(4)]).arrange(RIGHT, buff=0.08),
-                           T("the left plan and the right plan,", size=28),
+                           T("the left and right plans,", size=28),
                            T("as demonstrated", size=28))
         side_tags[1].next_to(side_tags[0], RIGHT, buff=0.2)
         side_tags[2].next_to(side_tags[1], DOWN, buff=0.1, aligned_edge=LEFT)
         side_tags.next_to(chunk_key, DOWN, buff=0.35, aligned_edge=LEFT)
+        inside(side_tags)
         runner = VGroup(polyline(CHUNK_PATH[:2], X_C, 4), agent)
         with self.say("Now let the same kind of network predict sixteen actions at once, trained by regression, and "
                       "run them without looking. The plan made at the start has to cover the fork. It is neither "
@@ -491,8 +530,10 @@ class Part17(R101Scene):
         arrows = VGroup(*[Arrow(a.get_right(), b.get_left(), buff=0.12, color=MUTED, stroke_width=3, tip_length=0.2)
                           for a, b in ((obs, enc), (demo, enc), (enc, z), (z, dec), (dec, out))],
                         Arrow(obs2.get_bottom(), dec.get_top(), buff=0.12, color=MUTED, stroke_width=3, tip_length=0.2))
-        train_only = DashedVMobject(SurroundingRectangle(VGroup(enc, demo), buff=0.22, color=MUTED), num_dashes=60)
+        frame = SurroundingRectangle(VGroup(enc, demo), buff=0.22, color=MUTED)
+        train_only = DashedVMobject(frame.stretch_to_fit_width(frame.width - 0.1, about_edge=RIGHT), num_dashes=60)
         train_tag = label("training only", size=26).next_to(train_only, DOWN, buff=0.12)
+        inside(train_only, demo, obs, out)
         prior = MathTex(r"z \sim \mathcal N(0, I)", font_size=44, color=LEARN_C).move_to([0.8, -1.7, 0])
         pull = Arrow(prior.get_top(), z.get_bottom(), buff=0.15, color=EMPH, stroke_width=3, tip_length=0.2)
         pull_tag = label("a penalty pulls the code here", size=26, color=EMPH).next_to(prior, DOWN, buff=0.25)
@@ -508,9 +549,9 @@ class Part17(R101Scene):
                       run_time=1.4)
             cue(self, tr, "so it knows which way", lead=0.2)
             self.play(FadeIn(info, scale=0.5), run_time=0.3)
-            self.play(MoveAlongPath(info, Line(arrows[1].get_start(), arrows[1].get_end())), Indicate(demo, color=EMPH),
-                      run_time=1.4)
-            self.play(Indicate(enc, color=EMPH), run_time=0.8)
+            self.play(MoveAlongPath(info, Line(arrows[1].get_start(), arrows[1].get_end())),
+                      Indicate(demo, color=EMPH, scale_factor=1.0), run_time=1.4)   # colour only: it stays in its frame
+            self.play(Indicate(enc, color=EMPH, scale_factor=1.1), run_time=0.8)
             cue(self, tr, "and writes that", lead=0.2)
             self.play(GrowArrow(arrows[2]), FadeOut(z_tag), run_time=0.8)
             self.play(MoveAlongPath(info, Line(arrows[2].get_start(), arrows[2].get_end())), run_time=0.9)
@@ -703,7 +744,13 @@ class Part17(R101Scene):
         plans_tag[1].next_to(plans_tag[0], RIGHT, buff=0.2)
         plans_tag[2].next_to(plans_tag[0], DOWN, buff=0.35)
         plans_tag[3].next_to(plans_tag[2], RIGHT, buff=0.2)
-        plans_tag.move_to([3.4, -1.7, 0])
+        held_tag = plans_tag.copy()                                  # the same key for the held z, its own words
+        held_tag[1].become(label(f"z held: the {len(HELD_AT9)} plans at step 9 agree", size=26, color=LEARN_C)
+                           .next_to(held_tag[0], RIGHT, buff=0.2))
+        held_tag.move_to([3.4, -1.7, 0])                             # the longer key centred under the rates,
+        plans_tag.shift(held_tag[0].get_center() - plans_tag[0].get_center())   # the other on the same key lines
+        inside(plans_tag, held_tag)
+        assert plans_tag.get_left()[0] > -0.5                        # clear of the arena
         with self.say("With a fresh z at every step, those plans disagree. Some go left, some go right, and their "
                       "average goes straight up again. Success falls from ninety-five in a hundred to "
                       "twenty-nine.") as tr:
@@ -716,9 +763,6 @@ class Part17(R101Scene):
             self.play(FadeIn(rates_tag), FadeIn(rates[0]), run_time=1.0)
             self.play(FadeIn(rates[1]), run_time=max(0.8, tr.get_remaining_duration() - 0.1))
         held_plans = VGroup(*[polyline(np.vstack([HELD_PATH[m], q]), LEARN_C, 2, 0.8) for m, q in HELD_AT9])
-        held_tag = plans_tag.copy()
-        held_tag[1].become(label(f"z held: the {len(HELD_AT9)} plans at step 9 agree", size=26, color=LEARN_C)
-                           .next_to(held_tag[0], RIGHT, buff=0.2))
         held_walk = VGroup(polyline(HELD_PATH[:2], X_C, 5), Dot(at(HELD_PATH[0]), radius=0.1, color=X_C))
         with self.say("Hold one z for the whole episode instead, and the plans agree: ensembling succeeds again, "
                       "ninety-three times in a hundred.") as tr:
@@ -830,14 +874,13 @@ class Part17(R101Scene):
         assert blocks.get_left()[0] >= -6.6 and blocks.get_right()[0] < 0.4
         table_tag = label("success, 100 held-out layouts", size=26).next_to(table, UP, buff=0.35)
         terms = VGroup(T(f"{PARAMS_RATIO:.1f} times the parameters", size=28),
-                       T(f"{PICK_M['train_wall_seconds'] / PBC_M['train_wall_seconds']:.0f} times the training time",
-                         size=28),
+                       T(f"{TRAIN_ARITH:.0f} times the arithmetic of training", size=28),
                        T(f"{PICK_M['gradient_steps'] / PBC_M['gradient_steps']:.1f} times the gradient steps", size=28),
                        T(f"action change per step {PICK_M['action_change']:.2f},", size=28),
                        T(f"cloning's {min(BC_CHANGE):.2f} to {max(BC_CHANGE):.2f} on three seeds", size=28))
-        terms.arrange(DOWN, buff=0.28, aligned_edge=LEFT)
-        fit(terms, 5.4)
-        terms.move_to([3.4, 0.0, 0])
+        terms.arrange(DOWN, buff=0.28, aligned_edge=LEFT).move_to([3.4, 0.0, 0])   # full size: 28, never shrunk
+        inside(terms)
+        assert terms.get_left()[0] > blocks.get_right()[0] + 0.5                   # clear of the table
         terms_tag = label("ACT against cloning", size=26).next_to(terms, UP, buff=0.35)
         with self.say("And the latent is not what helps here: with the paper's weight, the collapsed ACT does at "
                       "least as well. ACT also succeeds more often than cloning usually does, but it is a bigger "

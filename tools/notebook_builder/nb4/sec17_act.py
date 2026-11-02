@@ -411,18 +411,18 @@ plt.show()
 
 CELLS.append(md(r"""
 This is one training seed. The registry that built the checkpoints (`tools/train/nb4.py reach_chunk`) ran the
-same sweep on three seeds. The shipped `reach_chunk.pt` holds seed 0's sweep; seeds 1 and 2 are in no shipped
-file, so their values are copied from the registry's record:
+same sweep on three seeds. The shipped `reach_chunk.pt` holds seed 0's networks, and under
+`metrics["seed_runs"]` the sweep's results on all three seeds (the registry's recorded runs; the file states their
+source):
 """))
 
 CELLS.append(code(r"""
-# success, open loop, 100 episodes each, training seeds 0, 1, 2. Seed 0: read from the shipped reach_chunk.pt.
-# Seeds 1 and 2: recorded values, copied from tools/train/README.md (table "The reaching task", all seeds).
-p17_chunk_file = hub.load_checkpoint("reach_chunk.pt")["metrics"]["by_horizon"]
-p17_sweep_recorded = {1: (1.00, 0.99), 2: (0.94, 0.94), 4: (0.69, 0.83), 8: (0.07, 0.06), 16: (0.03, 0.00)}
-for h, (s1, s2) in p17_sweep_recorded.items():
-    print(f"chunk of {h:2d}: success on training seeds 0, 1, 2 = "
-          f"{p17_chunk_file[str(h)]['success']:.2f}  {s1:.2f}  {s2:.2f}")
+# success, open loop, 100 episodes each, on the registry's three training seeds: read from reach_chunk.pt
+p17_chunk_seeds = hub.load_checkpoint("reach_chunk.pt")["metrics"]["seed_runs"]
+print(f"training seeds {p17_chunk_seeds['seeds']}; the shipped networks are seed {p17_chunk_seeds['shipped']}")
+for h in (1, 2, 4, 8, 16):
+    print(f"chunk of {h:2d}: success on the three seeds =",
+          "  ".join(f"{v:.2f}" for v in p17_chunk_seeds["by_horizon"][str(h)]["success"]))
 
 p17_after = (p17_t >= 8) & (p17_t < 16)                                 # the decision and the 7 steps after it
 p17_vy = p17_demos["action"][p17_after, 1].mean()                      # both sides together: what regression averages
@@ -606,18 +606,17 @@ plt.tight_layout(); plt.show()
 """))
 
 CELLS.append(md(r"""
-The registry trained ACT on three seeds (100 episodes each). The shipped file is seed 2; seeds 0 and 1 are in no
-shipped file, so their values are copied from the registry's record:
+The registry trained ACT on three seeds (100 episodes each). The shipped `reach_act.pt` holds seed 2's network,
+and under `metrics["seed_runs"]` the results of all three seeds (recorded runs, whose source the file states):
 """))
 
 CELLS.append(code(r"""
-# ACT on the reaching task, beta 0.01, plans run open loop; training seeds 0, 1, 2. Seed 2: read from the shipped
-# reach_act.pt. Seeds 0 and 1: recorded values, copied from tools/train/README.md (table "The reaching task").
+# ACT on the reaching task, beta 0.01, plans run open loop, on the registry's three training seeds: read from reach_act.pt
 p17_reach_m = hub.load_checkpoint("reach_act.pt")["metrics"]
-p17_act_seeds = {"z sampled per chunk": (0.92, 0.97, p17_reach_m["success"]),
-                 "z = 0": (0.47, 0.77, p17_reach_m["zero_z"]["success"])}
-for name, s in p17_act_seeds.items():
-    print(f"{name:20s} success on seeds 0, 1, 2 =", "  ".join(f"{v:.2f}" for v in s))
+p17_reach_seeds = p17_reach_m["seed_runs"]
+print(f"training seeds {p17_reach_seeds['seeds']}; the shipped network is seed {p17_reach_seeds['shipped']}")
+for name, r in (("z sampled per chunk", p17_reach_seeds), ("z = 0", p17_reach_seeds["zero_z"])):
+    print(f"{name:20s} success on the three seeds =", "  ".join(f"{v:.2f}" for v in r["success"]))
 """))
 
 CELLS.append(md(r"""
@@ -655,11 +654,10 @@ if p17_act_metrics is not None:
     p17_c8 = p17_collapsed["execute_8"]
     print(f"beta = 10, re-planning every 8 steps: success {p17_c8['success']:.2f} (left {p17_c8['left']:.2f}, "
           f"right {p17_c8['right']:.2f})")
-    # Seed 2 is the shipped file. Seeds 0 and 1: recorded values, in no shipped file, copied from tools/train/README.md
-    # (table "Collapsed ACT (beta 10) on the reaching task").
-    print("beta = 10, re-planning every 8 steps, success on training seeds 0, 1, 2:",
-          "  ".join(f"{v:.2f}" for v in (0.58, 0.89, p17_c8["success"])),
-          "(seeds 0 and 1 recorded: they pass on both sides)")
+    p17_c8_seeds = p17_reach_seeds["collapsed"]["execute_8"]               # the three seeds, from reach_act.pt
+    print(f"beta = 10, re-planning every 8 steps, on training seeds {p17_reach_seeds['seeds']}:")
+    for key in ("success", "left", "right"):
+        print(f"   {key:8s}", "  ".join(f"{v:.2f}" for v in p17_c8_seeds[key]))
 else:
     print("TRAIN = True: the beta = 10 control is not retrained here; run python tools/train/nb4.py reach_act "
           "for it (about 5 minutes)")
@@ -962,11 +960,8 @@ if p17_act_metrics is not None:
 print(f"success, {p17_n} episodes" + (" (the stored beta = 10 rows: 100)" if p17_n != 100 else ""))
 for name, s in p17_table:
     print(f"{name:46s} {s:5.2f}  " + "#" * int(round(40 * s)))
-# Seed 2 is the shipped reach_act.pt (read from it). Seeds 0 and 1 are in no shipped file: recorded values, copied
-# from tools/train/README.md (table "The reaching task", all seeds).
-print("\nACT, z sampled, ensembling, on training seeds 0, 1, 2:",
-      "  ".join(f"{v:.2f}" for v in (0.41, 0.33, p17_reach_m["ensemble"]["success"])),
-      "(seeds 0 and 1 recorded)")
+print(f"\nACT, z sampled, ensembling, on training seeds {p17_reach_seeds['seeds']} (reach_act.pt, seed_runs):",
+      "  ".join(f"{v:.2f}" for v in p17_reach_seeds["ensemble"]["success"]))
 """))
 
 CELLS.append(md(r"""
@@ -1050,8 +1045,6 @@ loss as ACT, has neither a latent nor a transformer. Architecture, capacity and 
 """))
 
 CELLS.append(code(r"""
-import inspect
-
 p17_controls = [("ACT, z sampled, open loop (16 of 16)", p17_pick_m["open_loop"]),
                 ("ACT, z sampled, a new plan every step (1 of 16)", p17_pick_m["replan_every_step"]),
                 ("ACT, z = 0, 8 of 16", p17_pick_m["zero_z"]),
@@ -1065,9 +1058,9 @@ print(f"{'(100 held-out layouts)':48s} success  stalled  lifted")
 for name, m in p17_controls:
     print(f"{name:48s} {m['success']:7.2f}  {m['stalled']:7.2f}  {m['lifted']:6.2f}")
 print(f"\nACT's KL: {p17_pick_m['kl']:.2f} nats;  with beta = 10: {p17_pick_m['collapsed']['kl']:.5f} nats")
-print("ChunkMLP's reconstruction loss, stored in its settings:", p17_pick_m["chunk_mlp"]["settings"]["recon"])
-print("ACT's is not stored in pick_act.pt; act_train's default, which tools/train/nb4.py leaves as it is for ACT:",
-      inspect.signature(act_train).parameters["recon"].default)
+print("reconstruction loss, as pick_act.pt stores it: ACT", hub.load_checkpoint("pick_act.pt")["config"]["recon"],
+      "| ACT with beta = 10", p17_pick_m["collapsed"]["settings"]["recon"],
+      "| ChunkMLP", p17_pick_m["chunk_mlp"]["settings"]["recon"])
 """))
 
 CELLS.append(md(r"""
@@ -1099,66 +1092,107 @@ Across training seeds (eight for cloning, three for the chunk policies) the regi
 """))
 
 CELLS.append(code(r"""
-# Training seeds on the 100 held-out layouts, read from the files by key wherever a file holds them:
-# pick_bc_curve.pt holds cloning's eight seeds (more_seeds_300); pick_act.pt holds seed 0 of every control and
-# seeds 0, 1, 2 of the collapsed ACT (collapsed.seed_runs: recorded runs, whose source the file states).
-# The values written in below are in no shipped file: recorded by tools/train/nb4.py on the build machine, copied
-# from tools/train/README.md (the pick-and-place table of all seeds); they are marked * when printed.
+# Training seeds on the 100 held-out layouts, all read from the files by key: pick_bc_curve.pt holds cloning's eight
+# seeds (more_seeds_300); pick_act.pt holds three seeds of ACT and of its controls (seed_runs), and of the collapsed
+# ACT's 8 of 16 and every-step runs (collapsed.seed_runs). Both are recorded runs, whose source the file states.
+import textwrap
+
 p17_more = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]["more_seeds_300"]
-P17_REC = object()                                                       # marks the start of the recorded values
-p17_c, p17_m = p17_pick_m["collapsed"], p17_pick_m["chunk_mlp"]
-p17_runs = p17_c["seed_runs"]                                            # seeds 0, 1, 2 of the collapsed ACT
-p17_pick_seeds = {                                                       # name: (seed 0, seed 1, seed 2)
-    "ACT, z sampled, 8 of 16": (p17_pick_m["success"], P17_REC, 0.92, 0.95),
-    "ACT, beta = 10, 8 of 16": tuple(p17_runs["execute_8"]["success"]),
-    "ChunkMLP, 8 of 16": (p17_m["execute_8"]["success"], P17_REC, 0.41, 0.02),
-    "ACT, z = 0, 8 of 16": (p17_pick_m["zero_z"]["success"], P17_REC, 0.56, 0.73),
-    "ACT, z = 0, ensembling": (p17_pick_m["zero_z_ensemble"]["success"], P17_REC, 0.70, 0.95),
-    "ACT, beta = 10, every step": tuple(p17_runs["replan_every_step"]["success"])}
-p17_stall_seeds = {
-    "ChunkMLP, every step": (p17_m["replan_every_step"]["stalled"], P17_REC, 0.99, 1.00),
-    "ACT, beta = 10, every step": tuple(p17_runs["replan_every_step"]["stalled"]),
-    "ACT, beta = 10, 8 of 16": tuple(p17_runs["execute_8"]["stalled"])}
-
-
-def p17_seed_row(values):
-    '''"0.94  0.92* 0.95*": the values after P17_REC are recorded ones, marked *.'''
-    out, star = [], " "
-    for v in values:
-        if v is P17_REC:
-            star = "*"
-        else:
-            out.append(f"{v:.2f}{star}")
-    return "  ".join(out)
-
+p17_seeds = p17_pick_m["seed_runs"]                                      # seed 0 is the shipped ACT
+p17_runs = p17_pick_m["collapsed"]["seed_runs"]                         # the collapsed ACT
+p17_pick_seeds = {"ACT, z sampled, 8 of 16": p17_seeds["success"],
+                  "ACT, beta = 10, 8 of 16": p17_runs["execute_8"]["success"],
+                  "ChunkMLP, 8 of 16": p17_seeds["chunk_mlp"]["execute_8"]["success"],
+                  "ACT, z = 0, 8 of 16": p17_seeds["zero_z"]["success"],
+                  "ACT, z = 0, ensembling": p17_seeds["zero_z_ensemble"]["success"],
+                  "ACT, beta = 10, every step": p17_runs["replan_every_step"]["success"]}
+p17_stall_seeds = {"ChunkMLP, every step": p17_seeds["chunk_mlp"]["replan_every_step"]["stalled"],
+                   "ACT, beta = 10, every step": p17_runs["replan_every_step"]["stalled"],
+                   "ACT, beta = 10, 8 of 16": p17_runs["execute_8"]["stalled"]}
+p17_plan_stalls = [p17_seeds["stalled"], p17_seeds["open_loop"]["stalled"], p17_seeds["zero_z"]["stalled"],
+                   p17_seeds["zero_z_ensemble"]["stalled"], p17_seeds["chunk_mlp"]["execute_8"]["stalled"],
+                   p17_seeds["collapsed"]["zero_z_ensemble"]["stalled"]]
 
 print(f"cloning, 300 demonstrations, training seeds {p17_more['seeds'][0]} to {p17_more['seeds'][-1]}:")
 print("  success", "  ".join(f"{v:.2f}" for v in p17_more["success"]), f"(mean {p17_more['mean']['success']:.2f})")
 print("  stalled", "  ".join(f"{v:.2f}" for v in p17_more["stalled"]), f"(mean {p17_more['mean']['stalled']:.2f})")
-print("success, training seeds 0, 1, 2")
+print(f"success, training seeds {p17_seeds['seeds']} (seed {p17_seeds['shipped']}: the shipped ACT)")
 for name, s in p17_pick_seeds.items():
-    print(f"  {name:29s}", p17_seed_row(s))
-print("stalled, training seeds 0, 1, 2")
+    print(f"  {name:29s}", "  ".join(f"{v:.2f}" for v in s))
+print(f"stalled, training seeds {p17_runs['seeds']}")
 for name, s in p17_stall_seeds.items():
-    print(f"  {name:29s}", p17_seed_row(s))
-print("  every other chunk policy run 8 or 16 of 16: 0.00* on every seed (seed 0: the controls printed above)")
-print("* recorded value, in no shipped file (tools/train/README.md)")
-print("the collapsed ACT's seeds, as the file states:", p17_runs["source"])
+    print(f"  {name:29s}", "  ".join(f"{v:.2f}" for v in s))
+print(f"  every other chunk policy that executes 8 or 16 of 16 or ensembles its plans: at most "
+      f"{max(max(s) for s in p17_plan_stalls):.2f} on any seed")
+for name, runs in (("pick_act.pt", p17_seeds), ("its collapsed ACT", p17_runs)):
+    print(textwrap.fill(f"where the seed runs of {name} come from, as the file states: {runs['source']}", 116))
 """))
 
 CELLS.append(md(r"""
-The terms of the comparison, read from the two files: ACT is a bigger network that trained for much longer, with
-fewer gradient steps.
+The terms of the comparison. The sizes, epochs and gradient steps are read from the two files. How much arithmetic a
+training run did is counted on the networks themselves: PyTorch's `FlopCounterMode` counts the floating-point
+operations (FLOPs) of one training example, forward and backward, and every run saw each of the 300 demonstrations'
+rows once per epoch, in minibatches of 256. The files also store how long each training run took, but that is a
+wall time on the machine that built them, a shared CPU under load: the load decides it, so it is printed as a record
+of those runs, not compared.
 """))
 
 CELLS.append(code(r"""
-p17_terms = {"ACT": p17_pick_m, "ACT, beta = 10": p17_pick_m["collapsed"], "ChunkMLP": p17_pick_m["chunk_mlp"],
-             "cloning": p17_pick_bc_m}                                  # all stored in the two files
-print(f"{'':16s} parameters  gradient steps  training (builder's CPU, {p17_pick_m['threads']} threads)")
-for name, m in p17_terms.items():
-    print(f"{name:16s} {m['n_parameters']:10,}  {m['gradient_steps']:14,}  {m['train_wall_seconds']:6.0f} s")
+import copy
+from torch.utils.flop_counter import FlopCounterMode
+from torch.nn.attention import sdpa_kernel, SDPBackend
+
+
+def p17_flops_per_example(model, loss_of):
+    '''FLOPs of one training example (forward and backward) through a copy of `model`, as PyTorch counts them.'''
+    model = copy.deepcopy(model).train()
+    with torch.random.fork_rng(devices=[]):        # ACT's training forward draws z: leave the global generator as it was
+        with sdpa_kernel(SDPBackend.MATH), FlopCounterMode(display=False) as count:   # attention as plain matrix
+            loss_of(model).backward()                                                 # products: the counter sees them
+    return count.get_total_flops()
+
+
+p17_one_obs = torch.zeros(1, p17_pick_act.obs_dim)                     # one example: only the shapes count
+p17_one_chunk = torch.zeros(1, p17_pick_act.horizon, p17_pick_act.act_dim)
+p17_one_mask = torch.zeros(1, p17_pick_act.horizon, dtype=torch.bool)
+
+
+def p17_chunk_loss(model):
+    '''The loss act_train minimises (L1, and for ACT beta times the KL), on the one example.'''
+    pred, mu, logvar = model(p17_one_obs, p17_one_chunk, p17_one_mask)
+    return act_loss(pred, p17_one_chunk, p17_one_mask, mu, logvar, beta=0.01)[0]
+
+
+p17_mlp_settings = p17_pick_m["chunk_mlp"]["settings"]                 # ChunkMLP's weights are not shipped: its shape
+p17_pick_mlp = ChunkMLP(p17_pick_act.obs_dim, p17_pick_act.act_dim, p17_mlp_settings["horizon"],
+                        p17_mlp_settings["hidden"])                     # is all the count needs
+assert sum(w.numel() for w in p17_pick_mlp.parameters()) == p17_pick_m["chunk_mlp"]["n_parameters"]
+p17_act_flops = p17_flops_per_example(p17_pick_act, p17_chunk_loss)
+p17_terms = {   # name: (stored metrics, epochs, FLOPs per training example)
+    "ACT": (p17_pick_m, hub.load_checkpoint("pick_act.pt")["config"]["epochs"], p17_act_flops),
+    "ACT, beta = 10": (p17_pick_m["collapsed"], p17_pick_m["collapsed"]["settings"]["epochs"], p17_act_flops),
+    "ChunkMLP": (p17_pick_m["chunk_mlp"], p17_mlp_settings["epochs"], p17_flops_per_example(p17_pick_mlp, p17_chunk_loss)),
+    "cloning": (p17_pick_bc_m, p17_pick_bc_m["epochs"], p17_flops_per_example(
+        p17_pick_bc_model, lambda m: F.mse_loss(m(p17_one_obs), torch.zeros(1, p17_pick_act.act_dim))))}
+p17_rows = p17_pick_bc_m["rows"]                                        # the 300 demonstrations' steps
+print(f"{'':15s} parameters  epochs  gradient steps  FLOPs per example  FLOPs in training  "
+      "training wall time*")
+for name, (m, epochs, flops) in p17_terms.items():
+    print(f"{name:15s} {m['n_parameters']:10,}  {epochs:6d}  {m['gradient_steps']:14,}  {flops / 1e6:15.2f} M  "
+          f"{flops * epochs * p17_rows / 1e12:15.2f} T  {m['train_wall_seconds']:16.0f} s")
+print(f"* measured on the build machine, a shared CPU under load ({p17_pick_m['threads']} threads): a record, not a cost")
+p17_arith = {name: flops * epochs for name, (_, epochs, flops) in p17_terms.items()}   # per row of the data
 print(f"ACT against cloning: {p17_pick_m['n_parameters'] / p17_pick_bc_m['n_parameters']:.1f} times the parameters, "
-      f"{p17_pick_m['gradient_steps'] / p17_pick_bc_m['gradient_steps']:.2f} times the gradient steps")
+      f"{p17_pick_m['gradient_steps'] / p17_pick_bc_m['gradient_steps']:.2f} times the gradient steps, "
+      f"{p17_act_flops / p17_terms['cloning'][2]:.0f} times the FLOPs per example, "
+      f"{p17_arith['ACT'] / p17_arith['cloning']:.0f} times the arithmetic of training")
+"""))
+
+CELLS.append(md(r"""
+ACT took fewer gradient steps than cloning, but each one is far heavier: an MLP uses each of its weights once per
+example, while ACT's transformer applies its layers' weights to every token (the observation and 16 actions, and a
+CLS token, in the encoder; 16 queries in the decoder). In all, ACT is a bigger network that did many times cloning's
+arithmetic in training: on any one machine, a longer training.
 """))
 
 CELLS.append(md(r"""
@@ -1273,20 +1307,31 @@ print(f"{'(100 held-out layouts, stored)':44s} action change  success")
 for name, m in p17_smooth:
     print(f"{name:44s} {m['action_change']:13.3f}  {m['success']:7.2f}")
 p17_curve = hub.load_checkpoint("pick_bc_curve.pt")["metrics"]
+p17_bc_change = p17_curve["action_change"][p17_curve["sizes"].index(300)]
 print("cloning from 300 demonstrations, action change on training seeds 0, 1, 2 (pick_bc_curve.pt):",
-      "  ".join(f"{v:.3f}" for v in p17_curve["action_change"][p17_curve["sizes"].index(300)]))
+      "  ".join(f"{v:.3f}" for v in p17_bc_change))
+print("ACT run the shipped way, against each of those seeds:",
+      "  ".join(f"{p17_pick_m['action_change'] / v:.1f} times" for v in p17_bc_change))
+p17_ref = hub.load_checkpoint("pick_flow.pt")["metrics"]["action_change_reference"]
+print(f"\nfor reference, the expert itself (pick_flow.pt, on the {p17_ref['episodes']} demonstrations' layouts):")
+print(f"   the demonstrations, the expert with the noise Part 16 adds  {p17_ref['demonstrations']:.3f}")
+print(f"   the same expert without the noise                           {p17_ref['expert_noise_free']:.3f}")
 """))
 
 CELLS.append(md(r"""
 **What to notice**
 
 * ACT, run the shipped way, changes its command per step more than twice as much as the shipped cloning policy:
-  jerkier. (On its other training seeds, last line, cloning reaches 0.09, so "twice" holds for this pair only;
-  "jerkier" holds for all three.)
+  jerkier. Against cloning's other training seeds "twice" fails on seed 1, which changes its command by 0.089
+  (1.8 times); "jerkier" holds for all three.
 * Every chunk policy that executes 8 or 16 steps of its plans is jerkier than cloning, the deterministic ones too
-  (ACT with $z = 0$, the collapsed ACT, the chunk regressor), so a fresh $z$ every 8 steps is not needed for the jerkiness. Why
-  executed plans are jerkier here was not tested. One reading: each plan reproduces the noise Part 16's expert adds
-  to its demonstrations, and a new plan need not continue the old one where they meet.
+  (ACT with $z = 0$, the collapsed ACT, the chunk regressor), so a fresh $z$ every 8 steps is not needed for it.
+* Jerkier than cloning is not jerkier than the expert. Those chunk policies change their command about as much as
+  the expert without its noise, or a little less, and far less than the noisy demonstrations they learned from
+  (the reference lines): they do not reproduce the noise. It is cloning that changes its command less than either.
+  Why was not tested. One reading: a per-step regression averages the demonstrations' noisy actions, which smooths
+  the command. Another, for the chunk policies: a new plan need not continue the old one where they meet (ACT
+  executing 8 of 16 starts twice as many plans as with 16 of 16, and changes its command a little more).
 * Asking ACT for a new plan at every step (with sampled $z$) is the jerkiest of all, and finishes few tasks.
 * Temporal ensembling is the smoothest way to run the same network: with $z = 0$, ensembling changes the command
   less per step than executing 8 of 16, for the shipped ACT and for the collapsed one. That is the smoothness the
