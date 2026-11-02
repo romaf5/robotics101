@@ -696,15 +696,33 @@ def _tests(fn):
         X = rollout(model_step_fn(model, "cpu", disagreement=seen), x0, U)
         return X, swingup_cost(X, U), np.array(seen)
 
+    def steps_states(f, U):                                        # does f roll the K states out, as F must?
+        try:
+            return np.shape(rollout(f, x0, U)) == (K, H + 1, 4)
+        except Exception:
+            return False
+
     pair = fn(model, weight)
     assert pair is not None, "return the pair (F, cost)"
-    assert isinstance(pair, tuple) and len(pair) == 2 and all(callable(f) for f in pair), (
-        "return a pair of functions, (F, cost)")
+    assert isinstance(pair, (tuple, list)) and len(pair) == 2 and all(callable(f) for f in pair), (
+        "return a pair of functions, (F, cost)")                   # a tuple or a list: F, cost = pair takes either
     F, cost = pair
+    swapped = ("the pair is the wrong way round: mppi(F, cost, ...) takes the step function first, so return "
+               "(F, cost), not (cost, F)")
     totals = []                                                    # every call's summed disagreement, (K,) each
     for call, U in enumerate(batches):
         X_ref, task, D = expected(U)
-        X = rollout(F, x0, U)                                      # as mppi does: H calls of F
+        try:
+            X = rollout(F, x0, U)                                  # as mppi does: H calls of F
+        except Exception:
+            if call == 0 and steps_states(cost, U):
+                raise AssertionError(swapped)
+            raise
+        if np.shape(X) != X_ref.shape:
+            if call == 0 and steps_states(cost, U):
+                raise AssertionError(swapped)
+            raise AssertionError(f"F must return the K next states, (K, 4): over H steps they make {X_ref.shape}, "
+                                 f"got {np.shape(X)}")
         assert np.allclose(X, X_ref, atol=1e-6), (
             "F must step through the members' mean, exactly as model_step_fn(model, 'cpu') does (not one member, "
             "nor a random member per sample)")
@@ -1101,7 +1119,7 @@ else:
           f"steps ahead was off by {m['angle_error_model']:.3f} rad on average,\nagainst {m['angle_error_start']:.3f} rad "
           "for 'the angle stays put'")
 wm_latent.eval()
-print("parameters:", sum(p.numel() for p in wm_latent.parameters()), "| latent state:", wm_latent.config["latent"], "numbers")
+print(f"parameters: {sum(p.numel() for p in wm_latent.parameters()):,} | latent state: {wm_latent.config['latent']} numbers")
 """))
 
 CELLS.append(md(r"""

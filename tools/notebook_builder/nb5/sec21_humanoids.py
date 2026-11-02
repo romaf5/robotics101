@@ -12,11 +12,12 @@ CELLS.append(md(r"""
 ---
 # Part 21 · Humanoids and whole-body control
 
-The Panda arm of Parts 3 to 7 and 16 to 19 is bolted to a table, and the table takes whatever force the arm puts on
-it. Part 14's walker had legs, but it lived in a plane and learned to walk by trial and error, with nothing telling it
-why a step works. A humanoid is a whole body standing on two small feet. It falls over unless something keeps it up, every
-second, and the only thing it can push on is the floor. This Part builds the ideas that every humanoid controller,
-classical or learned, rests on, and tries them on a model of a real robot: Unitree's G1, 1.3 m tall and 33 kg.
+The Panda arm of Parts 3 to 7, 10, 13 and 16 to 19 is bolted to a table, and the table takes whatever force the arm
+puts on it. Part 14's walker had legs, but it lived in a plane and learned to walk by trial and error, with nothing
+telling it why a step works. A humanoid is a whole body standing on two small feet. It falls over unless something
+keeps it up, every second, and the only thing it can push on is the floor. This Part builds the ideas that every
+humanoid controller, classical or learned, rests on, and tries them on a model of a real robot: Unitree's G1, 1.3 m
+tall and 33 kg.
 
 **What you build**
 
@@ -71,8 +72,10 @@ def g1_fresh():
     mujoco.mj_forward(g1_model, data)
     return data
 
-G1_FACTS = g1_info(g1_model)
-print(G1_FACTS)
+G1_FACTS = g1_info(g1_model)                         # a dict: three counts, the mass (kg) and four lengths (m)
+print("G1_FACTS, counts:  ", ", ".join(f"{k} {v}" for k, v in G1_FACTS.items() if isinstance(v, int)))
+print("G1_FACTS, measures:", ", ".join(f"{k} {v:.2f} kg" if k == "mass" else f"{k} {v:.3f} m"
+                                       for k, v in G1_FACTS.items() if isinstance(v, float)))
 """))
 
 CELLS.append(md(r"""
@@ -1236,6 +1239,11 @@ def _tests(fn):
     def lookup(samples, phase, how="right"):                              # the reference read at phases, (N, 9)
         if how == "unwrapped, held":                                      # phases never wrapped into [0, 1)
             return np.stack([np.interp(phase, s, col) for col in samples.T], axis=1)
+        if how == "truncated":                                            # int() rounds a negative phase up
+            position = phase * K
+            k = position.astype(int)
+            w = (position - k)[:, None]
+            return (1 - w) * samples[k % K] + w * samples[(k + 1) % K]
         if how != "unwrapped":
             phase = np.mod(phase, 1.0)
         if how == "held":                                                 # the last sample held up to phase 1
@@ -1299,6 +1307,22 @@ def _tests(fn):
                                   + 0.2 * np.exp(-10.0 * (v[:, 0] - rv[:, 0]) ** 2)
                                   + 0.1 * np.exp(-40.0 * (q[:, 1] - rq[:, 1]) ** 2)
                                   + 0.1 * np.exp(-0.1 * (v[:, 2:9] - rv[:, 2:9]).sum(1) ** 2)),
+        "square the errors: the table's errors are squared errors, not absolute ones":
+            lambda q, v, rq, rv: (0.6 * np.exp(-2.0 * np.abs(q[:, 2:9] - rq[:, 2:9]).sum(1))
+                                  + 0.2 * np.exp(-10.0 * np.abs(v[:, 0] - rv[:, 0]))
+                                  + 0.1 * np.exp(-40.0 * np.abs(q[:, 1] - rq[:, 1]))
+                                  + 0.1 * np.exp(-0.1 * np.abs(v[:, 2:9] - rv[:, 2:9]).sum(1))),
+        "each term decays exponentially, weight × exp(-squared error / scale), and so never goes below 0: not "
+        "weight × (1 - squared error / scale), which falls linearly":
+            lambda q, v, rq, rv: (0.6 * (1 - 2.0 * ((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1))
+                                  + 0.2 * (1 - 10.0 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * (1 - 40.0 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * (1 - 0.1 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1))),
+        "each term decays exponentially, weight × exp(-squared error / scale): not linearly, cut off at 0":
+            lambda q, v, rq, rv: (0.6 * np.maximum(0, 1 - 2.0 * ((q[:, 2:9] - rq[:, 2:9]) ** 2).sum(1))
+                                  + 0.2 * np.maximum(0, 1 - 10.0 * (v[:, 0] - rv[:, 0]) ** 2)
+                                  + 0.1 * np.maximum(0, 1 - 40.0 * (q[:, 1] - rq[:, 1]) ** 2)
+                                  + 0.1 * np.maximum(0, 1 - 0.1 * ((v[:, 2:9] - rv[:, 2:9]) ** 2).sum(1))),
     }
     lookups = {
         "right": None,
@@ -1312,6 +1336,9 @@ def _tests(fn):
                     "sample k + 1, the reference is (1 - w) × sample k + w × sample k + 1",
         "unwrapped": "a phase is in cycles and repeats every cycle: wrap it into [0, 1) (np.mod(phase, 1.0)) before "
                      "you read the samples",
+        "truncated": "int() and astype(int) round towards zero, not down: a negative phase (here -0.21, 2.52 samples "
+                     "before the cycle's start) then reads the wrong two samples with a negative weight. Round down "
+                     "with np.floor, or wrap the phase into [0, 1) first, with np.mod(phase, 1.0)",
     }
     lookups["unwrapped, held"] = lookups["unwrapped"]
 

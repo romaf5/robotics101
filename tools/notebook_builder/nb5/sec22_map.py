@@ -1225,8 +1225,8 @@ CELLS.append(md(r"""
 > robust to what was not: re-planning (MPC), randomisation (Part 15), or a learned correction on top.
 >
 > **Start with the fast loop.** Whatever is learned on top, the first thing that runs on a new robot is a joint-level
-> PD loop with limits and a watchdog (Parts 1 and 6): the loop the course's learned policies sent their targets to
-> (22.1; the walker in its PD mode too, Part 14).
+> PD loop with limits and a watchdog (Parts 1 and 6): the loop the course's learned arm policies sent their targets
+> to (22.1), as did the walker in its PD mode (Part 14).
 """))
 
 # ------------------------------------------------------------------------------------------------------ takeaways

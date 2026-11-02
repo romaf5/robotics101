@@ -692,9 +692,9 @@ for k, task in enumerate(VLA_TRAIN_TASKS[:scaled(4, 1)]):
 CELLS.append(md(r"""
 **What to notice.** With a single Euler step, close to regression of the chunk (Part 18; not exactly, as the draws
 above showed), the flow head still puts the cube in the zone every time here (a handful of episodes, so this says that
-many steps are not what makes the task work, not that one step is as good as ten in general). That is this Part's own
-observation. Here, with chunks of 8 planned again every 4 steps (0.2 s), the draws differ only in the timing of the
-grasp, so an averaged chunk is good enough and feedback corrects the rest. It is not a rule about regressing chunks on
+many steps are not what makes the task work, not that one step is as good as ten in general). Here, in this Part,
+with chunks of 8 planned again every 4 steps (0.2 s), the draws differ only in the timing of the grasp, so an
+averaged chunk is good enough and feedback corrects the rest. It is not a rule about regressing chunks on
 this task: Part 17's chunk regression (a network that reads the state, with chunks of 16 steps run 8 steps blind)
 printed a success of 0.61 on it. Large VLAs keep a generative head for tasks whose answers really differ (a cloth can
 be grasped at many points, a box opened from either side), where an average of two good grasps is a bad one.
