@@ -20,14 +20,15 @@ CELLS.append(md(r"""
 Part 17 ended on a fork. Demonstrations go round an obstacle on the left or on the right, and a network that
 predicts a whole chunk of actions by regression predicts the **average** of a left plan and a right plan, which
 goes straight into the obstacle. ACT's answer was a latent variable that picks the side. This Part gives the other
-answer, the one most robot foundation models use today: **do not predict a plan, sample one.** Start from random
+answer, the one many recent robot foundation models use: **do not predict a plan, sample one.** Start from random
 noise and let a network turn it, step by step, into a plan that looks like a demonstration. Different noise gives
 a different plan, so the model can hold many answers at once, and every answer it gives is one of them, never the
 mean of several.
 
 You have probably met diffusion models for images. What is new here is the policy view (a distribution over chunks
-of actions *given an observation*), the cost of sampling when a robot is waiting for its next action, and why
-flow matching with a handful of Euler steps has become the practical choice.
+of actions *given an observation*), the cost of sampling when a robot is waiting for its next action, and flow
+matching with a handful of Euler steps, which many recent systems use (18.7 keeps the reasons usually given for that
+apart from what this Part measures).
 
 **What you build**
 
@@ -61,19 +62,29 @@ CELLS.append(src("learn.diffusion", "toy_dataset"))
 
 CELLS.append(code(r"""
 from contextlib import contextmanager
-from r101.learn.bc import Normalizer                  # Parts 16 and 17: the pasted policy code below uses these two
-from r101.learn.act import make_chunks, ChunkExecutor
 
 
 @contextmanager
-def p18_one_thread():
-    '''Run a block on one CPU thread: these networks are small, and one thread trains them fastest.'''
+def p18_threads(n):
+    '''Run a block on n CPU threads, then restore the thread count.'''
     before = torch.get_num_threads()
-    torch.set_num_threads(1)
+    torch.set_num_threads(n)
     try:
         yield
     finally:
         torch.set_num_threads(before)
+
+def p18_one_thread():
+    '''Run a block on one CPU thread: these networks are small, and one thread trains them fastest.'''
+    return p18_threads(1)
+
+def p18_loss_line(log):
+    '''The training log's mean loss over its first and its last window of steps, with the windows' sizes.'''
+    steps, loss = log["step"], log["loss"]
+    if len(steps) == 1:
+        return f"loss {loss[0]:.3f} over its {steps[0]:,} steps"
+    return (f"loss {loss[0]:.3f} over the first {steps[0]:,} steps, "
+            f"{loss[-1]:.3f} over the last {steps[-1] - steps[-2]:,}")
 
 
 p18_modes = 2.0 * np.stack([np.cos(np.arange(8) * np.pi / 4), np.sin(np.arange(8) * np.pi / 4)], axis=1)
@@ -145,7 +156,8 @@ flow matching (18.4) are two ways of making the steps.
 CELLS.append(md(r"""
 ## 18.2 Diffusion in four pieces
 
-**1. The forward process** destroys data gradually. In DDPM (Ho, Jain and Abbeel, 2020) each step shrinks the
+**1. The forward process** destroys data gradually. In a diffusion model (Sohl-Dickstein et al., 2015), as DDPM
+(Ho, Jain and Abbeel, 2020) uses it, each step shrinks the
 point a little and adds a little Gaussian noise, $x_t = \sqrt{\alpha_t}\,x_{t-1} + \sqrt{\beta_t}\,\varepsilon$ with
 $\alpha_t = 1 - \beta_t$. Gaussians compose, so step $t$ can be reached from the clean point in one jump,
 
@@ -175,7 +187,7 @@ fig, axes = plt.subplots(1, 4, figsize=(13, 3.5))
 for ax, step in zip(axes, [0, 30, 60, 100]):
     ax.scatter(*p18_noised(torch.as_tensor(p18_ring[:1500]), step).T, s=2, color=PALETTE[0])
     ax.set(xlim=(-3.2, 3.2), ylim=(-3.2, 3.2), aspect="equal", xticks=[], yticks=[])
-    finish(ax, f"t = {step}:  alpha_bar = {p18_abar[step].item():.3f}")
+    finish(ax, f"t = {step}:  alpha_bar = {p18_abar[step].item():.1e}")
 plt.tight_layout(); plt.show()
 """))
 
@@ -215,12 +227,12 @@ decays to zero, gradient clipping.
 CELLS.append(src("learn.diffusion", "generative_train"))
 
 CELLS.append(code(r"""
-print("Training a diffusion model on the ring: 2,000 steps, about half a minute on one CPU thread...")
+p18_steps = scaled(2000)
+print(f"Training a diffusion model on the ring: {p18_steps:,} steps, about {0.015 * p18_steps:.0f} s on one CPU thread...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():                                   # small networks train fastest on the CPU, on one thread
-    p18_ddpm, p18_ddpm_log = generative_train("ddpm", p18_ring, None, steps=scaled(2000), device="cpu", seed=0)
-print(f"done in {time.perf_counter() - p18_t0:.0f} s; loss {p18_ddpm_log['loss'][0]:.3f} over the first 100 steps, "
-      f"{p18_ddpm_log['loss'][-1]:.3f} over the last 100")
+    p18_ddpm, p18_ddpm_log = generative_train("ddpm", p18_ring, None, steps=p18_steps, device="cpu", seed=0)
+print(f"done in {time.perf_counter() - p18_t0:.0f} s; {p18_loss_line(p18_ddpm_log)}")
 """))
 
 CELLS.append(md(r"""
@@ -271,7 +283,7 @@ CELLS += quiz_cells("18.1",
     "A denoiser is trained on data with two clumps, at x = -1.5 and x = +1.5. At step t a noisy point lies at "
     "x_t = 0.2, where noisy points from both clumps land. What does the squared-error loss teach the network to "
     "predict for this x_t?",
-    ["The average of the noises that could have produced x_t: one well-defined value",
+    ["The average of the noises that could have produced x_t, each weighted by how likely it is: a single value",
      "One of the candidate noises, chosen at random each time, so that both clumps keep their share of samples",
      "Nothing stable: with two right answers the loss has no minimum, and the prediction swings between them",
      "Only the noise that points to the nearer clump, because the squared error punishes the farther one most"], "A",
@@ -354,7 +366,10 @@ $$\hat x_0 = \big(x_t - \sqrt{1 - \bar\alpha_t}\;\hat\varepsilon\big) / \sqrt{\b
 
 and re-noises that guess to an earlier step $s$ with the *same* predicted noise:
 $x_s = \sqrt{\bar\alpha_s}\,\hat x_0 + \sqrt{1 - \bar\alpha_s}\,\hat\varepsilon$. The only randomness is the
-starting noise, and $s$ can be many steps before $t$.
+starting noise, and $s$ can be many steps before $t$. So DDIM is a **deterministic integrator**: the DDIM paper shows
+that, after a change of variables, each jump is an Euler step of an ordinary differential equation defined by the
+same trained network, which carries noise to data with no fresh noise on the way. Keep this in mind for 18.4,
+where flow matching also samples by Euler steps of an ODE.
 """))
 
 CELLS.append(src("learn.diffusion", "ddim_sample"))
@@ -389,14 +404,14 @@ CELLS.append(md(r"""
 
 * **One jump lands in a blob round the centre**, the regressor's answer of 18.1 again: from pure noise the best
   guess of the clean point is the average of all the data, and the guess's errors, magnified as the last lines
-  show, smear it into a blob. Two jumps are barely better. With 5 jumps the samples reach the ring, but many lie on
+  show, smear it into a blob. Two jumps are still unusable. With 5 jumps the samples reach the ring, but many lie on
   bridges between neighbouring clumps. With 20, 0.95 of them are near a mode, against 0.99 for DDPM's 100 noisy
-  steps in 18.2, in a fifth of the time of 100 jumps (the last column).
+  steps in 18.2, with a fifth of the network calls of 100 jumps (the last column gives the times on this machine).
 * **The last lines are why the schedule is capped.** DDIM's first jump divides by $\sqrt{\bar\alpha_T}$, so a small
   error in the predicted noise is magnified by the printed factor. With the usual cap of 0.999 the factor is about
-  two thousand, and when this library was built DDIM with few steps was markedly worse with it. The cap of 0.5 keeps
-  $\bar\alpha_T$ small enough that $x_T$ is still noise. Another common remedy is to clip $\hat x_0$ to the range the
-  data can take; it helps for the same reason.
+  two thousand; the cap of 0.5 cuts it to the first printed value and still keeps $\bar\alpha_T$ small enough that
+  $x_T$ is noise. Another common remedy is to clip $\hat x_0$ to the range the data can take, which bounds how far a
+  magnified error can throw the guess.
 * So DDIM's quality with few steps depends on this conversion and on how well the network predicts noise at the
   noisiest steps. When it does poorly in this notebook (on pick-and-place, in 18.6), read that as a fact about
   this small recipe, not about diffusion in general.
@@ -441,12 +456,13 @@ print("length of the chord:", np.linalg.norm(p18_pair[1] - p18_pair[0]).round(2)
 """))
 
 CELLS.append(code(r"""
-print("Training a flow-matching model on the ring: 2,000 steps, about half a minute on one CPU thread...")
+p18_steps = scaled(2000)
+print(f"Training a flow-matching model on the ring: {p18_steps:,} steps, about {0.015 * p18_steps:.0f} s on one CPU "
+      f"thread...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():
-    p18_flow, p18_flow_log = generative_train("flow", p18_ring, None, steps=scaled(2000), device="cpu", seed=0)
-print(f"done in {time.perf_counter() - p18_t0:.0f} s; loss {p18_flow_log['loss'][0]:.3f} over the first 100 steps, "
-      f"{p18_flow_log['loss'][-1]:.3f} over the last 100")
+    p18_flow, p18_flow_log = generative_train("flow", p18_ring, None, steps=p18_steps, device="cpu", seed=0)
+print(f"done in {time.perf_counter() - p18_t0:.0f} s; {p18_loss_line(p18_flow_log)}")
 """))
 
 CELLS.append(md(r"""
@@ -509,10 +525,13 @@ p18_paths = {"DDPM, 100 noisy steps": p18_ddpm_path(p18_ddpm, 150, p18_schedule,
                                                 return_path=True)[1].numpy()}
 fig, axes = plt.subplots(1, 3, figsize=(13, 4.3))
 for ax, (title, walk) in zip(axes, p18_paths.items()):
+    ax.scatter(*p18_ring[:1500].T, s=2, color=GRID)                    # the data: the eight clumps
     ax.plot(walk[:, :, 0], walk[:, :, 1], color=PALETTE[6], lw=0.6, alpha=0.5)
-    ax.scatter(*walk[0].T, s=6, color=INK2, zorder=3)                  # the starting noise: the same in all three
+    ax.scatter(*walk[0].T, s=6, color=INK2, zorder=3, label="start (noise)")      # the same in all three
+    ax.scatter(*walk[-1].T, s=10, color=PALETTE[7], zorder=4, label="end (sample)")
     ax.set(xlim=(-3.3, 3.3), ylim=(-3.3, 3.3), aspect="equal", xticks=[], yticks=[])
-    finish(ax, title)
+    finish(ax, title, legend=False)
+axes[0].legend(loc="lower left", fontsize=8)
 plt.tight_layout(); plt.show()
 
 def p18_path_shape(walk):
@@ -538,9 +557,10 @@ CELLS.append(md(r"""
   then bend out to a clump; their median length is well above the straight distance, and here above DDIM's.
   Where the path bends is where it commits to one clump. (Re-training on the pairs a trained flow produces, the
   "reflow" of rectified flow, straightens the paths, at the price of a second training run.)
-* What the straight lines do buy is a simple regression target, constant along each line, with no schedule to
-  design (no cap, no $\sqrt{\bar\alpha_T}$ to divide by), and an ordinary differential equation that any
-  integrator can follow. Whether that makes few-step sampling better is a question for measurement:
+* What the straight lines do buy is a simple regression target, constant along each line, with no noise schedule
+  to design (no cap, no $\sqrt{\bar\alpha_T}$ to divide by). Sampling by integrating an ODE is not what sets flow
+  apart: DDIM (18.3) is also a deterministic integrator of an ODE defined by its trained network. Whether flow's
+  target makes few-step sampling better is a question for measurement:
 """))
 
 CELLS.append(code(r"""
@@ -555,19 +575,23 @@ CELLS.append(md(r"""
 **What to notice.** On this toy the two are close at every number of steps: neither is usable with one or two,
 both reach the ring with five and are near their best by twenty. With one Euler step flow returns
 $x_0 + v(x_0, 0) = \mathbb E[x_1]$, the data mean, whatever the noise: **one step of flow matching is
-regression.** The ring does not tell the two methods apart; a policy will (18.5 and 18.6).
+regression.** The ring does not tell the two methods apart; 18.6 gives one measured comparison on a policy, at one
+recipe.
 """))
 
 CELLS += quiz_cells("18.2",
-    "A flow-matching model is trained on data whose mean is m = (3, -1), from standard normal noise. "
-    "Assume it has learned the exact velocity field. What is the velocity at time t = 0 at a point x?",
-    ["(3, -1) - x", "x - (3, -1)", "(3, -1), whatever x is", "zero, since the noise is centred"], "A",
+    "A flow-matching model is trained on data whose mean is m = (3, -1), from standard normal noise, with t = 0 the "
+    "noise and t = 1 the data, as in this notebook. Assume it has learned the exact velocity field. It is sampled "
+    "with Euler steps of size 0.5, starting from the noise sample x = (1, 1) at t = 0. Where is the point after the "
+    "first step?",
+    ["(2, 0)", "(3, -1)", "(0, 2)", "(2.5, 0.5)"], "A",
     "At t = 0 the point on the line is the noise sample itself, x0 = x, and the noise is independent of the data "
-    "point x1 it is paired with. The best prediction of the target x1 - x0 is therefore E[x1] - x = m - x: every "
-    "arrow points at the data mean, and one Euler step of size 1 lands exactly on m, whatever the starting noise. "
-    "x - m has the sign of the reverse direction (data to noise). m alone forgets the - x0 part of the target, and "
-    "zero would be right only for data centred at the origin and x at the origin. This is why a flow policy "
-    "sampled with one step behaves like a regressor: it returns the mean plan.")
+    "point x1 it is paired with. The best prediction of the target x1 - x0 is therefore E[x1] - x = m - x = (2, -2), "
+    "and a step of size 0.5 moves the point by (1, -1), to (2, 0). (3, -1) is where a step of size 1 would land: "
+    "the data mean, whatever the noise, which is why one Euler step is regression. (0, 2) uses x - m, the reverse "
+    "direction (data to noise). (2.5, 0.5) takes m alone as the velocity and forgets the - x0 part of the target. "
+    "The second step starts at t = 0.5, where the exact field is no longer m - x: it depends on which clump the "
+    "point is heading for.")
 
 CELLS += exercise_cells("18.2",
     r"""
@@ -630,14 +654,16 @@ def my_euler(velocity_fn, x, times):
 
 # ------------------------------------------------------------------------------------------------------ 18.5
 CELLS.append(md(r"""
-## 18.5 Condition on what the robot sees: chunk policies
+## 18.5 Condition on the state: chunk policies
 
 A policy is the same machinery with two changes. The sample is no longer a point in the plane but a **chunk of
 $H = 16$ future actions**, standardised with the demonstrations' statistics and flattened to $16 \times 2 = 32$
-numbers on the reaching task. And the network also reads the **observation**, as the condition of `Denoiser`:
-it learns a distribution over plans *given what the robot sees*. Where the demonstrations agree (on the stem, or
-after the fork), that distribution is narrow; where they fork, it has two modes, and a sample is one whole plan from
-one of them.
+numbers on the reaching task. And the network also reads the **observation**, as the condition of `Denoiser`. As
+everywhere in this notebook, the observation is the **state the simulator hands the policy**, not a camera image:
+on the reaching task the point's position and the goal (four numbers), on pick-and-place (18.6) the 15-number state
+and the task. The network learns a distribution over plans *given that state*. Where the demonstrations agree (on
+the stem, or after the fork), that distribution is narrow; where they fork, it has two modes, and a sample is one
+whole plan from one of them. A camera comes in Part 19.
 """))
 
 CELLS.append(src("learn.diffusion", "policy_train", "make_chunk_policy"))
@@ -646,29 +672,37 @@ CELLS.append(md(r"""
 The flow policy below uses the recipe measured when the library was built (128 wide, 2,000 steps); it trains in
 under two minutes, so it trains here. The diffusion policy needs a wider network and more steps (256 wide, 3,000
 steps: a few minutes), so it loads the shipped checkpoint `reach_diffusion.pt`, built by the same function, unless
-you set `TRAIN = True`.
+you set `TRAIN = True`; then it is retrained here with the settings stored in that file.
 """))
 
 CELLS.append(code(r"""
+from r101.learn.bc import Normalizer                  # Parts 16 and 17: policy_train and make_chunk_policy above use
+from r101.learn.act import make_chunks, ChunkExecutor  # Normalizer and make_chunks; ChunkExecutor runs plans below
 from r101.learn.hub import load_demos, require
 from r101.learn.diffusion import load_generative
 p18_reach_demos, _, _ = load_demos("reach_demos.npz")         # 200 demonstrations, half left, half right (Part 16)
 p18_demo_args = (p18_reach_demos["obs"], p18_reach_demos["action"], p18_reach_demos["episode"], 16)
 
-print("Training the flow policy: 2,000 steps, 128 wide; about half a minute to a minute and a half on one CPU thread...")
+p18_steps = scaled(2000)
+print(f"Training the flow policy: {p18_steps:,} steps, 128 wide; about {0.015 * p18_steps:.0f} to "
+      f"{0.045 * p18_steps:.0f} s on one CPU thread...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():
-    p18_reach_flow = policy_train("flow", *p18_demo_args, scaled(2000), hidden=128, device="cpu", seed=0)[:3]
+    p18_reach_flow = policy_train("flow", *p18_demo_args, p18_steps, hidden=128, device="cpu", seed=0)[:3]
 print(f"done in {time.perf_counter() - p18_t0:.0f} s")
 
+p18_loaded = load_generative(require("reach_diffusion.pt"))           # (model, config, metrics)
 if TRAIN:
-    print("Training the diffusion policy: 3,000 steps, 256 wide; two to four minutes on one CPU thread...")
+    p18_steps = scaled(p18_loaded[1]["steps"], 20)
+    print(f"Training the diffusion policy: {p18_steps:,} steps, {p18_loaded[1]['hidden']} wide, seed "
+          f"{p18_loaded[1]['seed']} (the shipped file's {p18_loaded[1]['steps']:,} steps took "
+          f"{p18_loaded[2]['train_wall_seconds']:.0f} s on {p18_loaded[2]['threads']} threads of a loaded CPU)...")
     p18_t0 = time.perf_counter()
-    with p18_one_thread():
-        p18_reach_ddpm = policy_train("ddpm", *p18_demo_args, scaled(3000), hidden=256, device="cpu", seed=1)[:3]
+    with p18_threads(p18_loaded[2]["threads"]):                       # as many threads as the registry used
+        p18_reach_ddpm = policy_train("ddpm", *p18_demo_args, p18_steps, hidden=p18_loaded[1]["hidden"],
+                                      device="cpu", seed=p18_loaded[1]["seed"])[:3]
     print(f"done in {time.perf_counter() - p18_t0:.0f} s")
 else:
-    p18_loaded = load_generative(require("reach_diffusion.pt"))           # (model, config, metrics)
     p18_reach_ddpm = (p18_loaded[0], p18_loaded[1]["normalizers"], p18_loaded[1])   # the config serves as the extras
     print(f"loaded reach_diffusion.pt: {p18_loaded[1]['steps']:,} steps, {p18_loaded[1]['hidden']} wide; stored "
           f"success {p18_loaded[2]['success']:.2f} over 100 episodes (DDPM-100, plans run to their end)")
@@ -683,7 +717,7 @@ MLP trained by squared error on the same demonstrations) makes its one plan.
 
 CELLS.append(code(r"""
 from r101.envs.reach2d import START as P18_START, GOAL as P18_GOAL, Reach2D, draw as p18_draw_task
-from r101.learn.act import load_act, act_chunk_fn
+from r101.learn.act import load_act, act_chunk_fn, act_train
 p18_start_obs = np.concatenate([P18_START, P18_GOAL])
 
 def p18_sample_plans(kind, policy, steps, n=200, seed=0):
@@ -698,7 +732,18 @@ def p18_collides(plan):
     env.reset(start=P18_START)
     return any(env.step(a)[3]["collided"] for a in plan)
 
-p18_regressor = load_act(require("reach_chunk.pt"), "cpu")[:2]          # (ChunkMLP, its normalisers)
+p18_regressor = load_act(require("reach_chunk.pt"), "cpu")              # (ChunkMLP, normalisers, config, metrics)
+if TRAIN:                                                              # retrain the regressor alone, as stored
+    p18_chunk_config, p18_epochs = p18_regressor[2], scaled(p18_regressor[2]["epochs"], 2)
+    print(f"Training Part 17's chunk regressor: {p18_epochs} epochs, seed {p18_chunk_config['seed']} (the shipped "
+          f"file's network trained in {p18_regressor[3]['train_wall_seconds']:.0f} s on {p18_regressor[3]['threads']} "
+          f"threads of a loaded CPU)...")
+    p18_t0 = time.perf_counter()
+    with p18_threads(p18_regressor[3]["threads"]):
+        p18_regressor = act_train(*p18_demo_args, p18_epochs, use_latent=False, recon=p18_chunk_config["recon"],
+                                  hidden=tuple(p18_chunk_config["hidden"]), device="cpu", seed=p18_chunk_config["seed"])
+    print(f"done in {time.perf_counter() - p18_t0:.0f} s")
+p18_regressor = p18_regressor[:2]                                        # (ChunkMLP, its normalisers)
 p18_plans = {"Part 17's chunk regressor":
              act_chunk_fn(*p18_regressor, "cpu", sample_z=False)(p18_start_obs)[None]}   # its one plan
 with p18_one_thread():
@@ -712,9 +757,9 @@ def p18_plan_sides(plans):
     end_x = P18_START[0] + 0.05 * plans[:, :, 0].sum(axis=1)       # each action is a velocity held for 0.05 s
     return np.mean(end_x < 0.5), np.mean(end_x > 0.5), np.mean([p18_collides(plan) for plan in plans])
 
-print("plans from the start             left   right   collide")
+print("plans from the start             left    right   collide")
 for title, plans in p18_plans.items():
-    print("{:30s} {:5.2f}   {:5.2f}   {:7.2f}".format(title, *p18_plan_sides(plans)))
+    print("{:30s} {:5.3f}   {:5.3f}   {:7.3f}".format(title, *p18_plan_sides(plans)))
 """))
 
 CELLS.append(code(r"""
@@ -775,7 +820,8 @@ Now in closed loop. The policy runs under Part 17's `ChunkExecutor`: plan, execu
 from where the point is. The flow policy runs here, 100 episodes. The diffusion policy's DDPM-100 sampler calls
 its (wider) network a hundred times per plan, which makes 100 episodes too slow for a notebook cell, so its numbers
 come from the checkpoint, measured by the training registry on the same 100 episodes, with the time each sampler
-took per plan. Times compare only within one network width, which the last lines print beside them.
+took per plan. Times compare only within one network width, which the last lines print beside them. (With
+`TRAIN = True` these stored lines are still the shipped file's, not the retrained network's.)
 """))
 
 CELLS.append(code(r"""
@@ -786,14 +832,18 @@ def p18_closed_loop(policy, execute, episodes):
     chunk_fn = make_chunk_policy("flow", *policy, 10, "cpu", seed=0)
     return evaluate_reach(ChunkExecutor(chunk_fn, 16, mode="receding", execute=execute), episodes, seed=12345)
 
+p18_episodes = scaled(100, 5)
 with p18_one_thread():
     for execute in [16, 8]:
         p18_t0 = time.perf_counter()
-        p18_result = p18_closed_loop(p18_reach_flow, execute, scaled(100, 5))
-        print(f"flow-10 (trained above), executing {execute:2d} of 16: success {p18_result['success']:.2f}, "
-              f"collisions {p18_result['collision']:.2f}, left {np.mean(p18_result['sides'] == -1):.2f}, "
-              f"right {np.mean(p18_result['sides'] == 1):.2f}  ({time.perf_counter() - p18_t0:.1f} s)")
+        p18_result = p18_closed_loop(p18_reach_flow, execute, p18_episodes)
+        print(f"flow-10 (trained above), executing {execute:2d} of 16, {p18_episodes} episodes: success "
+              f"{p18_result['success']:.2f}, collisions {p18_result['collision']:.2f}, left "
+              f"{np.mean(p18_result['sides'] == -1):.2f}, right {np.mean(p18_result['sides'] == 1):.2f}  "
+              f"({time.perf_counter() - p18_t0:.1f} s)")
 
+if TRAIN:
+    print("\nThe stored lines below are the shipped files' measurements, not those of the diffusion policy retrained above:")
 for sampler, stored in load_generative(require("reach_diffusion.pt"))[2]["samplers"].items():
     print(f"diffusion (stored) {sampler:8s} executing 16 of 16: success {stored['success']:.2f}, left {stored['left']:.2f}, "
           f"right {stored['right']:.2f};  executing 8: success {stored['execute_8']['success']:.2f};  "
@@ -819,27 +869,65 @@ learned from the same 300 demonstrations and are evaluated on the same 100 held-
 tasks; the chunk policies plan 16 actions and execute 8; diffusion samples with DDPM's 100 steps, flow with 10
 Euler steps. The networks differ in size and training, and the table prints both. All four were trained ahead of
 time by `tools/train/nb4.py` (several minutes each; `python tools/train/nb4.py pick_flow` rebuilds one, with its
-evaluation), so this cell loads them and their stored measurements, and times each policy live on your CPU.
+evaluation and its control runs), so this cell loads them and their stored measurements, and times each policy live
+on your CPU. With `TRAIN = True` it retrains the four networks here instead, with the training function and the
+settings stored in each file (the policy only: the 100 evaluation episodes per setting and the control runs of the
+registry stay the shipped files', and the cell says so).
 """))
 
 CELLS.append(code(r"""
-from r101.learn.bc import load_bc, pick_features, eval_seeds, pick_episode
+from r101.learn.bc import load_bc, bc_train, make_policy_fn, pick_dataset, pick_features, eval_seeds, pick_episode
+from r101.learn.act import load_act, act_train, act_chunk_fn
 from r101.envs.tabletop import PickPlace, TASKS, instruction
+from r101.learn.hub import load_checkpoint, load_demos, require
+p18_pick_demos = load_demos("pick_demos.npz")[0]                       # the 300 demonstrations of Part 16
+
+def p18_retrain_pick(name, config, metrics):
+    '''With TRAIN: retrain one pick-and-place policy with its module's training function and the settings stored in
+    its file (the policy only, not the registry's evaluations or control runs): (model, normalizers, extras).'''
+    obs, act = pick_dataset(p18_pick_demos, episodes=config.get("episodes"))
+    episode = p18_pick_demos["episode"]
+    length = scaled(config["epochs"], 1) if "epochs" in config else scaled(config["steps"], 20)
+    unit = ("epoch" if "epochs" in config else "step") + ("s" if length > 1 else "")
+    print(f"Training {name}: {length:,} {unit}, seed {config['seed']} (the shipped file's training took "
+          f"{metrics['train_wall_seconds']:.0f} s on {metrics['threads']} threads of a loaded CPU)...", flush=True)
+    t0 = time.perf_counter()
+    with p18_threads(metrics["threads"]):
+        if name == "cloning":
+            fit = bc_train(obs, act, length, config["batch_size"], config["lr"], tuple(config["hidden"]), "cpu",
+                           config["seed"], config["loss"])[1:3] + (None,)
+        elif name == "ACT":
+            fit = act_train(obs, act, episode, config["horizon"], length, beta=config["beta"],
+                            d_model=config["d_model"], device="cpu", seed=config["seed"])[:2] + (None,)
+        else:
+            fit = policy_train(config["kind"], obs, act, episode, config["horizon"], length, hidden=config["hidden"],
+                               device="cpu", seed=config["seed"])[:3]
+    print(f"   done in {time.perf_counter() - t0:.0f} s")
+    return fit
 
 def p18_load_pick():
     '''The four pick-and-place policies: {name: dict(fn=one call, model, metrics, per=actions executed per call)},
-    each loaded from its checkpoint; the metrics hold its measurements and its training's size and time.'''
-    bc_fn, bc_model, _, _, bc_metrics = load_bc(require("pick_bc_300.pt"), "cpu")
+    each loaded from its checkpoint (retrained with TRAIN); the metrics are the file's measurements and its training's
+    size and time.'''
+    bc_fn, bc_model, bc_norms, bc_config, bc_metrics = load_bc(require("pick_bc_300.pt"), "cpu")
     act_model, act_norms, act_config, act_metrics = load_act(require("pick_act.pt"), "cpu")
     ddpm_model, ddpm_config, ddpm_metrics = load_generative(require("pick_diffusion.pt"))
     flow_model, flow_config, flow_metrics = load_generative(require("pick_flow.pt"))
+    ddpm_norms, ddpm_extras = ddpm_config["normalizers"], ddpm_config    # the config serves as the extras
+    flow_norms, flow_extras = flow_config["normalizers"], flow_config
+    if TRAIN:
+        bc_model, bc_norms, _ = p18_retrain_pick("cloning", bc_config, bc_metrics)
+        bc_fn = make_policy_fn(bc_model, bc_norms, "cpu")
+        act_model, act_norms, _ = p18_retrain_pick("ACT", act_config, act_metrics)
+        ddpm_model, ddpm_norms, ddpm_extras = p18_retrain_pick("diffusion", ddpm_config, ddpm_metrics)
+        flow_model, flow_norms, flow_extras = p18_retrain_pick("flow", flow_config, flow_metrics)
     return {
         "cloning": dict(fn=bc_fn, model=bc_model, metrics=bc_metrics, per=1),
         "ACT": dict(fn=act_chunk_fn(act_model, act_norms, "cpu", seed=0), model=act_model, metrics=act_metrics, per=8),
-        "diffusion": dict(fn=make_chunk_policy("ddpm", ddpm_model, ddpm_config["normalizers"], ddpm_config, None, "cpu"),
+        "diffusion": dict(fn=make_chunk_policy("ddpm", ddpm_model, ddpm_norms, ddpm_extras, None, "cpu"),
                           model=ddpm_model, metrics=ddpm_metrics, per=8),
-        "flow": dict(fn=make_chunk_policy("flow", flow_model, flow_config["normalizers"], flow_config, 10, "cpu"),
-                     model=flow_model, metrics=flow_metrics, per=8, config=flow_config),
+        "flow": dict(fn=make_chunk_policy("flow", flow_model, flow_norms, flow_extras, 10, "cpu"),
+                     model=flow_model, metrics=flow_metrics, per=8, norms=flow_norms, extras=flow_extras),
     }
 
 def p18_time_calls(policies, features, rounds):
@@ -854,16 +942,30 @@ def p18_time_calls(policies, features, rounds):
 
 p18_pick = p18_load_pick()
 p18_features = pick_features(PickPlace().reset(seed=int(eval_seeds(1, 12345)[0]), task=TASKS[0]))
+p18_rounds = scaled(15, 2)
 with p18_one_thread(), torch.no_grad():
-    for title, ms in p18_time_calls(p18_pick, p18_features, scaled(15, 2)).items():
+    for title, ms in p18_time_calls(p18_pick, p18_features, p18_rounds).items():
         p18_pick[title]["ms"] = ms
 
-print("policy      success  stalled  parameters  gradient steps  train (s)  ms per call  ms per action  action change")
+if TRAIN:
+    print("success, stalled, gradient steps, train (s) and action change are the shipped files' measurements, not "
+          "the retrained networks'; the times per call are the retrained networks'")
+print(f"policy      success  stalled  parameters  gradient steps  train (s)  ms per call  ms per action  action change"
+      f"   (ms: median of {p18_rounds} calls, one thread)")
 for title, p in p18_pick.items():
     m = p["metrics"]
     print(f"{title:10s} {m['success']:8.2f} {m['stalled']:8.2f} {m['n_parameters']:11,d} {m['gradient_steps']:15,d} "
           f"{m['train_wall_seconds']:10.0f} {p['ms']:12.2f} {p['ms'] / p['per']:14.2f} {m['action_change']:14.2f}")
 print("parameters of the networks as loaded:", {t: sum(w.numel() for w in p["model"].parameters()) for t, p in p18_pick.items()})
+print(f"one diffusion plan (100 network calls) costs {p18_pick['diffusion']['ms'] / p18_pick['flow']['ms']:.1f} times "
+      f"one flow plan (10 calls) here")
+
+p18_bc_seeds = load_checkpoint("pick_bc_curve.pt")["metrics"]["more_seeds_300"]     # measurements only (Part 16)
+print(f"\ncloning from the same {p18_bc_seeds['demos']} demonstrations, trained the same way on {len(p18_bc_seeds['seeds'])} "
+      f"seeds (pick_bc_curve.pt; the table's file is seed {p18_pick['cloning']['metrics']['seed']}):")
+for key in ("success", "stalled"):
+    print(f"   {key:8s} {' '.join(f'{v:.2f}' for v in p18_bc_seeds[key])}   mean {p18_bc_seeds['mean'][key]:.2f}, "
+          f"range {p18_bc_seeds['range'][key][0]:.2f}-{p18_bc_seeds['range'][key][1]:.2f}")
 """))
 
 CELLS.append(md(r"""
@@ -873,8 +975,11 @@ action for cloning, one 16-step plan for the others) on this CPU, one thread; **
 cost by the 8 actions executed from it; **action change** is the mean size of the change of the commanded hand
 motion from one step to the next (smaller is smoother); **train** is the wall time of the training run on the
 machine that built the checkpoints (a shared, loaded CPU, two threads: such times vary with the load by tens of
-percent); the last line checks the stored parameter counts against the networks as loaded. The stored variants, and
-one control, tell the rest of the story:
+percent); the line under the table checks the stored parameter counts against the networks as loaded. Each row is
+one training seed. How much one seed can tell is in the last lines: cloning trained the same way on eight seeds
+spreads over the printed range. The diffusion and flow files hold one seed each; the registry's README
+(`tools/train/README.md`, "Pick-and-place, chunk policies (Parts 17 and 18): all seeds") lists three seeds of each.
+The stored variants, and one control, tell the rest of the story:
 """))
 
 CELLS.append(code(r"""
@@ -886,14 +991,33 @@ for title, m in [("diffusion, DDIM with 20 jumps", p18_ddpm_m["ddim20"]),
                  ("flow-10, a new plan every step", p18_flow_m["replan_every_step"]),
                  ("flow, one action sampled per step (no chunk)", p18_flow_m["single_step"])]:
     print(f"{title:46s} success {m['success']:.2f}   stalled {m['stalled']:.2f}   action change {m['action_change']:.2f}")
-p18_control, p18_single = p18_flow_m["wide_cloning"], p18_flow_m["single_step"]
-print(f"\ncontrol: cloning with as many parameters as the single-step flow policy ({p18_control['n_parameters']:,d} "
-      f"against {p18_single['n_parameters']:,d}), {p18_control['gradient_steps']:,d} gradient steps against "
-      f"{p18_single['gradient_steps']:,d}, seeds "
-      f"{p18_control['seeds']}:\n   success {p18_control['success']},  stalled {p18_control['stalled']}")
+p18_single = p18_flow_m["single_step"]
+try:                     # the size control's own file, where it ships (pick_flow.pt then keeps a copy of the same numbers)
+    p18_control, p18_control_file = load_checkpoint("pick_size_control.pt")["metrics"], "pick_size_control.pt"
+except FileNotFoundError:                               # older files: pick_flow.pt measured the control itself
+    p18_control, p18_control_file = p18_flow_m["wide_cloning"], "pick_flow.pt"
+p18_runs = p18_single["seed_runs"]
+print(f"\nthe single-step flow policy ({p18_single['n_parameters']:,d} parameters, {p18_single['gradient_steps']:,d} "
+      f"steps) on seeds {p18_runs['seeds']}: success {p18_runs['success']}, stalled {p18_runs['stalled']}")
+print(f"control ({p18_control_file}): cloning (regression, one action per step) on the same demonstrations and layouts, "
+      f"training seeds {p18_control['seeds'][0]}-{p18_control['seeds'][-1]}; stalled share, one value per seed:")
+for title, column, summary in [
+        (f"{p18_control['settings']['hidden'][0]} wide, {p18_control['n_parameters']:,d} parameters, "
+         f"{p18_control['gradient_steps']:,d} steps", p18_control, p18_control["summary"]["wide"]),
+        (f"the same network, {p18_control['short']['gradient_steps']:,d} steps (a third as long)",
+         p18_control["short"], p18_control["summary"]["short"]),
+        (f"cloning's own 256 wide, {p18_control['small']['n_parameters']:,d} parameters, "
+         f"{p18_control['small']['gradient_steps']:,d} steps", p18_control["small"], p18_control["summary"]["small"])]:
+    print(f"   {title:58s} {' '.join(f'{v:.2f}' for v in column['stalled'])}   mean {summary['stalled']['mean']:.2f}, "
+          f"range {summary['stalled']['min']:.2f}-{summary['stalled']['max']:.2f}  "
+          f"(success {summary['success']['min']:.2f}-{summary['success']['max']:.2f})")
+p18_paired = p18_control["paired"]
+print(f"   paired by seed, the large network stalls more than the small one on {p18_paired['wide_stalls_more']} of "
+      f"{p18_paired['seeds']} seeds and less on {p18_paired['wide_stalls_less']}")
+p18_short_minus_wide = np.subtract(p18_control["short"]["stalled"], p18_control["stalled"])
+print(f"   paired by seed, the shorter training stalls less than the longer one on {(p18_short_minus_wide < 0).sum()} "
+      f"of {len(p18_short_minus_wide)} seeds and more on {(p18_short_minus_wide > 0).sum()}")
 
-from r101.learn.hub import load_demos
-p18_pick_demos = load_demos("pick_demos.npz")[0]
 p18_same_episode = p18_pick_demos["episode"][1:] == p18_pick_demos["episode"][:-1]
 print(f"\naction change of the 300 demonstrations themselves: "
       f"{np.linalg.norm(np.diff(p18_pick_demos['action'][:, :3], axis=0), axis=1)[p18_same_episode].mean():.2f}")
@@ -902,11 +1026,15 @@ print(f"against cloning, the flow network has {p18_ratio('n_parameters', 'flow',
       f"training took {p18_ratio('train_wall_seconds', 'flow', 'cloning'):.1f} times as long for flow, "
       f"{p18_ratio('train_wall_seconds', 'diffusion', 'cloning'):.1f} for diffusion")
 
+from matplotlib.ticker import LogLocator, FuncFormatter, NullFormatter
 fig, ax = plt.subplots(figsize=(6.4, 3.8))
 for k, (title, p) in enumerate(p18_pick.items()):
     ax.scatter(p["ms"] / p["per"], p["metrics"]["success"], s=70, color=PALETTE[k], zorder=3)
     ax.annotate(title, (p["ms"] / p["per"], p["metrics"]["success"]), textcoords="offset points", xytext=(8, -4))
 ax.set_xscale("log"); ax.set_ylim(0.6, 1.04)
+ax.xaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 3.0)))   # ticks at 0.1, 0.3, 1, 3, 10 ...
+ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
+ax.xaxis.set_minor_formatter(NullFormatter())                      # no labels on the minor ticks
 finish(ax, "Success against compute per action", "milliseconds of policy per executed action (log scale)",
        "success, 100 held-out layouts")
 plt.show()
@@ -915,19 +1043,27 @@ plt.show()
 CELLS.append(md(r"""
 **What to notice**
 
-* **Both generative policies beat cloning, and flow is the best and the cheaper of the two**: DDPM's 100 network
-  calls per plan cost roughly ten to twenty times what flow's 10 Euler steps do, for no better success, and flow
-  with only 5 steps does as well as with 10. ACT is close behind them and cheaper still.
+* **Flow succeeded in every episode, above cloning on all eight of its seeds** (the printed range). Diffusion's
+  0.97 is above cloning's typical seed but only a few points above its best one, and with one seed of diffusion in
+  the file (three in the README, which reach down to cloning's best) that comparison is not settled; ACT's 0.94 sits
+  at the top of cloning's range. Of the two generative policies flow is the cheaper: DDPM's 100 network calls per
+  plan cost on the order of ten times what flow's 10 Euler steps do (100 network calls against 10; the printed
+  ratio is this machine's), for no better success, and flow with only 5 steps does as well as with 10. ACT is
+  cheaper still.
 * **With the same network, DDIM with 20 jumps loses much of DDPM's success** here. Read it with 18.3 in mind: it
-  says that this small recipe's noise predictions are not accurate enough for large jumps (and clipping the
-  predicted clean sample would recover part of the gap), not that diffusion needs a hundred steps.
-* **No chunk policy stalls**, while cloning stalls in a fifth of its episodes. Part 17 showed that executing a
-  predicted plan is already enough to get past the cube. But a flow policy that samples *one action* per step, with
-  no chunk, also hardly stalls. Is that its size? The control says no: a cloning network with as many parameters,
-  trained on the same demonstrations for at least as many gradient steps, still stalls in a quarter to well over a third of
-  its episodes, more often than the small one. What the control does not match is the architecture and the training
-  objective, so the measured conclusion is that **sampling, or the generative objective**, removes the stall; which
-  of the two, this experiment cannot say.
+  says that this small recipe's noise predictions are not accurate enough for large jumps, not that diffusion needs
+  a hundred steps.
+* **No chunk policy stalls**, while cloning stalls in every one of its eight seeds (the printed range). Part 17
+  showed that executing a predicted plan is already enough to get past the cube. But a flow policy that samples *one
+  action* per step, with no chunk, also hardly stalls on its three seeds (the printed `stalled`). Is that its size?
+  **Size does not reliably remove the stall**, on eight seeds: a cloning network with as many parameters stalls in a
+  share of episodes that depends on the seed (the control's first line), more often than the small network on some
+  seeds and less often on others (the first paired count), and on one seed in only 0.03, close to the flow policy.
+  Training it a third as long does not move the stall reliably in one direction either: it stalls less on some
+  seeds and more on others (the last line). The control matches the size and the data, not the denoiser's
+  architecture (residual blocks with FiLM) or its optimiser (AdamW with a decaying learning rate and gradient
+  clipping), and the flow policy rests on three seeds. So what removes the stall is not separated here; a
+  **reading** of these numbers is that sampling, or the generative objective, does.
 * **Executing 8 of each 16 beats running every plan to its end**, for both generative policies: feedback still
   matters, eight steps at a time.
 * **The generative policies move the most jerkily** (the largest action change, about five times cloning's), at
@@ -935,14 +1071,14 @@ CELLS.append(md(r"""
   demonstrations faithfully, including the noise the scripted expert added to its motions (Part 16), where regression
   averages it away; that is a hypothesis. They are not smoother.
 * The comparison is not between equals. The diffusion and flow networks have about twelve times cloning's
-  parameters and took about five times as long to train (both printed above), though none had more gradient steps
+  parameters and took about six times as long to train (both printed above), though none had more gradient steps
   than cloning.
 """))
 
 CELLS.append(code(r"""
 def p18_pick_clip(flow, layout_seed, task):
     '''One held-out pick-and-place episode of the flow policy (10 Euler steps, 8 of 16 executed), recorded.'''
-    plan = make_chunk_policy("flow", flow["model"], flow["config"]["normalizers"], flow["config"], 10, "cpu", seed=0)
+    plan = make_chunk_policy("flow", flow["model"], flow["norms"], flow["extras"], 10, "cpu", seed=0)
     return pick_episode(PickPlace(), ChunkExecutor(plan, 16, mode="receding", execute=8), layout_seed, task,
                         record=True)
 
@@ -955,8 +1091,9 @@ show_video(p18_run["frames"], fps=20, width=480)
 
 CELLS += quiz_cells("18.3",
     "A diffusion policy needs 120 ms to sample one plan of 16 actions on the robot's computer. The controller runs "
-    "at 10 Hz (100 ms per action) and executes 8 actions of each plan. Can the policy keep up?",
-    ["Yes: it spends 120 ms per 800 ms of motion",
+    "at 10 Hz (100 ms per action) and executes 8 actions of each plan; the next plan is sampled while the robot "
+    "executes the current one. Can the policy keep up?",
+    ["Yes: a new plan is needed only once every 800 ms of motion, and sampling one takes 120 ms",
      "No: each plan takes longer than one control period, so every action arrives late",
      "Only by sampling one action per call instead, which costs a sixteenth of the time of a whole plan",
      "Only by switching to DDIM, since a sampler with a hundred network calls never fits in a control loop"], "A",
@@ -966,7 +1103,7 @@ CELLS += quiz_cells("18.3",
     "all its denoising steps, on a slightly smaller vector, and then it would have to do so every 100 ms. Fewer "
     "steps (DDIM, or flow with 5 or 10) would cut the cost, but they are not required here. Amortising an "
     "expensive sampler over several actions is one reason generative policies predict chunks; the other is that "
-    "the actions of one chunk come from one sample, so they belong to one mode.")
+    "the actions of one chunk come from one sample, so they belong to one mode.", shuffle=4)
 
 # ------------------------------------------------------------------------------------------------------ 18.7
 CELLS.append(md(r"""
@@ -978,19 +1115,31 @@ version. This list was written in October 2026; the field moves fast, so check w
 
 | Year | Work | What it contributed |
 |---|---|---|
-| 2020 | DDPM (Ho, Jain, Abbeel), "Denoising Diffusion Probabilistic Models" | the forward process and noise-prediction loss of 18.2 |
-| 2020 | DDIM (Song, Meng, Ermon), "Denoising Diffusion Implicit Models" | deterministic sampling in fewer jumps (18.3) |
+| 2015 | Sohl-Dickstein et al., "Deep Unsupervised Learning using Nonequilibrium Thermodynamics" | diffusion models: a forward process that destroys data step by step, and a learned reverse process |
+| 2020 | DDPM (Ho, Jain, Abbeel), "Denoising Diffusion Probabilistic Models" | the noise-prediction parametrisation and its simple squared-error loss (18.2), with high-quality image samples |
+| 2020 | DDIM (Song, Meng, Ermon), "Denoising Diffusion Implicit Models" | deterministic sampling in fewer jumps, an integrator of an ODE (18.3) |
 | 2021 | Nichol, Dhariwal, "Improved Denoising Diffusion Probabilistic Models" | the cosine schedule used here |
 | 2022 | Lipman et al., "Flow Matching for Generative Modeling"; Liu, Gong, Liu, "Flow Straight and Fast" (rectified flow) | flow matching, and reflow to straighten its paths (18.4) |
 | 2023 | Chi et al., "Diffusion Policy: Visuomotor Policy Learning via Action Diffusion" (RSS) | diffusion over action chunks, conditioned on camera images: the policy of 18.5 at full scale |
-| 2024 | Octo Model Team (Ghosh et al.), "Octo: An Open-Source Generalist Robot Policy" | a transformer trained on many robots' data, with a diffusion action head |
+| 2023 | Octo Model Team (Ghosh et al.), "Octo: An Open-Source Generalist Robot Policy" (models released December 2023, paper May 2024) | a transformer trained on many robots' data, with a diffusion action head |
 | 2024 | Black et al., "π0: A Vision-Language-Action Flow Model for General Robot Control" | a flow-matching action expert on a pre-trained vision-language model; chunks of 50 actions from 10 integration steps, for control at up to 50 Hz |
 | 2025 | NVIDIA (Bjorck et al.), "GR00T N1: An Open Foundation Model for Generalist Humanoid Robots" | a diffusion transformer trained with flow matching for humanoid actions, sampled in 4 steps |
 
 The drift is visible in the table: the first large policies sampled with diffusion, the recent vision-language-action
-models use flow matching with a handful of integration steps. The reasons are the ones this Part met: a simple
-regression target with no schedule to tune, a deterministic integrator, and few network calls per chunk, which is
-what lets a large network keep up with a robot.
+models use flow matching with a handful of integration steps. Keep apart the reasons usually given for that move
+and what this Part measured.
+
+* **The reasons usually given**: a simple regression target along straight training lines, with no noise schedule
+  to design; few integration steps, so few network calls per chunk, which lets a large network keep up with a robot;
+  and paths that can be straightened further (reflow). Flow matching does not remove every design choice: π0, for
+  instance, draws the training times from a beta distribution that puts more weight on the noisier times.
+* **What this Part's toy could and could not separate**: on the ring, at equal numbers of steps, flow and DDIM
+  sampled equally well (18.4), and DDIM is itself a deterministic integrator of an ODE defined by its network
+  (18.3). The toy does not show flow to be better.
+* **The one measured comparison** is on pick-and-place, at this notebook's recipe (the same network size for
+  both, 5,000 training steps, 8 of 16 actions executed; 18.6): flow with 5 Euler steps succeeded in every episode,
+  DDIM with 20 jumps of the diffusion network in about half of them, with the caveat of 18.3 that this is about
+  this small recipe's noise predictions, not about diffusion in general.
 """))
 
 # ------------------------------------------------------------------------------------------------------ real robot
@@ -1031,7 +1180,7 @@ CELLS.append(md(r"""
   method is plain regression.
 * **As a policy**, the sample is a chunk of actions and the observation is the condition. On the two-way task, plans
   go left or right, never between; on pick-and-place, flow with 10 Euler steps was the most successful of the four
-  imitation policies and the generative policies the jerkiest.
+  imitation policies (one training seed of each in the table) and the generative policies the jerkiest.
 
 **Notebook 4 in one table.** Over these five Parts a policy went from trial and error (Parts 14 and 15) to copying
 an expert (16), predicting a stretch of motion at a time (17) and sampling it (18). The table of 18.6 is where that
