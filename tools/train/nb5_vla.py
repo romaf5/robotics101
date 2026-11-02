@@ -36,10 +36,14 @@ other) development seeds. Development work passes --eval-seed 1, and every print
 names the kind. The baseline numbers of the task report (600 demonstrations, clean labels, development seeds) come
 from `python tools/train/nb5_vla.py --baseline --eval-seed 1`.
 
-Writing rule: checkpoints/tinyvla_<head>.pt is written only by an evaluation on the final seeds whose mean success on
-the training tasks reaches THRESHOLD, and only without --out. --out PATH (never inside checkpoints/) receives the model
-when it reaches THRESHOLD on any seeds, or below it with --force, which needs --out. The written metrics record the
-seed kind and whether the write was forced. Otherwise nothing is written: the result is only reported.
+Writing rule: checkpoints/tinyvla_<head>.pt is written only by an evaluation on the final seeds, only without --out,
+and only when the head reaches its bar (head_bar): for the flow head a mean success on the training tasks of
+THRESHOLD; the token head's bar is "reported, not required", so a final-seed evaluation writes it whatever its success
+(ruling P5-R12: the plan's threshold asks that at least one head reach THRESHOLD, and the token head ships as Part 19's
+comparison of actions as words with actions as a flow, its numbers stored and printed whatever they are). --out PATH
+(never inside checkpoints/) receives the model when it reaches its head's bar on any seeds, or below it with --force,
+which needs --out. The written metrics record the seed kind and whether the write was forced. Otherwise nothing is
+written: the result is only reported.
 
 The baselines are small MLPs trained on the same demonstrations and labels, on simulator state instead of images.
 What each one sees is in BASELINES and is printed with its results: the target-state baseline is handed the
@@ -71,7 +75,7 @@ from r101.learn.vla import render_episodes, save_vla, tokenize, vla_train  # noq
 
 HELD_OUT = [("red", "purple"), ("blue", "yellow")]
 TRAIN_TASKS = [task for task in TASKS if task not in HELD_OUT]
-THRESHOLD = 0.6  # mean success on the training tasks, on the final evaluation seeds: the bar for checkpoints/
+THRESHOLD = 0.6  # mean success on the training tasks, on the final evaluation seeds: the flow head's bar (head_bar)
 CHECKPOINTS = os.path.join(ROOT, "checkpoints")  # written only by a final-seed evaluation at the bar
 SNAPSHOT_EVERY = 2000
 ATTENTION_MEASURES = ("shares of the read-out token's last-layer attention on the image (mean over heads, renormalised "
@@ -270,19 +274,31 @@ def inside_checkpoints(path):
     return path == folder or path.startswith(folder + os.sep)
 
 
-def destination(head, eval_seed, success, force, out):
-    """(where to write the model or None, whether the write is forced): the success bar alone decides.
+def head_bar(head):
+    """The mean success on the training tasks a head must reach to be written: THRESHOLD for the flow head; None for
+    the token head, whose bar is "reported, not required" (P5-R12): it is written whatever its success."""
+    return {"flow": THRESHOLD, "tokens": None}[head]
 
-    Without --out only an evaluation on the final seeds at THRESHOLD writes, to checkpoints/tinyvla_<head>.pt.
-    With --out the model goes there at THRESHOLD on any seeds, or below it with --force. Never into checkpoints/
-    otherwise.
+
+def describe_bar(head):
+    bar = head_bar(head)
+    return "reported, not required" if bar is None else f"{bar}"
+
+
+def destination(head, eval_seed, success, force, out):
+    """(where to write the model or None, whether the write is forced): the head's success bar alone decides.
+
+    Without --out only an evaluation on the final seeds at the head's bar (head_bar) writes, to
+    checkpoints/tinyvla_<head>.pt. With --out the model goes there at the bar on any seeds, or below it with --force.
+    Never into checkpoints/ otherwise. A head without a bar (the token head) is at its bar whatever its success.
     """
     if force and not out:
         raise ValueError("--force needs --out: a model below the bar never goes into checkpoints/")
     if out and inside_checkpoints(out):
         raise ValueError(f"--out may not point into {CHECKPOINTS}: only a final-seed evaluation at the bar "
                          f"writes there")
-    at_bar = success >= THRESHOLD
+    bar = head_bar(head)
+    at_bar = bar is None or success >= bar
     if out:
         return (out, not at_bar) if at_bar or force else (None, False)
     if seed_kind(eval_seed) == "final" and at_bar:
@@ -1038,14 +1054,17 @@ def evaluate_saved(path, args, device):
     if target is not None:
         os.makedirs(os.path.dirname(os.path.abspath(target)), exist_ok=True)
         write_atomic(lambda p: save_vla(model, p, {**metrics, "forced": forced}), target)
-        note = f"; FORCED: below the bar of {THRESHOLD}" if forced else ""
+        note = f"; FORCED: below the bar of {head_bar(model.head)}" if forced else ""
+        if head_bar(model.head) is None:
+            note += f"; the {model.head} head's bar: {describe_bar(model.head)}"
         print(f"wrote {target} ({os.path.getsize(target) / 2**20:.1f} MB; {seed_words(args.eval_seed)}, "
               f"training-task success {success:.3f}{note})")
         return 0
     if args.out:
-        why = f"success {success:.3f} on the {seed_words(args.eval_seed)} is below {THRESHOLD}; --force writes it"
+        why = (f"success {success:.3f} on the {seed_words(args.eval_seed)} is below {head_bar(model.head)}; "
+               f"--force writes it")
     elif kind == "final":
-        why = f"success {success:.3f} on the final evaluation seeds is below {THRESHOLD}"
+        why = f"success {success:.3f} on the final evaluation seeds is below {head_bar(model.head)}"
     else:
         why = "an evaluation on development seeds only reports (--out PATH would keep the model there)"
     print(f"NOT written: {why}")

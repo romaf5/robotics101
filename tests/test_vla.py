@@ -705,6 +705,41 @@ def test_only_a_final_seed_evaluation_at_the_bar_writes_into_checkpoints(script,
     assert not hasattr(script, "ATTENTION_THRESHOLD") and not hasattr(script, "may_write")
 
 
+def test_the_token_heads_bar_is_reported_not_required(script, tmp_path):
+    # P5-R12: THRESHOLD is the flow head's bar (and the plan's, for the pair: at least one head reaches it); the token
+    # head ships as Part 19's comparison whatever its success, so a final-seed evaluation writes it at any success
+    course, out = os.path.join(script.CHECKPOINTS, "tinyvla_tokens.pt"), str(tmp_path / "model.pt")
+    assert script.head_bar("flow") == script.THRESHOLD and script.head_bar("tokens") is None
+    for success in (0.0, 0.3375, 1.0):
+        assert script.destination("tokens", 0, success, force=False, out=None) == (course, False)
+        assert script.destination("tokens", 1, success, force=False, out=None) == (None, False)  # development: report
+        assert script.destination("tokens", 1, success, force=False, out=out) == (out, False)  # never "forced"
+        assert script.destination("tokens", 0, success, force=False, out=out) == (out, False)  # --out wins
+    with pytest.raises(ValueError, match="--out"):
+        script.destination("tokens", 0, 0.0, force=True, out=None)
+    below = script.THRESHOLD - 0.01  # the flow head's rule is unchanged
+    assert script.destination("flow", 0, below, force=False, out=None) == (None, False)
+    with pytest.raises(KeyError):
+        script.head_bar("words")
+
+
+def test_a_token_head_below_the_flow_heads_bar_is_written_from_the_final_seeds_and_says_why(
+        script, tiny_cache, run_script, tmp_path, capsys):
+    run = tmp_path / "run"
+    assert run_script(["--head", "tokens", "--steps", "2", "--data-dir", tiny_cache[0], "--run-dir", run, *TINY]) == 0
+    written, metrics = load_saved(tmp_path / "checkpoints" / "tinyvla_tokens.pt")
+    state, _ = load_saved(run / "model.pt")
+    assert all(torch.equal(a, b) for a, b in zip(written.values(), state.values()))  # the saved run's weights
+    assert metrics["success"] < script.THRESHOLD and metrics["eval_seed_kind"] == "final"
+    assert metrics["forced"] is False and metrics["steps"] == 2
+    out = capsys.readouterr().out
+    assert "wrote" in out and "tinyvla_tokens.pt" in out and "reported, not required" in out
+    assert "NOT written" not in out and not (tmp_path / "checkpoints" / "tinyvla_flow.pt").exists()
+    # development seeds still only report, also for the token head
+    assert run_script(["--evaluate", run / "model.pt", "--eval-seed", "1", *TINY]) == 0
+    assert "an evaluation on development seeds only reports" in capsys.readouterr().out
+
+
 def test_the_command_line_refuses_force_without_out_and_out_into_checkpoints(script, tmp_path, capsys, monkeypatch):
     monkeypatch.chdir(script.ROOT)  # where the course's commands run: a relative --out starts from here
     for argv in (["--head", "flow", "--force"],
