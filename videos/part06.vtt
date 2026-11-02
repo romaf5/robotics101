@@ -193,30 +193,26 @@ it can predict, and in computed torque it also scales the
 feedback. The robot moves, and is measured again.
 
 49
-00:03:06.866 --> 00:03:09.277
-This small loop runs a thousand times a
+00:03:06.866 --> 00:03:10.836
+On the arm, this small loop runs hundreds of times a second under
 
 50
-00:03:09.377 --> 00:03:13.140
-second, underneath everything else in this course. Planners,
+00:03:10.936 --> 00:03:15.406
+the planners and, later, the learned policies: they only send it targets.
 
 51
-00:03:13.240 --> 00:03:16.294
-and later learned policies, only send it targets.
-
-52
-00:03:18.166 --> 00:03:20.658
+00:03:17.300 --> 00:03:19.792
 Feedback is a spring and a damper on the
 
-53
-00:03:20.758 --> 00:03:23.898
+52
+00:03:19.892 --> 00:03:23.032
 error, and a model cancels what the spring cannot.
 
-54
-00:03:24.766 --> 00:03:28.882
+53
+00:03:23.900 --> 00:03:28.015
 Feedback control is the control box of the robot loop. In the next
 
-55
-00:03:28.982 --> 00:03:32.778
+54
+00:03:28.115 --> 00:03:31.912
 part, we attach the spring to the hand instead of the joints.
 
