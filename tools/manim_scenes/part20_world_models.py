@@ -408,7 +408,7 @@ class Part20(R101Scene):
         end_act(self)
 
         names = ["cart position", "pole angle", "cart speed", "pole speed"]
-        table = VGroup(*[VGroup(T(n, size=32), T(f"{num(p)} %", size=40, color=LEARN_C)).arrange(RIGHT, buff=0.6)
+        table = VGroup(*[VGroup(T(n, size=32), T(f"{num(p)}%", size=40, color=LEARN_C)).arrange(RIGHT, buff=0.6)
                          for n, p in zip(names, PCT)])
         for row in table:
             row[0].move_to([-0.5, 0, 0], aligned_edge=RIGHT)

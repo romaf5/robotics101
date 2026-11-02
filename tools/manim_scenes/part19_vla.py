@@ -221,7 +221,7 @@ assert (_example["lifted"], _example["left_in"]) == ("green", "yellow")
 WRONG_END = where_cubes_ended(_example["env"])
 BASE = FLOW_M["baselines_final_seeds"]
 FULL_HELD, TARGET_HELD = BASE["full-state"][2400]["held_out_success"], BASE["target-state"][2400]["held_out_success"]
-assert FULL_HELD == 0.0 and TARGET_HELD > 0.8                   # "fails the same way", "one handed the right cube does not"
+assert FULL_HELD == 0.0 and TARGET_HELD > 0.8                   # "fails too", "one handed the right cube does not"
 HELD_FLOW, HELD_TOKENS = FLOW_M["held_out_success"], TOKENS_M["held_out_success"]
 assert max(HELD_FLOW, HELD_TOKENS) < 0.2                         # "here it mostly fails"
 
@@ -720,10 +720,10 @@ class Part19(R101Scene):
             bars.add(VGroup(bar, name_t, sees_t, val))
         head = label("success on the two held-out sentences", size=28).move_to([0, 2.45, 0])
         with self.say("A small network given every cube's exact position, but left to match the words itself, fails "
-                      "the same way. One handed the right cube does not.") as tr:
+                      "too. One handed the right cube does not.") as tr:
             self.play(FadeIn(head), FadeIn(bars[0]), FadeIn(bars[1]), run_time=1.2)
             self.play(FadeIn(bars[2]), run_time=1.2)
-            self.wait_until(tr, 0.5)                                                      # "fails the same way"
+            self.wait_until(tr, 0.55)                                                     # "fails too"
             self.play(Indicate(VGroup(bars[2][0], bars[2][3]), color=EMPH, scale_factor=1.15), run_time=1.0)
             self.wait_until(tr, 0.72)                                                     # "one handed the right cube"
             self.play(FadeIn(bars[3]), run_time=max(1.0, tr.get_remaining_duration()))

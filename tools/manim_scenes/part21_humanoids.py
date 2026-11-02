@@ -764,7 +764,7 @@ class Part21(R101Scene):
             self.play(rebuild(live, both, rate_func=linear), run_time=max(2.0, tr.get_remaining_duration()))
         result = VGroup(label(f"{TRACK_CONFIG['total_steps']:,} steps of PPO (Part 14)", size=26),
                         label(f"{TRACK_METRICS['track_reward']:.3f} of a possible 1 per step", size=26),
-                        label(f"lost the ghost in {100 * TRACK_METRICS['lost']:.0f} % of episodes", size=26))
+                        label(f"lost the ghost in {100 * TRACK_METRICS['lost']:.0f}% of episodes", size=26))
         result.arrange(DOWN, aligned_edge=LEFT, buff=0.15).move_to([3.1, 2.5, 0])
         with self.say("Episodes start anywhere along the motion, and end as soon as the walker loses it. After five "
                       "million steps of the reinforcement learning of part fourteen, it earns ninety eight percent of "

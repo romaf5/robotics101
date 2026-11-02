@@ -58,7 +58,7 @@ PARTS = [
     "Dynamics and simulation", "Feedback control", "Task-space and impedance control", "LQR and iLQR",
     "MPC and MPPI", "Motion planning", "State estimation", "SLAM", "Perception", "RL for robots", "Sim-to-real",
     "Imitation learning", "Action chunking and ACT", "Diffusion and flow policies",
-    "Vision-language-action models", "World models", "Humanoids", "The map",
+    "Vision-language-action models", "World models", "Humanoids and whole-body control", "The map",
 ]
 NOTEBOOKS = [(1, 4), (5, 9), (10, 13), (14, 18), (19, 22)]  # first and last Part of each notebook
 
