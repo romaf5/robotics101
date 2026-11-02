@@ -7,7 +7,7 @@ the cart-pole four ways so far (LQR, iLQR, MPPI, PPO): what each needs and what 
 robot from a checkpoint; the reward as the specification (velocity only, the walking reward alone, the walking reward
 with a symmetry loss), the reward's term shares and an exercise on an energy term; torques against PD targets.
 """
-from common import md, code, src, video, quiz_cells, exercise_cells
+from common import md, code, src, video, quiz_cells, exercise_cells, measured
 
 PART = 14
 CELLS = []
@@ -274,7 +274,7 @@ environment was built, on a desktop CUDA GPU under WSL2 (Windows' Linux layer, w
 slow); that line is not measured on your machine.
 """))
 
-CELLS.append(code(r"""
+CELLS.append(measured(code(r"""
 def synchronise(device):
     '''Wait until the device has finished its queued work: a GPU runs asynchronously, and a timing must include it.'''
     if device.type == "cuda":
@@ -330,7 +330,7 @@ for k, n in enumerate(SIZES_14):
 cpu_rates = dict(zip(SIZES_14, throughput_14["cpu"]))
 print(f"\non the CPU, one step of 256 environments takes {256 / cpu_rates[256] / (1 / cpu_rates[1]):.1f} times as "
       f"long as one step of a single environment, for 256 times the experience")
-"""))
+"""), figures=True))
 
 CELLS.append(md(r"""
 **What to notice**

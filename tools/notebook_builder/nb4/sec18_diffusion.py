@@ -7,7 +7,7 @@ actually follows); the same machinery conditioned on an observation, as a chunk 
 cloning, ACT, diffusion and flow compared on pick-and-place; what today's systems use.  Every module-level name of
 this Part starts with p18_, so that no cell of an earlier Part of this notebook reads a name this Part rebinds.
 """
-from common import md, code, src, video, quiz_cells, exercise_cells
+from common import md, code, src, video, quiz_cells, exercise_cells, measured
 
 PART = 18
 CELLS = []
@@ -376,7 +376,7 @@ where flow matching also samples by Euler steps of an ODE.
 
 CELLS.append(src("learn.diffusion", "ddim_sample"))
 
-CELLS.append(code(r"""
+CELLS.append(measured(code(r"""
 def p18_ddim(steps, n=2000, seed=1):
     '''n DDIM samples of the ring model in `steps` jumps, as a NumPy array.'''
     return ddim_sample(p18_ddpm, None, (n, 2), p18_schedule, steps, torch.Generator().manual_seed(seed)).numpy()
@@ -399,7 +399,7 @@ with p18_one_thread():
 for cap, abar in [("0.5  ", p18_abar), ("0.999", p18_abar_uncapped)]:
     print(f"beta capped at {cap}: an error in the predicted noise reaches x0_hat multiplied by "
           f"{torch.sqrt((1 - abar[-1]) / abar[-1]).item():,.0f}")
-"""))
+""")))
 
 CELLS.append(md(r"""
 **What to notice**
@@ -878,7 +878,7 @@ each file (the policy only: the 100 evaluation episodes per setting and the cont
 shipped files', and the cell says so).
 """))
 
-CELLS.append(code(r"""
+CELLS.append(measured(code(r"""
 from r101.learn.bc import load_bc, bc_train, make_policy_fn, pick_dataset, pick_features, eval_seeds, pick_episode
 from r101.learn.act import load_act, act_train, act_chunk_fn
 from r101.envs.tabletop import PickPlace, TASKS, instruction
@@ -973,7 +973,7 @@ print(f"\ncloning from the same {p18_bc_seeds['demos']} demonstrations, trained 
 for key in ("success", "stalled"):
     print(f"   {key:8s} {' '.join(f'{v:.2f}' for v in p18_bc_seeds[key])}   mean {p18_bc_seeds['mean'][key]:.2f}, "
           f"range {p18_bc_seeds['range'][key][0]:.2f}-{p18_bc_seeds['range'][key][1]:.2f}")
-"""))
+""")))
 
 CELLS.append(md(r"""
 How to read the columns: **success** and **stalled** (a failure in which the hand stops near the cube with the

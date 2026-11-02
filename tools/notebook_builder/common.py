@@ -74,6 +74,17 @@ def src(module, *names):
     return cell
 
 
+def measured(cell, figures=False):
+    """`cell`, a code cell that measures this machine's speed (steps per second, milliseconds per call), marked as
+    such in its metadata: what it prints, and with `figures=True` what it draws, differs on every run.  The re-run
+    test (tests/test_notebooks.py) still runs it and compares its printed words with every number masked and, with
+    `figures=True`, only the number of figures it draws; its other outputs are compared as any cell's.  A cell whose
+    only live values are times with a unit ("0.31 s", "12 ms") needs no mark: the test masks those in every cell
+    that reads a clock."""
+    cell.metadata["measurement"] = ["text", "figures"] if figures else ["text"]
+    return cell
+
+
 def video(n):
     """Narrated lesson for Part n with its subtitle track: a code cell calling r101.viz.lesson(n).  A code cell
     because JupyterLab's Markdown sanitiser strips <track src>, while the output of a cell the learner ran is not

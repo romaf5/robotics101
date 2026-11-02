@@ -113,6 +113,14 @@ CELLS.append(md(r"""## Takeaways ... **Next: Part P+1** ..."""))
   the stricter rule that no cell reads a name that another Part, or a later cell of its own Part, binds to
   another object. Write a new Part to the stricter rule.
 - **Cells are small and fast.** One idea per cell, each under about 5 seconds.
+- **Mark a cell that measures this machine's speed.** A cell that times something prints different numbers on every
+  run. Print a time with its unit ("0.31 s", "12 ms per call"): the re-run test masks those in any cell that reads
+  a clock, and nothing needs marking. A cell whose live numbers have no unit of time (steps per second, a column
+  of milliseconds under a header, "3.4 times as long") or whose figure plots them is a measurement: build it as
+  `measured(code(...))` from `common`, with `figures=True` when its figure is measured too (Part 14's throughput
+  plot). The re-run test then compares its printed words with every number masked and the number of its measured
+  figures; everything else it shows, and every other cell, stays compared in full. Keep the measurement in a cell
+  of its own, apart from results that do not depend on the clock, so that the mark covers no more than it must.
 - **Print checks as sentences:** `print("R(a) R(b) == R(a + b):", np.allclose(...))`.
 - **No "-0." in printed arrays:** write `.round(2) + 0.0`.
 - **Say which frame a vector is written in** whenever it could be either (world axes or body axes), in one clause.
@@ -264,7 +272,8 @@ Notebook
    executed re-run test over all its Parts
    (`tests/test_notebooks.py::test_every_code_cell_can_be_rerun_alone_after_run_all`, slow: after Run All it
    re-runs every code cell alone and expects no error and the same printed text and figures; only the time
-   values of a cell that reads a clock are masked, and a clip that MuJoCo renders is not compared byte for
+   values of a cell that reads a clock are masked, a cell marked `measured(...)` has every number it prints
+   masked and its measured figures counted, and a clip that MuJoCo renders is not compared byte for
    byte, because a renderer's first frames differ by a few colour levels). The static test cannot see one
    rule, so check it by hand: a cell must not continue mutable state that another cell left behind (a
    simulation's data, a list it appends to, a random generator advanced elsewhere); a cell that needs such state

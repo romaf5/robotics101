@@ -195,6 +195,59 @@ def test_rendered_pictures_are_compared_with_a_tolerance_for_the_renderers_warm_
     assert not _nearly_the_same_picture(png(frame), png(frame[:, :70]))
 
 
+# A measurement cell (common.measured: steps per second, milliseconds per call, a figure of them) prints, and may draw,
+# what this machine's speed decides, numbers without a unit of time among them. Its printed words are compared with
+# every number masked, and the figures it marks as measured by their number; anything else it shows is compared as
+# any cell's. The mark is in the cell's own metadata, set in its section file, so no other cell is exempted.
+_NUMBER = re.compile(r"\d[\d,]*(?:\.\d+)?(?:e[-+]?\d+)?")
+_MEASURED = {"text": "text", "figures": "image/png"}          # what common.measured marks -> the output it covers
+
+
+def _without_numbers(text):
+    """`text` with each number replaced by "#" and runs of blanks by one."""
+    return re.sub(r"[ \t]+", " ", _NUMBER.sub("#", text))
+
+
+def _same_output(first, again, kind):
+    """Whether `again`, cell `first` run once more, shows the same output of `kind` ("text", "image/png" or
+    "text/html") as `first` did."""
+    if kind in {_MEASURED[what] for what in first.metadata.get("measurement", [])}:
+        if kind == "text":
+            return _without_numbers(_outputs(again, kind)) == _without_numbers(_outputs(first, kind))
+        return len(_outputs(again, kind)) == len(_outputs(first, kind))
+    if kind == "text":
+        return _printed(again, first.source) == _printed(first, first.source)
+    a, b = _outputs(again, kind), _outputs(first, kind)
+    if kind == "image/png" and "render(" in first.source:             # a figure that shows frames MuJoCo rendered
+        return len(a) == len(b) and all(_nearly_the_same_picture(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+def test_a_measurement_cell_is_compared_by_its_words_and_the_number_of_its_measured_figures():
+    def cell(text, figures=1, measured=None):
+        outputs = [nbformat.v4.new_output("stream", text=text)] + [
+            nbformat.v4.new_output("display_data", data={"image/png": text}) for _ in range(figures)]
+        c = nbformat.v4.new_code_cell("t0 = time.perf_counter()\nprint(rate)", outputs=outputs)
+        return c if measured is None else common.measured(c, figures=measured)
+    with_figure, text_only = cell("256: 48,119 steps/s\n", measured=True), cell("256: 48,119 steps/s\n", measured=False)
+    assert with_figure.metadata["measurement"] == ["text", "figures"] and text_only.metadata["measurement"] == ["text"]
+    faster = cell("256: 151,304.5 steps/s\n")
+    assert _same_output(with_figure, faster, "text") and _same_output(with_figure, faster, "image/png")
+    assert not _same_output(with_figure, cell("256: 151,304 steps per second\n"), "text")   # the words still count
+    assert not _same_output(with_figure, cell("256: 48,119 steps/s\n", figures=0), "image/png")   # and the figures'
+    assert _same_output(text_only, faster, "text") and not _same_output(text_only, faster, "image/png")
+    unmarked = cell("256: 48,119 steps/s\n")
+    assert not _same_output(unmarked, faster, "text") and not _same_output(unmarked, faster, "image/png")
+
+
+@pytest.mark.parametrize("n", sorted(assemble.NOTEBOOKS))
+def test_a_cell_marked_as_a_measurement_reads_a_clock(n):
+    marked = [(i, c) for i, c in enumerate(assemble.build(n).cells) if "measurement" in c.metadata]
+    wrong = [i for i, c in marked if not _CLOCK.search(c.source) or not c.metadata["measurement"]
+             or not set(c.metadata["measurement"]) <= set(_MEASURED)]
+    assert not wrong, f"notebook {n}: cells marked as measurements that read no clock or mark nothing known: {wrong}"
+
+
 def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
     cells, reruns = _rerun_notebook(n, parts, fast)
     n_code = sum(c.cell_type == "code" and c.metadata.get("part") in parts and "rerun_of" not in c.metadata
@@ -203,16 +256,8 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
     errors = [(i, o.ename, o.evalue) for i, c in reruns for o in c.outputs if o.output_type == "error"]
     assert not errors, f"re-running cells of Parts {parts} after Run All raised: {errors}"
 
-    def same(i, c, kind):
-        if kind == "text":
-            return _printed(c, cells[i].source) == _printed(cells[i], cells[i].source)
-        a, b = _outputs(c, kind), _outputs(cells[i], kind)
-        if kind == "image/png" and "render(" in cells[i].source:      # a figure that shows frames MuJoCo rendered
-            return len(a) == len(b) and all(_nearly_the_same_picture(x, y) for x, y in zip(a, b))
-        return a == b
-
     changed = [(i, kind) for i, c in reruns for kind in ("text", "image/png", "text/html")
-               if not same(i, c, kind)
+               if not _same_output(cells[i], c, kind)
                # MuJoCo draws the first frames of a new renderer a few colour levels apart from later ones (GL
                # warm-up), so a clip MuJoCo renders is compared by its printed output and its figures only
                and not (kind == "text/html" and ("render(" in cells[i].source or "record_fps" in cells[i].source))]
@@ -221,11 +266,13 @@ def _assert_cells_can_be_rerun_after_run_all(n, parts, fast=False):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("n, parts, fast", [(1, (1, 2, 3, 4), False), (2, (5, 6, 7, 8, 9), True),
-                                            (3, (10, 11, 12, 13), False)])
+                                            (3, (10, 11, 12, 13), False), (4, (14, 15, 16, 17, 18), True)])
 def test_every_code_cell_can_be_rerun_alone_after_run_all(n, parts, fast):
     # A learner goes back after Run All and re-runs one cell (quiz 1.1 invites exactly that): it must not fail, and it
     # must print and draw what it did the first time, whatever the later cells of its own Part and the other Parts
     # did since (a name bound again, a MuJoCo state stepped further, a random generator advanced). The static checks
-    # of names are in tests/test_cross_part_names.py; this one executes every code cell of every Part. Notebook 2
-    # runs in fast mode (the names and the order of its cells are the same, and its Panda simulations are long).
+    # of names are in tests/test_cross_part_names.py; this one executes every code cell of every Part. Notebooks 2
+    # and 4 run in fast mode (the names and the order of their cells are the same, and notebook 2's Panda simulations
+    # and notebook 4's live training are long: notebook 4 re-run in normal mode took 12.5 minutes, and passed, at its
+    # integration). A cell that measures this machine's speed is marked in its section (common.measured).
     _assert_cells_can_be_rerun_after_run_all(n, parts, fast)

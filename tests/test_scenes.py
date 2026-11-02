@@ -486,6 +486,53 @@ def test_a_second_signal_during_the_shutdown_exits_quietly(tmp_path, first, seco
     assert _gone(manim)
 
 
+# The interleaving behind a rare failure of the back-to-back cases above (SIGHUP then SIGTERM with no delay, once,
+# under load): CPython runs a pending signal's handler at the next check of pending signals, and one such check is
+# at the entry of any Python function, so a second signal that lands just as the first handler is called runs its
+# handler nested there, before the first handler's first line. A profile hook raises the second signal at exactly
+# that moment, every time.
+NESTED_BATCH_SCRIPT = '''
+import signal, sys, time
+sys.path.insert(0, sys.argv[1])
+import render
+log = sys.argv[2]
+
+def job(n):
+    reason = render.run_manim(["sh", "-c", "echo MANIM PID $$; exec sleep 123"], log, 600)
+    time.sleep(30)
+    return n, reason
+
+def second_signal_at_entry(frame, event, arg):
+    if event == "call" and frame.f_code is render._stop.__code__:
+        sys.setprofile(None)
+        signal.raise_signal(signal.SECOND)
+
+sys.setprofile(second_signal_at_entry)            # the main thread, where Python runs signal handlers
+render.run_all([1], job, 2)
+'''
+
+
+@pytest.mark.xfail(strict=True, reason="render.py's _stop raises Stopped, so a second signal's handler run nested at "
+                   "its entry aborts it unrecorded: the two signals count as one and render.py waits for its workers "
+                   "(the fix, a handler that only records, is proposed in the notebook 4 integration report)")
+@pytest.mark.parametrize("first, second", [("SIGHUP", "SIGTERM"), ("SIGTERM", "SIGHUP")])
+def test_a_second_signal_whose_handler_runs_at_the_entry_of_the_first_still_counts(tmp_path, first, second):
+    """The second signal's handler runs before the first one's has done anything: render.py must still see two
+    signals and leave at once, quietly, with either status, its job gone; not count one and wait 30 s for the worker."""
+    import signal
+    proc, manim = _start_batch(tmp_path, NESTED_BATCH_SCRIPT.replace("SECOND", second))
+    proc.send_signal(getattr(signal, first))
+    try:
+        _, err = proc.communicate(timeout=15)       # at once, not after the worker's 30 s
+    except Exception:
+        proc.kill()
+        _, err = proc.communicate()
+        raise AssertionError(f"render.py did not exit within 15 s of the two signals: {err}")
+    assert proc.returncode in {128 + getattr(signal, first), 128 + getattr(signal, second)}, (proc.returncode, err)
+    assert "Traceback" not in err and "RuntimeError" not in err, err
+    assert _gone(manim)
+
+
 @pytest.mark.skipif(not __import__("sys").platform.startswith("linux"), reason="parent-death signal is Linux-only")
 def test_render_py_takes_its_jobs_down_when_it_is_killed(tmp_path):
     proc, manim = _start_batch(tmp_path)
