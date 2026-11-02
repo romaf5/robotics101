@@ -161,54 +161,50 @@ in fourteen of twenty episodes it moves the green cube
 there instead. Green into yellow is a sentence it knows.
 
 41
-00:02:36.533 --> 00:02:40.247
-A small network given every cube's exact position, but
+00:02:36.533 --> 00:02:41.230
+A small network given every cube's exact position, but left to match
 
 42
-00:02:40.347 --> 00:02:43.496
-left to match the words itself, fails the same
+00:02:41.330 --> 00:02:45.745
+the words itself, fails too. One handed the right cube does not.
 
 43
-00:02:43.596 --> 00:02:46.321
-way. One handed the right cube does not.
-
-44
-00:02:46.433 --> 00:02:49.480
+00:02:45.866 --> 00:02:48.913
 So the gap is in tying words to things, not in
 
-45
-00:02:49.580 --> 00:02:53.653
+44
+00:02:49.013 --> 00:02:53.086
 seeing. Four sentences can be learned as four whole commands.
 
-46
-00:02:55.566 --> 00:02:59.469
+45
+00:02:55.000 --> 00:02:58.902
 Large models start from a network pretrained on images and text
 
-47
-00:02:59.569 --> 00:03:03.026
+46
+00:02:59.002 --> 00:03:02.460
 from the web, where red has met thousands of red things.
 
-48
-00:03:03.133 --> 00:03:07.713
+47
+00:03:02.566 --> 00:03:07.146
 The robot data then only has to link words it already knows to motion.
 
-49
-00:03:09.633 --> 00:03:13.026
+48
+00:03:09.066 --> 00:03:12.459
 One network can look, read, and act, but its words mean
 
-50
-00:03:13.126 --> 00:03:16.709
+49
+00:03:12.559 --> 00:03:16.142
 something only if it learned them before it met the robot.
 
-51
-00:03:17.600 --> 00:03:21.555
+50
+00:03:17.033 --> 00:03:20.988
 A vision language action model fills four boxes of the loop at
 
-52
-00:03:21.655 --> 00:03:25.479
+51
+00:03:21.088 --> 00:03:24.912
 once, from what the camera senses to the motion of the hand.
 
-53
-00:03:25.579 --> 00:03:29.404
+52
+00:03:25.012 --> 00:03:28.837
 Next, world models: a robot that learns how its world moves.
 
