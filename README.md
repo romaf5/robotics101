@@ -120,11 +120,12 @@ CPU of the same computer (8 threads, at a load average of 6 to 18 from other wor
 to 6 when it was first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61
 and 68 seconds in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
-Notebook 5 took 6 minutes 3 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 16 from
-other work): Part 19 about a minute and a half, Part 20 the same, Part 21 about 40 seconds and Part 22 a little over
-two minutes. Its slowest cells run learning and planning live: Part 22's model-based learner on the longer pole
-(about 75 seconds) and Part 19's eight closed-loop episodes of the two TinyVLA heads (about 40 seconds). In fast mode
-it took 88 seconds. A laptop was not measured.
+Notebook 5 took 5 minutes 53 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 11 from
+other work; 5 minutes 54 and 5 minutes 57 seconds in two earlier rebuilds of 2026-11-02 at loads 6 to 13): Part 19
+about a minute and a half, Part 20 the same, Part 21 about 35 seconds and Part 22 a little over two minutes. Its
+slowest cells run learning and planning live: Part 22's model-based learner on the longer pole (about 75 seconds)
+and Part 19's eight closed-loop episodes of the two TinyVLA heads (about 35 seconds). In fast mode it took 90
+seconds. A laptop was not measured.
 
 ## On a MacBook
 
@@ -200,7 +201,7 @@ end to end only in fast mode (`R101_TRAIN=1 R101_FAST=1`), which checks that eve
 
 Notebook 5's files were built on the same machine, and their times are wall times too. The tracking walker took 26
 minutes on one CPU thread (5 million PPO steps). The other three were trained on that machine's GPU, an NVIDIA
-GeForce RTX 3090 shared with other jobs: 22 and 15 minutes for TinyVLA's flow and token heads (24,000 gradient steps
+GeForce RTX 3090 shared with other jobs: 21 and 15 minutes for TinyVLA's flow and token heads (24,000 gradient steps
 each, on about 168,000 camera frames rendered from 2,400 demonstrations; the rendering is not included), and 6
 minutes for the latent world model (3,000 gradient steps). TinyVLA is not retrained inside the notebook, whose cell
 prints the `nb5.py` command instead: on that machine's CPU, with 8 threads and under load, a gradient step took

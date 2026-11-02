@@ -11,7 +11,7 @@ in `tests/test_notebooks.py` then compares that cell's printed words with every 
 figures by their number only. Keep a measurement in a cell of its own, apart from results that do not depend on the
 clock; a cell whose only live values are times with a unit ("0.31 s") needs no mark (`docs/authoring-a-part.md`).
 
-The executed notebooks 1 to 4 in the repository root must be fresh assemblies of their sections (a test in
+The executed notebooks 1 to 5 in the repository root must be fresh assemblies of their sections (a test in
 `tests/test_builder.py` compares them): after editing a section, assemble the notebook and execute it again.
 
 **Spoiler warning:** the section files contain the quiz answer keys and exercise solutions in plain text.
