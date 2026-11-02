@@ -21,8 +21,9 @@ checks no threshold and never writes into checkpoints/: it writes only with --ou
 The scripts' own config and measures are stored as the scripts make them (load_vla and load_worldmodel rebuild their
 models from the config); the registry adds metrics["build"], its record of the build that wrote the file (entry,
 command, seed, device, threads, times, fast, torch). An entry's recorded values (Entry.recorded: for the two TinyVLA
-files, the metrics the GPU session added from its logs and development files, each with its source) are stored by
-every build, and --record adds them to an existing file that lacks them, keeping every tensor and stored value.
+files, the metrics the GPU session added from its logs and development files and the CPU session's re-evaluation of
+the shipped weights, each with its source) are stored by every build, and --record adds them to an existing file
+that lacks them, keeping every tensor and stored value.
 """
 import argparse
 import hashlib
@@ -431,7 +432,9 @@ def _bars(bars):
 # files of commit 1f961c5; each block names its own source (a log, or a development file with its SHA-256). Copied
 # here from those files key for key, they are the two entries' recorded values (Entry.recorded), which every rebuild
 # through this registry stores again; tests/test_checkpoints.py checks that they equal the shipped files' values and
-# that nb5.py all --record leaves the shipped files as they are, bit for bit.
+# that nb5.py all --record leaves the shipped files as they are, bit for bit. After them come the keys of the CPU
+# re-evaluation (evaluation_device, cpu_reevaluation, layout_dependence, cpu_check_added; below, before
+# TINYVLA_RECORDED), which nb5.py tinyvla_<head> --record added to the shipped files.
 
 _INSTRUCTIONS = ["put the red cube in the yellow zone", "put the red cube in the purple zone",  # in the files' order
                  "put the green cube in the yellow zone", "put the green cube in the purple zone",
@@ -899,6 +902,231 @@ _TOKENS_S1_CURVE = [
     0.1358585961163044, 0.13609605379402637, 0.13549712248146534, 0.1360864272713661, 0.13529299065470696,
 ]
 
+# ---- the CPU re-evaluation of the two shipped files (2026-11-01, after Part 19's live check)
+# The stored success rates were evaluated on the build machine's GPU, and a learner evaluates on a CPU or MPS. A CPU
+# session re-evaluated both shipped models on the CPU with the protocol of the stored numbers, on the final and the
+# development seeds and, for the token head, on the layouts of Part 19's live check (its worktree's
+# scratch/vla-cpu-eval-report.md; every number below is from a result file there, named with its SHA-256). Its keys:
+# evaluation_device (where the stored rates were evaluated, with the GPU's float32 settings), cpu_reevaluation (the
+# CPU's rates on both seed sets, against the stored ones), layout_dependence (token head only: its rate on three
+# ranges of layouts) and cpu_check_added (which keys it added to which weights). nb5.py tinyvla_<head> --record wrote
+# them into the shipped files after the GPU session's keys.
+
+_CPU_SESSION = "/home/mario/workdir/robotics101/.claude/worktrees/agent-aaf1d6dfff0cb8029"
+_CPU_REPORT = f"{_CPU_SESSION}/scratch/vla-cpu-eval-report.md"
+_CPU_DRIVER = f"{_CPU_SESSION}/scratch/cpu-eval/eval_cpu.py"
+_CPU_PROTOCOL = ("the stored numbers' protocol on the CPU: nb5_vla.set_determinism(True), torch.set_num_threads(4), "
+                 "load_vla(the shipped file, 'cpu'), then nb5_vla.evaluate_parallel(model, 20, [task], eval_seed, "
+                 "cpu, deterministic=True, workers=1) for each of the six tasks (with one worker that is "
+                 "evaluate_vla task by task in one process, as in the GPU run, which had --workers 1) and "
+                 "attention_on_cubes(model, TRAIN_TASKS, 50, eval_seed): the calls of `python "
+                 "tools/train/nb5_vla.py --evaluate <file> --device cpu --threads 4 --workers 1 --eval-seed K`, by "
+                 f"{_CPU_DRIVER}, which also records every episode (outcome, planned chunks, the token head's logit "
+                 "margins) through hooks that only read outputs")
+_CPU_MACHINE = {"device": "cpu", "machine": "the build machine's CPU, an AMD Ryzen Threadripper 3970X", "threads": 4,
+                "workers": 1, "deterministic": True, "torch": "2.14.1+cu130", "mujoco": "3.15.0",
+                "renderer": "MuJoCo EGL on Mesa llvmpipe (software rendering), as in the GPU session",
+                "protocol": _CPU_PROTOCOL}
+_CPU_TEST = ("two-sided Fisher exact test of the CPU's successes against the stored GPU ones, per task (20 against "
+             "20) and pooled (80 against 80, 40 against 40): p = 1.000 in every comparison")
+
+
+def _training(*rates):
+    """{instruction: success rate} of the four training tasks, in the files' order."""
+    return dict(zip([_INSTRUCTIONS[i] for i in (0, 2, 3, 5)], rates))
+
+
+def _cpu_source(name, sha256, command):
+    """Where a CPU-session result comes from: its file with the SHA-256, the command that wrote it, the report."""
+    return (f"{_CPU_SESSION}/scratch/cpu-eval/{name} (sha256 {sha256}), written by `python "
+            f"scratch/cpu-eval/eval_cpu.py {command}` with CUDA_VISIBLE_DEVICES= (no GPU) at code 7f6d127 "
+            f"(2026-11-01); report {_CPU_REPORT}")
+
+
+# the same in both files
+_EVALUATION_DEVICE = {
+    "device": "cuda",
+    "gpu": "the build machine's GPU, an NVIDIA GeForce RTX 3090 (GPU 1, PCI 4B:00.0)",
+    "evaluated_there": ("every TinyVLA evaluation in this file: per_task, success, held_out_success, "
+                        "attention_on_image, each run of development_ablations and (token file) earlier_final_runs; "
+                        "baselines_final_seeds ran on the CPU (their own device key)"),
+    "float32": {"cudnn_allow_tf32": True, "cuda_matmul_allow_tf32": False, "autocast": False},
+    "tf32_convolutions": [2, 3, 4],
+    "note": ("PyTorch's defaults, which nothing in r101/ or tools/train/ changes: cuDNN may run float32 convolutions "
+             "in TF32 (10 mantissa bits) on an Ampere GPU, matrix products stay float32, and the evaluation runs "
+             "without autocast. Which convolutions ran in TF32 was not logged but inferred: rounding the inputs and "
+             "weights of the stem's convolutions 2, 3 and 4 (not the first, which has 3 input channels) to TF32 on "
+             "the CPU brings the attention shares 10-14 times closer to the stored ones than plain float32 (largest "
+             "relative gap 1.3e-6 against 1.9e-5 for the flow head, 1.4e-5 against 1.4e-4 for the token head), "
+             "the closest of all 16 subsets. A CPU or MPS evaluates in float32 throughout, so its numbers may "
+             "differ where a decision is nearly tied (cpu_reevaluation)"),
+    "source": ("the code (r101/learn/vla.py, tools/train/nb5_vla.py), torch's defaults, and "
+               f"{_CPU_SESSION}/scratch/cpu-eval/attention_tf32_layers.log, written by `python "
+               "scratch/cpu-eval/attention_tf32_layers.py` on the CPU (2026-11-01; with attention_fingerprint.log "
+               f"and attention_calibrate.log beside it); report {_CPU_REPORT}"),
+}
+_CPU_REEVALUATION = {
+    "tinyvla_flow": {
+        **_CPU_MACHINE,
+        "final_seeds": {
+            "per_task": _per_task(1.0, 0.1, 1.0, 1.0, 0.2, 1.0), "success": 1.0,
+            "held_out_success": 0.15000000000000002, "episodes_per_task": 20, "eval_seed": 0,
+            "eval_seed_kind": "final",
+            "attention_on_image": {"named": 0.04857180242834147, "other": 0.04360804093448678,
+                                   "uniform": 0.05277777820825577, "scenes": 50},
+            "compared_with": "per_task, success and held_out_success: the stored GPU evaluation of the same weights",
+            "tasks_that_differ": {},
+            "source": _cpu_source("flow_cpu.json", "c30b1ece323c363c1ccd955f92ab33fae7e48210cbf08d420bbf1385ba2370ff",
+                                  "flow scratch/cpu-eval/flow_cpu.json"),
+        },
+        "development_seeds": {
+            "per_task": _per_task(0.95, 0.0, 0.95, 1.0, 0.2, 0.9), "success": 0.95, "held_out_success": 0.1,
+            "episodes_per_task": 20, "eval_seed": 1, "eval_seed_kind": "development",
+            "attention_on_image": {"named": 0.04569807945517823, "other": 0.041117958433460444,
+                                   "uniform": 0.05018518567085266, "scenes": 50},
+            "compared_with": ("development_ablations['runs']['nb5_flow_dev_expert_s1']: the same weights (74/74 "
+                              "tensors bit-identical) on the GPU"),
+            "tasks_that_differ": {},
+            "source": _cpu_source("flow_cpu_dev.json",
+                                  "076768b684b9b49e91c41795e35398bdea4e50cfcb0404cfa5002d200149d39e",
+                                  "flow scratch/cpu-eval/flow_cpu_dev.json --eval-seed 1"),
+        },
+        "verdict": ("on the CPU every per-task rate equals the stored GPU one, on the final and the development seeds "
+                    "(240 episodes); the flow head draws its noise from a CPU generator on every device and has no "
+                    "argmax that a small float difference could tip"),
+        "test": _CPU_TEST,
+    },
+    "tinyvla_tokens": {
+        **_CPU_MACHINE,
+        "final_seeds": {
+            "per_task": _per_task(0.95, 0.0, 0.85, 0.95, 0.25, 0.9), "success": 0.9125, "held_out_success": 0.125,
+            "episodes_per_task": 20, "eval_seed": 0, "eval_seed_kind": "final",
+            "attention_on_image": {"named": 0.13923336977632061, "other": 0.08278803474672713,
+                                   "uniform": 0.05277777820825577, "scenes": 50},
+            "compared_with": "per_task, success and held_out_success: the stored GPU evaluation of the same weights",
+            "tasks_that_differ": {"put the red cube in the yellow zone": {"cpu_successes": 19, "stored_successes": 18,
+                                                                          "episodes": 20}},
+            "why": ("greedy decoding of action tokens: where the two largest logits are nearly tied, the GPU's TF32 "
+                    "convolutions (evaluation_device) can choose the other token, and the closed loop turns that "
+                    "into another episode. The CPU with TF32 rounding in the stem's convolutions 2-4 (gpu_like) gives "
+                    "every stored per-task rate exactly; its one outcome that differs from this run is red -> "
+                    "yellow, episode 10, where two logits are 0.00057 apart"),
+            "gpu_like": {
+                "tf32_convolutions": [2, 3, 4],
+                "per_task": _per_task(0.9, 0.0, 0.85, 0.95, 0.25, 0.9), "success": 0.9, "held_out_success": 0.125,
+                "attention_on_image": {"named": 0.13922277270103223, "other": 0.08278514862331576},
+                "episodes": 120, "episodes_whose_chunks_differ": 7,
+                "outcomes_that_differ": [{
+                    "instruction": "put the red cube in the yellow zone", "episode": 10, "seed": 2147483658,
+                    "cpu": "success after 80 steps", "gpu_like": "time limit (200 steps)", "first_differing_plan": 11,
+                    "smallest_logit_margin_there": {"cpu": 0.0005702972412109375, "gpu_like": 0.0014772415161132812},
+                }],
+                "note": ("an emulation of the GPU's arithmetic, not a GPU run: it reproduces the stored per-task "
+                         "rates, not necessarily every GPU episode"),
+                "source": _cpu_source("tokens_gpulike.json",
+                                      "198ed3a1e388f4164d65538821d2c16a3161579c37ed2006cc711b7c46607c65",
+                                      "tokens scratch/cpu-eval/tokens_gpulike.json --tf32-convs 2,3,4"),
+            },
+            "source": _cpu_source("tokens_cpu.json", "e7302813d9a5460896ad59c803cd17c55c664c5863eebc94556d9658e1ad97f5",
+                                  "tokens scratch/cpu-eval/tokens_cpu.json"),
+        },
+        "development_seeds": {
+            "per_task": _per_task(0.7, 0.1, 0.9, 0.75, 0.4, 0.95), "success": 0.825, "held_out_success": 0.25,
+            "episodes_per_task": 20, "eval_seed": 1, "eval_seed_kind": "development",
+            "attention_on_image": {"named": 0.10926570970514149, "other": 0.0634992800428904,
+                                   "uniform": 0.05018518567085266, "scenes": 50},
+            "compared_with": ("development_ablations['runs']['nb5_tokens_dev_expert_s1']: the same weights (72/72 "
+                              "tensors bit-identical) on the GPU"),
+            "tasks_that_differ": {},
+            "source": _cpu_source("tokens_cpu_dev.json",
+                                  "ff2e591820d09edc873418b40f9c17a10a8f2b710290b4c02496684728293d48",
+                                  "tokens scratch/cpu-eval/tokens_cpu_dev.json --eval-seed 1"),
+        },
+        "logit_margins_final_seeds": {
+            "measures": "the gap between the two largest logits of each decoded action token, on the CPU",
+            "tokens": 115168, "median": 10.915, "below_0.01": 179, "below_0.001": 21, "below_0.0001": 4,
+            "plans": 3599, "plans_with_a_token_below_0.001": 21,
+        },
+        "verdict": ("on the CPU the per-task rates equal the stored GPU ones on the development seeds and on five of "
+                    "the six tasks of the final seeds; red -> yellow is 19 of 20 against 18 of 20: the counts differ "
+                    "by one episode in 240"),
+        "test": _CPU_TEST,
+    },
+}
+_P19_LIVE = "Part 19's live check (VLA_FRESH + 100 + k, VLA_FRESH = EVAL_SEED_BASE + 19000)"
+_LAYOUT_DEPENDENCE = {
+    "measures": ("mean success on the four training tasks, 20 episodes per task (80 episodes), on the CPU "
+                 "(cpu_reevaluation's protocol), on three ranges of fresh layouts that no demonstration uses; "
+                 "episode k of every task uses the layout of the same seed"),
+    "ranges": {
+        "final": {
+            "seeds": "2**31 + k for k = 0..19: the final evaluation seeds (eval seed 0)",
+            "seed_first": 2147483648, "seed_last": 2147483667,
+            "per_task": _training(0.95, 0.85, 0.95, 0.9), "successes": 73, "episodes": 80, "success": 0.9125,
+            "stored_gpu_success": 0.9, "source": "cpu_reevaluation['final_seeds']",
+        },
+        "development": {
+            "seeds": "2**31 + 1000 + k for k = 0..19: the development seeds (eval seed 1)",
+            "seed_first": 2147484648, "seed_last": 2147484667,
+            "per_task": _training(0.7, 0.9, 0.75, 0.95), "successes": 66, "episodes": 80, "success": 0.825,
+            "stored_gpu_success": 0.825, "source": "cpu_reevaluation['development_seeds']",
+        },
+        "part19_live": {
+            "seeds": f"2**31 + 19100 + k for k = 0..19: the range of {_P19_LIVE}",
+            "seed_first": 2147502748, "seed_last": 2147502767,
+            "how": "evaluate_vla(model, 20, [task], seed=19, seed_base=EVAL_SEED_BASE + 100) for each training task",
+            "per_task": _training(0.9, 0.8, 0.8, 0.85), "successes": 67, "episodes": 80, "success": 0.8375,
+            "source": _cpu_source("tokens_cpu_p19.json",
+                                  "386c32a6768dec4204400d4a8443c1faa7698c9d29459f34ebf4e0de0e287c38",
+                                  "tokens scratch/cpu-eval/tokens_cpu_p19.json --eval-seed 19 --seed-base-offset 100 "
+                                  "--tasks train"),
+        },
+    },
+    "pooled": {"successes": 206, "episodes": 240, "success": 0.8583333333333333},
+    "ranges_differ": {"test": "chi-squared test of the three ranges' successes and failures",
+                      "p": 0.22913504194203776, "final_against_development_fisher_p": 0.15894284535175107},
+    "part19_live_layouts": [
+        {"instruction": "put the red cube in the yellow zone", "seed": 2147502748, "success": True,
+         "reason": "success", "steps": 60},
+        {"instruction": "put the green cube in the yellow zone", "seed": 2147502749, "success": False,
+         "reason": "time limit", "steps": 200},
+        {"instruction": "put the green cube in the purple zone", "seed": 2147502750, "success": False,
+         "reason": "time limit", "steps": 200},
+        {"instruction": "put the blue cube in the purple zone", "seed": 2147502751, "success": False,
+         "reason": "time limit", "steps": 200},
+    ],
+    "part19_live_layouts_note": ("the four episodes of Part 19's live check (task k on layout 2**31 + 19100 + k), as "
+                                 "evaluate_vla ran them on the CPU: 1 of 4. The same four outcomes come out with TF32 "
+                                 "rounding in the stem's convolutions 2-4 (the GPU's arithmetic, evaluation_device) "
+                                 "and in all four, so they are not near-ties"),
+    "hardest_layouts": {"seeds": [2147502749, 2147502750, 2147502751], "failures": 6, "episodes": 12,
+                        "failures_on_the_other_17_layouts": 7, "episodes_on_the_other_17_layouts": 68},
+    "one_or_fewer_of_four": {"at_the_stored_rate": 0.0037, "stored_rate": 0.9,
+                             "at_the_pooled_rate": 0.01016433738425927, "pooled_rate": 0.8583333333333333,
+                             "assumes": "independent episodes of one success rate"},
+    "note": ("the same weights succeed on 0.91, 0.825 and 0.84 of three 80-episode samples of layouts: its rate "
+             "depends on which layouts it meets, and the stored 0.900 is the highest of the three. Part 19's four "
+             "live layouts include three of the hardest of their range"),
+    "source": (f"cpu_reevaluation and {_CPU_SESSION}/scratch/cpu-eval/tokens_cpu_p19.json, tokens_gpulike_p19.json "
+               "(sha256 8109a4e66dccfe5b51e4c800837b7c60de698344d89004d939443fc5c5409f3b; --tf32-convs 2,3,4) and "
+               "tokens_tf32_p19.json (sha256 8190afe6037b3fd7b2a1af701a45512af1d9f0c8bffb4d082a8ecf4b481c9d63; "
+               f"--tf32), written by eval_cpu.py as part19_live's source says; report {_CPU_REPORT}"),
+}
+_CPU_CHECK_KEYS = {"tinyvla_flow": ["evaluation_device", "cpu_reevaluation"],
+                   "tinyvla_tokens": ["evaluation_device", "cpu_reevaluation", "layout_dependence"]}
+
+
+def _cpu_check_added(name, file_sha256_before, weights_fingerprint):
+    """Which keys the CPU session added to a shipped file, and the weights and file it added them to."""
+    return {"by": ("the CPU session in the worktree agent-aaf1d6dfff0cb8029 (2026-11-01), through `python "
+                   f"tools/train/nb5.py {name} --record`"),
+            "ruling": "the controller's note: Part 19 prints what a file holds (accepted report, no TF32 change)",
+            "keys": _CPU_CHECK_KEYS[name], "file_sha256_before": file_sha256_before,
+            "weights_fingerprint": weights_fingerprint,
+            "note": ("added after a CPU re-evaluation of the shipped weights; the weights, the config and every "
+                     "earlier metric are unchanged")}
+
+
 TINYVLA_RECORDED = {
     "tinyvla_flow": {
         "development_ablations": {
@@ -1107,6 +1335,10 @@ TINYVLA_RECORDED = {
             "weights_fingerprint": "0ea0cb33a885a43d3672b666d1ba3abc865c0e8f6339a48af993c8fc9d327c9f",
             "note": _ADDED_NOTE,
         },
+        "evaluation_device": _EVALUATION_DEVICE, "cpu_reevaluation": _CPU_REEVALUATION["tinyvla_flow"],
+        "cpu_check_added": _cpu_check_added(
+            "tinyvla_flow", "93386d672cf568e77d7caad0ebf9948452811aed85f81fad1eac96497434c10d",
+            "0ea0cb33a885a43d3672b666d1ba3abc865c0e8f6339a48af993c8fc9d327c9f"),
     },
     "tinyvla_tokens": {
         "bar_ruling": {
@@ -1283,6 +1515,11 @@ TINYVLA_RECORDED = {
             "weights_fingerprint": "4fcc79b5c976c9be5f59d1be2dd86c14d3e32c642dc23bda9a558d1f15433256",
             "note": _ADDED_NOTE,
         },
+        "evaluation_device": _EVALUATION_DEVICE, "cpu_reevaluation": _CPU_REEVALUATION["tinyvla_tokens"],
+        "layout_dependence": _LAYOUT_DEPENDENCE,
+        "cpu_check_added": _cpu_check_added(
+            "tinyvla_tokens", "205242cdc8c470f405acc9d87d75a61e83948aefa2778540bc211781c1780a84",
+            "4fcc79b5c976c9be5f59d1be2dd86c14d3e32c642dc23bda9a558d1f15433256"),
     },
 }
 
@@ -1301,6 +1538,15 @@ RECORDED_SOURCES = {
                           "model file: its source",
     "metrics_added": "which keys the GPU session's add_metrics.py added to the shipped file, and the fingerprint of "
                      "the weights it added them to",
+    "evaluation_device": "where the shipped file's success rates and attention were evaluated (the build machine's "
+                         "GPU) and its float32 settings (cuDNN's TF32 on by default), from the code and the CPU "
+                         "session's attention fingerprint",
+    "cpu_reevaluation": "the shipped weights evaluated on the CPU with the stored numbers' protocol, on the final and "
+                        "the development seeds, against the stored rates; each block's source",
+    "layout_dependence": "the token head's training-task rate on the CPU on three ranges of layouts (final, "
+                         "development, Part 19's live check) and Part 19's four live episodes; each block's source",
+    "cpu_check_added": "which keys the CPU session added to the shipped file, and the fingerprint of the weights it "
+                       "added them to",
 }
 
 # ------------------------------------------------------------------------------------------------------ registry

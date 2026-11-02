@@ -617,18 +617,75 @@ def test_nb5_each_entrys_defaults_are_the_settings_of_its_shipped_file():
 # ---- the recorded values of the two TinyVLA files
 
 @pytest.mark.parametrize("name", TINYVLA)
-def test_nb5_the_recorded_values_are_the_metrics_the_gpu_session_added_key_for_key(name):
+def test_nb5_the_recorded_values_are_the_metrics_the_gpu_and_cpu_sessions_added_key_for_key(name):
     entry = REGISTRY5[name]
     checkpoint = torch.load(hub.require(f"{name}.pt"), map_location="cpu", weights_only=True)
     metrics = checkpoint["metrics"]
-    added = [*metrics["metrics_added"]["keys"], "metrics_added"]
-    assert list(entry.recorded) == [k for k in metrics if k in added]  # all of them, in the file's order
+    gpu = [*metrics["metrics_added"]["keys"], "metrics_added"]  # the GPU session's keys, then the CPU session's
+    cpu = [*metrics["cpu_check_added"]["keys"], "cpu_check_added"]
+    assert list(entry.recorded) == [k for k in metrics if k in gpu] + [k for k in metrics if k in cpu]
+    assert list(metrics)[-len(cpu):] == [k for k in metrics if k in cpu]  # added last, after every earlier key
+    assert cpu == nb5._CPU_CHECK_KEYS[name] + ["cpu_check_added"] and not set(gpu) & set(cpu)
     for key, value in entry.recorded.items():
         assert hub.plain(value) == metrics[key], key
         assert key in nb5.RECORDED_SOURCES  # where each comes from, printed beside it
-    # the weights the recorded statements about "this model" describe are the shipped file's
-    assert nb5.weights_fingerprint(checkpoint["state_dict"]) == entry.recorded["metrics_added"]["weights_fingerprint"]
+    # the weights the recorded statements about "this model" describe are the shipped file's, for both sessions
+    fingerprint = nb5.weights_fingerprint(checkpoint["state_dict"])
+    assert fingerprint == entry.recorded["metrics_added"]["weights_fingerprint"]
+    assert fingerprint == entry.recorded["cpu_check_added"]["weights_fingerprint"]
     assert not REGISTRY5["latent_cartpole"].recorded and not REGISTRY5["walker_track"].recorded
+
+
+@pytest.mark.parametrize("name", TINYVLA)
+def test_nb5_the_cpu_reevaluation_agrees_with_the_stored_rates_and_says_where_they_were_measured(name):
+    _, m = nb5.read_file(hub.require(f"{name}.pt"))
+    # the stored rates were evaluated on the GPU that trained the model, with cuDNN's TF32 on (PyTorch's default)
+    device = m["evaluation_device"]
+    assert device["device"] == m["device"] == "cuda" and device["float32"]["cudnn_allow_tf32"] is True
+    assert device["float32"]["cuda_matmul_allow_tf32"] is False and device["tf32_convolutions"] == [2, 3, 4]
+    cpu = m["cpu_reevaluation"]
+    assert (cpu["device"], cpu["threads"], cpu["workers"], cpu["deterministic"]) == ("cpu", 4, 1, True)
+    run = {"tinyvla_flow": "nb5_flow_dev_expert_s1", "tinyvla_tokens": "nb5_tokens_dev_expert_s1"}[name]
+    for seeds, stored in (("final_seeds", m), ("development_seeds", m["development_ablations"]["runs"][run])):
+        block = cpu[seeds]
+        assert block["eval_seed"] == stored["eval_seed"] and block["episodes_per_task"] == 20
+        assert list(block["per_task"]) == list(stored["per_task"])
+        n = block["episodes_per_task"]
+        counts = {t: (round(block["per_task"][t] * n), round(stored["per_task"][t] * n)) for t in block["per_task"]}
+        differ = {t: {"cpu_successes": c, "stored_successes": s, "episodes": n} for t, (c, s) in counts.items()
+                  if c != s}
+        assert differ == block["tasks_that_differ"]
+        assert sum(abs(c - s) for c, s in counts.values()) <= 1  # within one episode of the stored GPU rates
+        training = [t for i, t in enumerate(block["per_task"]) if i not in (1, 4)]  # the second and fifth held out
+        assert block["success"] == pytest.approx(sum(block["per_task"][t] for t in training) / len(training))
+    if name == "tinyvla_flow":
+        assert cpu["final_seeds"]["per_task"] == m["per_task"] and "layout_dependence" not in m
+        return
+    # the token head: one red -> yellow episode differs; the GPU-like arithmetic gives the stored rates exactly
+    assert list(cpu["final_seeds"]["tasks_that_differ"]) == ["put the red cube in the yellow zone"]
+    assert cpu["final_seeds"]["gpu_like"]["per_task"] == m["per_task"]
+    assert (cpu["final_seeds"]["success"], m["success"]) == (0.9125, 0.9)
+    layouts = m["layout_dependence"]
+    ranges = layouts["ranges"]
+    for kind, seeds in (("final", "final_seeds"), ("development", "development_seeds")):
+        assert ranges[kind]["per_task"] == {t: r for t, r in cpu[seeds]["per_task"].items()
+                                            if t in ranges[kind]["per_task"]}
+    for r in ranges.values():
+        assert len(r["per_task"]) == 4 and r["episodes"] == 80
+        assert r["successes"] == round(sum(r["per_task"].values()) * 20) and r["success"] == r["successes"] / 80
+        assert r["seed_last"] - r["seed_first"] == 19
+    assert ranges["final"]["seed_first"] == vla5.EVAL_SEED_BASE  # episode k of eval seed s: 2**31 + 1000 s + k
+    assert ranges["development"]["seed_first"] == vla5.EVAL_SEED_BASE + 1000
+    assert ranges["part19_live"]["seed_first"] == vla5.EVAL_SEED_BASE + 19100
+    pooled = layouts["pooled"]
+    assert pooled["successes"] == sum(r["successes"] for r in ranges.values()) == 206
+    assert pooled["episodes"] == 240 and pooled["success"] == 206 / 240
+    live = layouts["part19_live_layouts"]
+    assert [e["seed"] for e in live] == [vla5.EVAL_SEED_BASE + 19100 + k for k in range(4)]
+    assert [e["instruction"] for e in live] == [t for i, t in enumerate(m["per_task"]) if i not in (1, 4)]
+    assert sum(e["success"] for e in live) == 1
+    for rate, key in ((m["success"], "at_the_stored_rate"), (pooled["success"], "at_the_pooled_rate")):
+        assert layouts["one_or_fewer_of_four"][key] == pytest.approx((1 - rate) ** 4 + 4 * rate * (1 - rate) ** 3)
 
 
 def test_nb5_record_on_the_shipped_files_changes_nothing(tmp_path, capsys):
