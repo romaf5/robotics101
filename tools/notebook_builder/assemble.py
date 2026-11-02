@@ -1,5 +1,8 @@
 """Assemble a notebook from its section modules.
-Usage: python assemble.py N [--solutions] [--out PATH]"""
+Usage: python assemble.py N [--practice] [--solutions] [--out PATH]
+
+--practice builds the notebook's practice companion, 0N_<name>_practice.ipynb, from the files
+practice/nbN/p*.py (in the order of their names); --solutions fills in the reference solutions of either."""
 import argparse, base64, copy, importlib, pathlib, sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -22,9 +25,32 @@ NOTEBOOKS = {
                                   "nb5.sec21_humanoids", "nb5.sec22_map"]),
 }
 
+PRACTICE = pathlib.Path(__file__).resolve().parent / "practice"
 
-def build(n, out=None, solutions=False):
-    filename, sections = NOTEBOOKS[n]
+
+def practice_filename(n):
+    """The practice notebook of notebook n: 01_geometry.ipynb -> 01_geometry_practice.ipynb."""
+    return NOTEBOOKS[n][0].replace(".ipynb", "_practice.ipynb")
+
+
+def practice_sections(n):
+    """Module names of the sections of practice notebook n, practice/nbN/p*.py in the order of their file names
+    (empty while notebook n has no practice notebook)."""
+    return [f"practice.nb{n}.{p.stem}" for p in sorted((PRACTICE / f"nb{n}").glob("p*.py"))]
+
+
+def practice_notebooks():
+    """The notebooks that have a practice notebook."""
+    return [n for n in sorted(NOTEBOOKS) if practice_sections(n)]
+
+
+def build(n, out=None, solutions=False, practice=False):
+    if practice:
+        sections = practice_sections(n)
+        if not sections:
+            raise ValueError(f"no practice notebook for notebook {n} yet: {PRACTICE / f'nb{n}'} has no p*.py")
+    else:
+        sections = NOTEBOOKS[n][1]
     nb = nbformat.v4.new_notebook()
     nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
     nb.metadata["language_info"] = {"name": "python"}
@@ -50,11 +76,15 @@ def build(n, out=None, solutions=False):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("n", type=int, choices=sorted(NOTEBOOKS))
+    ap.add_argument("--practice", action="store_true", help="build the notebook's practice notebook of coding tasks")
     ap.add_argument("--solutions", action="store_true", help="fill in the reference solutions")
     ap.add_argument("--out", default=None, help="output path (default: the notebook's file in the repo root)")
     a = ap.parse_args()
-    out = pathlib.Path(a.out) if a.out else ROOT / NOTEBOOKS[a.n][0]
-    nb = build(a.n, out, solutions=a.solutions)
+    if a.practice and not practice_sections(a.n):
+        ap.error(f"notebook {a.n} has no practice notebook yet; these do: {practice_notebooks()}")
+    default = practice_filename(a.n) if a.practice else NOTEBOOKS[a.n][0]
+    out = pathlib.Path(a.out) if a.out else ROOT / default
+    nb = build(a.n, out, solutions=a.solutions, practice=a.practice)
     print(f"wrote {out} with {len(nb.cells)} cells")

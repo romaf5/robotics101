@@ -1,10 +1,14 @@
-"""Quiz and exercise framework (answers are hashed so you can't peek by accident)."""
+"""Quiz and exercise framework (answers are hashed so you can't peek by accident).
+
+The tasks of the practice notebooks also have progressive hints: hint(eid) prints the next one each time it is
+called, hint(eid, k) prints hint k, and after the last hint solution(eid) prints the reference solution."""
 import base64
 import hashlib
 
-__all__ = ["register_quiz", "quiz", "answer", "score", "register_exercise", "check", "solution"]
+__all__ = ["register_quiz", "quiz", "answer", "score", "register_exercise", "check", "solution", "register_hints",
+           "hint"]
 
-_QUIZ, _EX, _SCORE = {}, {}, {"correct": 0, "attempted": 0}
+_QUIZ, _EX, _SCORE, _HINTS = {}, {}, {"correct": 0, "attempted": 0}, {}
 
 
 def _dec(b64):
@@ -71,17 +75,22 @@ def register_exercise(eid, solution_b64):
 
 
 def check(eid, fn, tests):
-    """Run `tests(fn)` and report PASS, FAIL (assertion message), ERROR or not implemented."""
+    """Run `tests(fn)` and report PASS, FAIL (assertion message), ERROR or not implemented.  For a task with hints
+    (in a practice notebook), every report but a PASS also says how to ask for one."""
+    stuck = f"  (stuck? hint('{eid}'))" if eid in _HINTS else ""
     try:
         if fn is None:
             raise NotImplementedError
         tests(fn)
     except NotImplementedError:
-        print(f"[{eid}] not implemented yet. Fill in the cell above (or run solution('{eid}')).")
+        if stuck:
+            print(f"[{eid}] not implemented yet. Fill in the cell above (stuck? hint('{eid}'), or solution('{eid}')).")
+        else:
+            print(f"[{eid}] not implemented yet. Fill in the cell above (or run solution('{eid}')).")
     except AssertionError as e:
-        print(f"[{eid}] FAIL: {e}")
+        print(f"[{eid}] FAIL: {e}{stuck}")
     except Exception as e:
-        print(f"[{eid}] ERROR: {type(e).__name__}: {e}")
+        print(f"[{eid}] ERROR: {type(e).__name__}: {e}{stuck}")
     else:
         print(f"[{eid}] PASS - all tests passed.")
 
@@ -91,3 +100,51 @@ def solution(eid):
     if _missing(eid, _EX, "exercise"):
         return
     print(_dec(_EX[eid]["sol"]))
+
+
+def register_hints(eid, hints_b64):
+    """Store the base64 hints of a practice task, from a nudge to a near-recipe.  Registering the same hints again
+    (the check cell that does it is re-run after every edit) keeps the learner's place in them."""
+    hints = list(hints_b64)
+    if eid in _HINTS and _HINTS[eid]["hints"] == hints:
+        return
+    _HINTS[eid] = dict(hints=hints, shown=0)
+
+
+def hint(eid, level=None):
+    """Print the next hint of task `eid` (one more on each call), or hint number `level`.  Bad input never raises."""
+    if eid not in _HINTS:
+        print(f"Run the check cell above first: the hints of task {eid!r} are not known yet in this session "
+              f"(a kernel restart forgets every cell that ran before it).")
+        return
+    h = _HINTS[eid]
+    n = len(h["hints"])
+    if level is None:
+        if h["shown"] >= n:
+            print(f"No more hints for {eid}: you have seen all {n}. hint('{eid}', 2) shows hint 2 again; "
+                  f"solution('{eid}') prints the reference solution.")
+            return
+        level = h["shown"] + 1
+    elif isinstance(level, bool) or not isinstance(level, int) or not 1 <= level <= n:
+        print(f"{eid} has {n} hints, numbered 1 to {n}: hint('{eid}') prints the next one, "
+              f"hint('{eid}', 1) the first.")
+        return
+    h["shown"] = max(h["shown"], level)
+    after = (f"That was the last hint; solution('{eid}') prints the reference solution." if level == n
+             else f"Run hint('{eid}') again for the next one.")
+    _show(f"Hint {level} of {n} for {eid}:\n\n{_dec(h['hints'][level - 1])}\n\n({after})")
+
+
+def _show(text):
+    """Markdown in a Jupyter kernel, where hints read like the notebook's own text (code in backticks, maths in
+    $...$); plain text anywhere else."""
+    try:
+        import IPython
+        from IPython import display
+        shell = IPython.get_ipython()
+        if shell is not None and "IPKernelApp" in shell.config:
+            display.display(display.Markdown(text))
+            return
+    except ImportError:
+        pass
+    print(text)

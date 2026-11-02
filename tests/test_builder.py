@@ -241,3 +241,97 @@ def test_quiz_shuffle_picks_another_order_and_the_default_order_is_unchanged():
     assert shown(quiz()) == shown(quiz(shuffle=0)) and len(quiz()) == 2
     assert len({shown(quiz(shuffle=n)) for n in range(6)}) > 2       # a way out when one letter is keyed too often
     assert len(common.quiz_cells("q.7", "2+2?", ["3", "4", "5", "6"], "B", "e")) == 2
+
+
+# ------------------------------------------------------------------------------------------- practice notebooks
+def _practice_task(**kw):
+    args = dict(tid="P1.3", title="A task", stars=2, kind="debug", task="Do the thing.",
+                starter="def f(x):\n    raise NotImplementedError",
+                tests="def _tests(f):\n    assert f(1) == 1, 'f(1) should be 1'",
+                hints=["first nudge", "nearly the recipe"],
+                solution="def f(x):\n    return x          # the key line, explained", fn_name="f")
+    args.update(kw)
+    return common.practice_cells(**args)
+
+
+def _call_args(source, name):
+    import ast
+    call = next(n for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Call) and getattr(n.func, "id", None) == name)
+    return [ast.literal_eval(a) for a in call.args]
+
+
+def test_practice_cells_are_statement_starter_check_and_help():
+    cells = _practice_task()
+    assert [c.cell_type for c in cells] == ["markdown", "code", "code", "code"]
+    statement, starter, check, help_cell = cells
+    assert "P1.3" in statement.source and "A task" in statement.source and "★★" in statement.source
+    assert "★★★" not in statement.source and "debug" in statement.source and "Do the thing." in statement.source
+    assert starter.source == "def f(x):\n    raise NotImplementedError"
+    assert base64.b64decode(starter.metadata["exercise_solution"]).decode().startswith("def f(x):\n    return x")
+    # The check cell: solution and hints encoded, tests visible, then the check itself.
+    tid, sol = _call_args(check.source, "register_exercise")
+    tid2, hints = _call_args(check.source, "register_hints")
+    assert tid == tid2 == "P1.3" and base64.b64decode(sol).decode().startswith("def f(x):")
+    assert [base64.b64decode(h).decode() for h in hints] == ["first nudge", "nearly the recipe"]
+    assert "def _tests(f):" in check.source and check.source.rstrip().endswith("check('P1.3', f, _tests)")
+    for text in ("first nudge", "nearly the recipe", "return x"):
+        assert text not in check.source and text not in help_cell.source
+    # The help cell runs nothing as built: every line is a comment that names the calls.
+    assert all(line.startswith("#") for line in help_cell.source.splitlines())
+    assert "hint('P1.3')" in help_cell.source and "solution('P1.3')" in help_cell.source
+    assert all(c.metadata["practice"]["task"] == "P1.3" for c in cells)
+    assert [c.metadata["practice"]["role"] for c in cells] == ["statement", "starter", "check", "help"]
+    assert cells[0].metadata["practice"]["stars"] == 2 and cells[0].metadata["practice"]["kind"] == "debug"
+
+
+@pytest.mark.parametrize("bad, match", [
+    (dict(stars=5), "stars"), (dict(stars=0), "stars"), (dict(kind="puzzle"), "kind"),
+    (dict(hints=["only one"]), "two or three hints"), (dict(hints=["a", "b", "c", "d"]), "two or three hints"),
+    (dict(starter="def f(x):\n    pass"), "NotImplementedError"),
+    (dict(solution="def g(x):\n    return x  # g"), "def f"),
+    (dict(solution="def f(x):\n    return x"), "comment"),
+    (dict(tests="def check_it(f):\n    pass"), "_tests"),
+    (dict(tid="1.3"), "id"),
+])
+def test_practice_cells_refuse_a_task_that_breaks_the_rules(bad, match):
+    with pytest.raises(ValueError, match=match):
+        _practice_task(**bad)
+
+
+def test_practice_task_ids_have_the_two_shapes():
+    for tid in ("P1.3", "P12.6", "M1.2"):
+        _practice_task(tid=tid)
+
+
+def test_practice_notebook_is_named_after_its_main_notebook():
+    assert assemble.practice_filename(1) == "01_geometry_practice.ipynb"
+    assert assemble.practice_filename(3) == "03_planning_and_estimation_practice.ipynb"
+    assert 1 in assemble.practice_notebooks()
+    assert all(name.startswith("practice.nb1.p") for name in assemble.practice_sections(1))
+    assert assemble.practice_sections(1) == sorted(assemble.practice_sections(1))
+
+
+def test_build_practice_swaps_starters_only_in_the_solutions_variant(monkeypatch, tmp_path):
+    task = _practice_task()
+    _fake_section(monkeypatch, "practice.nb99.p01_fake", 1, task)
+    monkeypatch.setitem(assemble.NOTEBOOKS, 99, ("99_fake.ipynb", []))
+    monkeypatch.setattr(assemble, "practice_sections", lambda n: ["practice.nb99.p01_fake"] if n == 99 else [])
+    plain = assemble.build(99, practice=True)
+    assert plain.cells[1].source == "def f(x):\n    raise NotImplementedError"
+    assert all("exercise_solution" not in c.metadata and c.metadata["part"] == 1 for c in plain.cells)
+    out = tmp_path / "p.ipynb"
+    sol = assemble.build(99, out=out, solutions=True, practice=True)
+    assert sol.cells[1].source.startswith("def f(x):\n    return x") and out.exists()
+    assert task[1].source.startswith("def f(x):\n    raise")              # module cells untouched
+    with pytest.raises(ValueError, match="no practice notebook"):
+        assemble.build(98, practice=True)
+
+
+def test_assemble_command_line_writes_the_practice_notebook(tmp_path):
+    out = tmp_path / "practice.ipynb"
+    r = subprocess.run([sys.executable, str(REPO / "tools/notebook_builder/assemble.py"), "1", "--practice",
+                        "--out", str(out)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    nb = nbformat.read(str(out), as_version=4)
+    assert any(c.metadata.get("practice", {}).get("role") == "starter" for c in nb.cells)
+    assert f"wrote {out} with {len(nb.cells)} cells" in r.stdout

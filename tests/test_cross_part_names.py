@@ -413,3 +413,18 @@ def test_no_cell_reads_a_name_that_another_part_or_a_later_cell_of_its_part_bind
     assert not found, (f"notebook {n}: {len(found)} cells read a module-level name that another Part, or a later cell "
                        "of their own Part, binds to another object:\n"
                        + _describe(cells, found).replace("rebound in", "also bound in"))
+
+
+@pytest.mark.parametrize("n", assemble.practice_notebooks())
+def test_no_cell_of_a_practice_notebook_reads_a_name_that_another_cell_binds(n):
+    # A learner jumps between the tasks of a practice notebook and re-runs them in any order: the stricter rule.
+    # Its mini-projects are tagged "M" and come after the Parts: number them after the last Part.
+    cells = assemble.build(n, practice=True).cells
+    last = max(c.metadata["part"] for c in cells if isinstance(c.metadata.get("part"), int))
+    for c in cells:
+        if c.metadata.get("part") is not None and not isinstance(c.metadata["part"], int):
+            c.metadata["part"] = last + 1
+    found = collisions(cells) + hazards(cells)
+    assert not found, (f"practice notebook {n}: {len(found)} cells read a module-level name that another Part, or a "
+                       "later cell of their own Part, binds to another object:\n"
+                       + _describe(cells, found).replace("rebound in", "also bound in"))

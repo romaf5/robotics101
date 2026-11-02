@@ -17,3 +17,30 @@ python tools/notebook_builder/run_nb.py 01_geometry.ipynb 01_geometry.ipynb --fa
 ```
 
 `run_nb.py` exits with status 1 if any cell raised, after writing the executed notebook.
+
+## Practice notebooks
+
+`assemble.py N --practice` builds `0N_<name>_practice.ipynb` from `practice/nbN/p*.py`, in the order of the file
+names: a setup section (`PART = None`), one file per Part (`PART = P`) and one for the mini-projects
+(`PART = "M"`). Every task is the four cells of `practice_cells(tid, title, stars, kind, task, starter, tests,
+hints, solution, fn_name)` in `common.py`: the statement (id `P<part>.<k>` or `M<project>.<step>`, ★ to ★★★★, and a
+kind from `PRACTICE_KINDS`), a starter that raises `NotImplementedError`, a check cell (the tests in plain sight,
+then the solution and two or three hints base64-encoded, registered with `register_exercise` and
+`register_hints`), and a commented help cell with `hint(tid)` and `solution(tid)`. `practice_cells` refuses a task
+that breaks those rules. `--solutions` fills in the reference solutions, as for a main notebook.
+
+```bash
+python tools/notebook_builder/assemble.py 1 --practice                                   # 01_geometry_practice.ipynb
+python tools/notebook_builder/assemble.py 1 --practice --solutions --out scratch/p1.sol.ipynb   # every task solved
+```
+
+`tests/test_practice.py` checks every practice notebook: two or three hints and a solution per task, unique ids,
+five or six tasks per Part from ★ to ★★★ of at least three kinds, a reminder at the start of each Part, no hint
+and no line of a solution readable in plain text (in the build or in the committed notebook), and that the
+committed notebook is the learner variant, executed. `tests/test_notebooks.py` (slow) executes both variants.
+
+Writing tasks: test values and properties, never a formula of the answer. Where a named-mistake guard needs the
+answer a mistake gives, hard-code that number (worked out offline) instead of writing the wrong formula, which
+would be one sign away from the right one. Run each task's tests against several wrong solutions before trusting
+their messages, and wrap calls of the learner's function so that its `NotImplementedError` is re-raised: `check`
+needs it to report "not implemented yet".

@@ -61,6 +61,57 @@ def exercise_cells(eid, task, starter, tests, solution, fn_name):
     return [md(task), starter_cell, code(check_src)]
 
 
+PRACTICE_KINDS = ("implement", "debug", "extend", "derive and verify", "measure")
+PRACTICE_LEVELS = {1: "warm-up", 2: "standard", 3: "hard", 4: "mini-project"}
+
+
+def practice_cells(tid, title, stars, kind, task, starter, tests, hints, solution, fn_name):
+    """The four cells of a task of a practice notebook: its statement (id, title, difficulty, kind), a starter that
+    raises NotImplementedError, a check cell (the tests visible, the solution and the hints base64-encoded, then
+    check) and a help cell whose commented lines ask for the next hint or for the solution.
+
+    tid is P<part>.<k> for a task of a Part and M<project>.<step> for a step of a mini-project; stars 1 to 4 (warm-up,
+    standard, hard, mini-project); kind one of PRACTICE_KINDS; two or three hints, from a nudge to a near-recipe; a
+    solution that defines fn_name and explains its key line in a comment.  A task that breaks one of these rules is
+    refused with a ValueError, so that a practice notebook cannot be built from it."""
+    import re
+    if not re.fullmatch(r"[PM]\d+\.\d+", tid):
+        raise ValueError(f"task id {tid!r}: use P<part>.<k> for a Part's task or M<project>.<step> for a mini-project")
+    if stars not in PRACTICE_LEVELS:
+        raise ValueError(f"task {tid}: stars must be 1 to 4, got {stars!r}")
+    if kind not in PRACTICE_KINDS:
+        raise ValueError(f"task {tid}: kind must be one of {PRACTICE_KINDS}, got {kind!r}")
+    if not 2 <= len(hints) <= 3:
+        raise ValueError(f"task {tid}: give two or three hints, from a nudge to a near-recipe (got {len(hints)})")
+    if "raise NotImplementedError" not in starter:
+        raise ValueError(f"task {tid}: the starter must raise NotImplementedError until the learner fills it in")
+    for name, source in (("starter", starter), ("solution", solution)):
+        if not re.search(rf"^def {re.escape(fn_name)}\(", _clean(source), re.M):
+            raise ValueError(f"task {tid}: the {name} must define def {fn_name}(...)")
+    if not any(line.strip().startswith("#") or "  # " in line for line in _clean(solution).splitlines()):
+        raise ValueError(f"task {tid}: the solution must explain its key line in a comment")
+    if not re.search(r"^def _tests\(", _clean(tests), re.M):
+        raise ValueError(f"task {tid}: the tests must be a function named _tests")
+    meta = lambda role: {"task": tid, "stars": stars, "kind": kind, "role": role}
+
+    statement = md(f"### {tid} · {title}\n\n**{'★' * stars}** {PRACTICE_LEVELS[stars]} · *{kind}*\n\n{_clean(task)}")
+    starter_cell = code(starter)
+    starter_cell.metadata["exercise_solution"] = _b64(solution)
+    check_cell = code(
+        f"register_exercise({tid!r}, {_b64(solution)!r})\n"
+        f"register_hints({tid!r}, {[_b64(h) for h in hints]!r})\n\n"
+        f"{_clean(tests)}\n\n"
+        f"check({tid!r}, {fn_name}, _tests)")
+    help_cell = code(
+        f"# Stuck? Uncomment one line and run this cell; it changes nothing else.\n"
+        f"# hint({tid!r})        # the next of {len(hints)} hints, one more each run; hint({tid!r}, 1) shows hint 1 again\n"
+        f"# solution({tid!r})    # the reference solution, with its key line explained")
+    cells = [statement, starter_cell, check_cell, help_cell]
+    for cell, role in zip(cells, ("statement", "starter", "check", "help")):
+        cell.metadata["practice"] = meta(role)
+    return cells
+
+
 def src(module, *names):
     """Code cell holding the source of r101.<module>.<name>, exactly as the package defines it."""
     mod = importlib.import_module(f"r101.{module}")

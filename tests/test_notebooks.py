@@ -83,6 +83,67 @@ def test_notebook_runs_clean_in_fast_mode_on_cpu(n, solutions, tmp_path):
     _assert_every_exercise_checked(nbformat.read(str(dst), as_version=4), *_exercises_in_sections(n), solutions)
 
 
+# ------------------------------------------------------------------------------------------- practice notebooks
+def _practice_checks(nb):
+    """The check cell of each task of a practice notebook (common.practice_cells tags it), one per task."""
+    return [c for c in nb.cells if c.metadata.get("practice", {}).get("role") == "check"]
+
+
+def _tasks_in_practice_sections(n):
+    """The number of tasks of practice notebook n, counted in its section modules (one starter cell per task)."""
+    return sum(c.metadata.get("practice", {}).get("role") == "starter"
+               for name in assemble.practice_sections(n) for c in importlib.import_module(name).CELLS)
+
+
+def _assert_every_task_reported(nb, n_tasks, solutions):
+    """Every task's check printed PASS (solutions variant) or "not implemented yet" (learner variant)."""
+    checks = _practice_checks(nb)
+    assert n_tasks >= 1, "a practice notebook has at least one task"
+    assert len(checks) == n_tasks, f"found {len(checks)} task check cells for {n_tasks} tasks"
+    want = "PASS - all tests passed" if solutions else "not implemented yet"
+    off = [(c.metadata["practice"]["task"], _text(c)[-300:]) for c in checks if want not in _text(c)]
+    assert not off, f"{len(off)} of {len(checks)} tasks did not print {want!r}: {off}"
+
+
+def _fake_practice(outputs):
+    nb = nbformat.v4.new_notebook()
+    for i, out in enumerate(outputs):
+        cell = nbformat.v4.new_code_cell(f"check('P1.{i}', f, _tests)")
+        cell.metadata["practice"] = {"task": f"P1.{i}", "role": "check"}
+        cell.outputs = [nbformat.v4.new_output("stream", name="stdout", text=out)]
+        nb.cells.append(cell)
+    return nb
+
+
+def test_the_practice_check_cannot_pass_vacuously():
+    passing, todo = "[P1.0] PASS - all tests passed.\n", "[P1.1] not implemented yet. Fill in the cell above.\n"
+    _assert_every_task_reported(_fake_practice([passing, passing]), 2, solutions=True)
+    _assert_every_task_reported(_fake_practice([todo, todo]), 2, solutions=False)
+    with pytest.raises(AssertionError, match="found 1 task check cells for 2 tasks"):
+        _assert_every_task_reported(_fake_practice([passing]), 2, solutions=True)
+    with pytest.raises(AssertionError, match="1 of 2 tasks did not print 'PASS"):
+        _assert_every_task_reported(_fake_practice([passing, "[P1.1] FAIL: no\n"]), 2, solutions=True)
+    with pytest.raises(AssertionError, match="1 of 2 tasks did not print 'not implemented yet'"):
+        _assert_every_task_reported(_fake_practice([todo, "[P1.1] ERROR: NameError\n"]), 2, solutions=False)
+    with pytest.raises(AssertionError, match="at least one task"):
+        _assert_every_task_reported(_fake_practice([]), 0, solutions=False)
+    assert all(_tasks_in_practice_sections(n) == len(_practice_checks(assemble.build(n, practice=True)))
+               for n in assemble.practice_notebooks())
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("n", assemble.practice_notebooks())
+@pytest.mark.parametrize("solutions", [False, True])
+def test_practice_notebook_runs_clean_in_fast_mode_on_cpu(n, solutions, tmp_path):
+    # The solutions variant passes every task; the learner variant, as committed, reports every task not implemented.
+    src, dst = tmp_path / "practice.ipynb", tmp_path / "out.ipynb"
+    assemble.build(n, out=str(src), solutions=solutions, practice=True)
+    r = subprocess.run([sys.executable, str(assemble.ROOT / "tools/notebook_builder/run_nb.py"), str(src), str(dst),
+                        "--fast", "--device", "cpu"], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]
+    _assert_every_task_reported(nbformat.read(str(dst), as_version=4), _tasks_in_practice_sections(n), solutions)
+
+
 def _rerun_notebook(n, parts, fast=False):
     """Notebook n run top to bottom on the CPU, then every code cell of `parts` re-run alone, in the namespace Run All
     left (restored before every cell).  Returns (all cells, [(index of the cell re-run, its executed copy)])."""
