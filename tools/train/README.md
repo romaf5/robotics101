@@ -205,20 +205,36 @@ the new file at once (a `.npz` is loaded in full through `hub.load_demos`); add 
 
 Same machine and PyTorch, CPU, **2 threads** (the registry's default; every file stores its thread count in
 `threads`), the machine shared and loaded (load average 15-60 during these runs), at most four of these jobs at a
-time (three in fix round 2). **What a rebuild reproduces:** on this machine, with this PyTorch build and 2 threads,
-`python tools/train/nb4.py <entry>` reproduces the shipped file: the same weights bit for bit and every stored value
-except the times (checked by a hash over every tensor and a comparison of every stored value, for every imitation
-file it was run on in the two fix rounds). On another machine or library build (a MacBook, another PyTorch) the
-weights differ in their late digits and the metrics by about the evaluation noise and the spread over seeds given
-below; that is what the thresholds are for. "Train" is the training call alone (wall / CPU seconds); "total" adds
-the evaluations stored in the file. **The times in the tables are those stored in the shipped files**
-(`train_wall_seconds`, `train_cpu_seconds`, `wall_seconds`, `cpu_seconds`, with `threads`): for `reach_bc`,
-`reach_act`, `reach_diffusion` and `reach_flow` from fix round 1's rebuild at load 30-46; for `reach_chunk` and the
-seven pick-and-place files from fix round 2's at load 33-47 (`pick_act` and `reach_chunk` at lowered priority,
-`nice -n 10`, beside two other long training runs). The seed runs' times (the earlier ones) are in the stage-B
-report and fall within ±30 % of these, run to run, on this loaded machine. Every file also stores its network's
-size (`n_parameters`) and the gradient steps that trained it (`gradient_steps`), and so does every control trained
-inside an entry.
+time (three in fix rounds 2 and 3). **What a rebuild reproduces:** on this machine, with this PyTorch build and 2
+threads, `python tools/train/nb4.py <entry>` reproduces the shipped file: the same weights bit for bit and every
+stored value except the times (checked by a hash over every tensor and a comparison of every stored value, for
+every imitation file it was run on in the three fix rounds). On another machine or library build (a MacBook,
+another PyTorch) the weights differ in their late digits and the metrics by about the evaluation noise and the
+spread over seeds given below; that is what the thresholds are for.
+
+**Build order.** Some entries read another entry's file (the one this run wrote into `--out` if there is one, else
+the shipped one in `checkpoints/`): `pick_bc_300` reads `pick_bc_20.pt` (a relative threshold); `pick_act`,
+`pick_diffusion` and `pick_flow` read `pick_bc_300.pt` (a relative threshold and the `bc_300` comparison);
+`pick_size_control` reads `pick_bc_curve.pt` (its small column); `pick_flow` reads `pick_size_control.pt` (it copies
+`wide_cloning` from it, and refuses a `--fast` one in a full build). The registry's order, which `nb4.py all`
+follows, builds every file after the files it reads. Rebuild `pick_bc_curve`, `pick_size_control` and `pick_flow`
+together and in that order: the size control's small column is the curve's eight networks at 300 demonstrations,
+and `pick_flow.pt` holds a copy of the size control, so rebuilding one of them alone leaves the three files
+disagreeing (a test checks that they agree).
+
+"Train" is the training call alone (wall / CPU seconds); "total" adds the evaluations stored in the file. **The
+times in the tables are those stored in the shipped files** (`train_wall_seconds`, `train_cpu_seconds`,
+`wall_seconds`, `cpu_seconds`, with `threads`): for `reach_bc`, `reach_diffusion` and `reach_flow` from fix round
+1's rebuild at load 30-46; for `reach_chunk`, `pick_bc_20` and `pick_diffusion` from fix round 2's at load 33-47
+(`reach_chunk` at lowered priority, `nice -n 10`, beside two other long training runs); for `reach_act`,
+`pick_bc_300`, `pick_bc_curve`, `pick_dagger` and `pick_act` from fix round 3's (2026-10-12, three such jobs at a
+time at `nice -n 10`, beside other work; the load was not recorded); for `pick_size_control` and `pick_flow` from
+fix round 3's after a host reboot (2026-11-01, one job at a time at `nice -n 10`, load 17-52). The same training
+takes different times run to run on this shared machine: the seed runs' times (the earlier ones, in the stage-B
+report) fall within ±30 % of the rebuilds of fix rounds 1 and 2, and fix round 3's first rebuild took 1.2 to 2.1
+times as long to train the same networks as the rebuild before it (fix round 1's for `reach_act`, fix round 2's
+for the others). Every file also stores its network's size (`n_parameters`) and the gradient steps that trained
+it (`gradient_steps`), and so does every control trained inside an entry.
 
 **Evaluation.** Every policy is evaluated on the same episodes, apart from the demonstrations': on the reaching
 task 100 episodes of `rollout(policy, 100, seed=12345)`; on pick-and-place 100 layouts `eval_seeds(100, 12345)` (all
@@ -242,34 +258,45 @@ long), which a bound ten points lower (−0.03) would not, and a bound with ten 
 rebuilds. Its price, measured on the shipped run: the drop's episode noise is 0.056 (standard error, paired over
 the 100 layouts; `metrics["parked_drop_noise"]`), so a rebuild whose true drop is the shipped seed's is refused
 about one time in ten (0.10, normal approximation) by episode noise alone; a rebuild that lands nearer the other
-seeds (+0.16, +0.17) is refused far less often (0.002 and 0.001 with the same standard error).
+seeds (+0.16, +0.17) is refused far less often (0.002 and 0.001 with the same standard error). `pick_size_control`
+measures a control over eight seeds, so its one threshold is on the eight-seed mean: the wide network's mean stall
+rate ≥ 0.1, the direction the lesson states (a regressor of the flow policy's size, trained by cloning's recipe,
+still stalls: size does not reliably remove the stall). It has 15 points to spare from the measured 0.25, about 2.7
+standard errors of that mean (0.055 over the eight seeds), so an honest rebuild elsewhere, in effect eight other
+seeds, is refused about one time in 300 (normal approximation).
 
 | Entry | Output | Metric (first one picks the seed) | Brief's threshold | Held? | Registry threshold | Measured, shipped seed | Seed | Parameters | Gradient steps | Train wall / CPU s (the file's, 2 threads) | Total wall / CPU s (the file's) |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `reach_bc` | `reach_bc.pt` | single-step cloning: success; sides | ≥ 0.9 | held | success ≥ 0.9 | 1.00 (left 0.45, right 0.55) | 1 | 67,586 | 1,920 | 9 / 17 | 11 / 18 |
 | `reach_chunk` | `reach_chunk.pt` | ChunkMLP, 16 of 16: success (an upper bound); trained on one side | ≤ 0.4 | held | success ≤ 0.4; one-sided ≥ 0.85 | 0.01 (collides 0.99); one-sided 1.00 | 0 | 75,296 | 3,200 | 14 / 27 | 82 / 156 (seven models) |
-| `reach_act` | `reach_act.pt` | ACT, β 0.01, z sampled per chunk, 16 of 16: success; rarer side; collapsed control | ≥ 0.85, both sides ≥ 0.2 | 0.85 held but 7 points under seed 0 | success ≥ 0.8; rarer side ≥ 0.2; collapsed collides ≥ 0.8 | 0.95 (left 0.48, right 0.47); collapsed collides 0.99 | 2 | 62,786 | 1,280 | 158 / 313 | 320 / 634 (two models) |
+| `reach_act` | `reach_act.pt` | ACT, β 0.01, z sampled per chunk, 16 of 16: success; rarer side; collapsed control | ≥ 0.85, both sides ≥ 0.2 | 0.85 held but 7 points under seed 0 | success ≥ 0.8; rarer side ≥ 0.2; collapsed collides ≥ 0.8 | 0.95 (left 0.48, right 0.47); collapsed collides 0.99 | 2 | 62,786 | 1,280 | 185 / 317 | 434 / 691 (two models) |
 | `reach_diffusion` | `reach_diffusion.pt` | DDPM-100, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.64, right 0.36) | 1 | 891,680 (256 wide) | 3,000 | 104 / 202 | 210 / 296 |
 | `reach_flow` | `reach_flow.pt` | flow, 10 Euler steps, 16 of 16: success; rarer side | ≥ 0.85, both ≥ 0.2 | held | success ≥ 0.85; rarer side ≥ 0.2 | 1.00 (left 0.40, right 0.60) | 0 | 232,864 (128 wide) | 2,000 | 41 / 63 | 57 / 78 |
 | `pick_bc_20` | `pick_bc_20.pt` | cloning from 20 demonstrations: success (an upper bound) | (only relative, below) | — | success ≤ 0.15 | 0.01 | 2 | 72,452 | 7,998 | 30 / 57 | 207 / 233 |
-| `pick_bc_300` | `pick_bc_300.pt` | cloning from 300: success; relative to `pick_bc_20`; with the expert's motion | ≥ `bc_20` + 0.15 | held | success ≥ 0.6; ≥ `bc_20` + 0.15; expert motion ≥ 0.85 | 0.77; expert motion 1.00; stall push on 200 layouts (no threshold): low stalls 26, of which 21 succeed pushed 10 mm down | 2 | 72,452 | 8,019 | 31 / 48 | 221 / 217 (with the stall push) |
-| `pick_bc_curve` | `pick_bc_curve.pt` | cloning against demonstrations (10-300), seeds 0-2: mean success at 300 minus at 20 | (the curve is new) | — | gain ≥ 0.15 | 0.78 (0.79 − 0.01); at 300 on eight seeds: success 0.72-0.94 (mean 0.82) | 0 (seeds 0, 1, 2; at 300 also 3-7) | 72,452 each | 7,994-8,019 each | 15 × 20-32 / 34-50; the 5 more at 300: 28-51 wall | 1503 / 1746 |
-| `pick_dagger` | `pick_dagger.pt` | DAgger from 20 against matched cloning: gain in passing over the cube; drop in parking | `dagger` ≥ `bc_20` + 0.15 (success) | **false as measured** (0.02 against 0.00) | above gain ≥ 0.2; parked drop ≥ 0 (the stated exception to the rule above: no points to spare; refuses an honest rebuild near the shipped seed about one time in ten) | above gain +0.44 (seeds: +0.35 to +0.62); parked drop +0.07 (seeds: +0.07 to +0.17); success 0.02 | 2 | 72,452 | 6,600 (final network; 17,700 over its five rounds) | 391 / 416 (with dagger's own evaluations) | 533 / 555 |
-| `pick_act` | `pick_act.pt` | ACT (β 0.01, d_model 64, 30 epochs), z sampled per chunk, 8 of 16: success | ≥ `bc_300` − 0.05, one of three ≥ 0.8 | held | success ≥ `bc_300` − 0.05 (0.72); ≥ 0.8 | 0.94 (`bc_300`: 0.77); stalled 0.00 | 0 | 242,660 | 2,430 | 608 / 931 | 1853 / 2991 (three models) |
+| `pick_bc_300` | `pick_bc_300.pt` | cloning from 300: success; relative to `pick_bc_20`; with the expert's motion | ≥ `bc_20` + 0.15 | held | success ≥ 0.6; ≥ `bc_20` + 0.15; expert motion ≥ 0.85 | 0.77; expert motion 1.00; stall push on 200 layouts (no threshold): low stalls 26, of which 21 succeed pushed 10 mm down | 2 | 72,452 | 8,019 | 44 / 66 | 281 / 261 (with the stall push) |
+| `pick_bc_curve` | `pick_bc_curve.pt` | cloning against demonstrations (10-300), seeds 0-2: mean success at 300 minus at 20 | (the curve is new) | — | gain ≥ 0.15 | 0.78 (0.79 − 0.01); at 300 on eight seeds: success 0.72-0.94 (mean 0.82) | 0 (seeds 0, 1, 2; at 300 also 3-7) | 72,452 each | 7,994-8,019 each | 15 × 27-86 / 49-95; the 5 more at 300: 42-58 / 61-72 | 2122 / 2229 |
+| `pick_dagger` | `pick_dagger.pt` | DAgger from 20 against matched cloning: gain in passing over the cube; drop in parking | `dagger` ≥ `bc_20` + 0.15 (success) | **false as measured** (0.02 against 0.00) | above gain ≥ 0.2; parked drop ≥ 0 (the stated exception to the rule above: no points to spare; refuses an honest rebuild near the shipped seed about one time in ten) | above gain +0.44 (seeds: +0.35 to +0.62); parked drop +0.07 (seeds: +0.07 to +0.17); success 0.02 | 2 | 72,452 | 6,600 (final network; 17,700 over its five rounds) | 657 / 549 (with dagger's own evaluations) | 836 / 714 |
+| `pick_act` | `pick_act.pt` | ACT (β 0.01, d_model 64, 30 epochs), z sampled per chunk, 8 of 16: success | ≥ `bc_300` − 0.05, one of three ≥ 0.8 | held | success ≥ `bc_300` − 0.05 (0.72); ≥ 0.8 | 0.94 (`bc_300`: 0.77); stalled 0.00 | 0 | 242,660 | 2,430 | 1104 / 1412 | 3069 / 4010 (three models) |
 | `pick_diffusion` | `pick_diffusion.pt` | diffusion (256 wide, 5,000 steps), DDPM-100, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.8 | 0.97; stalled 0.00 | 1 | 912,448 | 5,000 | 202 / 314 | 489 / 578 |
-| `pick_flow` | `pick_flow.pt` | flow (256 wide, 5,000 steps), 10 Euler steps, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.85 | 1.00; stalled 0.00 | 0 | 912,448 | 5,000 | 185 / 364 | 3788 / 5389 (26 models: the policy, its single-step control, and 3 × 8 cloning networks of the size control) |
+| `pick_size_control` | `pick_size_control.pt` (metrics only) | Part 18's size control, seeds 0-7: cloning with a network the size of the single-step flow denoiser (926 × 926; 8,019 and 2,673 steps) beside cloning's own (the curve's eight networks at 300): the wide network's mean stall rate | (new in fix round 3; until then measured inside `pick_flow`) | — | wide stalled mean ≥ 0.1 (below) | stalled, mean (range over seeds): wide 0.25 (0.03-0.44), short 0.19 (0.11-0.31), small 0.16 (0.04-0.24) | 0 (seeds 0-7) | 882,482 (wide, short); 72,452 (small) | 8,019; 2,673; 8,019 | wide 8 × 136-222 / 257-340; short 8 × 38-76 / 77-114; small: the curve's | 2189 / 3429 (16 networks trained and evaluated; the 8 small ones taken from `pick_bc_curve.pt`) |
+| `pick_flow` | `pick_flow.pt` | flow (256 wide, 5,000 steps), 10 Euler steps, 8 of 16: success | as above | held | ≥ `bc_300` − 0.05; ≥ 0.85 | 1.00; stalled 0.00 | 0 | 912,448 | 5,000 | 111 / 222 | 601 / 801 (two models: the policy and its single-step control; the size control is copied from `pick_size_control.pt`, not trained) |
 
 Every number above was measured; no time is from a GPU (the machine's only GPU drives its owner's display and must
-not be used). **Where the files come from:** every file is the output of the registry's current code. All twelve
+not be used). **Where the files come from:** every file is the output of the registry's current code. All thirteen
 were written by `nb4.py <entry> --out <a scratch directory>` (the shipped seed, 2 threads) and copied into
-`checkpoints/`: `reach_bc`, `reach_act`, `reach_diffusion` and `reach_flow` in fix round 1 (2026-10-12; the code
-that writes them has not changed since), `reach_chunk` and the seven pick-and-place files again in fix round 2
-(the same day), so that every stored key is the current registry's (every way an episode ends, the controls' seeds,
-the new measurements). For the eleven other than `pick_dagger.pt` the weights are bit-identical to those the
-files held before either round (seven of which were themselves copies of the seed runs below; a hash over every
-tensor was compared in each round), and every stored value is unchanged apart from the times and the fields the
-rounds added (and, in round 2, the size control's number of seeds, `wide_cloning.settings.seeds`, 3 → 8).
-`pick_dagger.pt` is seed 2's run, the median seed (see DAgger below), and was bit-identical in round 2 to round 1's.
+`checkpoints/`: `reach_bc`, `reach_diffusion` and `reach_flow` in fix round 1 (2026-10-12), `reach_chunk`,
+`pick_bc_20` and `pick_diffusion` in fix round 2 (the same day; the code that writes these six has not changed
+since), and `reach_act`, `pick_bc_300`, `pick_bc_curve`, `pick_dagger`, `pick_act`, the new `pick_size_control` and
+`pick_flow` in fix round 3 (2026-10-12 and, after a host reboot, 2026-11-01), so that every stored key is the
+current registry's (every way an episode ends, the controls' seeds, the new measurements). For the eleven files
+other than `pick_dagger.pt` and `pick_size_control.pt` (`pick_bc_curve.pt` holds no weights) the weights are
+bit-identical to those the files held before any of the three rounds (seven of which were themselves copies of the
+seed runs below; a hash over every tensor was compared in each round), and every stored value is unchanged apart
+from the times and the fields the rounds added (and, in round 2, the size control's number of seeds,
+`wide_cloning.settings.seeds`, 3 → 8). `pick_dagger.pt` is seed 2's run, the median seed (see DAgger below), and
+was bit-identical in rounds 2 and 3 to round 1's. `pick_size_control.pt` is new in round 3 (metrics only, no
+weights): its 16 networks trained again and the 8 it takes from `pick_bc_curve.pt` give, value for value and times
+aside, what `pick_flow` had measured itself in round 2, so `pick_flow.pt`'s copy, `wide_cloning`, kept every value.
 
 ### The reaching task (Parts 16-18): all seeds
 
@@ -353,11 +380,17 @@ layouts `eval_seeds(200, 12345)`; a reported measurement, no threshold; `nb4.sta
 and 6 other failures; 26 stalls are low (the hand at rest 0.5 to 2.0 cm above the cube's centre, median 1.0 cm,
 fingers open; low means below 3 cm) and 8 high (5.4 to 11.8 cm). Each low stall was replayed exactly and the hand
 pushed once, 5 steps into its rest (its commanded position moved by the offset for one control step, by the scene's
-own controller; the hand itself moves a median 3.6 mm in that step for 10 mm), then the same policy acted alone:
-pushed 10 mm down, 21 of the 26 then succeed; 5 mm down, 10 of 26; 10 mm up, 0 of 26. So at a low stall the learned
-grip would close a few millimetres below where the learned motion comes to rest (measured, closed loop, one seed, 26
-stalls); why the motion comes to rest there is a reading, not measured. (The Part 16 review, pushing one step
-earlier in the rest, measured the same counts of successes and stalls and 23, 13 and 0 of 26.)
+own controller; the hand itself moves a median 3.6 mm in that step for 10 mm down, 1.6 mm for 5 mm down, 3.9 mm
+for 10 mm up), then the same policy acted alone: pushed 10 mm down, 21 of the 26 then succeed; 5 mm down, 10 of 26;
+10 mm up, 0 of 26 (measured, closed loop, one seed, 26 low stalls). A **reading**, not measured: the learned grip
+would close a few millimetres lower than where the learned motion comes to rest (what was measured is success after
+the push; where the policy's grip then closes is not recorded); why the motion comes to rest there is a reading too.
+(The Part 16 review, pushing one step earlier in the rest, measured the same counts of successes and stalls and 23,
+13 and 0 of 26.) A low stall whose replay does not reach its recorded state at the push step (possible on another
+machine or library build) is skipped and counted in `stall_push["replay_mismatched"]` (0 here: every one replayed
+exactly; `None` in `succeeded_each` for a skipped one), and the success counts are then over the low stalls that
+replayed; the entry prints a line when it is not 0 and never refuses the file for it, since the push test has no
+threshold.
 
 **The curve** (`pick_bc_curve.pt`; success on 100 episodes, seeds 0 / 1 / 2; rows = demonstration steps; at 300
 also seeds 3-7, below):
@@ -383,9 +416,12 @@ points, seeds 3-7 trained and evaluated in the entry the same way):
 
 So cloning from 300 demonstrations succeeds in **0.72 to 0.94** of episodes depending on the training seed (mean
 0.82, eight seeds) and stalls in 0.04 to 0.24. The other sizes of the curve rest on three seeds only: their ranges
-are three-seed ranges, and more seeds may widen them, as they did at 300 (three seeds: 0.72-0.88). (The same eight
-networks are the "small" column of the size control in `pick_flow.pt`, below: the same function, seeds and thread
-count, the same numbers; a test checks it.)
+are three-seed ranges, and more seeds may widen them, as they did at 300 (three seeds: 0.72-0.88). These eight
+networks are also the "small" column of the size control (`pick_size_control.pt`, below), which takes them from
+this file instead of training them again: `more_seeds_300["runs"]` keeps each network's whole record, with its final
+training loss and its error on the held-out demonstrations (`final_loss`, `held_mse`). Before the size control
+relied on them, fix round 3 checked that they equal, value for value (times aside), the small column that
+`pick_flow` had trained itself in fix round 2; a test checks that the two files agree.
 
 **DAgger** (`dagger(PickPlace, relabel, first 20 demonstrations, rounds=4, episodes_per_round=20, epochs=100,
 beta=0.5)`, the expert acting with probability 0.5, 0.33, 0.17, 0 in rounds 1-4), against cloning from the same 20
@@ -411,11 +447,11 @@ recorded constants, not measured by the run that writes the file: the file says 
 stores this machine's three values unchanged beside its own result. (An earlier version of this file shipped seed 0,
 the best of the three, against the rule above: seed 2 had not been written because it missed a first parking bound,
 0.08, that was later replaced. The registry run of seed 2 in fix round 1 reproduced its earlier log to every printed
-digit, and fix round 2's rebuild reproduced round 1's file.) DAgger's own per-round log (stored in `metrics["log"]`,
-evaluated by `dagger` on `eval_seeds(100, <training seed>)`, not on the common layouts: a library gap) for the
-shipped seed 2, rounds 0-4: labels 1,370 / 5,127 / 8,662 / 12,662 / 16,662; success 0.00 / 0.00 / 0.02 / 0.01 /
-0.00; parked 0.45 / 0.20 / 0.26 / 0.28 / 0.26; passes over the cube 0.30 / 0.46 / 0.75 / 0.88 / 0.84; ends above it
-0.14 / 0.16 / 0.27 / 0.37 / 0.38; median final distance 5.6 / 4.9 / 3.1 / 2.8 / 2.8 cm. (Seed 0's log, for
+digit, and the rebuilds of fix rounds 2 and 3 reproduced round 1's file.) DAgger's own per-round log (stored in
+`metrics["log"]`, evaluated by `dagger` on `eval_seeds(100, <training seed>)`, not on the common layouts: a library
+gap) for the shipped seed 2, rounds 0-4: labels 1,370 / 5,127 / 8,662 / 12,662 / 16,662; success 0.00 / 0.00 / 0.02 /
+0.01 / 0.00; parked 0.45 / 0.20 / 0.26 / 0.28 / 0.26; passes over the cube 0.30 / 0.46 / 0.75 / 0.88 / 0.84; ends
+above it 0.14 / 0.16 / 0.27 / 0.37 / 0.38; median final distance 5.6 / 4.9 / 3.1 / 2.8 / 2.8 cm. (Seed 0's log, for
 comparison: parked 0.60 / 0.43 / 0.22 / 0.17 / 0.12, passes over the cube 0.29 / 0.54 / 0.74 / 0.90 / 0.93.) Round 0
 is cloning for 100 epochs (600 Adam steps), not the matched comparison. On its own layouts seed 2's parking falls in
 the first round and then does not fall further; on the common layouts it ends 0.07 below matched cloning.
@@ -424,14 +460,19 @@ Measured on every seed: DAgger parks less, stalls more (its stalls end 2-3 cm of
 and does not grasp. **Layout by layout** (the same 100 layouts; `metrics["parked_to_stalled"]` in the file, with
 every layout's ending under each policy): of the layouts on which matched cloning parks, DAgger stalls on 19 of 30
 (seed 0), 15 of 20 (seed 1) and 15 of 23 (seed 2, the shipped file), and of those stalls 8, 3 and 5 end within
-2 cm of the cube horizontally. So, measured, most of cloning's parking turns into DAgger stalls layout by layout,
-though not all of it, and DAgger parks on other layouts where cloning did not (10, 2 and 12 layouts). Seed 2's
-counts are in the file; seeds 0 and 1 were measured by the same registry code in fix round 2
-(`nb4.py pick_dagger --seed 0` and `--seed 1` with `--out` outside `checkpoints/`, each reproducing its seed's
-recorded gain and drop). With the same number of expert labels (16,700, as many as about 240 demonstrations hold)
-plain cloning from demonstrations succeeds between 0.43 (100 demonstrations, 6,900 rows) and 0.79 (300, 20,700
-rows; the curve's three-seed means); those labels come from demonstrations, not from DAgger's relabelled visits, so
-this compares label sources as well as label counts.
+2 cm of the cube horizontally. Beside each count, the base rate: DAgger stalls on 0.63, 0.75 and 0.65 of the
+layouts where cloning parks, on 0.63, 0.74 and 0.65 of those where cloning does not park (44 of 70, 59 of 80 and
+50 of 77), and on 0.63, 0.74 and 0.65 of all 100 (`parked_to_stalled["dagger_stall_share"]`:
+`where_cloning_parked`, `where_cloning_did_not_park`, `all_layouts`). For the shipped seed: of the 23 layouts where
+cloning parks, DAgger stalls on 15; it stalls on about two thirds of all layouts, whatever cloning did there. So,
+measured, the layout-by-layout data show no link between where cloning parks and where DAgger stalls. DAgger also
+parks on layouts where cloning did not (10, 2 and 12 layouts). Seed 2's counts and shares are in the file; seeds 0
+and 1 were measured by the same registry code in fix round 2 (`nb4.py pick_dagger --seed 0` and `--seed 1` with
+`--out` outside `checkpoints/`, each reproducing its seed's recorded gain and drop), and their shares were computed
+in fix round 3 from the per-layout endings those runs stored. With the same number of expert labels (16,700, as
+many as about 240 demonstrations hold) plain cloning from demonstrations succeeds between 0.43 (100
+demonstrations, 6,900 rows) and 0.79 (300, 20,700 rows; the curve's three-seed means); those labels come from
+demonstrations, not from DAgger's relabelled visits, so this compares label sources as well as label counts.
 
 ### Pick-and-place, chunk policies (Parts 17 and 18): all seeds
 
@@ -463,11 +504,11 @@ episodes, the common layouts; `bc_300` is the shipped cloning policy (seed 2) on
 | flow-10, 16 of 16 | 0.89 | 0.95 | 0.90 |
 | flow-10, a new plan every step | 1.00 | 1.00 | 1.00 |
 | control: flow with a horizon of 1 (one sampled action per step) | 0.98 (stalled 0.01) | 0.96 (stalled 0.00) | 0.97 (stalled 0.00) |
-| control: cloning (MSE, one action per step) with a network as large as that flow policy's, 926 × 926, 8,019 steps (seeds 0-7: the table below) | 0.66 (stalled 0.33) | 0.61 (stalled 0.38) | 0.75 (stalled 0.25) |
+| control: cloning (MSE, one action per step) with a network as large as that flow policy's, 926 × 926, 8,019 steps (`pick_size_control`; seeds 0-7: the table below) | 0.66 (stalled 0.33) | 0.61 (stalled 0.38) | 0.75 (stalled 0.25) |
 | for reference: cloning, 256 × 256 (`pick_bc_curve`, 300 demonstrations; seeds 0-7: the table below) | 0.72 (stalled 0.24) | 0.88 (stalled 0.09) | 0.77 (stalled 0.20) |
 
 **Which seeds are in a file.** A column other than the shipped seed's is a registry seed run (`nb4.py <entry> --seed
-S`, kept outside `checkpoints/`), quoted here and not in a shipped file, with two exceptions, the two controls the
+S`, kept outside `checkpoints/`), quoted here and not in a shipped file, with three exceptions: the two controls the
 stall argument below rests on, and the size control. The β-10 every-step row: seed 0 is measured by `pick_act` itself
 (`metrics["collapsed"]["replan_every_step"]`); seeds 1 and 2 were measured with the same evaluation code on the same
 layouts in fix round 1, seed 1 on the stage-B exploration model (the same settings; the seed-0 exploration model
@@ -477,54 +518,61 @@ stall height re-planning every step; success and stalled at 8 of 16), with a `so
 from; the entry prints it and says whether its own seed 0 reproduces the recorded one. The single-step flow
 control likewise: seed 0 is `metrics["single_step"]` of `pick_flow.pt`, seeds 1 and 2 come from the registry's
 runs `nb4.py pick_flow --seed 1` and `--seed 2`, and all three are in `metrics["single_step"]["seed_runs"]` (success,
-stalled, reached, lifted), with their `source`. The size control is measured by `pick_flow` itself on eight seeds
-(`metrics["wide_cloning"]`).
+stalled, reached, lifted), with their `source`. The size control is measured on eight seeds by an entry of its own,
+`pick_size_control`, and copied into `pick_flow.pt` (`metrics["wide_cloning"]`).
 
-**The size control on eight seeds** (`pick_flow.pt`, `metrics["wide_cloning"]`; training seeds 0-7, each network
-trained by cloning's recipe on the 300 demonstrations and evaluated on the same 100 layouts with the same
-definition of stalled). "Wide": 926 × 926, 882,482 parameters, the single-step flow denoiser's size, 8,019 Adam
-steps. "Short": the same network trained a third as long, 2,673 steps. "Small": cloning's own 256 × 256 network
-(72,452 parameters), 8,019 steps, the same networks as the curve's eight seeds at 300 demonstrations. Training loss:
-the last epoch's mean MSE (normalised action units); held-out: the MSE of the same network on 40 demonstrations it
-never saw (`collect_pick_demos(40, seed=777)`, 2,833 rows, the training set's normalisers). Parked is 0.00 for every
-network and seed.
+**The size control on eight seeds** (`pick_size_control.pt`, written by the entry `pick_size_control`, metrics only;
+`pick_flow` copies its metrics into `pick_flow.pt` as `metrics["wide_cloning"]`, every value unchanged, without the
+fields of the run that wrote the file (`seed`, `threads`, the times, ...) and its threshold key, and with a `source`
+field that says so; training seeds 0-7, each network trained by cloning's recipe on the 300 demonstrations and
+evaluated on the same 100 layouts with the same definition of stalled). "Wide": 926 × 926, 882,482 parameters, the
+single-step flow denoiser's size, 8,019 Adam steps. "Short": the same network trained a third as long, 2,673 steps.
+"Small": cloning's own 256 × 256 network (72,452 parameters), 8,019 steps: the curve's eight networks at 300
+demonstrations, taken from `pick_bc_curve.pt` (`more_seeds_300["runs"]`; `small["source"]` and
+`small["seeds_from_curve"]` say so), not trained again. Training loss: the last epoch's mean MSE (normalised action
+units); held-out: the MSE of the same network on 40 demonstrations it never saw (`collect_pick_demos(40, seed=777)`,
+2,833 rows, the training set's normalisers). Parked is 0.00 for every network and seed.
 
-| Seed | Wide, 8,019 steps: success / stalled; training loss / held-out | Wide, 2,673 steps: success / stalled; training loss / held-out | Small, 8,019 steps: success / stalled; training loss / held-out | Stalled, wide − small | Stalled, short − small |
-|---|---|---|---|---|---|
-| 0 | 0.66 / 0.33; 0.079 / 0.168 | 0.84 / 0.16; 0.111 / 0.160 | 0.72 / 0.24; 0.094 / 0.162 | +0.09 | −0.08 |
-| 1 | 0.61 / 0.38; 0.079 / 0.164 | 0.70 / 0.28; 0.109 / 0.163 | 0.88 / 0.09; 0.096 / 0.156 | +0.29 | +0.19 |
-| 2 | 0.75 / 0.25; 0.078 / 0.163 | 0.81 / 0.17; 0.110 / 0.167 | 0.77 / 0.20; 0.094 / 0.152 | +0.05 | −0.03 |
-| 3 | 0.62 / 0.36; 0.079 / 0.171 | 0.81 / 0.17; 0.110 / 0.157 | 0.82 / 0.16; 0.092 / 0.159 | +0.20 | +0.01 |
-| 4 | 0.89 / 0.10; 0.080 / 0.159 | 0.89 / 0.11; 0.111 / 0.160 | 0.79 / 0.20; 0.095 / 0.152 | −0.10 | −0.09 |
-| 5 | 0.56 / 0.44; 0.081 / 0.167 | 0.69 / 0.31; 0.110 / 0.159 | 0.77 / 0.22; 0.094 / 0.153 | +0.22 | +0.09 |
-| 6 | 0.91 / 0.09; 0.079 / 0.160 | 0.78 / 0.21; 0.110 / 0.162 | 0.87 / 0.12; 0.095 / 0.155 | −0.03 | +0.09 |
-| 7 | 0.97 / 0.03; 0.078 / 0.171 | 0.85 / 0.14; 0.110 / 0.162 | 0.94 / 0.04; 0.093 / 0.158 | −0.01 | +0.10 |
-| mean | 0.75 / 0.25; 0.079 / 0.165 | 0.80 / 0.19; 0.110 / 0.161 | 0.82 / 0.16; 0.094 / 0.156 | +0.09 | +0.04 |
-| range | 0.56-0.97 / 0.03-0.44 | 0.69-0.89 / 0.11-0.31 | 0.72-0.94 / 0.04-0.24 | −0.10 to +0.29 | −0.09 to +0.19 |
+| Seed | Wide, 8,019 steps: success / stalled; training loss / held-out | Wide, 2,673 steps: success / stalled; training loss / held-out | Small, 8,019 steps: success / stalled; training loss / held-out | Stalled, wide − small | Stalled, short − small | Stalled, short − wide |
+|---|---|---|---|---|---|---|
+| 0 | 0.66 / 0.33; 0.079 / 0.168 | 0.84 / 0.16; 0.111 / 0.160 | 0.72 / 0.24; 0.094 / 0.162 | +0.09 | −0.08 | −0.17 |
+| 1 | 0.61 / 0.38; 0.079 / 0.164 | 0.70 / 0.28; 0.109 / 0.163 | 0.88 / 0.09; 0.096 / 0.156 | +0.29 | +0.19 | −0.10 |
+| 2 | 0.75 / 0.25; 0.078 / 0.163 | 0.81 / 0.17; 0.110 / 0.167 | 0.77 / 0.20; 0.094 / 0.152 | +0.05 | −0.03 | −0.08 |
+| 3 | 0.62 / 0.36; 0.079 / 0.171 | 0.81 / 0.17; 0.110 / 0.157 | 0.82 / 0.16; 0.092 / 0.159 | +0.20 | +0.01 | −0.19 |
+| 4 | 0.89 / 0.10; 0.080 / 0.159 | 0.89 / 0.11; 0.111 / 0.160 | 0.79 / 0.20; 0.095 / 0.152 | −0.10 | −0.09 | +0.01 |
+| 5 | 0.56 / 0.44; 0.081 / 0.167 | 0.69 / 0.31; 0.110 / 0.159 | 0.77 / 0.22; 0.094 / 0.153 | +0.22 | +0.09 | −0.13 |
+| 6 | 0.91 / 0.09; 0.079 / 0.160 | 0.78 / 0.21; 0.110 / 0.162 | 0.87 / 0.12; 0.095 / 0.155 | −0.03 | +0.09 | +0.12 |
+| 7 | 0.97 / 0.03; 0.078 / 0.171 | 0.85 / 0.14; 0.110 / 0.162 | 0.94 / 0.04; 0.093 / 0.158 | −0.01 | +0.10 | +0.11 |
+| mean | 0.75 / 0.25; 0.079 / 0.165 | 0.80 / 0.19; 0.110 / 0.161 | 0.82 / 0.16; 0.094 / 0.156 | +0.09 | +0.04 | −0.05 |
+| range | 0.56-0.97 / 0.03-0.44 | 0.69-0.89 / 0.11-0.31 | 0.72-0.94 / 0.04-0.24 | −0.10 to +0.29 | −0.09 to +0.19 | −0.19 to +0.12 |
+| standard error of the mean difference | | | | 0.048 | 0.035 | 0.043 |
 
-Paired by seed, the wide network stalls more than the small one on 5 of the 8 seeds and less on 3; trained a third
-as long, likewise more on 5 and less on 3. The re-review's own retraining of the same recipe (wide seeds 0, 3, 4 and
-7, small seeds 3, 4 and 7, short seeds 0 and 1, and seed 7's losses) agrees with these to every printed digit. For
-comparison, the single-step flow policy (881,668 parameters, 5,000 steps) on its three seeds: success 0.98 / 0.96 /
-0.97, stalled 0.01 / 0.00 / 0.00.
+Paired by seed (`metrics["paired"]`, with the mean, range and standard error of each difference in
+`metrics["summary"]`): the wide network stalls more than the small one on 5 of the 8 seeds and less on 3 (mean
++0.09, about 1.8 standard errors); trained a third as long, it stalls more than the small one on 5 and less on 3
+(mean +0.04, about 1.0), and less than at full length on 5 and more on 3 (mean −0.05, about 1.3). The re-review's
+own retraining of the same recipe (wide seeds 0, 3, 4 and 7, small seeds 3, 4 and 7, short seeds 0 and 1, and seed
+7's losses) agrees with these to every printed digit. For comparison, the single-step flow policy (881,668
+parameters, 5,000 steps) on its three seeds: success 0.98 / 0.96 / 0.97, stalled 0.01 / 0.00 / 0.00.
 
 **Size and training budget of every pick-and-place policy and control** (the files' values; 2 threads):
 
 | Policy | Parameters | Gradient steps | Train wall / CPU s |
 |---|---|---|---|
-| cloning, 256 × 256 (`pick_bc_300`, `pick_bc_20`, the curve, DAgger's networks) | 72,452 | 7,994-8,019 (DAgger and its matched cloning 6,600) | 20-51 / 34-59 |
-| ChunkMLP control (256 × 256, 16 actions out) | 87,872 | 8,100 | 42 / 62 |
-| ACT (`pick_act`), and the collapsed ACT control | 242,660 | 2,430 | 608 / 931; 464 / 924 |
-| DDPM (`pick_diffusion`) and flow (`pick_flow`), 256 wide | 912,448 | 5,000 | 202 / 314; 185 / 364 |
-| single-step flow control (horizon 1), 256 wide | 881,668 | 5,000 | 195 / 293 |
-| size-matched cloning control, 926 × 926 (eight seeds) | 882,482 | 8,019 | 166-207 / 291-329 |
-| the same, a third as long (eight seeds) | 882,482 | 2,673 | 54-80 / 95-119 |
-| small cloning beside it, 256 × 256 (eight seeds) | 72,452 | 8,019 | 23-40 / 42-59 |
+| cloning, 256 × 256 (`pick_bc_300`, `pick_bc_20`, the curve, DAgger's networks) | 72,452 | 7,994-8,019 (DAgger and its matched cloning 6,600) | 27-86 / 49-95 |
+| ChunkMLP control (256 × 256, 16 actions out) | 87,872 | 8,100 | 59 / 84 |
+| ACT (`pick_act`), and the collapsed ACT control | 242,660 | 2,430 | 1104 / 1412; 956 / 1332 |
+| DDPM (`pick_diffusion`) and flow (`pick_flow`), 256 wide | 912,448 | 5,000 | 202 / 314; 111 / 222 |
+| single-step flow control (horizon 1), 256 wide | 881,668 | 5,000 | 144 / 256 |
+| size-matched cloning control, 926 × 926 (`pick_size_control`, eight seeds) | 882,482 | 8,019 | 136-222 / 257-340 |
+| the same, a third as long (eight seeds) | 882,482 | 2,673 | 38-76 / 77-114 |
+| small cloning beside it, 256 × 256 (eight seeds: the curve's networks at 300) | 72,452 | 8,019 | 27-58 / 49-72 |
 
 No chunk or generative policy had materially more gradient steps than cloning (ChunkMLP 8,100 against 8,019, the
-others 2,430-5,000), but ACT and the generative policies are 3 to 13 times larger and took 6 to 19 times
-`pick_bc_300`'s training wall time in the shipped files (31 s against 185-608 s; the times vary by ±30 % with the
-machine's load).
+others 2,430-5,000), but ACT and the generative policies are 3 to 13 times larger and took several times
+`pick_bc_300`'s training wall time: 6 to 19 times in fix round 2's rebuild, where the four ran at a load of 33-47
+(31 s against 185-608 s); in the shipped files, built at different loads (the start of this section says which),
+44 s against 111-1104 s, 2.5 to 25 times.
 
 Stalls: 0.00 in every row of the table above except ChunkMLP re-planning every step (0.99-1.00), the collapsed ACT
 re-planning every step (0.11-0.24), the single-step flow (0.00-0.01) and the two cloning rows (on eight seeds: the
@@ -541,25 +589,32 @@ size control on eight):
   deterministic chunk predictors: ChunkMLP (L1 loss, 87,872 parameters) and the collapsed ACT (242,660). Re-planning
   at every step, the same models stall: ChunkMLP in 0.99-1.00 of episodes, the collapsed ACT in 0.11-0.24
   (success 0.76-0.89, against 0.99-1.00 at 8 of 16).
-- *Sampling removes it without a chunk on three seeds; network size does not reliably remove it on eight, measured.*
-  A flow policy that samples one action per step (881,668 parameters, 5,000 steps) succeeds 0.96-0.98 and stalls in
-  at most 0.01 on its three seeds. Size does not reliably remove the stall: a regressor of the flow policy's size
-  (cloning's recipe, 882,482 parameters, 8,019 steps) stalls in 0.03 to 0.44 of episodes depending on the seed (mean
-  0.25, seeds 0-7); the small network on the same seeds in 0.04 to 0.24 (mean 0.16); paired, the large one is worse
-  on 5 of 8 seeds and better on 3 (wide minus small −0.10 to +0.29); and trained a third as long (2,673 steps), it
-  stalls in 0.11 to 0.31 (mean 0.19). On one seed (7) the large regressor stalls about as rarely as the flow policy
-  (0.03); on no seed does any of the three regressors stall in 0.01 or less. Training length matters as well as the
-  seed: at 8,019 steps the large network reaches the lowest training loss of the three on every seed (0.078-0.081,
-  small 0.092-0.096) and a higher error on the held-out demonstrations than the small network on every seed
-  (0.159-0.171 against 0.152-0.162), so it is mildly over-fitted there; at 2,673 steps its training loss is higher
-  (0.109-0.111) and its stall rate lower on average (0.19 against 0.25) but not on every seed (higher on seeds 4, 6
-  and 7). So size alone does not account for the flow policy's result, and a lesson quotes the regressors' stall
-  rates as ranges over seeds, not as one value. What does account for it is not fully separated (a **reading**, not
-  measured): the generative objective (training to model the actions' distribution), sampling at test time, and the
-  two networks' other differences, which the control does not match (the denoiser is a residual MLP with FiLM
-  conditioning trained by AdamW with a cosine schedule and gradient clipping; the control is cloning's plain MLP and
-  Adam); the flow policy also rests on three seeds against the regressors' eight. Saying "sampling, or the
-  generative objective, removes the stall" is the reading these numbers support; saying "sampling alone" is not.
+- *A policy that samples one action per step stalls in at most 0.01 (three seeds); network size does not reliably
+  remove the stall (eight seeds); measured.* A flow policy that samples one action per step (881,668 parameters,
+  5,000 steps) succeeds 0.96-0.98 and stalls in at most 0.01 on its three seeds. Size does not reliably remove the
+  stall: a regressor of the flow policy's size (cloning's recipe, 882,482 parameters, 8,019 steps) stalls in 0.03 to
+  0.44 of episodes depending on the seed (mean 0.25, seeds 0-7); the small network on the same seeds in 0.04 to 0.24
+  (mean 0.16); paired, the large one is worse on 5 of 8 seeds and better on 3 (wide minus small −0.10 to +0.29); and
+  trained a third as long (2,673 steps), it stalls in 0.11 to 0.31 (mean 0.19). On one seed (7) the large regressor
+  stalls about as rarely as the flow policy (0.03); on no seed does any of the three regressors stall in 0.01 or
+  less. Training length does not reliably change the stall rate either: against the same network at full length,
+  the one trained a third as long stalls less on 5 of 8 seeds and more on 3 (short minus wide −0.19 to +0.12, mean
+  −0.05, about 1.3 standard errors): not reliably in one direction, and a weaker difference than the size difference
+  (about 1.8 standard errors) that is itself not reliable. A fact about fitting, not linked here to the stall: at
+  8,019 steps the large network has a lower training loss than the small one on every seed (0.078-0.081 against
+  0.092-0.096) and a higher error on the held-out demonstrations on every seed (0.159-0.171 against 0.152-0.162); at
+  2,673 steps its training loss is 0.109-0.111 and its held-out error 0.157-0.167 (mean 0.161; below the
+  full-length network's on 5 of 8 seeds, above the small network's on 6 of 8). Held-out error does not predict the
+  stall rate here: over the 24 networks the correlation between the two is 0.36, and the two networks with the
+  highest held-out error (the large one at full length, seeds 3 and 7, both 0.171) stall in 0.36 and 0.03 of
+  episodes (`metrics["held_mse_vs_stalled"]`, `metrics["paired"]`). So size alone does not account for the flow
+  policy's result, and a lesson quotes the regressors' stall rates as ranges over seeds, not as one value. What
+  does account for it is not fully separated (a **reading**, not measured): the generative objective (training to
+  model the actions' distribution), sampling at test time, and the two networks' other differences, which the
+  control does not match (the denoiser is a residual MLP with FiLM conditioning trained by AdamW with a cosine
+  schedule and gradient clipping; the control is cloning's plain MLP and Adam); the flow policy also rests on three
+  seeds against the regressors' eight. Saying "sampling, or the generative objective, removes the stall" is the
+  reading these numbers support; saying "sampling alone" is not.
 - *Where the stalls are, measured.* Cloning's stalls end 0.4-0.9 cm from the cube horizontally (medians per seed,
   eight seeds of the small network) and 1.1-7.2 cm above its centre, depending on the seed; the size-matched
   cloning's 0.4-0.6 cm off and 1.2-1.5 cm above on seeds 0-6, and 0.7 cm off and 6.1 cm above on seed 7 (its three
@@ -575,7 +630,9 @@ size control on eight):
   close, not why its motion rests there.
 - Getting past the cube is not the whole task: ChunkMLP then fails to place (0.02-0.61); ACT (with β 0.01 or a
   collapsed latent at β 10) and the generative policies succeed 0.92-1.00. ChunkMLP and ACT are both trained by
-  `act_train` with the same L1 loss (`chunk_mlp.settings.recon`); which of ACT's differences from ChunkMLP (the
+  `act_train` with the same L1 loss (stored in the files: ChunkMLP's `chunk_mlp.settings.recon` in `pick_act.pt` and
+  `config["recon"]` in `reach_chunk.pt`; ACT's `config["recon"]` in `pick_act.pt` and `reach_act.pt`, and the
+  collapsed ACT's `collapsed.settings.recon` in `pick_act.pt`); which of ACT's differences from ChunkMLP (the
   transformer, the latent and its KL term, size, steps) makes it place is not separated (hypotheses only). On
   pick-and-place the latent is not what helps, measured: the collapsed ACT is at least as good (0.99-1.00) as the
   one with a working latent (0.92-0.95), and z = 0 is unreliable with β 0.01 (0.03-0.73).
@@ -598,10 +655,11 @@ smoother than the generative policies was not measured (no chunk predictor was t
 **Inference time** (median of 30 interleaved calls in the entry, one observation, 2 threads, this loaded machine;
 plans are made every 8 steps; range over the seed runs and the shipped files): ACT (242,660 parameters) 1.1-2.0 ms
 per plan (0.14-0.25 ms per action); flow-10 (912,448) 4.8-5.8 ms (0.60-0.72 ms per action), flow-5 2.5-2.9 ms;
-DDPM-100 (912,448) 62-103 ms (7.7-12.9 ms per action), DDIM-20 12-22 ms (the shipped files of fix round 2: ACT 1.2,
-flow-10 5.8, flow-5 2.8, DDPM-100 62, DDIM-20 12.5 ms). Cloning (72,452), measured separately (200 calls interleaved
-with flow-10, the shipped `pick_bc_300` and `pick_flow`): 0.24 ms per action, flow-10 7.2 ms per plan. Reaching
-task: see "Reaching-task inference times are not like for like" above (widths 256 and 128).
+DDPM-100 (912,448) 62-103 ms (7.7-12.9 ms per action), DDIM-20 12-22 ms (the shipped files: ACT 1.2, flow-10 5.1
+and flow-5 2.7 ms from fix round 3's rebuild, DDPM-100 62 and DDIM-20 12.5 ms from fix round 2's). Cloning
+(72,452), measured separately (200 calls interleaved with flow-10, the shipped `pick_bc_300` and `pick_flow`):
+0.24 ms per action, flow-10 7.2 ms per plan. Reaching task: see "Reaching-task inference times are not like for
+like" above (widths 256 and 128).
 
 ## What trains live (stage B)
 
@@ -611,15 +669,21 @@ the shipped files):
 - Train live (under about two minutes here): `reach_bc` 9-18 s; one ChunkMLP on the reaching task 10-38 s
   (the `reach_chunk` entry trains seven, with its controls, 82-220 s in all); `reach_flow` 41-94 s (128 wide,
   2,000 steps); `pick_bc_300` 31-63 s and `pick_bc_20` 25-71 s (8,000 Adam steps each). The `pick_bc_300` entry
-  also runs the stall push on 200 layouts (its whole run 4 minutes here); the notebook loads that measurement.
-- Load a checkpoint (`TRAIN = False`): `reach_diffusion` 92-189 s (256 wide, 3,000 steps); `reach_act` 116-166 s
-  for one model, and the entry trains two (the collapsed control); `pick_dagger` 6.5-9 minutes with its
-  evaluations; `pick_bc_curve` 20 models (15 for the curve, 5 more at 300 demonstrations), 25 minutes with
-  evaluations in fix round 2; `pick_diffusion` 3-3.5 minutes; `pick_flow` 3-4.5 minutes (plus 3-4 minutes for its
-  single-step control, and the size control's 24 cloning networks: eight of 926 × 926 at 8,019 steps, 2.8-3.5
-  minutes each, eight at 2,673 steps, 1-1.5 minutes each, eight of 256 × 256, 23-40 s each, with their evaluations:
-  the entry takes 63 minutes in all); `pick_act` 8-15 minutes per model (and the entry trains a second ACT and a
-  ChunkMLP: 31-40 minutes in all).
+  also runs the stall push on 200 layouts (its whole run 4-5 minutes here); the notebook loads that measurement.
+- Load a checkpoint (`TRAIN = False`): `reach_diffusion` 92-189 s (256 wide, 3,000 steps); `reach_act` 116-229 s
+  for one model, and the entry trains two (the collapsed control); `pick_dagger` 6.5-11 minutes (the training call
+  includes dagger's own evaluations after each round); `pick_bc_curve` 20 models (15 for the curve, 5 more at 300
+  demonstrations), 25 minutes with evaluations in fix round 2 and 35 in fix round 3 (which also measures each
+  network's error on the 40 held-out demonstrations at 300); `pick_diffusion` 3-3.5 minutes; `pick_flow` 1.9-4.5
+  minutes (plus 2.4-4 minutes for its single-step control: the entry takes 10 minutes in all with its evaluations
+  and the expert's reference, and trains no network of the size control, which it copies from
+  `pick_size_control.pt`); `pick_act` 8-18 minutes per model (and the entry trains a second ACT and a ChunkMLP:
+  31-51 minutes in all).
+- A control with nothing to load but its numbers: `pick_size_control` trains and evaluates 16 cloning networks,
+  eight of 926 × 926 at 8,019 steps (2.3-3.7 minutes each to train) and eight at 2,673 steps (38-80 s each), and
+  takes the eight 256 × 256 networks from `pick_bc_curve.pt`: 36 minutes in all in fix round 3 (until then
+  `pick_flow` trained all 24 itself and took 63 minutes). It must be built after `pick_bc_curve` and before
+  `pick_flow` (the start of the stage-B section says why).
 - Evaluation is MuJoCo physics: 100 pick-and-place episodes take 0.5-3 minutes (successful episodes end early).
 
 A MacBook was not measured.
