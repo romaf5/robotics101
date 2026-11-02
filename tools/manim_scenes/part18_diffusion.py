@@ -142,8 +142,10 @@ _ends = np.array([positions(p)[-1, 0] for p in PLANS[10]])
 _clear = np.array([not collides(p) for p in PLANS[10]])
 HOOK_PLANS = [PLANS[10][i] for i in [*np.flatnonzero(_clear & (_ends < 0.45))[:3], *np.flatnonzero(_clear & (_ends > 0.55))[:3]]]
 assert len(HOOK_PLANS) == 6                                  # "samples one": three sampled plans on each side
-AVG_TAG_AT = (0.25, 0.15)               # task coordinates of the "between them" tag: inside the panel, left of the
-assert positions(REGRESSOR_PLAN)[6, 0] < DEMO_PATHS[-1][:9, 0].min()   # stem, where the regressor's plan is leftmost
+AVG_TAG_AT = (0.25, 0.20)               # task coordinates of the "between them" tag: inside the panel, left of the
+#                                         stem's middle (plan points 4-6), above the start box and below the fork
+assert positions(REGRESSOR_PLAN)[4:7, 0].max() < DEMO_PATHS[-1][:9, 0].min()   # there the regressor's plan is the
+#                                         leftmost line: the tag, in the plan's colour, sits nearest to it
 seed_everything(4)
 _, DENOISE = flow_sample(REACH_FLOW, NORMS["obs"](np.repeat(OBS0[None], 16, 0)), (16, 32), 10, return_path=True)
 DENOISE = np.clip(NORMS["act"].inverse(DENOISE.numpy().reshape(11, 16, 16, 2)), -1, 1)   # (Euler step, plan, 16, 2)
@@ -255,8 +257,6 @@ class Part18(R101Scene):
         hit = positions(REGRESSOR_PLAN)[-1]
         cross = VGroup(Line(UL, DR), Line(UR, DL)).set_stroke(EMPH, 6).scale(0.18).move_to(at(hit))
         avg_tag = label("between them", size=28, color=LEARN_C).move_to(at(AVG_TAG_AT))   # inside the panel
-        leader = Line(avg_tag.get_right() + 0.08 * RIGHT, at(positions(REGRESSOR_PLAN)[6]) + 0.1 * LEFT,
-                      color=MUTED, stroke_width=2)                     # reaches the plan before any demonstration
         sampled = VGroup(*[polyline(positions(p), at, LEARN_C, 3, 0.85) for p in HOOK_PLANS])
         question = VGroup(T("Either plan,", size=40, color=LIT_C), T("never one in between?", size=40, color=LIT_C))
         question.arrange(DOWN, buff=0.25).move_to([3.4, 0.6, 0])
@@ -268,7 +268,7 @@ class Part18(R101Scene):
         with self.say("A network trained by regression predicts a single plan between the two, and that plan runs "
                       "straight into the obstacle.") as tr:
             self.play(Create(mean), run_time=2.0)
-            self.play(FadeIn(avg_tag), Create(leader), GrowFromCenter(cross), run_time=max(1.0, tr.get_remaining_duration()))
+            self.play(FadeIn(avg_tag), GrowFromCenter(cross), run_time=max(1.0, tr.get_remaining_duration()))
         with self.say("How can a network give us either plan, but never one in between?") as tr:
             self.play(Write(question), run_time=max(1.5, tr.get_remaining_duration()))
         answer = T("sample a plan from noise", size=32, color=LEARN_C).next_to(question, DOWN, buff=0.6)
@@ -280,8 +280,7 @@ class Part18(R101Scene):
             self.play(Indicate(demos[1], color=EMPH, scale_factor=1.0), Indicate(tags[1], color=EMPH), run_time=pick)
         with self.say("This part gives the other answer: a network that does not predict a plan, but samples "
                       "one.") as tr:
-            self.play(FadeIn(answer, shift=0.2 * UP), FadeOut(mean), FadeOut(avg_tag), FadeOut(leader),
-                      FadeOut(cross), run_time=1.2)
+            self.play(FadeIn(answer, shift=0.2 * UP), FadeOut(mean), FadeOut(avg_tag), FadeOut(cross), run_time=1.2)
             self.play(LaggedStart(*[Create(p) for p in sampled], lag_ratio=0.3),
                       run_time=max(1.5, tr.get_remaining_duration()))
         self.wait(0.5)

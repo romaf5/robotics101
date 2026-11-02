@@ -673,8 +673,8 @@ CELLS.append(src("learn.diffusion", "policy_train", "make_chunk_policy"))
 CELLS.append(md(r"""
 The flow policy below uses the recipe measured when the library was built (128 wide, 2,000 steps); it trains in
 under two minutes, so it trains here. The diffusion policy needs a wider network and more steps (256 wide, 3,000
-steps: a few minutes), so it loads the shipped checkpoint `reach_diffusion.pt`, built by the same function, unless
-you set `TRAIN = True`; then it is retrained here with the settings stored in that file.
+steps), so it loads the shipped checkpoint `reach_diffusion.pt`, built by the same function, unless you set
+`TRAIN = True`; then it is retrained here with the settings stored in that file.
 """))
 
 CELLS.append(code(r"""
@@ -698,7 +698,8 @@ if TRAIN:
     p18_steps = scaled(p18_loaded[1]["steps"], 20)
     print(f"Training the diffusion policy: {p18_steps:,} steps, {p18_loaded[1]['hidden']} wide, seed "
           f"{p18_loaded[1]['seed']} (the shipped file's {p18_loaded[1]['steps']:,} steps took "
-          f"{p18_loaded[2]['train_wall_seconds']:.0f} s on {p18_loaded[2]['threads']} threads of a loaded CPU)...")
+          f"{p18_loaded[2]['train_wall_seconds']:.0f} s on {p18_loaded[2]['threads']} threads of the machine that "
+          f"built it, under load)...")
     p18_t0 = time.perf_counter()
     with p18_threads(p18_loaded[2]["threads"]):                       # as many threads as the registry used
         p18_reach_ddpm = policy_train("ddpm", *p18_demo_args, p18_steps, hidden=p18_loaded[1]["hidden"],
@@ -739,7 +740,7 @@ if TRAIN:                                                              # retrain
     p18_chunk_config, p18_epochs = p18_regressor[2], scaled(p18_regressor[2]["epochs"], 2)
     print(f"Training Part 17's chunk regressor: {p18_epochs} epochs, seed {p18_chunk_config['seed']} (the shipped "
           f"file's network trained in {p18_regressor[3]['train_wall_seconds']:.0f} s on {p18_regressor[3]['threads']} "
-          f"threads of a loaded CPU)...")
+          f"threads of the machine that built it, under load)...")
     p18_t0 = time.perf_counter()
     with p18_threads(p18_regressor[3]["threads"]):
         p18_regressor = act_train(*p18_demo_args, p18_epochs, use_latent=False, recon=p18_chunk_config["recon"],
@@ -870,11 +871,11 @@ cloning (Part 16), ACT (Part 17), and a diffusion and a flow chunk policy. **The
 learned from the same 300 demonstrations and are evaluated on the same 100 held-out layouts, cycling through the six
 tasks; the chunk policies plan 16 actions and execute 8; diffusion samples with DDPM's 100 steps, flow with 10
 Euler steps. The networks differ in size and training, and the table prints both. All four were trained ahead of
-time by `tools/train/nb4.py` (several minutes each; `python tools/train/nb4.py pick_flow` rebuilds one, with its
-evaluation and its control runs), so this cell loads them and their stored measurements, and times each policy live
-on your CPU. With `TRAIN = True` it retrains the four networks here instead, with the training function and the
-settings stored in each file (the policy only: the 100 evaluation episodes per setting and the control runs of the
-registry stay the shipped files', and the cell says so).
+time by `tools/train/nb4.py` (`python tools/train/nb4.py pick_flow` rebuilds one, with its evaluation and its
+control runs), so this cell loads them and their stored measurements, and times each policy live on your CPU. With
+`TRAIN = True` it retrains the four networks here instead, with the training function and the settings stored in
+each file (the policy only: the 100 evaluation episodes per setting and the control runs of the registry stay the
+shipped files', and the cell says so).
 """))
 
 CELLS.append(code(r"""
@@ -892,7 +893,8 @@ def p18_retrain_pick(name, config, metrics):
     length = scaled(config["epochs"], 1) if "epochs" in config else scaled(config["steps"], 20)
     unit = ("epoch" if "epochs" in config else "step") + ("s" if length > 1 else "")
     print(f"Training {name}: {length:,} {unit}, seed {config['seed']} (the shipped file's training took "
-          f"{metrics['train_wall_seconds']:.0f} s on {metrics['threads']} threads of a loaded CPU)...", flush=True)
+          f"{metrics['train_wall_seconds']:.0f} s on {metrics['threads']} threads of the machine that built it, under "
+          f"load)...", flush=True)
     t0 = time.perf_counter()
     with p18_threads(metrics["threads"]):
         if name == "cloning":
@@ -958,6 +960,9 @@ for title, p in p18_pick.items():
     m = p["metrics"]
     print(f"{title:10s} {m['success']:8.2f} {m['stalled']:8.2f} {m['n_parameters']:11,d} {m['gradient_steps']:15,d} "
           f"{m['train_wall_seconds']:10.0f} {p['ms']:12.2f} {p['ms'] / p['per']:14.2f} {m['action_change']:14.2f}")
+print(f"train (s): the wall time of each file's training run on the machine that built it, on "
+      f"{'/'.join(str(n) for n in sorted({p['metrics']['threads'] for p in p18_pick.values()}))} threads, under load: "
+      f"a record of that run, not a cost to compare")
 print("parameters of the networks as loaded:", {t: sum(w.numel() for w in p["model"].parameters()) for t, p in p18_pick.items()})
 print(f"one diffusion plan (100 network calls) costs {p18_pick['diffusion']['ms'] / p18_pick['flow']['ms']:.1f} times "
       f"one flow plan (10 calls) here")
@@ -976,12 +981,14 @@ gripper open, Part 16's failure) are shares of the 100 episodes; **ms per call**
 action for cloning, one 16-step plan for the others) on this CPU, one thread; **ms per action** divides a plan's
 cost by the 8 actions executed from it; **action change** is the mean size of the change of the commanded hand
 motion from one step to the next (smaller is smoother); **train** is the wall time of the training run on the
-machine that built the checkpoints (a shared, loaded CPU, two threads: such times vary with the load by tens of
-percent); the line under the table checks the stored parameter counts against the networks as loaded. Each row is
-one training seed. How much one seed can tell is in the last lines: cloning trained the same way on eight seeds
-spreads over the printed range. The diffusion and flow files hold one seed each; the registry's README
-(`tools/train/README.md`, "Pick-and-place, chunk policies (Parts 17 and 18): all seeds") lists three seeds of each.
-The stored variants, and one control, tell the rest of the story:
+machine that built the checkpoints, a shared CPU under load, on two threads. It is a record of that run, not a cost
+to compare: the load decides it, and one rebuild of the same networks there took 1.2 to 2.1 times as long to train
+as the rebuild before it (`tools/train/README.md`). Compare training cost by the parameters and the gradient steps
+instead, as the next cell does. The line "parameters of the networks as loaded" checks the stored parameter counts
+against the networks. Each row is one training seed. How much one seed can tell is in the last lines: cloning
+trained the same way on eight seeds spreads over the printed range. The diffusion and flow files hold one seed
+each; the registry's README (`tools/train/README.md`, "Pick-and-place, chunk policies (Parts 17 and 18): all
+seeds") lists three seeds of each. The stored variants, and one control, tell the rest of the story:
 """))
 
 CELLS.append(code(r"""
@@ -1024,9 +1031,10 @@ p18_same_episode = p18_pick_demos["episode"][1:] == p18_pick_demos["episode"][:-
 print(f"\naction change of the 300 demonstrations themselves: "
       f"{np.linalg.norm(np.diff(p18_pick_demos['action'][:, :3], axis=0), axis=1)[p18_same_episode].mean():.2f}")
 p18_ratio = lambda key, a, b: p18_pick[a]["metrics"][key] / p18_pick[b]["metrics"][key]
-print(f"against cloning, the flow network has {p18_ratio('n_parameters', 'flow', 'cloning'):.1f} times the parameters; "
-      f"training took {p18_ratio('train_wall_seconds', 'flow', 'cloning'):.1f} times as long for flow, "
-      f"{p18_ratio('train_wall_seconds', 'diffusion', 'cloning'):.1f} for diffusion")
+print("\ntraining cost, times cloning's:   parameters   gradient steps   parameters x gradient steps")
+for title in ("diffusion", "flow"):
+    p18_size, p18_length = p18_ratio("n_parameters", title, "cloning"), p18_ratio("gradient_steps", title, "cloning")
+    print(f"   {title:28s} {p18_size:12.1f} {p18_length:16.2f} {p18_size * p18_length:29.1f}")
 
 from matplotlib.ticker import LogLocator, FuncFormatter, NullFormatter
 fig, ax = plt.subplots(figsize=(6.4, 3.8))
@@ -1073,8 +1081,10 @@ CELLS.append(md(r"""
   demonstrations faithfully, including the noise the scripted expert added to its motions (Part 16), where regression
   averages it away; that is a hypothesis. They are not smoother.
 * The comparison is not between equals. The diffusion and flow networks have about twelve times cloning's
-  parameters and took about six times as long to train (both printed above), though none had more gradient steps
-  than cloning.
+  parameters, though none had more gradient steps than cloning. Every gradient step of cloning, diffusion and flow
+  takes a minibatch of 256 examples (the last of each of cloning's epochs, fewer), and these three networks use each
+  weight once per example, so parameters × gradient steps measures the arithmetic of training: about eight times
+  cloning's, for diffusion and for flow alike (the cell's last printed lines).
 """))
 
 CELLS.append(code(r"""
