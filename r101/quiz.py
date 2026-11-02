@@ -10,6 +10,7 @@ import hashlib
 import io
 import numbers
 import re
+import textwrap
 
 __all__ = ["register_quiz", "quiz", "answer", "score", "register_exercise", "check", "solution", "register_hints",
            "hint", "builds_on"]
@@ -18,11 +19,23 @@ _QUIZ, _EX, _SCORE, _HINTS = {}, {}, {"correct": 0, "attempted": 0}, {}
 _CHECKED = {}               # task id -> the tests its check cell ran most recently in this session (for builds_on)
 _TASK_ID = re.compile(r"[PM]\d+\.\d+")       # P<part>.<k> for a Part's task, M<project>.<step> for a mini-project
 _EXERCISE_ID = re.compile(r"\d+\.\d+")       # <part>.<k> for an exercise of a main notebook
+WIDTH = 100                 # characters a printed line of a quiz takes at most (a longer word gets a line of its own)
 
 
 def _dec(b64):
     """Decode a base64 string to text."""
     return base64.b64decode(b64.encode()).decode()
+
+
+def _wrap(text, first="", rest=""):
+    """`text` as lines of at most WIDTH characters: the first starts with `first`, the others with `rest` (a hanging
+    indent).  A line break written in the text is kept; words are never split, not even at a hyphen."""
+    lines = []
+    for k, line in enumerate(str(text).split("\n")):
+        lead = first if k == 0 else rest
+        lines.append(textwrap.fill(line, WIDTH, initial_indent=lead, subsequent_indent=rest, break_long_words=False,
+                                   break_on_hyphens=False) if line.strip() else lead.rstrip())
+    return "\n".join(lines)
 
 
 def register_quiz(qid, question, options, answer_hash, explanation_b64):
@@ -40,13 +53,14 @@ def _missing(qid, table, kind):
 
 
 def quiz(qid):
-    """Print a question and its lettered options."""
+    """Print a question and its lettered options, wrapped at WIDTH characters (an option's later lines indented under
+    its text)."""
     if _missing(qid, _QUIZ, "question"):
         return
     q = _QUIZ[qid]
-    print(f"QUIZ {qid}: {q['q']}\n")
+    print(_wrap(f"QUIZ {qid}: {q['q']}") + "\n")
     for letter, opt in zip("ABCD", q["opts"]):
-        print(f"   {letter})  {opt}")
+        print(_wrap(opt, first=f"   {letter})  ", rest=" " * 7))
     print(f"\n-> put your choice in the answer('{qid}', ...) cell below and run it.")
 
 
@@ -66,10 +80,10 @@ def answer(qid, choice):
         if not q["solved"]:
             _SCORE["correct"] += 1
         q["solved"] = True
-        print(f"Correct!  {_dec(q['e'])}")
+        print(_wrap(f"Correct!  {_dec(q['e'])}"))
     else:
-        print(f"Not quite ({choice}). Think about it once more, then re-run. "
-              f"Hint is in the explanation once you get it right.")
+        print(_wrap(f"Not quite ({choice}). Think about it once more, then re-run. "
+                    f"Hint is in the explanation once you get it right."))
 
 
 def score():

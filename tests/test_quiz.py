@@ -1,4 +1,4 @@
-import base64, hashlib
+import base64, hashlib, re
 import pytest
 from r101 import quiz as Q
 
@@ -47,6 +47,59 @@ def test_check_reports_pass_fail_and_missing(capsys):
     Q.check("e1", lambda x: x, tests); assert "PASS" in capsys.readouterr().out
     Q.check("e1", lambda x: 0, tests); assert "FAIL: f(2) should be 2" in capsys.readouterr().out
     Q.check("e1", None, tests); assert "not implemented" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------------------------------- printed width of a quiz
+_LONG_QUESTION = ("A depth camera looks down at a warehouse floor. A large crate with a flat top, 50 cm high, covers "
+                  "30% of the points. One plane is fitted with RANSAC (samples of 3 points, a 2 cm threshold, "
+                  "plenty of samples). Which plane does it return, the pick-and-place table's or the crate's?")
+_LONG_OPTION = ("Nothing reliable: with 30% outliers most samples of 3 points hold an outlier, so RANSAC breaks down "
+                "and returns whichever plane the last lucky sample happened to fit")
+
+
+def _words(lines):
+    return " ".join(lines).split()
+
+
+def test_a_short_quiz_prints_as_it_always_did(capsys):
+    Q.quiz("q1")
+    assert capsys.readouterr().out == ("QUIZ q1: 2+2?\n\n   A)  3\n   B)  4\n   C)  5\n   D)  6\n\n"
+                                       "-> put your choice in the answer('q1', ...) cell below and run it.\n")
+
+
+def test_a_long_question_and_its_options_print_wrapped_at_about_100_characters(capsys):
+    # One long line per question made the learner scroll sideways (or the notebook wrap it at the window's edge, in
+    # the middle of a word); the printed quiz is wrapped instead, every word kept and in its order.
+    options = ["The floor", _LONG_OPTION, "The top of the crate", "A plane between the two"]
+    Q.register_quiz("q2", _LONG_QUESTION, options, "0" * 64, _b64("because"))
+    Q.quiz("q2")
+    lines = capsys.readouterr().out.splitlines()
+    assert max(map(len, lines)) <= Q.WIDTH == 100
+    blank = lines.index("")
+    assert lines[0].startswith("QUIZ q2: A depth camera") and blank > 1                # the question, over 2+ lines
+    assert _words(lines[:blank]) == ["QUIZ", "q2:"] + _LONG_QUESTION.split()
+    assert "pick-and-place" in _words(lines[:blank])                                 # no word split at a hyphen
+    letters = [i for i, line in enumerate(lines) if re.match(r"   [A-D]\)  \S", line)]
+    assert [lines[i][3] for i in letters] == list("ABCD")
+    text_at = len("   A)  ")                                                         # where an option's text starts
+    for k, (start, end) in enumerate(zip(letters, letters[1:] + [lines.index("", blank + 1)])):
+        block = lines[start:end]
+        for line in block[1:]:                                       # a hanging indent: under the option's text
+            assert len(line) - len(line.lstrip()) == text_at, line
+        assert _words(block) == [f"{'ABCD'[k]})"] + options[k].split()
+    assert [end - start for start, end in zip(letters, letters[1:])] == [1, 2, 1]   # only the long option wraps
+    assert lines[-1] == "-> put your choice in the answer('q2', ...) cell below and run it."
+
+
+def test_the_explanation_of_a_correct_answer_prints_wrapped_and_keeps_its_line_breaks(capsys):
+    explanation = _LONG_QUESTION + "\n" + _LONG_OPTION
+    Q.register_quiz("q3", "?", ["a", "b", "c", "d"], hashlib.sha256(b"q3:C").hexdigest(), _b64(explanation))
+    Q.answer("q3", "C")
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].startswith("Correct!  A depth camera") and max(map(len, lines)) <= Q.WIDTH
+    first = next(i for i, line in enumerate(lines) if line.startswith("Nothing reliable"))   # the line break kept
+    assert _words(lines[:first]) == ["Correct!"] + _LONG_QUESTION.split()
+    assert _words(lines[first:]) == _LONG_OPTION.split()
 
 
 # ------------------------------------------------------------------------------------------- hints (practice notebooks)
