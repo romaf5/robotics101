@@ -211,6 +211,35 @@ def test_a_hint_or_a_solution_line_reflowed_into_another_cell_is_found():
         _assert_nothing_readable(nb, tasks(nb), "test")
 
 
+def test_practice_4_switches_the_package_off_and_back_on():
+    # Practice notebook 4's setup defines switched_off, which its tests use so that a task cannot be passed by
+    # calling the package's own version of it: the name refuses inside the block, in the notebook's namespace, on
+    # every module of r101 that has it and, for a dotted name, on its module or class; everything is restored after.
+    import torch
+    import r101.learn.ppo as ppo
+    setup = next(c.source for c in assemble.build(4, practice=True).cells
+                 if c.cell_type == "code" and "def switched_off" in c.source)
+    space = {"torch": torch}
+    exec(setup, space)
+    space["gae"] = ppo.gae
+    gae, backward = ppo.gae, torch.Tensor.backward
+    with space["switched_off"](["gae", "torch.Tensor.backward", "not_defined_anywhere"], "off in this task"):
+        with pytest.raises(AssertionError, match="off in this task"):
+            space["gae"]()
+        with pytest.raises(AssertionError, match="off in this task"):
+            ppo.gae()
+        from r101.learn.ppo import gae as imported_inside
+        with pytest.raises(AssertionError, match="off in this task"):
+            imported_inside()
+        with pytest.raises(AssertionError, match="off in this task"):
+            torch.ones(1, requires_grad=True).sum().backward()
+    assert ppo.gae is gae and space["gae"] is gae and torch.Tensor.backward is backward
+    with pytest.raises(ValueError):
+        with space["switched_off"](["gae"], "off"):
+            raise ValueError("an error inside the block")
+    assert ppo.gae is gae, "restored even when the block raises"
+
+
 @pytest.mark.parametrize("n", PRACTICE)
 def test_the_committed_practice_notebook_is_the_learner_variant_executed(n):
     path = assemble.ROOT / assemble.practice_filename(n)
