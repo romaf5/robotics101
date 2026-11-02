@@ -267,8 +267,6 @@ Notebook
 2. You have read every output and looked at every figure and at several frames of every clip.
 3. Every sentence in every "what to notice" matches the output above it: numbers, signs, directions.
 4. The Part runs with only the setup cells before it (search the section for names it does not define or import).
-   After any edit to a section, assemble and execute its notebook again and commit it: `tests/test_builder.py`
-   checks that every committed notebook has exactly the cells, sources and metadata its sections build today.
    `python -m pytest -q tests/test_cross_part_names.py` passes: no cell reads a name that a later Part rebinds
    (the test lists each cell, name and rebinding cell). Every assembled notebook has two checks: the static test
    of names (`tests/test_cross_part_names.py`, with the stricter rule for the notebooks in `_STRICT`) and an
@@ -282,28 +280,30 @@ Notebook
    rule, so check it by hand: a cell must not continue mutable state that another cell left behind (a
    simulation's data, a list it appends to, a random generator advanced elsewhere); a cell that needs such state
    restores it from a snapshot first, and a cell that draws random numbers creates its own generator.
-5. No quiz gives its answer away by the length of an option or by its letter (`tests/test_quizzes.py` over the
+5. After any edit to a section, assemble and execute its notebook again and commit it: `tests/test_builder.py`
+   checks that every committed notebook has exactly the cells, sources and metadata its sections build today.
+6. No quiz gives its answer away by the length of an option or by its letter (`tests/test_quizzes.py` over the
    assembled notebook); no quiz repeats the example just worked; no exercise can be answered by copying a cell
    above it. The exercise tests were run against wrong solutions.
 
 Video
 
-6. `script.py` shows 450 to 800 words; `qa_audio.py` reports 0 flagged; duration is between 3:00 and 5:00.
-7. The sheets you review and report on come from the committed final video: after the final render, delete the
+7. `script.py` shows 450 to 800 words; `qa_audio.py` reports 0 flagged; duration is between 3:00 and 5:00.
+8. The sheets you review and report on come from the committed final video: after the final render, delete the
    old sheets and make an overview and fine sheets covering the whole video (16 frames per minute) with
    `preview.py --final`. Sheets of a preview are for iterating only.
-8. Go through the sheets tile by tile with the script beside you: overlapping text; anything outside the safe
+9. Go through the sheets tile by tile with the script beside you: overlapping text; anything outside the safe
    area; leftovers from the previous act; a triad that reads left-handed; a stretch of more than about 4 seconds
    where the narration has no picture; a label that sits nearer to something else than to what it names.
-9. Wherever text meets a box, a bracket or an arrow, look at a 720p (or larger) frame from the final video: a
-   480-pixel tile hides a line through a digit. Look also at frames from the middle of every animation whose update
-   function changes more than one mobject: nothing in them may stay frozen.
-10. Yellow appears only on task-space quantities, the hook question, the takeaway and the lit loop box.
-11. `videos/partPP.mp4` (under 15 MB; video, audio and subtitle streams), `.srt` and `.vtt` exist.
+10. Wherever text meets a box, a bracket or an arrow, look at a 720p (or larger) frame from the final video: a
+    480-pixel tile hides a line through a digit. Look also at frames from the middle of every animation whose update
+    function changes more than one mobject: nothing in them may stay frozen.
+11. Yellow appears only on task-space quantities, the hook question, the takeaway and the lit loop box.
+12. `videos/partPP.mp4` (under 15 MB; video, audio and subtitle streams), `.srt` and `.vtt` exist.
 
 Everything
 
-12. `.venv/bin/python -m pytest -q tests -m "not slow"` passes with no warnings (authors have the development packages
+13. `.venv/bin/python -m pytest -q tests -m "not slow"` passes with no warnings (authors have the development packages
     installed; the learner's quick run in the README also excludes the `video` tests).
-13. Shared files (`r101/core.py`, `r101/quiz.py`, `r101/viz.py`, `common.py`, `voice.py` apart from
+14. Shared files (`r101/core.py`, `r101/quiz.py`, `r101/viz.py`, `common.py`, `voice.py` apart from
     `PRONUNCIATION`) are unchanged; anything you need in them is in your report.
