@@ -1,7 +1,8 @@
 """Part 10 - motion planning.
 
 Hook: a tracking controller follows the steady motion straight through an obstacle, and MPPI's variations of its
-      plan cannot tell whether a route exists at all; which motion should be commanded?
+      plan cannot tell whether a route exists at all; which motion should be commanded?  Choosing it is planning,
+      and the room dims: planning stops looking at it.
 Act 1: the arm's two joint angles as the axes of a second picture, in which the whole arm is one point.
 Act 2: every posture is tested for collision, and the two discs become two curved stripes: configuration space.
 Act 3: the picture as a grid: Dijkstra's flood, A* heading for the goal, and the arm replaying the path.
@@ -367,10 +368,19 @@ class Part10(R101Scene):
             self.wait(max(0.1, tr.get_remaining_duration() - 2.9))
             self.play(Indicate(self.discs, color=EMPH, scale_factor=1.15), run_time=1.2)
         question = T("Which motion should we command?", size=44, color=LIT_C).move_to([0, 3.0, 0])
+        named = VGroup(T("choosing it:", size=36), T("planning", size=36, color=EMPH)).arrange(RIGHT, buff=0.2)
+        named.move_to([0, 2.15, 0])
+        rest_of_room = VGroup(self.discs, self.start_ghost, self.ghost, self.names)      # all but the arm
         with self.say("So which motion should we command? Choosing it is called planning. And the idea that makes "
                       "planning possible is to stop looking at the room.") as tr:
             self.play(rebuild(self.arm, lambda al: arm(Q_GOAL + al * (Q_START - Q_GOAL)).shift(shift)), Write(question),
                       run_time=2.2)
+            self.wait(0.4)
+            self.play(FadeIn(named, shift=0.2 * UP), run_time=0.8)                    # on "called planning"
+            # the room dims under "the idea that makes planning possible is to stop looking at the room", leaving
+            # the arm that the next act turns into a point
+            self.wait(max(0.1, tr.get_remaining_duration() - 3.6))
+            self.play(rest_of_room.animate.set_opacity(0.15), run_time=3.3)
             self.wait(max(0.1, tr.get_remaining_duration() - 0.3))
         end_act(self)
 
