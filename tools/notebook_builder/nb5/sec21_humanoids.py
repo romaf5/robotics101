@@ -1,6 +1,7 @@
 """Part 21 · Humanoids and whole-body control.  A floating base pushed only through its feet; balance as the linear
 inverted pendulum, the zero-moment point and the capture point; walking by preview control; the Unitree G1 standing
-and pushed; whole-body control as prioritised tasks; and the two rates of a modern humanoid."""
+and pushed; whole-body control as prioritised tasks; a walker that learns to track a reference motion; and the two
+rates of a modern humanoid."""
 from common import md, code, src, video, quiz_cells, exercise_cells
 
 PART = 21
@@ -29,6 +30,8 @@ classical or learned, rests on, and tries them on a model of a real robot: Unitr
   why they differ.
 * Whole-body control: feet, balance and hands as tasks with priorities, solved with Part 7's null-space projector,
   and the quadratic programme that real controllers solve instead.
+* Motion tracking, the recipe behind today's learned humanoid controllers: a reference motion, a reward of
+  exponentials (you write two of its terms), and a walker trained with PPO that follows its reference as a ghost.
 * The two rates of a modern humanoid: a slow model that understands the scene, and a fast controller that keeps the
   robot upright, with the arithmetic of why the split is needed.
 
@@ -657,6 +660,8 @@ backward fall (the push lands at 0.5 s; the camera follows the robot, so watch t
 
 CELLS.append(code(r"""
 G1_CLIP_FPS = scaled(10, 2)                       # frames per second of simulated time (fast mode: fewer)
+print(f"simulating up to 5.5 s and rendering {G1_CLIP_FPS} frames per simulated second: a few seconds, more where "
+      "OpenGL runs in software")
 log = stand(g1_model, g1_fresh(), 5.5, 300.0, 5.0, push=(0.5, [5.5, 0.0, 0.0]), record_fps=G1_CLIP_FPS)
 fig, ax = plt.subplots(figsize=(4.8, 3.6))
 fig.subplots_adjust(0, 0, 1, 1)
@@ -700,6 +705,7 @@ Then backward, and sideways (towards the robot's left):
 """))
 
 CELLS.append(code(r"""
+print(f"{2 * G1_BISECT} simulations of 5.5 s of the G1: about 5 s on a laptop CPU")
 g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_largest_push([-1, 0, 0]),
                  "sideways": g1_largest_push([0, 1, 0])}
 for name in ("backward", "sideways"):
@@ -1060,12 +1066,460 @@ CELLS += quiz_cells("21.3",
     "task is done in full, not shrunk. And the rows add up to 12 (soles) + 6 (wrists) = 18 of 35 degrees of "
     "freedom, which leaves 17 for the COM's 2 rows: plenty.")
 
+# ------------------------------------------------------------------------------------------------------ 21.6
+CELLS.append(md(r"""
+## 21.6 Learning it: tracking a reference motion
+
+Everything so far was derived: a model of balance, a plan for the ZMP, a solver over tasks. Most of the humanoids that
+run, dance and get up from the floor today (21.8) are driven by a policy learned with reinforcement learning instead,
+and most of those policies learned one thing: to **follow a reference motion**. The recipe (DeepMimic, Peng et al.,
+2018) has four ingredients:
+
+1. a **reference**: one motion, given as a function of a phase that runs from 0 to 1 and starts again;
+2. a **tracking reward**: high when the robot is where the reference is at the current phase;
+3. **reference-state initialisation**: each episode starts at a random phase, in the reference's own state there;
+4. **early termination**: an episode ends as soon as the robot has lost the reference.
+
+Training that on the G1 would take a GPU and hours. This section uses Part 14's planar walker instead (a torso on two
+legs of thigh, shin and foot, moving in a vertical plane, six motors) and Part 14's PPO. Its reference is not human
+motion capture but a walk the robot already has: Part 14's `walker_nominal` policy, recorded and played 1.5 times
+slower. The file `checkpoints/walker_reference.npz` holds it:
+"""))
+
+CELLS.append(code(r"""
+from r101.learn import hub
+from r101.envs.walker import VecWalker, TorchEnv
+
+track_ref, track_ref_config, track_ref_info = hub.load_demos("walker_reference.npz")   # (arrays, config, metrics)
+print(f"the reference: the walk of {track_ref_config['source']} in {track_ref_config['envs']} walkers, "
+      f"{track_ref_info['cycles']} gait cycles averaged into one, played {track_ref_config['slow']:g} times slower")
+print(f"one cycle lasts {track_ref_info['period']:.2f} s (the walk it came from: {float(track_ref['source_period']):.2f} s) "
+      f"and is stored as {track_ref_info['samples']} samples, one per control step of {1000 * float(track_ref['dt']):.0f} ms")
+print(f"stride {track_ref_info['stride']:.2f} m per cycle, mean speed {track_ref_info['mean_speed']:.2f} m/s")
+print("arrays:", {k: v.shape for k, v in track_ref.items() if v.ndim})
+half = len(track_ref["phase"]) // 2                      # half a cycle, in samples
+print("mirror error (each right joint against the left one half a cycle later), hip, knee, ankle:",
+      [round(float(np.abs(track_ref["joints"][:, k] - np.roll(track_ref["joints"][:, 3 + k], -half)).mean()), 3)
+       for k in range(3)], "rad")
+
+fig, (a, b) = plt.subplots(1, 2, figsize=(12, 3.4), gridspec_kw={"width_ratios": [1.6, 1]})
+for k, joint in enumerate(["hip", "knee", "ankle"]):
+    a.plot(track_ref["phase"], track_ref["joints"][:, k], color=PALETTE[k], label=f"right {joint}")
+    a.plot(track_ref["phase"], track_ref["joints"][:, 3 + k], color=PALETTE[k], ls="--", label=f"left {joint}")
+finish(a, "The reference's joint angles over one cycle", "phase", "angle (rad)", legend=False)
+a.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
+b.plot(track_ref["phase"], track_ref["height"], color=PALETTE[6])
+finish(b, "Torso height", "phase", "z (m)")
+plt.tight_layout(); plt.show()
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** The left leg's curves are the right leg's, shifted by half a cycle: one stride is a step with
+each foot, and the printed mirror errors say how closely the legs repeat each other. The knees fold far during each
+swing and never straighten fully; the torso bobs by a few centimetres twice per cycle.
+
+Playing the walk slower keeps every pose at its phase and divides every rate by 1.5. That is **not** a recording of a
+slower walk: velocities fall to 2/3 and accelerations to 4/9, while gravity stays what it was, so the robot has to
+hold itself up for longer over each stance foot. It is possible at all because this walk never leaves the ground (a
+foot is always down); whether the walker can do it, only training can tell.
+
+**What the policy is told** is the walker's own 19 observations from Part 14 (the torso's height and pitch, the six
+joint angles, the nine velocities, and the gait clock as a sine and cosine of its phase). The clock is now driven by
+the reference: its phase *is* the reference's phase. No reference pose is in the observation: the policy has to
+learn the motion as a function of the phase.
+
+**The reward, term by term.** Each term is its weight times a decaying exponential of a squared error between the
+walker and the reference at the current phase:
+
+| term | weight | compares | falls to weight / e when the squared error reaches |
+|---|---|---|---|
+| pose | 0.6 | the torso's pitch and the six joint angles | 0.5 rad², summed over the seven angles |
+| speed | 0.2 | the forward speed | 0.1 (m/s)², that is 0.32 m/s off |
+| height | 0.1 | the torso's height | 0.025 m², that is 16 cm off |
+| rates | 0.1 | the rates of the seven angles | 10 (rad/s)², summed over the seven |
+
+Why exponentials, and not, say, minus the squared error? An exponential term is **bounded** (at most its weight,
+reached only at a perfect match) and **never negative**, so the reward per step lies in [0, 1] and every step alive
+earns something: with early termination, ending the episode can never pay. It is **steep near the match**, where the
+policy needs a clear signal to get the last few hundredths of a radian right, and **flat far away**, so that one
+hopeless state cannot dominate a batch of gradients the way a squared penalty would. The weights say what matters
+most: the pose.
+"""))
+
+CELLS += exercise_cells("21.2",
+    r"""
+### Exercise 21.2 · The pose and speed terms
+
+Implement `pose_speed_reward(qpos, qpos_ref, v, v_ref)`: the sum of the **pose** and **speed** terms of the table
+above, for N walkers at once. `qpos` and `qpos_ref` are arrays `(N, 9)` of poses as MuJoCo stores the walker's,
+`[x, z, pitch, right hip, right knee, right ankle, left hip, left knee, left ankle]` (x the distance travelled, z the
+torso's height, the rest in radians): the walker's and the reference's at the same phase. `v` and `v_ref` are `(N,)`
+forward speeds in m/s. Return an array `(N,)`.
+
+Which entries of `qpos` make the pose is part of the exercise; the table says what the pose term compares.
+""",
+    r"""
+def pose_speed_reward(qpos, qpos_ref, v, v_ref):
+    # YOUR CODE HERE
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    from r101.envs.walker import tracking_reward as library_reward      # the package's reward, all four terms
+    rng = np.random.default_rng(21)
+    ref = np.column_stack([rng.uniform(0.0, 0.9, 5), rng.uniform(1.15, 1.22, 5), rng.uniform(-0.6, 0.6, (5, 7))])
+    v_ref = rng.uniform(0.6, 1.0, 5)
+    got = fn(ref.copy(), ref, v_ref.copy(), v_ref)
+    assert got is not None, "return the reward, an array (N,)"
+    got = np.asarray(got, dtype=float)
+    assert got.shape == (5,), f"one reward per walker: an array (N,), here (5,); got shape {got.shape}"
+    assert np.allclose(got, 0.8), "a walker exactly on the reference earns both weights in full: 0.6 + 0.2 = 0.8"
+    moved = ref.copy()
+    moved[:, 0] += 0.37                                   # further along the walk, and 5 cm lower:
+    moved[:, 1] -= 0.05                                   # every angle and the speed still exact
+    if not np.allclose(np.asarray(fn(moved, ref, v_ref, v_ref), dtype=float), 0.8):
+        raise AssertionError("the pose term compares the seven angles, qpos[:, 2:9]: x is how far the walker has gone "
+                             "and the height z has a term of its own")
+
+    q = ref + rng.normal(0.0, 0.15, ref.shape)            # every angle off, by different amounts
+    v = v_ref + rng.normal(0.0, 0.2, 5)
+    _, terms = library_reward(q[:, 2:9], ref[:, 2:9], v, v_ref, q[:, 1], ref[:, 1], np.zeros((5, 7)), np.zeros((5, 7)))
+    want = terms["pose"] + terms["speed"]
+    got = np.asarray(fn(q, ref, v, v_ref), dtype=float)
+    d, dv = q[:, 2:9] - ref[:, 2:9], v - v_ref
+    e = (d**2).sum(axis=1)
+    if np.any(got > 0.8 + 1e-9):
+        raise AssertionError("a term is never more than its weight: it decays as the squared error grows (a negative "
+                             "exponent of a squared error)")
+    mistakes = [
+        (0.6 * np.exp(-2 * (d[:, 1:]**2).sum(axis=1)) + 0.2 * np.exp(-10 * dv**2),
+         "the pose includes the torso's pitch, qpos[:, 2], as well as the six joints"),
+        (0.6 * np.exp(-0.5 * e) + 0.2 * np.exp(-0.1 * dv**2),
+         "the scales are upside down: a term falls to weight / e when the squared error reaches 0.5 (pose) or 0.1 "
+         "(speed), so the exponent is minus the squared error divided by that number"),
+        (0.6 * np.exp(-2 * (d**2).mean(axis=1)) + 0.2 * np.exp(-10 * dv**2),
+         "the pose error is the sum of the seven squared angle errors, not their mean"),
+        (0.6 * np.exp(-2 * np.abs(d).sum(axis=1)) + 0.2 * np.exp(-10 * np.abs(dv)),
+         "square the errors: the table's errors are squared errors"),
+        (0.6 * np.exp(-2 * d.sum(axis=1)**2) + 0.2 * np.exp(-10 * dv**2),
+         "square each angle's error, then add: squaring the sum lets errors of opposite signs cancel"),
+        (0.2 * np.exp(-2 * e) + 0.6 * np.exp(-10 * dv**2), "the weights are the other way round: pose 0.6, speed 0.2"),
+        (0.6 * (1 - 2 * e) + 0.2 * (1 - 10 * dv**2),
+         "the terms decay exponentially (and so never go below 0), not linearly"),
+    ]
+    for wrong, message in mistakes:
+        if np.allclose(got, wrong, atol=1e-9) and not np.allclose(wrong, want, atol=1e-9):
+            raise AssertionError(message)
+    assert np.allclose(got, want, atol=1e-9), (
+        f"not the pose and speed terms of the table: for these walkers expected {want.round(4)}, got {got.round(4)}")
+""",
+    r"""
+def pose_speed_reward(qpos, qpos_ref, v, v_ref):
+    angles = np.asarray(qpos)[:, 2:9] - np.asarray(qpos_ref)[:, 2:9]      # pitch and six joints: the pose
+    pose = 0.6 * np.exp(-((angles**2).sum(axis=1)) / 0.5)                  # weight / e at 0.5 rad² summed
+    speed = 0.2 * np.exp(-((np.asarray(v) - np.asarray(v_ref))**2) / 0.1)  # weight / e at 0.1 (m/s)²
+    return pose + speed
+""", "pose_speed_reward")
+
+CELLS.append(md(r"""
+The package's reward has these two terms and the other two of the table, written with the scales (one over the
+table's last column) as numbers:
+"""))
+
+CELLS.append(src("envs.walker", "tracking_reward"))
+
+CELLS.append(md(r"""
+**Starting and stopping episodes.** `TrackingWalker` is Part 14's `VecWalker` with three methods replaced:
+
+* `reward`: `tracking_reward` of the state the step reached, against the reference at the phase it reached;
+* `_reset`: **reference-state initialisation**. The clock starts at a uniformly drawn phase, and the walker starts in
+  the reference's state at that phase (positions and velocities), plus a little noise. From the first episode on,
+  the policy meets every part of the motion, the landing and the swing alike, instead of having to discover the
+  later parts of a cycle by first mastering the earlier ones;
+* `_healthy`: besides falling, an episode ends when the summed squared pose error reaches `max_pose_error`
+  (1 rad², where the pose term has fallen to $0.6\,e^{-2} \approx 0.08$): the walker has **lost the reference**, and
+  what it would do next teaches nothing about the motion.
+
+`render` draws the reference's pose as a translucent green ghost over the walker.
+"""))
+
+CELLS.append(src("envs.walker", "_periodic_interp", "TrackingWalker", "make_tracking_walker"))
+
+CELLS.append(code(r"""
+env = TrackingWalker(64, track_ref, seed=3)
+env.reset()
+print("where 64 fresh episodes start, phases counted in tenths of the cycle:",
+      np.histogram(env.phase, bins=10, range=(0, 1))[0])
+
+rng = np.random.default_rng(0)                           # a policy that knows nothing: random torques
+lengths, ends, steps = [], [], np.zeros(64, dtype=int)
+for _ in range(300):
+    _, _, terminated, truncated, _ = env.step(rng.uniform(-1, 1, (64, 6)))
+    steps += 1
+    for i in np.flatnonzero(terminated | truncated):
+        lengths.append(steps[i])
+        ends.append("lost the reference" if env.lost[i] else "fell" if terminated[i] else "ran out of time")
+        steps[i] = 0
+print(f"random torques, 300 control steps in 64 walkers: {len(lengths)} episodes, {np.mean(lengths):.1f} steps "
+      f"({1000 * env.dt * np.mean(lengths):.0f} ms) long on average; how they ended: "
+      + ", ".join(f"{name} {ends.count(name)}" for name in sorted(set(ends))))
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** Fresh episodes start all over the cycle: every tenth of it gets some of the 64 starts. A policy
+that knows nothing loses the reference within a few control steps (under a tenth of a second), every time, long before
+it could fall: early termination keeps such a policy's experience on the motion, and every episode is short until the
+policy learns to stay on it.
+
+**Training.** PPO as in Part 14, with notebook 4's walker settings (printed below from the file), for 5,000,000
+steps. That is too long for this notebook, so the policy ships in `checkpoints/walker_track.pt`; `TRAIN = True`
+retrains it with the same settings and seed.
+"""))
+
+CELLS.append(code(r"""
+from r101.learn.ppo import ppo_train
+
+track_model, track_norm, track_config, track_metrics = hub.load_ppo("walker_track.pt")
+if TRAIN:
+    track_steps = scaled(track_config["total_steps"], 20_000)
+    print(f"Training the tracking policy: {track_steps:,} PPO steps in {track_config['n_envs']} walkers, one CPU "
+          f"thread, seed {track_config['seed']} (the shipped file's {track_config['total_steps']:,} steps took "
+          f"{track_metrics['train_seconds']:,} s of wall time on the machine that built it, under load)...")
+    track_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    start = time.time()
+    track_env = TorchEnv(make_tracking_walker(track_config, track_ref, track_config["n_envs"], seed=track_config["seed"]),
+                         "cpu")
+    track_model, track_norm = ppo_train(track_env, track_steps, seed=track_config["seed"], **track_config["ppo"])[:2]
+    torch.set_num_threads(track_threads)
+    print(f"done in {time.time() - start:.0f} s; the numbers printed below are the shipped file's")
+else:
+    print(f"loaded walker_track.pt: {track_config['total_steps']:,} PPO steps, {track_config['n_envs']} walkers, "
+          f"seed {track_config['seed']}; PPO settings {track_config['ppo']}")
+
+m = track_metrics
+print(f"measured by the training script on {m['episodes']} episodes of {track_config['episode_steps']} control steps:")
+print(f"  reward per step {m['track_reward']:.3f} of at most 1: pose {m['terms']['pose']:.3f} of 0.6, speed "
+      f"{m['terms']['speed']:.3f} of 0.2, height {m['terms']['height']:.3f} of 0.1, rates {m['terms']['rates']:.3f} of 0.1")
+print(f"  forward speed {m['speed']:.3f} m/s against the reference's {m['reference_speed']:.3f} m/s")
+print(f"  episodes run to their end: {100 * m['no_fall']:.0f} %; fell {100 * m['fell']:.0f} %, lost the reference "
+      f"{100 * m['lost']:.0f} %")
+print("  RMS error: " + ", ".join(f"{name.replace('_', ' ')} {value:.3f}" for name, value in m["rms_error"].items())
+      + "  (rad; height in m)")
+print(f"  a landing every {m['gait']['period']:.2f} s; mirror errors (each joint against the other leg's half a cycle "
+      f"later) hip {m['gait']['mirror_hip']:.3f}, knee {m['gait']['mirror_knee']:.3f}, ankle {m['gait']['mirror_ankle']:.3f} rad")
+
+meets = lambda r, s, n: r >= 0.6 and 0.8 <= s <= 1.2 and n >= 0.8    # the acceptance bars of tools/train/nb5_walker.py
+for lr, runs in m["candidates"].items():
+    if lr != "source":
+        print(f"{lr}, seeds {runs['seeds']}: (reward, speed ratio, share run to the end) = {runs['acceptance']}; "
+              f"every bar met on {sum(meets(*r) for r in runs['acceptance'])} of {len(runs['acceptance'])} seeds")
+
+print("\nthe gaits the files store:   speed (m/s)  step ratio  mirror hip/knee/ankle (rad)  effort")
+for name in ("walker_nominal.pt", "walker_no_symmetry.pt", "walker_track.pt"):
+    stored = hub.load_checkpoint(name)["metrics"]
+    gait = stored.get("gait", stored)                    # the tracking file nests its gait measures
+    print(f"  {name:22s}      {gait['speed']:.2f}        {gait['step_ratio']:.2f}        "
+          f"{gait['mirror_hip']:.3f} / {gait['mirror_knee']:.3f} / {gait['mirror_ankle']:.3f}         {gait['effort']:.2f}")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* The policy tracks closely: about 0.98 of a possible 1 per step, each term near its weight, joint errors of a few
+  hundredths of a radian, the reference's speed to about one per cent, and no episode lost or fallen.
+* **Symmetry without a symmetry loss.** Part 14's walker limped without its symmetry loss (`walker_no_symmetry`
+  in the last printed table: short steps with one leg, large mirror errors), because its walking reward said nothing
+  about how the legs share the work. The tracking policy was trained with no symmetry loss and steps nearly evenly,
+  like `walker_nominal`. The symmetry now comes from the reference instead of from a loss: the reference moves both
+  legs alike because the walker it was recorded from was trained with that loss.
+* **It works harder** than the walk it imitates (the effort column: the mean of Σ (τ / limit)² over the joints): the
+  slowed motion asks more of the motors, and the tracking reward has no term for effort.
+* **The learning rate mattered**, and the file records it. At Part 14's 3e-4, every seed reached the motion early,
+  but later updates kept wrecking it, and the final policy met the acceptance bars (reward per step at least 0.6,
+  speed within 20 %, 80 % of episodes run to the end) on one seed of four. At 1e-4 all four met them. A smaller
+  learning rate makes such a collapse rarer, not impossible, and a rerun may land differently. The shipped policy
+  is a 1e-4 seed, chosen by a rule fixed before the runs were measured.
+
+Now watch it walk, with the reference drawn as the ghost: the reference's pose at the walker's phase, its torso put
+at the walker's own forward position, so the ghost shows errors of pose, not of position. Two gait cycles, after four
+seconds of walking, at half speed. The walker moves to the
+right; orange is its right leg, nearer the camera, blue its left.
+"""))
+
+CELLS.append(code(r"""
+def track_act(obs):
+    '''The tracking policy's mean action for observations (N, 19).'''
+    with torch.no_grad():
+        return track_model.act(track_norm(torch.as_tensor(obs, dtype=torch.float32)), deterministic=True)[0].numpy()
+
+env = make_tracking_walker(track_config, track_ref, 1, seed=8675309)
+obs = env.reset()
+for _ in range(500):                                         # 4 s of walking first: the start is behind it
+    obs = env.step(track_act(obs))[0]
+frames, track_log = [], {"q": [], "q_ref": [], "terms": [], "pose_error": [], "contact": []}
+for k in range(300):                                         # two gait cycles of 150 control steps
+    obs = env.step(track_act(obs))[0]
+    track_log["q"].append(env.datas[0].qpos[2:9].copy())
+    track_log["q_ref"].append(env.reference_pose(env.phase[0])[2:9])
+    track_log["terms"].append([env.last_terms[name][0] for name in ("pose", "speed", "height", "rates")])
+    track_log["pose_error"].append(env.pose_error[0])
+    track_log["contact"].append(env.foot_contacts()[0])     # [right, left] foot on the floor
+    if k % 4 == 0:                                           # a frame every 4 steps (32 ms)
+        frames.append(env.render(0))
+track_log = {name: np.array(values) for name, values in track_log.items()}
+print(f"{len(frames)} frames; over these two cycles the summed squared pose error stays between "
+      f"{track_log['pose_error'].min():.4f} and {track_log['pose_error'].max():.4f} rad²")
+show_video(frames, fps=16, width=480)                        # 16 frames per second: half speed
+"""))
+
+CELLS.append(code(r"""
+t = float(track_ref["dt"]) * np.arange(1, 301)                 # the 300 control steps of the clip
+fig, (a, b) = plt.subplots(1, 2, figsize=(12, 3.3))
+for k, (column, name) in enumerate([(2, "right knee"), (1, "right hip")]):   # q: pitch, right hip, knee, ankle, left ...
+    a.plot(t, track_log["q"][:, column], color=PALETTE[k], label=f"{name}, walker")
+    a.plot(t, track_log["q_ref"][:, column], color=PALETTE[k], ls="--", lw=1.5, label=f"{name}, reference")
+finish(a, "Two gait cycles: walker against reference", "time (s)", "angle (rad)", legend=False)
+a.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8)
+for k, (name, weight) in enumerate([("pose", 0.6), ("speed", 0.2), ("height", 0.1), ("rates", 0.1)]):
+    b.plot(t, track_log["terms"][:, k], color=PALETTE[k], label=name)
+    b.axhline(weight, color=PALETTE[k], ls=":", lw=1)
+landed = np.flatnonzero((track_log["contact"][1:] & ~track_log["contact"][:-1]).any(axis=1)) + 1   # a foot touches down
+for k in landed:
+    b.axvline(t[k], color=MUTED, lw=1, ls="--", label="a foot lands" if k == landed[0] else None)
+finish(b, "The reward's terms, each against its weight (dotted)", "time (s)", "reward per step", legend=False)
+b.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0), fontsize=8)
+plt.tight_layout(); plt.show()
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** In the clip the green ghost and the walker move as one, so closely that the ghost reads as a
+tint; it shows where a limb is slightly off, for instance the right knee folding a little further than the reference's at the top of its swing (in the plot,
+the solid knee curve peaks above the dashed one). Otherwise the walker's knee and hip lie on the reference's dashed
+curves, and the reward's terms stay close to their weights. The rates term dips in short spikes, each where a foot
+lands (the dashed lines): an impact makes the joint velocities jump.
+
+**What it has not learned.** Every training episode started *inside* the motion, in the reference's own state. Start
+the walkers from Part 14's standing pose instead (at a random phase of the clock), with the termination on a lost
+reference switched off, so that only a fall ends an episode:
+"""))
+
+CELLS.append(code(r"""
+class TrackStandingStart(TrackingWalker):
+    # a TrackingWalker whose episodes start in Part 14's standing pose (at a random phase of the clock), not in the
+    # reference's state
+    def _reset(self, i):
+        VecWalker._reset(self, i)
+
+print("32 walkers × 600 control steps (4.8 s): a few seconds")
+env = TrackStandingStart(32, track_ref, max_pose_error=np.inf, seed=31)    # no episode ends by losing the reference
+obs, alive = env.reset(), np.ones(32, dtype=bool)
+reward, steps, fell_after = np.zeros(32), np.zeros(32), []
+for k in range(scaled(600, 60)):
+    obs, r, terminated, truncated, _ = env.step(track_act(obs))
+    reward += np.where(alive, r, 0.0)
+    steps += alive
+    fell_after += [env.dt * (k + 1)] * int((alive & terminated).sum())
+    alive &= ~(terminated | truncated)
+print(f"from standing: {len(fell_after)} of 32 fell" + (f", after {np.mean(fell_after):.2f} s on average" if fell_after else "")
+      + (f"; the {alive.sum()} others earned {reward[alive].sum() / steps[alive].sum():.2f} per step" if alive.any() else ""))
+
+for seed in range(20):                                       # the first standing start that does not fall in 2 s
+    env = TrackStandingStart(1, track_ref, max_pose_error=np.inf, seed=seed)
+    obs, frames = env.reset(), [env.render(0)]
+    for k in range(250):
+        obs, _, terminated, _, _ = env.step(track_act(obs))
+        if terminated[0]:
+            break
+        if k % 4 == 3:
+            frames.append(env.render(0))
+    if not terminated[0]:
+        break
+print(f"a standing start that catches up (seed {seed}): {len(frames)} frames of its first 2 s, at half speed")
+show_video(frames, fps=16, width=480)
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** From standing, a share of the walkers fall, and those that do not take a while to fall into step:
+the policy knows the motion only from inside it, because that is all it ever saw. In the clip the ghost, now clearly
+a figure of its own, is already walking while the walker stands; the walker lurches and catches up with it. Getting
+from standing into a walk would be a motion of its own to learn.
+
+It was also trained on one motion at one tempo. Play the same poses at other tempos (a cycle of 0.8 to 1.6 s instead
+of 1.2) and ask it to follow:
+"""))
+
+CELLS.append(code(r"""
+tempo_steps = scaled(500, 50)
+print(f"5 tempos × 16 walkers × {tempo_steps} control steps: a few seconds")
+for slow in (1.0, 1.25, 1.5, 1.75, 2.0):                     # the source walk played this many times slower
+    tempo = dict(track_ref, period=track_ref["source_period"] * slow, qvel=track_ref["qvel"] * track_ref["slow"] / slow)
+    env = make_tracking_walker(track_config, tempo, 16, seed=4242)
+    obs, alive = env.reset(), np.ones(16, dtype=bool)
+    reward, distance, steps, lost = np.zeros(16), np.zeros(16), np.zeros(16), 0
+    for _ in range(tempo_steps):
+        x_before = env.x_position()
+        obs, r, terminated, truncated, info = env.step(track_act(obs))
+        reward += np.where(alive, r, 0.0)
+        distance += np.where(alive, info["final_x"] - x_before, 0.0)
+        steps += alive
+        lost += int((env.lost & alive).sum())
+        alive &= ~(terminated | truncated)
+    print(f"cycle {float(tempo['period']):.2f} s: reference speed {tempo['qvel'][:, 0].mean():.2f} m/s, the policy's "
+          f"{distance.sum() / (steps.sum() * env.dt):.2f} m/s; reward per step {reward.sum() / steps.sum():.2f}; "
+          f"{lost} of 16 walkers lost the reference")
+"""))
+
+CELLS.append(md(r"""
+**What to notice.** The policy steps in time with any of these clocks, but walks at about the speed it learned: given
+a faster clock it takes shorter steps, given a slower one longer steps, and its reward falls the further the tempo is
+from 1.2 s. At 1.6 s per cycle it loses the reference altogether. One reference gives one motion. The systems of 21.8
+train on thousands of clips, so that a single policy can follow motions it has never seen.
+
+**The same recipe, at full scale.** Every step of this section has a counterpart on real humanoids:
+
+* **Human motion instead of a robot's own walk.** H2O (He et al., 2024) used the AMASS motion-capture collection,
+  about 40 hours of human motion; ASAP (He et al., 2025) reconstructed human motion from ordinary videos.
+* **Retargeting**: a human's motion does not fit a robot with other limb lengths, joints and limits, so it is mapped
+  onto the robot's skeleton first (H2O by inverse kinematics, as in Part 4), and clips the robot cannot follow are
+  dropped (H2O kept only those its simulated tracker could follow).
+* **Domain randomisation** (Part 15): masses, frictions, motor strengths and delays drawn at random in simulation, so
+  that the real robot is just one more variation. H2O calls it the key source of its policy's robustness.
+* **A real robot**: H2O's policy ran on a Unitree H1 without any real-world training; ASAP's policies on a Unitree G1,
+  after learning a correction for the difference between the simulator's and the real robot's response to its
+  actions.
+
+None of this was done for the walker of this section: its reference comes from a policy on the same simulated robot,
+nothing was randomised, it has never been pushed, and it never left the simulator.
+"""))
+
+CELLS += quiz_cells("21.4",
+    "A designer replaces the pose term 0.6 exp(−2 e), where e is the summed squared pose error, by 0.6 − 1.2 e, which "
+    "matches it near e = 0. Episodes still end when e reaches 1 rad². Early in training the policy's pose errors are "
+    "large. What is the most likely result?",
+    ["Steps with large errors now earn negative rewards, so ending episodes early pays, and the policy learns to "
+     "lose the reference",
+     "Training is unchanged: the two terms agree near a perfect match, and that is the only region that matters "
+     "once the policy has learned",
+     "The policy learns faster, because the linear term keeps a strong slope far from the match, where the "
+     "exponential term is almost flat",
+     "The reward per step can now exceed 1 near a match, so the critic's values diverge and PPO's updates become "
+     "unstable"], "A",
+    "With 0.6 − 1.2 e a step whose pose error is above 0.5 rad² earns less than nothing, and early in training most "
+    "steps are like that. A return is a sum over the steps alive, so the policy that ends its episodes soonest "
+    "(here, by losing the reference on purpose) collects the least negative return: early termination turns from "
+    "a help into a reward for failing. The exponential term is never negative, so every step alive adds something "
+    "and this cannot happen. The two terms do agree near e = 0, but the policy only gets there if it survives the "
+    "early phase. A strong slope far from the match is what lets one hopeless state dominate a batch's gradients; "
+    "the exponential is flat there on purpose. And the linear term is largest, 0.6, at e = 0, like the "
+    "exponential: the reward per step never exceeds 1.", shuffle=2)
+
 # ------------------------------------------------------------------------------------------------------ 21.7
 CELLS.append(md(r"""
 ## 21.7 Two rates
 
-Part 19 built a model that looks at a camera image, reads a sentence and outputs what the robot should do. Could such
-a model also keep a humanoid upright? 21.2 says how fast it would have to be. A push changes the capture point
+Part 19 built a model that looks at a camera image, reads a sentence and outputs a chunk of actions. Could such a
+model also keep a humanoid upright? 21.2 says how fast it would have to be. A push changes the capture point
 instantly, and from then on the capture point runs away as $e^{\omega t}$ until the controller moves the ZMP. If the
 controller updates only every $T$ seconds, the push can land just after an update, and for up to $T$ seconds the ZMP
 stays where it was, under the COM. By then the capture point is $e^{\omega T}$ times further out, so the largest push
@@ -1073,54 +1527,79 @@ that can still be caught by moving the ZMP to the toes is
 
 $$J_\text{max}(T) = m\,\omega\,d\;e^{-\omega T},$$
 
-21.4's capture-point bound, shrunk by $e^{-\omega T}$. On the G1's numbers, for loops of different rates (the rate
-`HUM_SLOW_HZ` of a vision-language-action model is an assumption here: a few answers per second):
+21.4's capture-point bound, shrunk by $e^{-\omega T}$. Part 19's model stores how long it took to compute one chunk
+when its files were written, measured on the machine that built them:
 """))
 
 CELLS.append(code(r"""
-HUM_SLOW_HZ = 3.0                     # assumed: a vision-language-action model answering about three times a second
+HUM_DEVICE_NAMES = {"cpu": "CPU", "cuda": "GPU"}
+hum_vla_seconds = {}                                    # seconds per chunk, by head and device, as the files store them
+for head in ("flow", "tokens"):
+    stored = hub.load_checkpoint(f"tinyvla_{head}.pt")
+    for device, measured in stored["metrics"]["inference"].items():
+        hum_vla_seconds[f"{head} head, {HUM_DEVICE_NAMES[device]}"] = measured["seconds"]
+    print(f"tinyvla_{head}.pt: {stored['metrics']['parameters']:,} parameters; one chunk of {stored['config']['horizon']} "
+          "actions in " + ", ".join(f"{1000 * measured['seconds']:.1f} ms on the {HUM_DEVICE_NAMES[device]}"
+                                    for device, measured in stored["metrics"]["inference"].items()))
+for device, where in stored["metrics"]["inference_measured_on"].items():
+    print(f"  {HUM_DEVICE_NAMES[device]}: {where}")
+"""))
+
+CELLS.append(md(r"""
+Now the arithmetic, for those times and for the rates two published humanoid systems state (from their own pages:
+GR00T N1's two modules, and Helix's, whose slow model runs at 7 to 9 Hz; the slower end is used):
+"""))
+
+CELLS.append(code(r"""
 J_instant = G1_CAPTURE_BOUND["forward"]
 print(f"reacting at once, the capture point allows {J_instant:.1f} N·s forward")
-for name, hz in [("this simulation's PD (one 2 ms step)", 1 / g1_model.opt.timestep), ("a 200 Hz controller", 200.0),
-                 ("a 50 Hz controller", 50.0), ("a 10 Hz loop", 10.0),
-                 ("a vision-language-action model", HUM_SLOW_HZ), ("once a second", 1.0)]:
-    wait = 1 / hz
-    print(f"{name:38s} {hz:6.0f} Hz: waits up to {1000 * wait:6.1f} ms, capture point × {np.exp(G1_OMEGA * wait):5.2f}, "
+rows = [("this simulation's joint PD (one step)", g1_model.opt.timestep),
+        ("Helix, its fast policy (200 Hz)", 1 / 200), ("GR00T N1, System 1 (120 Hz)", 1 / 120),
+        *[(f"Part 19's TinyVLA, {name}", seconds) for name, seconds in hum_vla_seconds.items()],
+        ("GR00T N1, System 2 (10 Hz)", 1 / 10), ("Helix, its slow model (7 Hz)", 1 / 7)]
+for name, wait in sorted(rows, key=lambda row: row[1]):
+    print(f"{name:38s} answers every {1000 * wait:6.1f} ms: capture point × {np.exp(G1_OMEGA * wait):4.2f}, "
           f"largest push {J_instant * np.exp(-G1_OMEGA * wait):5.2f} N·s ({100 * np.exp(-G1_OMEGA * wait):3.0f} %)")
 
 # the formula, checked against the pendulum itself: during the wait the ZMP stays under the starting COM
-wait = 1 / HUM_SLOW_HZ
+wait = 1 / 7
 for factor in (0.99, 1.01):
     v0 = factor * J_instant * np.exp(-G1_OMEGA * wait) / G1_FACTS["mass"]   # the push's speed
     x_w, v_w = lipm_exact(0.0, v0, 0.0, G1_ZC, wait)                       # the wait, simulated exactly
     xi = capture_point(x_w, v_w, G1_ZC)
-    print(f"{factor:.2f} × the {HUM_SLOW_HZ:g} Hz limit: when the controller first acts, the capture point is "
+    print(f"{factor:.2f} × the 7 Hz limit: when the controller first acts, the capture point is "
           f"{1000 * (xi - G1_TOE_AHEAD):+.2f} mm from the toes: " + ("still catchable" if xi <= G1_TOE_AHEAD else "lost"))
 """))
 
 CELLS.append(md(r"""
-**What to notice.** At the simulator's 500 Hz, waiting costs almost nothing. At 50 Hz it costs about seven per cent of
-the push the robot can take. At a few hertz the capture point grows several-fold before the first reaction, and the
-robot can take only a fraction of the push it could otherwise survive. The pendulum itself agrees with the formula:
-just under the limit, the capture point is still behind the toes when the controller first acts; just over it, it has
-passed them. The exponential of 21.2 makes speed the one thing a balance controller cannot do without.
+**What to notice.** At the simulator's 500 Hz, waiting costs about one per cent of the push the robot can take, and the
+published fast policies (120 and 200 Hz) cost a few per cent. Part 19's model is small (the printed number of
+parameters) and quick: its flow head computes a chunk in about 20 ms on one CPU thread, which already costs close to a
+tenth of the margin. Its token head decodes the chunk's numbers one at a time, a separate pass through the network
+for each, and costs about a quarter on the CPU and more on the GPU (with a batch of one, the build machine's GPU was
+slower than one CPU thread for that). The models that understand open-ended scenes are thousands of times larger
+(Helix's slow model has 7 billion parameters) and answer 7 to 10 times a second: at those rates the robot could catch
+only 60 to 70 % of the push it could otherwise survive. And a robot that plays a whole chunk before asking again
+reacts only once per chunk, later still. The pendulum agrees with the formula: just under the 7 Hz limit, the capture
+point is still behind the toes when the controller first acts; just over it, it has passed them. The exponential of
+21.2 makes speed the one thing a balance controller cannot do without.
 
 So humanoids that use a large model split the work into two rates:
 
 * a **slow** model that understands the scene and the instruction and says *what* to do (where to go, what to grasp,
-  a chunk of future targets, as Part 17's action chunks do), a few times a second;
+  a chunk of future targets, as Part 17's action chunks do), a few to ten times a second;
 * a **fast** controller that turns those targets into motor commands and keeps the robot upright, hundreds of times a
   second, with the PD loop of Part 6 underneath it (on many robots, running on the motor drivers themselves).
 
-Two published systems state their rates. NVIDIA's GR00T N1 (2025) pairs a vision-language module ("System 2") at
-10 Hz with a diffusion-transformer action module ("System 1") that outputs chunks of 16 actions and runs at 120 Hz.
-Figure's Helix (2025) pairs a 7-billion-parameter vision-language model at 7 to 9 Hz with an 80-million-parameter
-policy at 200 Hz that turns the slow model's output into continuous actions. Underneath, something still has to keep
-the robot on its feet hundreds of times a second; on many humanoids today that is a learned whole-body controller
-trained to track motions, the subject of the landscape below.
+GR00T N1 (NVIDIA, 2025) pairs a vision-language module ("System 2") at 10 Hz with a diffusion-transformer action
+module ("System 1") that outputs chunks of 16 actions and runs at 120 Hz. Helix (Figure, 2025) pairs a
+7-billion-parameter vision-language model at 7 to 9 Hz with an 80-million-parameter policy at 200 Hz that turns the
+slow model's output into continuous actions. Underneath, something still has to keep the robot on its feet hundreds
+of times a second; on many humanoids today that is a learned whole-body controller trained to track motions, as in
+21.6.
 """))
 
-CELLS += quiz_cells("21.4",
+CELLS += quiz_cells("21.5",
     "A humanoid with its centre of mass 1.0 m high (ω = 3.1 per second) reacts to a push within a millisecond. A "
     "second robot, identical, runs the same balance logic inside a vision-language model that answers five times "
     "a second, so it may react 0.2 s late. Roughly how large a push can the second robot catch with its ankles, "
@@ -1136,7 +1615,7 @@ CELLS += quiz_cells("21.4",
     "nearer, so the largest push is about 1/1.86 ≈ 54 % of the immediate one. The foot and the COM height set the "
     "bound for an immediate reaction, and the delay multiplies it by e^(−ωT); the effect is exponential in the "
     "delay, not proportional to the rate, so it is nowhere near a hundredth. And the cost is not the distance the "
-    "COM itself travels: it is how far the capture point runs, which grows exponentially.", shuffle=2)
+    "COM itself travels: it is how far the capture point runs, which grows exponentially.")
 
 # ------------------------------------------------------------------------------------------------------ 21.8
 CELLS.append(md(r"""
@@ -1211,6 +1690,10 @@ CELLS.append(md(r"""
 * **Whole-body control** stacks tasks by priority, with Part 7's null-space projector in the simplest case; balance as
   a high-priority task made the hips go back by themselves. Real controllers solve a QP with contact forces, friction
   and limits.
+* **Motion tracking** turns "how to move" into a reward: exponentials of the error to a reference, episodes that start
+  anywhere on it and end when it is lost. PPO learned to follow the walker's reference closely, without a symmetry
+  loss, but only at the tempo it was trained on; at scale the reference is human motion, retargeted, with the
+  physics randomised.
 * A humanoid runs on **two rates**: a slow model that understands, a fast controller that balances. The capture point's
   exponential sets how slow is too slow.
 
