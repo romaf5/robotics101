@@ -402,7 +402,9 @@ class Part22(R101Scene):
         def introduce(p, run_time):
             """Part p: its dot on the strip, its name, its boxes flashing, and a tally square beside each."""
             nonlocal caption
-            new = T(f"Part {p} · {PARTS[p - 1]}", size=30).move_to([0, -2.45, 0])
+            new = T(f"Part {p} · {PARTS[p - 1]}", size=30)
+            # centred, unless that brings it within 0.6 of the legend on its row (Part 21's long title)
+            new.move_to([min(0.0, legend.get_left()[0] - 0.6 - new.width / 2), -2.45, 0])
             dot = strip[p - 1].copy().set_color(LEARN_C if HOW[p] == "learned" else INK)
             if HOW[p] == "both":
                 dot.set_stroke(LEARN_C, 4)

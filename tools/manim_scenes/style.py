@@ -108,8 +108,61 @@ def part_strip(current, width=11.0):
     return dots.move_to(ORIGIN)
 
 
+SAFE_X = 6.6            # half the safe area's width (docs/authoring-a-part.md)
+HEADER_CORNER_Y = 3.2   # left of -SAFE_X and above this height is the header's corner, which the safe area leaves to it
+
+
+def _outline(mob, samples=8):
+    """Points along every cubic Bezier curve of mob and its family, (n, 3): the drawn outline, not just its anchors."""
+    t = np.linspace(0, 1, samples)[:, None, None]
+    pts = [np.zeros((0, 3))]
+    for m in mob.family_members_with_points():
+        c = m.points[:len(m.points) // 4 * 4].reshape(-1, 4, 3)
+        pts.append((((1 - t) ** 3) * c[:, 0] + 3 * ((1 - t) ** 2) * t * c[:, 1] + 3 * (1 - t) * t ** 2 * c[:, 2]
+                    + t ** 3 * c[:, 3]).reshape(-1, 3))
+    return np.vstack(pts)
+
+
+def leaves_safe_area(start, end, path_func=None, steps=120):
+    """Whether Transform(start, end) along `path_func` (default: the straight path) puts any point of the moving
+    mobject left of -SAFE_X below HEADER_CORNER_Y, at any of steps + 1 values of the path's parameter (whatever the
+    frame rate).  Run on copies; start and end are not changed."""
+    probe = Transform(start.copy(), end.copy(), path_func=path_func, rate_func=linear)
+    probe.begin()
+    for alpha in np.linspace(0, 1, steps + 1):
+        probe.interpolate(alpha)
+        p = _outline(probe.mobject)
+        if ((p[:, 0] < -SAFE_X) & (p[:, 1] < HEADER_CORNER_Y)).any():
+            return True
+    return False
+
+
+def _settle_path(shift, settle=0.05):
+    """Straight towards the target moved by `shift`, then, over the last `settle` of the path, a slide back by
+    `shift` (eased), so the target is reached exactly."""
+    def path(a, b, alpha):
+        s = np.clip((alpha - (1 - settle)) / settle, 0.0, 1.0)
+        return a + alpha * (b + shift - a) - s * s * (3 - 2 * s) * shift
+    return path
+
+
+def title_to_header(head, header):
+    """The title card's title turning into the header in the top-left corner.
+
+    Every point of a ReplacementTransform moves on a straight line, and the header starts left of the safe area
+    (x = -6.81).  A long title's first letters, flying from far to the right, cross x = -6.6 low down, well before
+    they reach the corner (Part 21's at y = 1.4).  Such a title flies instead to the header moved right until it is
+    inside the safe area, and settles into the corner in the last 5% of the path, at the header's height.  A title
+    whose straight flight stays inside |x| <= 6.6 until the corner gets the plain ReplacementTransform, as before."""
+    if not leaves_safe_area(head, header):
+        return ReplacementTransform(head, header)
+    path = _settle_path((-SAFE_X - header.get_left()[0]) * RIGHT)
+    assert not leaves_safe_area(head, header, path)
+    return ReplacementTransform(head, header, path_func=path)
+
+
 def title_card(scene, n):
-    """Kicker "Part n", the title and the Part strip; leaves a small header in the top-left corner.
+    """Kicker "Part n", the title and the Part strip; leaves a small header in the top-left corner (`title_to_header`).
 
     The header is returned and stored as `scene.header`, which is how `end_act` knows to keep it."""
     kicker = T(f"Part {n}", size=30, color=MUTED)
@@ -120,7 +173,7 @@ def title_card(scene, n):
     scene.play(FadeIn(kicker, shift=0.2 * UP), Write(head), FadeIn(strip), run_time=1.5)
     scene.wait(0.6)
     header = T(f"{n} · {PARTS[n - 1]}", size=22, color=MUTED).to_corner(UL, buff=0.3)
-    scene.play(FadeOut(kicker), FadeOut(strip), ReplacementTransform(head, header), run_time=1)
+    scene.play(FadeOut(kicker), FadeOut(strip), title_to_header(head, header), run_time=1)
     scene.header = header
     return header
 

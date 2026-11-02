@@ -324,8 +324,12 @@ FELL_SHARE = _fell / 32
 assert 0.2 <= FELL_SHARE <= 0.35                                          # "about a quarter of the walkers fall"
 
 # ---- act 4: two rates
-VLA_FLOW_CPU = hub.load_checkpoint("tinyvla_flow.pt")["metrics"]["inference"]["cpu"]["seconds"]
+_VLA_METRICS = hub.load_checkpoint("tinyvla_flow.pt")["metrics"]
+VLA_FLOW_CPU = _VLA_METRICS["inference"]["cpu"]["seconds"]
 assert 0.015 < VLA_FLOW_CPU < 0.025                                       # "about twenty milliseconds"
+_MEASURED_ON = _VLA_METRICS["inference_measured_on"]["cpu"]
+assert "build machine's CPU" in _MEASURED_ON and "with 1 thread" in _MEASURED_ON
+#   "on one CPU thread of the computer that trained it" (on screen: "one CPU thread, where it was trained")
 assert 0.05 < 1 - np.exp(-OMEGA * VLA_FLOW_CPU) < 0.1                     # "nearly a tenth of the shove"
 RATES = [(f"joint PD, {1000 * G1.opt.timestep:.0f} ms", G1.opt.timestep),
          (f"Part 19's model, {1000 * VLA_FLOW_CPU:.0f} ms", VLA_FLOW_CPU),
@@ -812,8 +816,8 @@ class Part21(R101Scene):
             return x0 + (x1 - x0) * t / horizon
 
         rows = [([f"fast controller, every {1000 * G1.opt.timestep:.0f} ms"], G1.opt.timestep, INK, 2.55),
-                ([f"Part 19's model, every {1000 * VLA_FLOW_CPU:.0f} ms", "on one CPU thread here"], VLA_FLOW_CPU,
-                 LEARN_C, 1.45),
+                ([f"Part 19's model, every {1000 * VLA_FLOW_CPU:.0f} ms", "one CPU thread, where it was trained"],
+                 VLA_FLOW_CPU, LEARN_C, 1.45),
                 (["a large model, 7 times a second"], 1 / 7, LEARN_C, 0.5)]
         lanes = VGroup()
         for lines, period, color, y in rows:
@@ -878,9 +882,16 @@ class Part21(R101Scene):
             self.play(FadeIn(y_tag), run_time=0.6)
             self.play(rebuild(curve, runaway, rate_func=linear), run_time=max(1.5, tr.get_remaining_duration() - 1.0))
             self.play(FadeIn(marks[0]), run_time=1.0)
-        with self.say("That model answers in about twenty milliseconds on one CPU thread here, which already costs "
-                      "nearly a tenth of the shove the robot could take.") as tr:
-            self.play(Indicate(lanes[1][0], color=LEARN_C, scale_factor=1.1), run_time=1.4)
+        with self.say("That model answers in about twenty milliseconds on one CPU thread of the computer that "
+                      "trained it, which already costs nearly a tenth of the shove the robot could take.") as tr:
+            def until(fraction):
+                """Wait until `fraction` of the line has been spoken (read off the clip's word timings)."""
+                self.wait(max(0.1, fraction * tr.duration - (tr.duration - tr.get_remaining_duration())))
+
+            self.play(Indicate(lanes[1][0][0], color=LEARN_C, scale_factor=1.1), run_time=1.4)   # "twenty milliseconds"
+            until(0.27)                                                                         # "on one CPU thread"
+            self.play(Indicate(lanes[1][0][1], color=LEARN_C, scale_factor=1.1), run_time=2.0)
+            until(0.58)                                                                         # "which already costs"
             self.play(Indicate(marks[0][3], color=X_C, scale_factor=1.5), run_time=1.4)
             self.wait(max(0.1, tr.get_remaining_duration() - 3.0))
             self.play(FadeIn(bars_head), FadeIn(bars[0][0]), GrowFromEdge(bars[0][1], LEFT), FadeIn(bars[0][2]),
