@@ -261,11 +261,13 @@ For about half a second the five imagined poles and the real one are a single li
 within a few hundredths of a radian of each other). Then the pole falls, and the members fan out: after two seconds they no longer agree which way it fell (the printed range at 100 steps spans
 more than a full turn), and the real pole is somewhere in the middle of the fan.
 
-If you solved Exercise 20.1, your rollouts and the package's agree over the first half second, yet by step 100
-they differ thousands of times more than at step 1 (the last printed line). Neither is wrong. The package steps
-each member on a batch of one state, your function steps all members on a batch of five, and float32 arithmetic
-rounds the two slightly differently. Fed back into the model step after step, even a rounding difference grows: the compounding
-this section is about, at the smallest scale there is.
+If you solved Exercise 20.1, your rollouts and the package's agree over the first half second. The last printed
+line compares them at step 1 and at step 100, and what it shows depends on how your function steps the members.
+The package steps each member on a batch of one state. If your function does the same, the two are identical
+and the line prints zeros. If it steps all five members on one batch of five, as the reference solution does,
+the results differ in the last bits at step 1, because float32 arithmetic rounds the two batchings slightly
+differently, and by step 100 they differ thousands of times more. Neither is wrong. Fed back into the model step
+after step, even a rounding difference grows: the compounding this section is about, at the smallest scale there is.
 
 One rollout is an anecdote, and this one starts near upright on purpose, where the pole is unstable and small
 differences grow fastest. The next cell imagines 100 one-second futures from random starts under random
@@ -1075,8 +1077,11 @@ CELLS.append(md(r"""
 
 * In the strip, the imagined pole swings with the true one, step after step, from nothing but two frames and the
   forces: through the bottom and up the other side. That is dynamics, not a frozen picture.
-* In numbers: the imagined angle is several times closer to the truth than either guess for the first second
-  (the table), and its error grows with the horizon, the compounding of 20.2 again, now in a 32-number latent space.
+* In numbers: at the table's rows up to 0.8 s the imagined angle is 3.6 to 4.9 times closer to the truth than the
+  better of the two guesses (0.143 against 0.705, 0.216 against 0.772, 0.336 against 1.373), and in the plot it
+  stays well below both guesses over the first second, by a factor of 3 to 6 at every step but one, where the mean
+  error of the imagined angle jumps up and the gap shrinks to about 2. Its error grows with the horizon, the compounding of
+  20.2 again, now in a 32-number latent space.
   The errors are averaged only over the sequences whose pole turned by more than 0.5 rad from where it started,
   because for a pole that barely moves "the angle stays put" is right by default; the last column of the table
   says how many of the 100 sequences that is at each horizon.
@@ -1275,8 +1280,8 @@ CELLS.append(md(r"""
   fewer than PPO, on an easier version of the task (no rail, and only a small cost on the cart's position: in three
   of five runs the cart went past where PPO's rail would have stopped it). It paid with tens of milliseconds of
   computation per decision. A model turns interactions into computation.
-* **From pixels**, a latent model imagines the cart-pole's future frames, blurred, and close to the right angle for
-  about a second before it drifts; a planner can act in its latent space. It knows only what its data showed it, and optimises only the reward it is
+* **From pixels**, a latent model imagines the cart-pole's future frames, blurred, and on average close to the right
+  angle for about a second before it drifts; a planner can act in its latent space. It knows only what its data showed it, and optimises only the reward it is
   given.
 
 The cart-pole has now been solved five ways: LQR and iLQR (Part 8), MPPI on the true model (Part 9), PPO (Part 14)

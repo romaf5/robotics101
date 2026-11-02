@@ -9,7 +9,7 @@ what a plan expects and what it does; and disagreement cannot see a changed worl
 while it acts, and real steps on a logarithmic axis against PPO's.  Act 5: a latent model dreams camera frames.
 
 Everything drawn is computed by r101 when the scene renders (an ensemble trained on the CPU, MPPI through it, the
-model-based loop, one PPO run, the shipped latent model).  The facts the narration states in words are asserted.
+model-based loop, five PPO runs, the shipped latent model).  The facts the narration states in words are asserted.
 """
 from style import *
 from r101.dynamics import CartPoleParams, cartpole_dynamics
@@ -775,8 +775,12 @@ class Part20(R101Scene):
             self.wait_until(tr, 0.45)                                                          # "in three of the five"
             self.play(FadeIn(hollow), FadeIn(mb_note), run_time=1.4)
             self.play(Indicate(hollow, color=LEARN_C, scale_factor=1.4), run_time=max(1.0, tr.get_remaining_duration()))
-        trade = VGroup(T("A model turns", size=36, color=EMPH), T("real interactions", size=36, color=EMPH),
-                       T("into computation.", size=36, color=EMPH)).arrange(RIGHT, buff=0.22).move_to([0, 2.65, 0])
+        # one text, so that all three parts share one baseline; its letters are split into the three parts
+        whole = T("A model turns real interactions into computation.", size=36, color=EMPH)
+        glyphs = list(whole.submobjects)
+        assert len(glyphs) == 11 + 16 + 16, len(glyphs)                     # the letters, without the spaces
+        trade = VGroup(VGroup(*glyphs[:11]), VGroup(*glyphs[11:27]), VGroup(*glyphs[27:]))
+        whole.move_to([0, 2.65, 0])
         worth = label("worth it when interactions are expensive: on real hardware", size=30, color=INK).move_to([0, -2.85, 0])
         with self.say("That is the trade. A model turns real interactions into computation: worth it when "
                       "interactions are expensive, as they are on real hardware.") as tr:
@@ -816,7 +820,7 @@ class Part20(R101Scene):
         dream_row = Group(*[framed(DREAM[k - 1], h, [x, y_dream, 0]) for k, x in zip(DREAM_KS, xs)])
         slots = VGroup(*[f[1].copy() for f in dream_row])  # the dream's empty frames, filled as the steps reach them
         a2 = Arrow(z.get_right(), dream_row[0].get_left(), buff=0.12, color=MUTED, stroke_width=3)
-        when = VGroup(*[label(f"{0.08 * k:.2f} s ahead", size=26).next_to(f, UP, buff=0.12)
+        when = VGroup(*[label(f"+{0.08 * k:.2f} s", size=26).next_to(f, UP, buff=0.12)
                         for k, f in zip(DREAM_KS, true_row)])
         # the pole angle read off each frame (no Greek letter: the text font has none), with its unit
         true_tags = VGroup(*[T(f"{num(t)} rad", size=26, color=REF_C).next_to(f, DOWN, buff=0.1)
