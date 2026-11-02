@@ -402,8 +402,9 @@ class MapOps(torch.overrides.TorchFunctionMode):
     def __torch_function__(self, func, types, args=(), kwargs=None):
         # torch calls this for every torch function applied to tensors inside the `with` block, operators included
         out = func(*args, **(kwargs or {}))
-        # .strip("_") makes a dunder name such as __getitem__ comparable with the plain names in ARITHMETIC
-        if getattr(func, "__name__", "").strip("_") in self.ARITHMETIC:
+        # an operator with the number first (1 - x, 3 / x) arrives as __rsub__ or __rdiv__: strip both to "sub", "div"
+        name = getattr(func, "__name__", "").strip("_")
+        if name in self.ARITHMETIC or (name[:1] == "r" and name[1:] in self.ARITHMETIC):
             self.ops += out.numel()
         return out
 
@@ -733,9 +734,9 @@ CELLS += exercise_cells("22.1",
 
 Write `pick_method(has_model, has_demos, needs_guarantee, contact_rich)`, four yes-or-no answers about a project:
 
-* `has_model`: you have equations (or a simulator built from them) accurate enough to predict the robot's motion (where nothing must be
-  promised, False means that nobody can write the equations either: a mechanism you can write equations for is
-  identified first, Part 15, and then has a model);
+* `has_model`: you have equations (or a simulator built from them) accurate enough to predict the robot's motion
+  (where nothing must be promised, False means that nobody can write the equations either: a mechanism you can write
+  equations for is identified first, Part 15, and then has a model);
 * `has_demos`: you have demonstrations of the task, from a person or a scripted expert;
 * `needs_guarantee`: you must promise a property in advance (stay in a region, never pass a limit);
 * `contact_rich`: the task is made of making and breaking contact (feet, fingers, objects pushed and grasped).
