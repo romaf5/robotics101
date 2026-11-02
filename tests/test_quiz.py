@@ -208,6 +208,31 @@ def test_solution_prints_the_solution_of_a_registered_id(practice_solutions, mai
     assert capsys.readouterr().out.strip() == "the solution of 4.2"
 
 
+@pytest.mark.parametrize("more, named", [((3,), {}), ((3, 4), {}), (("all",), {}), ((), {"level": 2})])
+def test_solution_with_a_level_prints_the_solution_and_says_it_has_none(main_solutions, capsys, more, named):
+    # solution('4.2', 3), typed by analogy with hint('P1.3', 3): the whole solution, after a one-line note.
+    Q.solution("4.2", *more, **named)
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["A solution has no levels: solution('4.2') prints all of it.", "the solution of 4.2"]
+
+
+def test_solution_with_a_level_names_the_hint_with_that_level_in_a_practice_notebook(practice_solutions, three_hints,
+                                                                                      capsys):
+    Q.solution("P1.3", 3)
+    out = capsys.readouterr().out.splitlines()
+    assert out == ["A solution has no levels: solution('P1.3') prints all of it; hint('P1.3', 3) shows hint 3.",
+                   "the solution of P1.3"]
+
+
+@pytest.mark.parametrize("eid", ["p1.3", "P9.9", None, ["P1.3"]])
+def test_solution_with_a_level_and_a_bad_id_never_raises_and_says_what_to_type(practice_solutions, capsys, eid):
+    Q.solution(eid, 2)
+    out = capsys.readouterr().out
+    assert out.startswith("A solution has no levels: solution takes only the id.\n")
+    assert ("Try solution('P1.3')" in out or "Run the check cell" in out or "solution('M2.1')" in out)
+    assert "the solution of P1.3" not in out and "the solution of M2.1" not in out       # no solution printed
+
+
 @pytest.mark.parametrize("eid", [["P1.3"], ("P1.3",), {"P1.3": 1}, 13, 1.3, b"P1.3", None])
 def test_solution_of_an_id_that_is_not_a_string_never_raises_and_shows_how_to_write_one(practice_solutions, capsys,
                                                                                           eid):

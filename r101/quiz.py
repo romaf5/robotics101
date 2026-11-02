@@ -105,9 +105,15 @@ def check(eid, fn, tests):
         print(f"[{eid}] PASS - all tests passed.")
 
 
-def solution(eid=None):
+def solution(eid=None, *more, **named):
     """Print the reference solution of exercise or task `eid`.  Bad input never raises: an id that is missing, not a
-    string, or not written like one is answered as hint() answers it."""
+    string, or not written like one is answered as hint() answers it.  Anything after the id (solution('P2.5', 3),
+    typed by analogy with hint('P2.5', 3)) is ignored, with a one-line note that a solution has no levels."""
+    if more or named:
+        shown = eid if isinstance(eid, str) and eid in _EX else None
+        levels = f"; hint({shown!r}, 3) shows hint 3" if shown in _HINTS else ""
+        print(f"A solution has no levels: solution({shown!r}) prints all of it{levels}." if shown else
+              "A solution has no levels: solution takes only the id.")
     if _known(eid, _EX, "solution"):
         print(_dec(_EX[eid]["sol"]))
 
