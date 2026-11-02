@@ -23,7 +23,7 @@ That cycle is the subject of this Part, and the skeleton of the whole course:
 If you come from reinforcement learning you already know its outline: it is the agent-environment loop, with the
 agent opened up into separate boxes. Classical robotics builds each box by hand from a model of the robot, and
 the first three notebooks do that. The last two replace boxes by networks trained from data, up to four at once
-(sense, estimate, plan and control, in one network from observation to motor command). Either way the loop is the
+(sense, estimate, plan and control, in one network from observation to action). Either way the loop is the
 same, and every later Part of the course rebuilds a piece of it. The fifth box, act, is the motors and the world,
 which you do not write: a simulator plays it.
 
@@ -716,7 +716,7 @@ its numbers relate to the world. In 1.1 the model was `fk_planar`, together with
 | | 22 The map | all of them | everything compared, and where to go next |
 
 "sense → control" means the four boxes sense, estimate, plan and control at once: one network maps what a camera
-sees straight to motor commands. The learned policies of notebook 4 (Parts 14 to 18) do less: the simulator hands
+sees straight to the robot's commands. The learned policies of notebook 4 (Parts 14 to 18) do less: the simulator hands
 them the state, a short list of numbers, so they do the work of plan and control only. The first policy that takes
 camera images, and with them the sense and estimate boxes, is the small vision-language-action model of Part 19.
 
@@ -729,10 +729,11 @@ PPO (Part 14) and planning in a learned model (Part 20) swing it up too; Part 22
 LQR's balance side by side. The inverse kinematics of Part 4 later becomes the **teacher**: a
 scripted pick-and-place expert (hand-written waypoints, computed from the simulator's true state and turned into
 joint commands by that inverse kinematics) generates the demonstrations the learned policies of Parts 16 to 19
-are trained on. And on the arm, the simple feedback controller of Part 6 stays in service **underneath**: the
-arm's planners send it targets, and so do the learned arm policies of Parts 16 to 19 (through Part 4's inverse
-kinematics and the tabletop's position servos), as does Part 14's walker in its PD mode. The cart-pole policies
-and the walkers that drive their motors directly command forces and torques themselves.
+are trained on. And the simple feedback controller of Part 6 stays in service **underneath** wherever a robot is
+given joint targets: on the arm, its planners send them, and so do the learned policies of Parts 16 to 19
+(through Part 4's inverse kinematics and the arm's joint position servos); Part 14's walker in its PD mode and
+Part 21's humanoid rely on it too. The cart-pole policies and the walkers that drive their motors directly
+command forces and torques themselves.
 """))
 
 # ------------------------------------------------------------------------------------------------------ real robot

@@ -21,9 +21,9 @@ yourself along the way.
 * **Run it top to bottom.** `Kernel -> Restart & Run All` runs the whole notebook in about two minutes on the CPU it
   was built on, under load (a laptop may differ). Each Part also runs on its own after the setup cells, since it
   imports what it uses from `r101`, but the Parts build on each other's ideas: Part 6 controls the arms whose
-  dynamics Part 5 derives, Part 7 moves its springs from the joints to the hand, Part 8 computes the gains instead
-  of choosing them, on Part 5's cart-pole, and Part 9 keeps re-planning Part 8's swing-up while the cart-pole
-  moves. Read them in order.
+  dynamics Part 5 derives, Part 7 moves Part 6's springs from the joints to the hand, Part 8 computes the gains
+  for Part 5's cart-pole instead of choosing them, and Part 9 keeps re-planning Part 8's swing-up while the
+  cart-pole moves. Read them in order.
 * **Watch the lesson, then read the code.** Each Part opens with a narrated video (run its cell; captions
   included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the
   same code later notebooks import.

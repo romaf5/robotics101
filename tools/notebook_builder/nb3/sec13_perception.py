@@ -598,8 +598,8 @@ print(f"angle between the two normals: {np.rad2deg(np.arccos(min(1.0, normal @ n
 
 CELLS.append(md(r"""
 The same plane from about one point in fifty, and the fit itself now takes almost no time. The thinning is not
-free. Compare the printed timings: the thinning takes about as long as the fit on all the points did (on some
-machines longer), so for this single plane fit little or nothing is gained. It pays when several later steps
+free. Compare the printed timings: the thinning takes as long as the fit on all the points did, or longer, so
+for this single plane fit little or nothing is gained. It pays when several later steps
 reuse the thinned cloud. Its other merit is an even density: a depth camera puts more points on each
 square centimetre of a near surface than of a far one, and one point per voxel takes that bias out of every
 vote that follows. Where only the vote matters, a random subset of the points is cheaper still, and the
@@ -966,9 +966,9 @@ commands by the same inverse kinematics of Part 4 (`ik_dls`), and carries on to 
 differs from the pipeline here in two respects. It reads the cubes' true positions from the simulator instead of
 estimating them from a camera image: it uses no camera and no perception (and no motion planner either). And it
 reads them again at every control step, instead of once before it moves. The policies trained on its
-demonstrations see only their inputs: in notebook 4 the simulator still hands them the true state, as a short
-list of numbers, and in Part 19 a camera image takes its place (with a sentence and the hand's own state), from
-which the network has to work out where the cubes are.
+demonstrations know only what they are given: in notebook 4 the same true positions, handed over by the simulator
+as a short list of numbers, and in Part 19 a camera image in their place (with a sentence and the hand's own
+state), from which the network has to work out where the cubes are.
 
 One thing the reach above did not do is look again. The camera took one picture, and the arm then moved with
 its eyes shut ("look, then move"). And look at what the overhead camera sees now:

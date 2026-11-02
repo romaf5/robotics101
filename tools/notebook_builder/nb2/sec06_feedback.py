@@ -34,14 +34,14 @@ difference.** That is feedback, and this Part builds it up one term at a time. I
 * Computed torque, which uses the whole model to turn every joint into the same simple system (6.5).
 * The four things that limit every real controller: torque limits, delay, sensor noise and model error (6.6).
 
-**Why it matters later.** The PD controller of this Part never goes away. On the arm it stays in service under
-everything else in the course: a motion planner (Part 10) sends it targets, and so do the learned pick-and-place
-policies of Parts 16 to 19, which output a small move of the hand twenty times a second; Part 4's inverse
-kinematics turns each move into joint *targets*, and the arm's joint servos, a PD loop like the one below, turn
-the targets into torque at every 2 ms step of the simulator. Part 14's walker has a mode that works the same way.
-(The cart-pole policies and the walkers that drive their motors directly command forces and torques themselves.)
-When a robot with a PD loop underneath overshoots or trembles, the cause is often in these few lines and not in
-the network.
+**Why it matters later.** The PD controller of this Part never goes away: wherever a robot is given joint
+targets, it stays in service underneath. On the arm, a motion planner (Part 10) sends it targets, and so do the
+learned pick-and-place policies of Parts 16 to 19, which output a small move of the hand twenty times a second;
+Part 4's inverse kinematics turns each move into joint *targets*, and the Panda's joint servos, a PD loop like the
+one below, turn the targets into torque at every 2 ms step of the simulator, 500 times a second. Part 14's walker
+has a mode that works the same way, and Part 21's humanoid stands on joint PD. (The cart-pole policies and the
+walkers that drive their motors directly command forces and torques themselves.) When a robot with a PD loop
+underneath overshoots or trembles, the cause is often in these few lines and not in the network.
 
 **Notation.** $q$ is a joint angle and $q_\text{des}$ its target ("desired"); the **error** is
 $e = q_\text{des} - q$, positive when the joint has to move in the positive direction. $\tau$ is a joint torque
@@ -1091,13 +1091,13 @@ CELLS.append(md(r"""
 > float. The simulated Panda of this Part has no such layer, which is why we add `mj_bias` ourselves. Hobby servos and most industrial arms accept only position targets; the PD loop is inside,
 > with gains you may not be able to change.
 >
-> **PD underneath.** On the arm, this loop runs under everything else in the course: its planners, and later its
-> learned policies (Parts 16 to 19, through Part 4's inverse kinematics), only send it joint targets, and
-> $\tau = k_p\,(q_\text{target} - q) - k_d\,\dot q$ turns them into torque. Part 14's walker in its PD mode works the
-> same way; the cart-pole policies and the walkers that drive their motors directly have no such layer. The gains
-> are part of the robot the policy experiences: too soft and it cannot hold a pose, too stiff and every small
-> error in the policy's output becomes a jolt. Published results for legged robots and humanoids list $k_p$ and
-> $k_d$ per joint next to the network architecture, for this reason.
+> **PD underneath.** On the arm, the planners and, later, the learned policies (Parts 16 to 19, through Part 4's
+> inverse kinematics) only send this loop joint targets, and $\tau = k_p\,(q_\text{target} - q) - k_d\,\dot q$
+> turns them into torque (on the Panda, at every 2 ms step of the simulator: 500 times a second). Part 14's walker
+> in its PD mode and Part 21's humanoid work the same way; the cart-pole policies and the walkers that drive their
+> motors directly have no such layer. The gains are part of the robot the policy experiences: too soft and it
+> cannot hold a pose, too stiff and every small error in the policy's output becomes a jolt. Published results for
+> legged robots and humanoids list $k_p$ and $k_d$ per joint next to the network architecture, for this reason.
 >
 > **Derivative on the measurement.** `PID` differentiates the error. If the target jumps, the error jumps, and
 > its derivative is a spike (the "derivative kick"). Practical controllers use $-k_d\,\dot q$, the measured

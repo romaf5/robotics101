@@ -19,8 +19,9 @@ statement about where the *hand* is. So the first question to ask of any arm is
 
 The map that answers it is called **forward kinematics** (FK). "Kinematics" means geometry of motion with no
 forces involved; "forward" means from the joints to the hand. It is the robot's model of its own body, and the
-rest of this notebook leans on it: Part 4 runs it backwards (from a hand pose to joint angles), and every
-controller and planner later in the course calls it many times a second.
+rest of this notebook leans on it: Part 4 runs it backwards (from a hand pose to joint angles), and later in the
+course the task-space controllers of Part 7, the motion planners of Part 10 and the inverse kinematics under the
+learned arm policies of Parts 16 to 19 call it many times a second.
 
 **What you build**
 
@@ -635,8 +636,8 @@ Away from the edges, every point of the ring is reached by two different configu
 to the other). Forward kinematics maps both to the same hand position; undoing that is Part 4's problem.
 
 The same experiment on the Panda, with its real joint limits. Every sample is one call of `fk`, seven matrix
-products in Python, so this cell uses 5,000 configurations: about 1 to 2 s on the build machine's CPU, under load
-(a laptop may differ).
+products in Python, so this cell uses only 5,000 configurations, which take about 1 to 2 s on the build machine's
+CPU, under load (a laptop may differ).
 """))
 
 CELLS.append(code(r"""

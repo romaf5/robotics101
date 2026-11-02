@@ -71,10 +71,12 @@ travelling, so the course must run on Apple Silicon and work offline from a clon
   open) computed from the simulator's true state and turned into joint commands by `ik_dls`. (As built, the expert
   does not use Part 10's planner, since the tabletop is uncluttered; a planner is what you add when something is in
   the way. Amended 2026-10-11 to match the code.)
-- **PD underneath.** On the arm, the PD loop of Part 6 stays in service underneath: the arm's planners send it
-  targets, and so do the learned arm policies of Parts 16–19 (through Part 4's inverse kinematics and the
-  tabletop's position servos) and the walker in its PD mode (Part 14); the cart-pole policies and the torque walkers
-  command forces and torques themselves. (Amended 2026-11-02 to match the code.)
+- **PD underneath.** The PD loop of Part 6 stays in service underneath wherever a robot is given joint targets: on
+  the arm, its planners send them, and so do the learned arm policies of Parts 16–19 (through Part 4's inverse
+  kinematics and the Panda's joint position servos, at every 2 ms physics step: 500 times a second); the walker in
+  its PD mode (Part 14) and the G1 humanoid (Part 21) rely on it too; the cart-pole policies and the torque walkers
+  command forces and torques themselves. Part 7's task-space controllers command torques through Jᵀ, with no joint
+  PD under them. (Amended 2026-11-02 to match the code.)
 
 ### The robots
 

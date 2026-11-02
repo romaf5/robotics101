@@ -26,8 +26,8 @@ numbers, and Part 13 starts from pixels.
   imports what it uses from `r101`, but each Part takes away something the one before was handed (above). Read
   them in order.
 * **Watch the lesson, then read the code.** Each Part opens with a narrated video (run its cell; captions
-  included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package are the
-  same code later notebooks import.
+  included). The prose explains *why*, the code shows *how*. Code cells copied from the `r101` package show its
+  code exactly as the package defines it (Part 19, in notebook 5, uses Part 13's camera model from there).
 * **Test your knowledge.** Cells that start with `register_quiz(...)` ask a question; type your answer into
   the `answer(...)` cell below it. Exercises ask you to implement a function; `check(...)` runs the tests
   and `solution(...)` reveals a reference implementation.
