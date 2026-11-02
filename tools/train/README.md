@@ -237,11 +237,11 @@ The notebook's rule: a training that takes under about two minutes on this machi
 was measured; a laptop may differ. On this machine, 2 threads, wall time of the training call: the swing-up (and so
 the nominal policy) 32-45 s at load 14-25 and 83 s at load 55-60; the randomised policy of step one (4,000,000
 steps) 85-115 s at load 14-25, 122 s at load 35-45 and 219 s at load 55-60, so it trains live, and Part 15's cell
-quotes the time measured here under load ("about a minute on the build machine's CPU, under load (a laptop may
-differ)"; it took 61 s at load 4-6 when notebook 4 was first committed and 74 s at load 8-18 in its rebuild of
-2026-11-02) beside the shipped run's stored 122 s. Everything of step two loads
-a checkpoint (`TRAIN = False`): the wide randomised policy (8,000,000 steps, 265 s at load 35-45, 488 s at 55-60),
-the teacher (107-327 s) and the student (205-412 s on top of a teacher, which it must be paired with).
+quotes the time measured here under load ("about 60 to 75 s on the build machine's CPU, under load (a laptop may
+differ)": 61 s at load 4-6 when notebook 4 was first committed, 68 to 74 s at loads 6-18 in its rebuilds of
+2026-11-02) beside the shipped run's stored 122 s. Everything of step two loads a checkpoint (`TRAIN = False`): the
+wide randomised policy (8,000,000 steps, 265 s at load 35-45, 488 s at 55-60), the teacher (107-327 s) and the
+student (205-412 s on top of a teacher, which it must be paired with).
 
 ## Adding an entry (stage B)
 

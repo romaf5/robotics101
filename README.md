@@ -98,9 +98,9 @@ The committed `01_geometry.ipynb` already shows every output, figure and clip, s
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
 ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
 other work; about half of that time goes to rendering its clips, and the four slowest cells are the Panda's
-clips, drawn by MuJoCo's software renderer. Notebook 4 took 7 minutes 19 seconds on the CPU of the same computer
-(8 threads, at a load average of 8 to 18 from other work; 6 minutes 18 seconds at a load of 4 to 6 when it was
-first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61 to 74
+clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 58 seconds on the CPU of the same computer
+(8 threads, at a load average of 6 to 18 from other work; 6 minutes 18 seconds at a load of 4 to 6 when it was
+first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61 and 68
 seconds in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
 Notebook 5 took 6 minutes 3 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 16 from
