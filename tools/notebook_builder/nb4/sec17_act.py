@@ -864,7 +864,7 @@ class P17HeldZExecutor(ChunkExecutor):
 
 
 p17_threads = torch.get_num_threads()
-torch.set_num_threads(1)                    # one small network call per step: one thread: each network call is a single small step
+torch.set_num_threads(1)                    # one thread: each step makes a single small network call
 try:
     p17_held = {name: rollout(P17HeldZExecutor(P17HeldZ(p17_act, p17_act_norms, seed=12345), 16, **p17_modes[name]),
                               p17_n, seed=12345) for name in ("open loop (16 of 16)", "temporal ensembling")}
