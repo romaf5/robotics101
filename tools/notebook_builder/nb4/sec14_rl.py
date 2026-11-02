@@ -3,7 +3,9 @@
 What changes when the agent is a robot (observations, actions, time limits, a reward you write); thousands of
 cart-poles stepped at once in PyTorch and what that buys on each device; continuous-action PPO in a page, with an
 exercise on value targets under time limits; balance and swing-up trained live, watched at three stages of training;
-the cart-pole four ways so far (LQR, iLQR, MPPI, PPO): what each needs and what each costs at run time.
+the cart-pole four ways so far (LQR, iLQR, MPPI, PPO): what each needs and what each costs at run time; a walking
+robot from a checkpoint; the reward as the specification (velocity only, the walking reward alone, the walking reward
+with a symmetry loss), the reward's term shares and an exercise on an energy term; torques against PD targets.
 """
 from common import md, code, src, video, quiz_cells, exercise_cells
 
@@ -40,7 +42,9 @@ clock ran out, and the reward is something you write yourself.
 * A swing-up learned from its reward alone, live, in under a minute, watched at three stages of its training: what
   it learns first is not what anyone wanted.
 * The same cart-pole done four ways so far (LQR, iLQR, MPPI, PPO): what each needs, and what each costs at run time.
-* Then, from 14.6 on, a walking robot.
+* A walking robot trained with the same PPO, and what its specification decides: paid for speed alone it bounds on a
+  stiff leg; the walk takes the walking reward and a symmetry loss in training.
+* An energy term for a reward (which you write), and the walker driven by torques against PD targets.
 
 **Notation.** The cart-pole is the one of Parts 5, 8 and 9: state $x = [p, \theta, \dot p, \dot\theta]$, with the
 cart position $p$ in metres (positive to the right) and the pole angle $\theta$ in radians, $\theta = 0$ upright and
@@ -541,10 +545,13 @@ the targets fall to 1 as the end approaches ($1 + 0.9 + 0.81 + \dots$ for the st
 for a failure and would be wrong for a time limit: the same observation would be given a target of 10 or of 1
 depending on a clock the critic cannot see.
 
-The update itself is the clipped surrogate of the PPO paper. Only the distribution is new: `model.dist` returns
-independent Gaussians and the log-probability of an action vector is summed over its components. Advantages are
-normalised over the batch, so the size of a step does not depend on the scale of the rewards, and the entropy bonus
-is 0 by default.
+The update itself is the clipped surrogate of the PPO paper, with two differences. The first is the distribution:
+`model.dist` returns independent Gaussians and the log-probability of an action vector is summed over its
+components. The second is optional and off by default: given `mirror_action`, the last lines of the loop add a
+**symmetry loss**, which asks the policy to act in the mirror image of a state as the mirror image of what it does in
+the state itself (Yu, Turk and Liu, *Learning Symmetric and Low-energy Locomotion*, SIGGRAPH 2018). The cart-pole
+never uses it; the walker of 14.6 does, and 14.7 shows why. Advantages are normalised over the batch, so the size of
+a step does not depend on the scale of the rewards, and the entropy bonus is 0 by default.
 """))
 
 CELLS.append(src("learn.ppo", "ppo_update"))
@@ -554,8 +561,10 @@ And the whole loop, which reads top to bottom as four numbered steps: **1.** col
 with the current policy, **2.** advantages and targets with `gae`, **3.** four epochs of `ppo_update` on the
 flattened batch, **4.** log the episodes that finished. The line to find is
 `reached = torch.where(ended[:, None], info["final_obs"], next_obs)`: the state each environment reached, whose
-value is the bootstrap of a time limit. `evaluate` runs a trained policy without exploration noise (its mean action)
-and without updating the normaliser.
+value is the bootstrap of a time limit. The lines about `mirror` belong to the symmetry loss: with `mirror` given (a
+pair of functions that mirror observations and actions), each rollout also stores the network inputs of the
+mirrored states; with the default `mirror=None` they do nothing. `evaluate` runs a trained policy without
+exploration noise (its mean action) and without updating the normaliser.
 """))
 
 CELLS.append(src("learn.ppo", "_inputs", "_n_envs", "ppo_train", "evaluate"))
@@ -1005,4 +1014,571 @@ CELLS.append(md(r"""
   iLQR's plan was computed for one start and meets the others through its feedback gains; MPPI re-plans from
   wherever it is; the policy learned from thousands of episodes, every one of them on this same cart-pole. Which of
   them survives a heavier pole, a weaker motor or a delay is the question of Part 15.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 14.6
+CELLS.append(md(r"""
+## 14.6 A walking robot
+
+The cart-pole had one motor and five numbers to look at. The walker of this notebook (`r101/envs/walker.py`, the
+MuJoCo model `assets/walker2d.xml`) is a torso on two legs, each a thigh, a shin and a foot, moving in a vertical
+plane: it can walk forwards, fall forwards or backwards, but not sideways. Six motors drive the two hips, knees and
+ankles. In the pictures it walks to the right, and its right leg, nearer the camera, is orange.
+
+* **Observation**, 19 numbers: the torso's height and pitch (positive when it leans forward), the six joint angles,
+  the nine velocities (forward, vertical, pitch rate and the six joint rates), and a **gait clock**: the sine and
+  cosine of a phase that goes round once every 0.8 s. The clock is a metronome the policy can step in time with,
+  and one term of the reward (14.7) asks it to: the right foot on the floor in the first half of each cycle, the left
+  in the second.
+* **Action**, six numbers in $[-1, 1]$: each motor's torque as a fraction of its limit (100 N m at the hips and
+  knees, 50 N m at the ankles). 14.8 replaces them by targets for a PD controller.
+* **Time**: a control step is 8 ms (125 decisions a second), four physics steps of 2 ms. An episode **terminates**
+  if the torso's centre leaves the heights 0.8 to 2 m or the torso leans more than 1 rad (it fell), and is
+  **truncated** after 1,000 steps (8 s).
+* **Simulation**: MuJoCo, on the CPU, one walker after another in a Python loop (`VecWalker` follows the same
+  vectorised contract as the cart-pole, with NumPy arrays, and `TorchEnv` hands them to `ppo_train` as tensors).
+
+The policy is PPO from 14.3, unchanged, on 64 walkers at once: rounds of 64 steps from each, 10 epochs of 32
+minibatches, a learning rate of $3\cdot10^{-4}$, 3 million steps, and the symmetry loss that 14.7 explains. That is
+about 18 to 22 minutes on one CPU thread (measured on the machine that built the file: 18 minutes alone, 22 with
+other runs beside it), too long for this notebook, so the policy is loaded from `checkpoints/walker_nominal.pt`. With
+`TRAIN = True` the next cell trains it here instead, with the settings stored in that file. (Outside the notebook,
+`python tools/train/nb4.py walker_nominal` rebuilds the file itself, as every walker file of this notebook.)
+"""))
+
+CELLS.append(code(r"""
+from r101.envs.walker import VecWalker, TorchEnv, make_walker, record_gait, gait_measures
+WALKER14_EVAL = 777_777      # the start states of every stored walker measurement (100 episodes)
+
+
+def walker14_policy(model, obs_norm):
+    '''The deterministic policy (the mean action) as a function of a VecWalker's NumPy observations.'''
+    return lambda obs: model.act(obs_norm(torch.as_tensor(obs)), deterministic=True)[0].numpy()
+
+
+def walker14(name):
+    '''(model, obs_norm, config, metrics) of the walker policy checkpoints/<name>.pt, with the gait measures stored
+    in it (gait_measures over 100 episodes from the starts WALKER14_EVAL). With TRAIN the policy is trained here
+    instead, from scratch with the settings stored in the file (PPO on its walkers, one CPU thread, as the file was
+    built), and measured again on scaled(100, 4) episodes.'''
+    model, obs_norm, config, metrics = hub.load_ppo(f"{name}.pt")
+    if TRAIN:
+        ppo, steps = dict(config["ppo"]), scaled(config["total_steps"])
+        hidden = tuple(ppo.pop("hidden"))
+        mirror = (VecWalker.mirror_obs, VecWalker.mirror_action) if ppo["mirror_coef"] else None
+        print(f"TRAIN: {name}, {steps:,} steps of {config['n_envs']} walkers on one CPU thread; the shipped run took "
+              f"{metrics['train_seconds'] / 60:.0f} minutes on the machine that built it (one thread, under load)")
+        torch.set_num_threads(1)
+        start = time.perf_counter()
+        env = TorchEnv(make_walker(config, config["n_envs"], seed=config["seed"]), "cpu")
+        model, obs_norm, _ = ppo_train(env, steps, seed=config["seed"], hidden=hidden, mirror=mirror, **ppo)
+        torch.set_num_threads(2)
+        print(f"   trained in {(time.perf_counter() - start) / 60:.1f} minutes; measuring it on {scaled(100, 4)} episodes")
+        walkers = make_walker(config, scaled(100, 4), seed=WALKER14_EVAL)
+        config = {**config, "total_steps": steps}                  # what was trained here
+        metrics = {**gait_measures(record_gait(walkers, walker14_policy(model, obs_norm))), "episodes": scaled(100, 4),
+                   "source": "measured here, after training here"}
+    else:
+        metrics = {**metrics, "source": f"stored in {name}.pt"}
+    return model, obs_norm, config, metrics
+
+
+torch.set_num_threads(2)
+walk14 = walker14("walker_nominal")
+walk14_config, walk14_metrics = walk14[2], walk14[3]
+print(f"walker_nominal: {walk14_config['total_steps']:,} steps of PPO, training seed {walk14_config['seed']}, "
+      f"{walk14_config['action_mode']} actions, symmetry loss {walk14_config['ppo']['mirror_coef']}; measures over "
+      f"{walk14_metrics['episodes']} episodes of 8 s ({walk14_metrics['source']}):")
+print(f"   speed {walk14_metrics['speed']:.2f} m/s (commanded {walk14_config['command_speed']}), no fall in "
+      f"{walk14_metrics['no_fall']:.0%} of the episodes, one step of each foot every {walk14_metrics['period']:.2f} s")
+print(f"   steps: right foot {walk14_metrics['step_length_right']:.2f} m, left foot {walk14_metrics['step_length_left']:.2f} m; "
+      f"some foot on the floor {1 - walk14_metrics['flight']:.2%} of the time")
+"""))
+
+CELLS.append(md(r"""
+A walk is a pattern in time, so look at it as one before watching it. The next cell runs one episode and draws a
+**gait diagram**: for each foot, a bar wherever it is on the floor, over three cycles of the clock, with the knee
+angles below.
+"""))
+
+CELLS.append(code(r"""
+def gait_record14(policy_tuple, seed=WALKER14_EVAL, n=1):
+    '''record_gait of the deterministic policy of (model, obs_norm, config, ...) over one episode in each of n
+    walkers started with seed.'''
+    model, obs_norm, config = policy_tuple[:3]
+    return record_gait(make_walker(config, n, seed=seed), walker14_policy(model, obs_norm))
+
+
+rec14 = gait_record14(walk14)
+t14 = rec14["dt"] * np.arange(1, len(rec14["alive"]) + 1)          # s, the time after each control step
+window = (t14 >= 2.0) & (t14 < 4.4)                                  # three gait cycles, after the start-up
+fig, (feet, knees) = plt.subplots(2, 1, figsize=(10, 4.2), sharex=True, gridspec_kw={"height_ratios": [1, 1.6]})
+for j, (name, colour) in enumerate([("right foot", PALETTE[1]), ("left foot", PALETTE[0])]):
+    down = rec14["contact"][:, 0, j] & window
+    feet.fill_between(t14, j - 0.35, j + 0.35, where=down, color=colour, step="pre", lw=0)
+    knees.plot(t14[window], rec14["joints"][window, 0, 1 + 3 * j], color=colour, label=f"{name.split()[0]} knee")
+feet.set(yticks=[0, 1], yticklabels=["right foot", "left foot"], ylim=(-0.6, 1.6))
+feet.grid(False)
+finish(feet, "Gait diagram of walker_nominal: a bar where the foot is on the floor", None, None, legend=False)
+finish(knees, None, "time (s)", "knee angle (rad)", legend=False)
+knees.legend(loc="upper left", bbox_to_anchor=(1.01, 1.0))
+plt.tight_layout(); plt.show()
+both = (rec14["contact"][:, 0].all(-1) & window).sum() / window.sum()
+print(f"in these 2.4 s both feet are down {both:.0%} of the time, neither {(~rec14['contact'][:, 0].any(-1) & window).sum() / window.sum():.0%}")
+"""))
+
+CELLS.append(code(r"""
+def label_strip14(text, width):
+    '''A strip of `width` pixels with `text` on it, as an image, to put above a panel of a clip.'''
+    fig = plt.figure(figsize=(width / 100, 0.26))
+    fig.text(0.01, 0.5, text, va="center", fontsize=9, color=INK)
+    strip = fig_to_frame(fig)
+    plt.close(fig)
+    return strip
+
+
+def walker_clip14(policies, labels, seed=WALKER14_EVAL, start=150, seconds=2.4, every=5, size=(360, 190)):
+    '''Frames of one walker per policy ((model, obs_norm, config, ...) tuples), stacked as panels under their labels,
+    rendered every `every` control steps from step `start` on (5 steps of 8 ms at 25 frames a second is real time).
+    Every walker starts from the same state (seed). Prints where one fell (its next episode is then shown).'''
+    walkers = [make_walker(p[2], 1, seed=seed) for p in policies]
+    acts = [walker14_policy(p[0], p[1]) for p in policies]
+    obs = [w.reset() for w in walkers]
+    strips = [label_strip14(label, size[0]) for label in labels]
+    frames = []
+    for t in range(start + int(round(seconds / walkers[0].dt))):
+        for k, (w, act) in enumerate(zip(walkers, acts)):
+            obs[k], _, fell, _, _ = w.step(act(obs[k]))
+            if fell[0]:
+                print(f"{labels[k]}: fell at step {t + 1}")
+        if t >= start and (t - start) % every == 0:
+            frames.append(np.concatenate([np.concatenate([s, w.render(0, *size)]) for s, w in zip(strips, walkers)]))
+    return frames
+
+
+every14 = 5 if not FAST else 25                                    # control steps between two frames
+print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames, each rendered by MuJoCo: a few seconds")
+show_video(walker_clip14([walk14], ["walker_nominal, real time"], every=every14), fps=125 // every14, width=360)
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* The gait diagram is a walk. The feet take turns, each on the floor for a little more than half of every 0.8 s
+  cycle; at each change of foot there is a short stretch with both down (the printed share), and almost never a
+  moment with neither. Each knee folds, to about 1.2 rad, while its foot is in the air, and stays much straighter
+  while the foot carries the body.
+* In the clip the legs scissor past each other, the torso stays upright, and the walker keeps the commanded
+  1.2 m/s. The stored measures say the same over 100 episodes: steps of about 0.4 m with each foot, no fall.
+* None of this was written down as a motion. Where it comes from is the subject of the next section.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ 14.7
+CELLS.append(md(r"""
+## 14.7 The reward is the specification
+
+Nobody told the walker how to walk. It was told what to be paid for, and everything about its gait comes from that
+and from the training. The quickest way to see it is to change what it is paid for. Here is the reward, as the
+package defines it, one term per line; the weights are `VecWalker.REWARD_WEIGHTS`.
+"""))
+
+CELLS.append(code(r"""
+print(inspect.getsource(VecWalker.reward))
+print("weights of the walking specification:", VecWalker.REWARD_WEIGHTS)
+"""))
+
+CELLS.append(md(r"""
+Three policies were trained on the same robot with the same PPO (their numbers of steps are printed under the
+table):
+
+1. **Velocity only**: the `forward` term alone, every metre per second pays, without limit
+   (`walker_velocity_only.pt`). It is the forward term of the standard MuJoCo walker benchmark (Gymnasium's `Walker2d`), without
+   that benchmark's bonus for staying up and its small cost of control.
+2. **The walking reward alone**: the six terms above, with their weights (`walker_no_symmetry.pt`).
+3. **The walking reward and a symmetry loss in training**: the same reward, and PPO's optional symmetry loss of 14.3
+   switched on (`walker_nominal.pt`, the walker of 14.6).
+
+The table holds the gait measures stored in each file (100 episodes of 8 s from the same starts; measured after the
+first second). **step ratio** is the shorter step over the longer (1: both feet step equally far); **reach** is how
+far each foot gets ahead of the hip (negative: it never passes the hip); **mirror error** is how differently the two
+knees move, half a gait cycle apart (0 when each leg does what the other did); **CoT**, the cost of transport, is
+the mechanical energy the motors spend per metre, divided by the robot's weight (dimensionless: lower is cheaper).
+"""))
+
+CELLS.append(code(r"""
+fast14, limp14 = walker14("walker_velocity_only"), walker14("walker_no_symmetry")
+gaits14 = [("velocity only", fast14), ("walking reward alone", limp14), ("walking reward + symmetry", walk14)]
+
+columns = [("speed m/s", lambda m: f"{m['speed']:.2f}"), ("flight", lambda m: f"{m['flight']:.0%}"),
+           ("steps R / L m", lambda m: f"{m['step_length_right']:.2f} / {m['step_length_left']:.2f}"),
+           ("step ratio", lambda m: f"{m['step_ratio']:.2f}"),
+           ("reach R / L m", lambda m: f"{m['reach_right']:+.2f} / {m['reach_left']:+.2f}"),
+           ("mirror knee", lambda m: f"{m['mirror_knee']:.2f}"), ("CoT", lambda m: f"{m['cot']:.2f}"),
+           ("no fall", lambda m: f"{m['no_fall']:.0%}")]
+print(f"{'':27s}" + "".join(f"{name:>15s}" for name, _ in columns))
+for name, policy in gaits14:
+    print(f"{name:27s}" + "".join(f"{show(policy[3]):>15s}" for _, show in columns))
+print()
+for name, policy in gaits14:
+    print(f"{name:27s} {policy[2]['total_steps']:,} steps of PPO, symmetry loss {policy[2]['ppo']['mirror_coef']}, "
+          f"return {policy[3]['return']:,.0f} (under the reward it was trained with)")
+print(f"(the table's measures: {fast14[3]['source']}, {limp14[3]['source']}, {walk14[3]['source']})")
+fresh = hub.load_checkpoint("walker_velocity_only.pt")["metrics"]["fresh_starts"]   # the shipped policy, other starts
+print(f"the shipped velocity-only policy from {fresh['episodes']} other starts: falls in {1 - fresh['no_fall']:.1%} of "
+      f"the episodes ({', '.join(f'{1 - v:.0%}' for v in fresh['no_fall_by_start'])} for each set of "
+      f"{fresh['episodes'] // len(fresh['no_fall_by_start'])})")
+"""))
+
+CELLS.append(code(r"""
+print(f"{len(range(0, int(round(2.4 / 0.008)), every14))} frames of {len(gaits14)} walkers, each rendered by MuJoCo: "
+      "about ten seconds")
+show_video(walker_clip14([policy for _, policy in gaits14],
+                         [f"{name}: {policy[3]['speed']:.1f} m/s, real time" for name, policy in gaits14],
+                         every=every14), fps=125 // every14, width=360)
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* **Velocity only: a bounding run.** About 4.2 m/s, more than three times the walk's speed, in the air most of the
+  time, at a cost of transport more than six times the walk's. One leg is a stiff pole: the right foot's steps are a
+  centimetre long, it never gets ahead of the hip (a negative reach), and the two knees move nothing alike (a mirror
+  error above 1 rad, against 0.05 for the walk). It falls in about a quarter of its episodes (the last line under
+  the table, over 300 episodes from other starts). All of it is what was asked for: every metre per second paid,
+  nothing else counted, and a fall only ends the payments.
+* **The walking reward alone: a limp.** It keeps the commanded speed and does not fall, with a foot always down,
+  but one leg does the stepping. One foot's steps are about three times as long as the other's (the step ratio),
+  the left foot never gets ahead of the hip (its reach is negative), and the two knees move differently (a mirror
+  error more than ten times the walk's). Yet its return is within a few per cent of the symmetric walk's (the lines
+  under the table): the reward hardly tells the two gaits apart.
+* **The walking reward and the symmetry loss: the walk of 14.6.** The commanded speed, a foot always down, equal
+  steps, both feet ahead of the hip in turn, a mirror error of a few hundredths of a radian, and a sixth of the
+  bounding run's cost of transport.
+"""))
+
+CELLS.append(md(r"""
+**The symmetry loss.** The robot is mirror-symmetric: swap the two legs' angles and rates, move the clock on by half a
+period, and you have the state of the same robot with its legs relabelled. A walk in which the legs take turns
+should then act in that mirrored state exactly as the mirror image of how it acts in the state itself. The symmetry
+loss asks for that, during training only:
+
+$$L_{\text{sym}} = c \cdot \big\lVert\, \mu\big(\text{mirror}(o)\big) - \text{mirror}\big(\mu(o)\big) \big\rVert^2,
+\qquad c = 4,$$
+
+where $\mu(o)$ is the policy's mean action, averaged over the states of each minibatch and added to PPO's loss
+(the lines of `ppo_update` with `mirror_action`). It is not a reward: it pays nothing, it never enters a return or an
+advantage, and it is gone once the policy is trained. It is a **prior on the policy**: of all the gaits the reward
+pays about equally for, prefer the one whose two legs mirror each other. The two mirror maps are short:
+"""))
+
+CELLS.append(code(r"""
+print(inspect.getsource(VecWalker.mirror_obs))
+print(inspect.getsource(VecWalker.mirror_action))
+"""))
+
+CELLS.append(md(r"""
+So the walk of 14.6 is specified by **the reward and a symmetry prior in training**: the reward fixes the speed, the
+timing, the effort and the posture, and the prior fixes how the two legs share the work. Where does the reward's
+weight actually go? The next cell runs the walk for 20 episodes and adds up each term of the reward separately.
+"""))
+
+CELLS.append(code(r"""
+def reward_terms14(policy_tuple, n=scaled(20, 2), seed=WALKER14_EVAL):
+    '''Each weighted term of the reward summed over one episode (until it ends) in each of n walkers, as {name: mean
+    per episode}, and the number of steps, under the deterministic policy of (model, obs_norm, config, ...).'''
+    model, obs_norm, config = policy_tuple[:3]
+    env, act = make_walker(config, n, seed=seed), walker14_policy(model, obs_norm)
+    obs, running, sums, steps = env.reset(), np.ones(n, dtype=bool), {}, 0
+    for _ in range(config["episode_steps"]):
+        obs, _, terminated, truncated, _ = env.step(act(obs))
+        for name, value in env.last_terms.items():
+            sums[name] = sums.get(name, 0.0) + float(value[running].sum())
+        steps += running.sum()
+        running &= ~(terminated | truncated)
+    return {name: total / n for name, total in sums.items()}, steps / n
+
+
+print(f"{scaled(20, 2)} episodes of the walk: a few seconds")
+terms14, steps14 = reward_terms14(walk14)
+total14 = sum(terms14.values())
+print(f"{'term':10s}{'weight':>8s}{'per episode':>13s}{'per step':>10s}{'share of the return':>21s}")
+for name, value in sorted(terms14.items(), key=lambda kv: -abs(kv[1])):
+    if VecWalker.REWARD_WEIGHTS[name]:
+        print(f"{name:10s}{VecWalker.REWARD_WEIGHTS[name]:8.1f}{value:13.1f}{value / steps14:10.3f}{value / total14:21.1%}")
+print(f"{'return':10s}{'':8s}{total14:13.1f}{total14 / steps14:10.3f}   ({steps14:.0f} steps per episode on average)")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* Two thirds of the walk's return is the speed term: close to its best of 2 per step, because the walker holds the
+  commanded speed. Staying up pays its 0.5 at every step. The clock is the mean over the two feet of +1, 0 or −1, so
+  it can pay from −0.5 to +0.5 per step, and the walk earns nearly all of the +0.5.
+* The three penalties together cost about one per cent of the return (effort the most). A small share at the end of
+  training does not tell how much a term mattered during training: a penalty the final policy hardly pays may be one
+  it learned to avoid. Only training without it can say, as the comparison with and without the symmetry loss did.
+"""))
+
+CELLS += exercise_cells("14.2",
+    r"""
+### Exercise 14.2 · An energy term
+
+The effort term charges squared torques. A different and common choice charges **energy**. A joint that turns at an
+angular velocity $\dot q$ (rad/s) under a motor torque $\tau$ (N m) exchanges mechanical power $\tau\,\dot q$ (W)
+with its motor: positive when the motor drives the joint, negative when the motor brakes it. An electric motor
+spends energy in both cases (none of it is stored back here).
+
+Implement `energy_penalty(torque, joint_rate, dt, weight)`. `torque` and `joint_rate` are NumPy arrays of shape
+`(N, 6)`, one row per walker, in N m and rad/s; `dt` is the control step in seconds; `weight` is a positive number
+per joule. Return the reward term, an array of shape `(N,)`: for each walker, the energy its six motors spend during
+the control step, times `weight`, as a penalty. The tests check its sign and its scale; the cell after the exercise
+puts it beside the terms above.
+""",
+    r"""
+def energy_penalty(torque, joint_rate, dt, weight):
+    # YOUR CODE HERE
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    torque = np.array([[50.0, -20.0, 10.0, -40.0, 30.0, 5.0],
+                       [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                       [12.0, 8.0, -6.0, 25.0, -15.0, 9.0]])           # N m
+    rate = np.array([[2.0, 1.5, -3.0, -1.0, -0.5, 4.0],
+                     [1.0, -2.0, 3.0, -4.0, 5.0, -6.0],
+                     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]])                  # rad/s
+    before = torque.copy(), rate.copy()
+    out = fn(torque, rate, 0.008, 0.5)
+    assert out is not None, "return the array of penalties"
+    out = np.asarray(out, dtype=float)
+    assert np.array_equal(torque, before[0]) and np.array_equal(rate, before[1]), "the inputs were changed in place"
+    assert out.shape == (3,), (f"one number per walker: the shape should be (3,), not {out.shape}; sum over the six "
+                               "joints, not over the walkers")
+    assert np.all(np.isfinite(out)), "the penalty must be finite"
+    assert abs(out[1]) < 1e-12, "a walker whose motors give no torque spends no energy: its penalty is 0"
+    assert abs(out[2]) < 1e-12, (
+        "a walker whose joints do not move does no work, however hard its motors hold: its penalty is 0. (Squared "
+        "torque, the effort term's request, would not be 0 here; energy is torque times angular velocity, over the "
+        "step)")
+    assert out[0] <= 0, ("a penalty can only lower the reward: return minus weight times the energy (yours is "
+                         f"{out[0]:+.4f})")
+    work = (torque[0] * rate[0]).sum() * 0.008 * 0.5          # signed work, as if braking gave energy back
+    assert not np.isclose(out[0], -work), (
+        "your term counts a braking joint (torque and rate of opposite signs) as giving energy back. A motor spends "
+        "energy when it brakes too: take the absolute value of each joint's power before adding them up")
+    assert not np.isclose(out[0], -np.abs(torque[0] * rate[0]).sum() * 0.5), (
+        "that is power (W) times the weight, not energy: multiply by dt for the energy of one control step (J)")
+    assert np.isclose(out[0], -0.94), (f"expected -0.94 for the first walker (its motors spend 1.88 J in the 8 ms "
+                                       f"step, and the weight is 0.5 per joule); got {out[0]:.4f}")
+    out2 = np.asarray(fn(torque, rate, 0.008, 1.5), dtype=float)
+    assert np.isclose(out2[0], 3 * out[0]), "the penalty should grow in proportion to the weight"
+    out3 = np.asarray(fn(torque, rate, 0.002, 0.5), dtype=float)
+    assert np.isclose(out3[0], out[0] / 4), "the energy of a step grows in proportion to its length dt"
+""",
+    r"""
+def energy_penalty(torque, joint_rate, dt, weight):
+    power = np.abs(torque * joint_rate).sum(axis=1)       # W: what the six motors deliver or absorb, both cost
+    return -weight * power * dt                           # J per control step, as a penalty
+""", "energy_penalty")
+
+CELLS.append(md(r"""
+How large would such a term be on the walk of 14.6? `record_gait` records each step's mechanical power, the sum of
+$|\tau\,\dot q|$ over the six joints, so the energy of every step is at hand. The next cell measures it over the same
+20 episodes, and the share of the return that an energy term would take at three weights.
+"""))
+
+CELLS.append(code(r"""
+print(f"{scaled(20, 2)} episodes of the walk, recorded: a few seconds")
+energy_rec14 = gait_record14(walk14, n=scaled(20, 2))
+alive = energy_rec14["alive"]
+joules = energy_rec14["power"][alive] * energy_rec14["dt"]                 # J spent in each step of each episode
+print(f"mechanical power of the six motors: {energy_rec14['power'][alive].mean():.0f} W on average; "
+      f"{joules.mean():.2f} J per control step of {1000 * energy_rec14['dt']:.0f} ms")
+print(f"the walker's mass: {energy_rec14['mass'][0]:.1f} kg; at {walk14_metrics['speed']:.2f} m/s that is a cost of "
+      f"transport of {energy_rec14['power'][alive].mean() / (energy_rec14['mass'][0] * 9.81 * walk14_metrics['speed']):.2f} "
+      f"(stored, measured after the first second: {walk14_metrics['cot']:.2f})")
+for weight in (0.01, 0.1, 1.0):
+    print(f"an energy term of weight {weight:4} per joule would cost {weight * joules.mean():.3f} per step, "
+          f"{weight * joules.mean() * steps14 / total14:.1%} of the walk's return")
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* The motors of the walk spend on the order of a joule per control step. Divided by the robot's weight and its
+  speed, that is the cost of transport: over every step of the episode it comes out a little above the stored
+  value, which leaves out the first second, when the walker starts from standing.
+* The weight decides what the term means. At 0.01 per joule it is noise beside the other terms; at 0.1 it takes a
+  few per cent of the return, about the size of a correction; at 1 it would take about two fifths, and saving energy
+  would compete with keeping the speed. The units are part of the specification: a weight per joule written for a
+  23 kg walker means something else on a 50 kg robot or at another control rate.
+* The effort term the walker uses charges squared torque instead. The two are not the same request: squared torque
+  also costs a motor that holds a joint still under load, which does no work, while energy costs only motion under
+  torque. Which one to charge is a choice the reward makes for you if you do not.
+"""))
+
+CELLS += quiz_cells("14.4",
+    "A robot dog is trained with one reward: its forward speed at every step. It learns to fling itself forward in "
+    "long leaps, fast, and falls in a good share of its episodes. Which change asks for what was actually wanted?",
+    ["Pay for a commanded speed instead of any speed, and add terms for what a gait must respect: staying up, effort "
+     "and posture",
+     "Keep the reward and train for much longer: with enough experience PPO finds the gait an engineer had in mind",
+     "Keep paying for speed without a limit, and add a large penalty for falling, so the dog still tries its hardest",
+     "Lower the discount factor, so that the dog stops planning far ahead and takes small, careful steps instead"],
+    "A",
+    "The reward is the specification: PPO maximises what it is paid for, and anything the reward leaves out is free. "
+    "Paid for every extra metre per second, the fastest motion that sometimes stays up wins, and that is a leap, not "
+    "a walk (the velocity-only walker of 14.7 bounds at about 4 m/s on a stiff leg). Asking for a speed (a term that "
+    "peaks at the commanded one) and charging effort and a tilted body describe the gait itself. Training longer "
+    "makes the leap better, not different. A fall penalty alone treats one symptom: every extra metre per second "
+    "still pays, so the fastest gait that stays up still wins. A smaller discount shortens how far ahead the dog "
+    "values reward; it does not say what a step should look like.")
+
+CELLS += quiz_cells("14.5",
+    "Trained on the walking reward alone (speed near 1.2 m/s, stay up, little effort, a foot always down, upright, "
+    "each foot down in its half of the clock), the walker limps: one leg takes long steps, the other short ones that "
+    "never carry its foot ahead of the hip. Why did the clock term not make the two legs equal?",
+    ["It pays for when each foot is on the floor, and a leg that hardly swings can be on the floor at the right "
+     "times too",
+     "The two legs of the model are built differently, so the policy leans on the stronger one and lets the other "
+     "one trail",
+     "The observation does not say which joints belong to which leg, so the policy cannot give the legs their own "
+     "roles",
+     "PPO clips every update, so once one leg leads the stepping the clip stops the other leg from ever catching up"],
+    "A",
+    "Each term measures what it measures. The clock looks at contacts: is each foot on the floor in its own half of "
+    "the cycle, and off it in the middle of its swing? A leg that only shuffles, or stays straight and pivots, can "
+    "meet that timing while the other leg does the stepping, and the speed, effort, posture and flight terms do not "
+    "care which leg carries the motion. So the limp and the symmetric walk earn about the same (14.7's returns are "
+    "within a few per cent), and the return gives PPO hardly any reason to prefer one. The legs are not built differently: the model is mirror-symmetric, which is exactly "
+    "what the symmetry loss uses. The observation lists the right and the left leg's angles and rates separately. "
+    "And the clip limits how far one update moves the policy, not where many updates can take it; what the symmetric "
+    "walk needed was not more updates but something that prefers it, the symmetry loss.",
+    shuffle=1)
+
+# ------------------------------------------------------------------------------------------------------ 14.8
+CELLS.append(md(r"""
+## 14.8 Torques or PD targets
+
+So far the policy has commanded torques: $a$ is each motor's torque as a fraction of its limit, held for 8 ms. Most
+learned policies on real legged robots do something else: they output a **target angle** for each joint, and a PD
+controller (Part 6), running much faster than the policy, turns the target into torque. The walker has that mode too
+(`action_mode="pd"`):
+
+$$q_{\text{target}} = q_{\text{centre}} + s \cdot a, \qquad
+\tau = \operatorname{clip}\!\big(K_p\,(q_{\text{target}} - q) - K_d\,\dot q,\ \pm\tau_{\max}\big),$$
+
+with $K_p$ = 200, 200, 150 N m/rad and $K_d$ = 10, 10, 5 N m s/rad for hip, knee and ankle. MuJoCo evaluates the PD
+law at every physics step (500 times a second); the policy sets the targets 125 times a second. The centre
+$q_{\text{centre}}$ is a slight crouch with the feet flat, and the scale $s$ keeps every target inside its joint's
+range: the knee's target, for example, can go from −0.08 to 0.88 rad. This is the **PD underneath** of the course's
+loop: from here on the learned policy plans and the PD controller of Part 6 controls. `walker_pd.pt` was trained with
+the same reward, symmetry loss and PPO as `walker_nominal.pt`, in PD mode. The stored measures side by side:
+"""))
+
+CELLS.append(code(r"""
+pd14 = walker14("walker_pd")
+rows = [("speed (m/s)", "speed", "{:.2f}"), ("cost of transport", "cot", "{:.3f}"),
+        ("swing clearance (cm)", "clearance", "{:.1f}"), ("both feet down", "double", "{:.0%}"),
+        ("largest mirror error (rad)", None, "{:.3f}"), ("hip height (m)", "hip_height", "{:.2f}"),
+        ("action change per step", "action_change", "{:.4f}"), ("torque change per step", "torque_change", "{:.4f}"),
+        ("no fall", "no_fall", "{:.0%}")]
+print(f"{'':28s}{'torques (walker_nominal)':>26s}{'PD targets (walker_pd)':>24s}")
+for label, key, form in rows:
+    value = lambda m: (max(m["mirror_hip"], m["mirror_knee"], m["mirror_ankle"]) if key is None
+                       else 100 * m[key] if key == "clearance" else m[key])
+    print(f"{label:28s}{form.format(value(walk14[3])):>26s}{form.format(value(pd14[3])):>24s}")
+"""))
+
+CELLS.append(md(r"""
+The two smoothness rows are `gait_measures`' **action change** (the squared change of the six commands from one
+control step to the next, summed) and **torque change** (the same for the torques, each as a fraction of its limit).
+In torque mode the command is the torque, so the two are equal. To see what they measure, the next cell records one
+episode of each policy and draws the right knee over two gait cycles: its angle (and, for the PD policy, the target
+it was given), and the knee torque.
+"""))
+
+CELLS.append(code(r"""
+fig, axes = plt.subplots(2, 2, figsize=(11, 5.2), sharex=True, sharey="row")
+for col, (title, policy) in enumerate([("torques (walker_nominal)", walk14), ("PD targets (walker_pd)", pd14)]):
+    rec = gait_record14(policy)
+    t = rec["dt"] * np.arange(1, len(rec["alive"]) + 1)
+    w = (t >= 3.0) & (t < 4.6)                                          # two gait cycles
+    angle, top, bottom = rec["joints"][:, 0, 1], axes[0, col], axes[1, col]
+    top.plot(t[w], angle[w], color=PALETTE[1], label="knee angle")
+    if policy[2]["action_mode"] == "pd":
+        target = VecWalker.PD_CENTRE[1] + VecWalker.ACTION_SCALE[1] * rec["action"][:, 0, 1]
+        top.plot(t[w], target[w], color=INK2, lw=1.2, ls="--", label="its target")
+    bottom.plot(t[w], rec["torque"][w, 0, 1], color=PALETTE[0], lw=1.4)
+    finish(top, title, None, "right knee (rad)" if col == 0 else None)
+    finish(bottom, None, "time (s)", "knee torque / limit" if col == 0 else None)
+    m = gait_measures(rec)
+    print(f"{title:26s} this episode: action change {m['action_change']:.4f}, torque change {m['torque_change']:.4f}, "
+          f"swing clearance {100 * m['clearance']:.1f} cm")
+plt.tight_layout(); plt.show()
+"""))
+
+CELLS.append(md(r"""
+**What to notice**
+
+* **The PD walk is cheaper**: its cost of transport is about two thirds of the torque walk's. Its feet stay lower
+  (swing clearance of a few centimetres against about 13), it spends far less time on both feet, its hips ride a
+  little lower, and its legs mirror each other more closely.
+* **The figure shows one reason for the low swing.** The PD knee follows its target a little behind it, and the
+  target can never ask for more than 0.88 rad of knee bend: the box of targets was chosen by hand. The torque walk
+  folds the same knee to about 1.2 rad. A PD action space is a prior too, like the symmetry loss: it decides which
+  motions are easy to ask for.
+* **It is not smoother by these measures.** From one control step to the next its commands change more than the
+  torque policy's, and its torques change more still (the two rows of the table, and the line printed for this
+  episode). In the figure, each sudden drop of the knee's target is followed at once by a large torque spike: a
+  PD servo turns a quick change of target into an immediate change of torque, $K_p$ times the change. Smoother
+  commands are one reason often given for PD targets; on this walker, measured, it does not hold. What PD targets
+  bought here is energy, and a gait kept inside a box of joint angles.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ real robot
+CELLS.append(md(r"""
+## On a real robot
+
+> **Simulation first.** The walker's 3 million training steps are, at 8 ms each, almost seven hours of walking and
+> falling. Nobody trains a walking policy from scratch on hardware: policies
+> are trained in simulation, today often on GPU simulators that step thousands of robots at once (the right-hand
+> end of 14.2's plot), and then moved to the robot. Whether the move works is Part 15's question.
+>
+> **PD underneath, at a higher rate.** Learned locomotion policies typically run at a few tens of hertz and send
+> joint targets; each motor's driver closes a PD loop around its target hundreds or thousands of times a second.
+> 14.8's mode is that split, at 125 Hz over 500 Hz.
+>
+> **Rewards with many terms.** Real locomotion rewards hold many terms: tracking a commanded velocity, torque or
+> energy, how fast the commands change, foot clearance, joint limits, the body's orientation. Each term is a line of
+> the specification and each weight a judgement, and a missing line is a loophole, as 14.1 and 14.7 showed. Priors
+> that are not rewards (a mirror-symmetry loss, a box of joint targets, a gait clock) carry part of the specification
+> too.
+>
+> **The state is not handed over.** Every policy here read the simulator's true state. A real robot estimates it
+> from joint encoders and an inertial sensor (Part 11), with noise and delay, and the next Part asks what that does
+> to a policy.
+"""))
+
+# ------------------------------------------------------------------------------------------------------ takeaways
+CELLS.append(md(r"""
+## Takeaways
+
+* **RL for robots runs on simulated experience**, many robots at once. Stepping copies together multiplies the
+  experience per second; a GPU pays off only at tens of thousands of copies, and the small runs here train on the CPU.
+* **Continuous-action PPO** is the PPO you know with a Gaussian policy, normalised observations and vectorised
+  rollouts, plus one rule that matters on robots: bootstrap at a time limit, not at a failure.
+* **Training goes through stages**: the swing-up first learned to crash off the rail with a swing (which the reward's
+  floor does not forbid), then to spin the pole, then to swing it up once and hold it.
+* **RL pays up front**: over a million simulated steps before the first good decision, then one small network call
+  per decision; MPPI pays thousands of model steps at every decision.
+* **The reward is the specification, together with the priors of training.** Paid for speed alone, the walker bounds
+  on a stiff leg. The walk needed the walking reward and a symmetry loss.
+* **Torques or PD targets**: on this walker the PD policy walks more cheaply with lower feet, but by the measures
+  here not more smoothly.
+* In the loop of Part 1, these policies take over **plan** and **control**, handed the simulator's true state.
+
+**Next: Part 15, sim-to-real.** Every policy of this Part was tested on the very simulator it was trained in. A real
+robot is never that simulator: its pole is heavier than the model says, its motor weaker, its commands arrive late.
+Part 15 measures what that does to these policies, and what it takes to train one that survives it.
 """))
