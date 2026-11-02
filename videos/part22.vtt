@@ -261,18 +261,18 @@ in twenty trials still prove little; and safety, where
 only the derived controllers came with any guarantee.
 
 66
-00:04:12.378 --> 00:04:16.061
+00:04:12.400 --> 00:04:16.083
 Classical methods give precision and guarantees where you can
 
 67
-00:04:16.161 --> 00:04:19.286
+00:04:16.183 --> 00:04:19.308
 write the model. Learning fills in where you cannot.
 
 68
-00:04:20.186 --> 00:04:24.275
+00:04:20.200 --> 00:04:24.288
 Every box of the loop is lit now, and the loop is yours. Pick a
 
 69
-00:04:24.375 --> 00:04:29.062
+00:04:24.388 --> 00:04:29.076
 robot, decide box by box what to derive and what to learn, and build it.
 
