@@ -1226,7 +1226,7 @@ arithmetic in training: on any one machine, a longer training.
 
 CELLS.append(md(r"""
 One of the 100 layouts where cloning stalls, played with both policies (seen from in front of the table, every
-fourth step; the clip renders about 75 frames, about 4 to 5 s on the build machine's CPU, under load, with MuJoCo's
+fourth step; the clip renders about 75 frames, about 4 to 6 s on the build machine's CPU, under load, with MuJoCo's
 software renderer; a laptop may differ).
 """))
 
