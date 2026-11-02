@@ -729,7 +729,7 @@ Then backward:
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on a laptop CPU")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU (a laptop may differ)")
 g1_threshold_backward = g1_largest_push([-1, 0, 0])
 print(f"backward: survives {g1_threshold_backward[0]:.3f} N·s, falls at {g1_threshold_backward[1]:.3f} N·s")
 """))
@@ -739,7 +739,7 @@ And sideways (towards the robot's left):
 """))
 
 CELLS.append(code(r"""
-print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on a laptop CPU")
+print(f"{G1_BISECT} simulations of 5.5 s of the G1: a few seconds on the build machine's CPU (a laptop may differ)")
 g1_thresholds = {"forward": g1_threshold_forward, "backward": g1_threshold_backward,
                  "sideways": g1_largest_push([0, 1, 0])}
 print(f"sideways: survives {g1_thresholds['sideways'][0]:.3f} N·s, falls at {g1_thresholds['sideways'][1]:.3f} N·s")

@@ -107,7 +107,8 @@ def wm_fit(data, grad_steps, seed=0):
 
 torch.set_num_threads(min(4, WM_THREADS))              # small networks: a few threads are as fast as many
 WM_GRAD_STEPS = scaled(3200, 40)
-print("training 5 members on 20,000 transitions for", WM_GRAD_STEPS, "updates: about 10 to 20 s on a laptop CPU")
+print("training 5 members on 20,000 transitions for", WM_GRAD_STEPS,
+      "updates: about 10 s on 4 threads of the build machine's CPU (a laptop may differ)")
 start = time.time()
 wm_box_data = wm_box_transitions(scaled(20_000, 2000), seed=0)
 wm_ensemble, log = wm_fit(wm_box_data, WM_GRAD_STEPS)
@@ -791,7 +792,7 @@ CELLS.append(src("learn.worldmodel", "episode_summary", "mbrl_swingup"))
 CELLS.append(code(r"""
 # One torch thread: MPPI calls the small networks thousands of times per episode on tiny batches, and with more
 # threads the threads spend longer waiting for each other than computing (measured on a loaded 64-core machine:
-# 1 thread 41 s for two episodes, 4 threads did not finish in ten minutes; on a laptop the gap is smaller).
+# 1 thread 41 s for two episodes, 4 threads did not finish in ten minutes; no other machine was measured).
 torch.set_num_threads(1)
 print("learning to swing up from scratch, stopping at the first episode that ends with 50 upright steps: about 30 s")
 start = time.time()
@@ -985,18 +986,18 @@ CELLS.append(md(r"""
 `latent_train` unrolls the latent dynamics 5 steps from each encoded pair and asks every imagined latent to decode
 into the true future frame (weighting the pole's and cart's pixels 20 times more than the black background, which
 would otherwise dominate), to predict the reward $\cos\theta$, and to stay close to the encoding of the true future
-frames. 3,000 updates take about six minutes on a GPU and much longer on a laptop CPU (two minutes of CPU only
-start to track the pole), so this cell loads the trained model from `checkpoints/latent_cartpole.pt` unless
-`TRAIN = True`.
+frames. The shipped model's 3,000 updates took about six minutes of wall time on the GPU of the machine that built
+the checkpoints, shared with other jobs; on a CPU they take far longer (two minutes of CPU training only start to
+track the pole), so this cell loads the trained model from `checkpoints/latent_cartpole.pt` unless `TRAIN = True`.
 """))
 
 CELLS.append(code(r"""
 from r101.learn.worldmodel import (render_trajectories, estimate_angle, imagine, angle_errors,
                                    save_worldmodel, load_worldmodel)
 if TRAIN:
-    print(f"training the latent model, 3,000 updates, on {DEVICE}: about 6 minutes on a CUDA GPU (measured); about 45 "
-          "minutes on a CPU with 4 threads (extrapolated from 200 updates on the course's build machine, under load); "
-          "a Mac trains on its GPU (MPS), which was not measured")
+    print(f"training the latent model, 3,000 updates, on {DEVICE}: about 6 minutes on the build machine's CUDA GPU "
+          "(measured, shared with other jobs); about 45 minutes on a CPU with 4 threads (extrapolated from 200 "
+          "updates on the course's build machine, under load); a Mac trains on its GPU (MPS), which was not measured")
     torch.set_num_threads(WM_THREADS)
     latent_data = trajectories(wm_cartpole_step, 400, 20, np.random.default_rng(0))  # as tools/train/nb5_worldmodel.py
     torch.manual_seed(0)
@@ -1006,9 +1007,11 @@ if TRAIN:
 else:
     wm_latent = load_worldmodel("checkpoints/latent_cartpole.pt")
     m = wm_latent.metrics
-    print(f"loaded: trained {m['steps']} updates on {m['device']} in {m['wall_seconds'] / 60:.1f} minutes; on its held-out "
-          f"set the pole angle read off the frame imagined 5 latent steps ahead was off by {m['angle_error_model']:.3f} rad "
-          f"on average ({m['angle_sequences']} sequences), against {m['angle_error_start']:.3f} rad for 'the angle stays put'")
+    wm_trained_on = {"cuda": "CUDA GPU", "mps": "Apple GPU", "cpu": "CPU"}.get(m["device"], m["device"])
+    print(f"loaded: trained {m['steps']} updates on the build machine's {wm_trained_on} in {m['wall_seconds'] / 60:.1f} "
+          f"minutes of wall time, shared with other jobs; on its held-out set the pole angle read off the frame "
+          f"imagined 5 latent steps ahead was off by {m['angle_error_model']:.3f} rad on average "
+          f"({m['angle_sequences']} sequences), against {m['angle_error_start']:.3f} rad for 'the angle stays put'")
 wm_latent.eval()
 print("parameters:", sum(p.numel() for p in wm_latent.parameters()), "| latent state:", wm_latent.config["latent"], "numbers")
 """))

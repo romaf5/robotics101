@@ -188,7 +188,7 @@ angle only, and its cart sometimes ended tens of metres away. Here every method 
   keeps what it was designed or trained with, for 0.5 m. Then each method gets the fix that suits it.
 * **Costs** are counted, not timed: model steps (one state moved forward by 0.02 s) and real or simulated
   interactions before acting, and the work of one decision. Times per decision are measured too, on this machine,
-  now; a laptop differs.
+  now; another machine gives other times.
 
 Each method keeps its own Part's settings. The next cell builds the real system (two of them: as built and with the
 long pole), which also counts every state it steps, so that it can serve as a method's model and have its use

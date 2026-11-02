@@ -198,8 +198,8 @@ if TRAIN:
     from r101.learn.hub import rebuild_command as vla_rebuild_command
     print(f"TRAIN = True: TinyVLA is not retrained inside the notebook. Each checkpoint took "
           f"{VLA_FLOW_STORED['steps']:,} gradient steps on {VLA_FLOW_STORED['frames']:,} frames rendered from "
-          f"{VLA_FLOW_STORED['demonstrations']:,} demonstrations; on a laptop CPU that is many hours (19.6 times one "
-          f"step on this machine). The command that rebuilds a shipped file: {vla_rebuild_command('tinyvla_flow.pt')} "
+          f"{VLA_FLOW_STORED['demonstrations']:,} demonstrations; on a CPU that is many hours (19.6 measures one step "
+          f"on this machine). The command that rebuilds a shipped file: {vla_rebuild_command('tinyvla_flow.pt')} "
           f"(or {vla_rebuild_command('tinyvla_tokens.pt')}); it renders the data, trains, evaluates on the final "
           "evaluation seeds and writes the file into checkpoints/ when the run meets the registry's bar. A trial run "
           "with the same settings, which never writes into checkpoints/: python tools/train/nb5_vla.py --head flow "
