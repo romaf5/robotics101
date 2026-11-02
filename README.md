@@ -89,8 +89,11 @@ status 1. Run it first whenever something looks wrong.
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
 * **Practice notebooks**: after a main notebook (or while you work through it), its companion
   `0N_<name>_practice.ipynb` has coding tasks only, five or six per Part and harder than the main exercises, plus
-  two mini-projects that combine the Parts. So far there are two: `01_geometry_practice.ipynb`, for Parts 1 to 4,
-  and `03_planning_and_estimation_practice.ipynb`, for Parts 10 to 13.
+  two mini-projects that combine the Parts. So far there are three: `01_geometry_practice.ipynb` for Parts 1 to 4,
+  `02_physics_and_control_practice.ipynb` for Parts 5 to 9 (its mini-projects swing a cart-pole up on a short rail
+  with your own iLQR and fly the plan in MuJoCo, and plan the Panda's reach round a ball with MPPI under a compute
+  budget before the simulated robot follows the plan under your own controller), and
+  `03_planning_and_estimation_practice.ipynb` for Parts 10 to 13. Those of notebooks 4 and 5 follow.
   Each task is marked ★ (warm-up) to ★★★ (hard), or ★★★★ for a step of a mini-project, and has a kind: implement,
   debug (a broken function to fix), extend, derive and verify (a formula on paper, checked numerically), or
   measure. Every Part opens with a reminder of what its main section taught and runs on its own after the setup
@@ -115,14 +118,15 @@ The committed `01_geometry.ipynb` already shows every output, figure and clip, s
 it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the ones that render
 short video clips. `01_geometry_practice.ipynb` takes 5 seconds as committed (every task reports "not implemented yet"),
 and its solutions variant, with all 30 tasks solved and checked, about 10 seconds.
-`03_planning_and_estimation_practice.ipynb` takes 5 seconds as committed, and its solutions variant, with all 29 tasks
-solved and checked, about 30 seconds, nearly half of it in the last step of the first mini-project, whose tests drive
-the robot to its goal six times. Notebook 2 took 158 seconds on the same computer, while it was busy with other work;
-about half of that time goes to rendering its clips, and the four slowest cells are the Panda's clips, drawn by MuJoCo's
-software renderer. Notebook 4 took 6 minutes 51 seconds on the CPU of the same computer (8 threads, at a load average of
-6 to 9 from other work; 6 minutes 18 seconds at a load of 4 to 6 when it was first committed); its slowest cells train
-policies live, the longest Part 15's randomised cart-pole (61 and 68 seconds in those two runs). In fast mode
-(`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
+`02_physics_and_control_practice.ipynb` takes 6 seconds as committed, and its solutions variant, with all 36 tasks
+solved and checked, about 40 seconds. `03_planning_and_estimation_practice.ipynb` takes 5 seconds as committed, and its
+solutions variant, with all 29 tasks solved and checked, about 30 seconds, nearly half of it in the last step of the
+first mini-project, whose tests drive the robot to its goal six times. Notebook 2 took 158 seconds on the same computer,
+while it was busy with other work; about half of that time goes to rendering its clips, and the four slowest cells are
+the Panda's clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 51 seconds on the CPU of the same
+computer (8 threads, at a load average of 6 to 9 from other work; 6 minutes 18 seconds at a load of 4 to 6 when it was
+first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61 and 68 seconds
+in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
 Notebook 5 took 5 minutes 53 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 11 from
 other work; 5 minutes 54 and 5 minutes 57 seconds in two earlier rebuilds of 2026-11-02 at loads 6 to 13): Part 19
@@ -314,7 +318,9 @@ course.
 03_planning_and_estimation.ipynb   notebook 3, executed
 04_learning_to_act.ipynb           notebook 4, executed (TRAIN = False: it loads checkpoints/)
 05_the_frontier.ipynb              notebook 5, executed (TRAIN = False: it loads checkpoints/)
-01_geometry_practice.ipynb         coding tasks for Parts 1 to 4, with hints (practice notebooks of 2, 4 and 5 to follow)
+01_geometry_practice.ipynb         coding tasks for Parts 1 to 4, with hints (those of notebooks 4 and 5 to follow)
+02_physics_and_control_practice.ipynb
+                                   coding tasks for Parts 5 to 9, with hints
 03_planning_and_estimation_practice.ipynb
                                    coding tasks for Parts 10 to 13, with hints
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
