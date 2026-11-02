@@ -83,28 +83,35 @@ def _tests(fn):
     got = run(flat, K)
     pixel = got[1, 5]                                               # row 1, column 5: numbers worked out by hand
     if np.isclose(pixel, 1.9994237, atol=1e-6):
-        raise AssertionError("the range came out shorter than the depth: a ray that leaves the axis travels further than "
-                             "z to reach the same depth, so the range is z times a factor >= 1")
+        raise AssertionError("the range came out shorter than the depth: a ray that leaves the axis travels further "
+                             "than z to reach the same depth, so the range is z times a factor >= 1")
     if np.isclose(pixel, 2.0007249, atol=1e-6):
-        raise AssertionError("pixel (row 1, column 5) came out 2.0007249 m away, along the ray through its corner. Each "
-                             "pixel's ray goes through its centre: u = column + 0.5, v = row + 0.5")
+        raise AssertionError("pixel (row 1, column 5) came out 2.0007249 m away, along the ray through its corner. "
+                             "Each pixel's ray goes through its centre: u = column + 0.5, v = row + 0.5")
     if np.isclose(pixel, 2.0016009, atol=1e-6):
-        raise AssertionError("rows and columns are swapped: u counts columns (axis 1 of the image) and goes with fx and "
-                             "cx; v counts rows (axis 0) and goes with fy and cy")
+        raise AssertionError("rows and columns are swapped: u counts columns (axis 1 of the image) and goes with fx "
+                             "and cx; v counts rows (axis 0) and goes with fy and cy")
     if np.isclose(pixel, 2.0004499, atol=1e-6):
         raise AssertionError("fx was used for both axes: this camera has fx = 100 and fy = 80 (K[1, 1])")
-    assert np.isclose(pixel, 2.0005765, atol=1e-6), f"pixel (row 1, column 5) of a wall 2 m away is 2.0005765 m away, got {pixel:.7f}"
-    assert np.isclose(got[0, 0], 2.0022004, atol=1e-6), f"pixel (row 0, column 0) is 2.0022004 m away, got {got[0, 0]:.7f}"
-    assert np.isclose(got[3, 4], 2.0 * np.sqrt(1 + (0.5 / 100) ** 2 + (0.5 / 80) ** 2)), "pixel (3, 4) is half a pixel from the axis"
+    assert np.isclose(pixel, 2.0005765, atol=1e-6), (
+        f"pixel (row 1, column 5) of a wall 2 m away is 2.0005765 m away, got {pixel:.7f}")
+    assert np.isclose(got[0, 0], 2.0022004, atol=1e-6), (
+        f"pixel (row 0, column 0) is 2.0022004 m away, got {got[0, 0]:.7f}")
+    assert np.isclose(got[3, 4], 2.0000641, atol=1e-6), (
+        f"pixel (row 3, column 4), half a pixel from the axis, is 2.0000641 m away, got {got[3, 4]:.7f}")
     assert np.all(got >= flat), "a range is never shorter than the depth"
-    assert np.isclose(got[5, 7], 2.0 * np.sqrt(1 + (3.5 / 100) ** 2 + (2.5 / 80) ** 2)), "check pixel (5, 7), the last one"
+    assert np.isclose(got[5, 7], 2.0022004, atol=1e-6), (
+        f"pixel (row 5, column 7) is 2.0022004 m away, got {got[5, 7]:.7f}")
     holes = flat.copy(); holes[1, 2] = np.inf; holes[4, 6] = 0.0
     got = run(holes, K)
     assert np.isinf(got[1, 2]) and got[4, 6] == 0.0, "np.inf (nothing in view) and 0 (no reading) must stay as they are"
     assert not np.any(np.isnan(got)), "no NaN in the result"
     depth = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, [(0.5, -0.1, 0.3, 0.06, 0.04, 0.05)])
-    rays_hit = np.linalg.norm(backproject(K_CAM, depth)[0], axis=1).reshape(480, 640)
-    assert np.allclose(run(depth, K_CAM), rays_hit), "on the overhead camera's image of a box, the ranges are wrong somewhere"
+    got = run(depth, K_CAM)
+    for pixel, want in [((0, 0), 1.423330), ((479, 639), 1.423330), ((300, 100), 1.341344), ((275, 391), 1.254955)]:
+        assert np.isclose(got[pixel], want, atol=1e-5), (                 # numbers worked out offline
+            f"the overhead camera's image of a box: pixel {pixel} (row, column) sees a point {want} m away, "
+            f"got {got[pixel]:.6f}")
 """,
     [r"""A pixel's ray passes through the point $(x/z, y/z, 1)$ at depth 1. How long is the ray from the lens to there,
 and how does that length scale when the depth is $z$ instead of 1?""",
@@ -163,10 +170,11 @@ def _tests(fn):
     n, d = floor_plane(T)
     h, pitch, roll = run(n, d)
     if np.isclose(h, 1.2) and np.isclose(pitch, np.deg2rad(65), atol=1e-6):
-        raise AssertionError("a pitch of 65° for a camera pitched down by 25°: that is the angle between the optical axis "
-                             "and the floor's normal; the pitch is measured from the horizontal")
+        raise AssertionError("a pitch of 65° for a camera pitched down by 25°: that is the angle between the optical "
+                             "axis and the floor's normal; the pitch is measured from the horizontal")
     if np.isclose(h, 1.2) and np.isclose(pitch, -np.deg2rad(25), atol=1e-6):
-        raise AssertionError("the pitch has the wrong sign: camera_looking's pitch is positive when the camera looks down")
+        raise AssertionError("the pitch has the wrong sign: camera_looking's pitch is positive when the camera looks "
+                             "down")
     assert np.isclose(h, 1.2) and np.isclose(pitch, np.deg2rad(25)) and np.isclose(roll, 0.0, atol=1e-9), (
         f"a camera 1.2 m up, pitched down 25°, not rolled: expected (1.2, {np.deg2rad(25):.4f}, 0), got "
         f"({h:.4f}, {pitch:.4f}, {roll:.4f})")
@@ -201,8 +209,8 @@ def _tests(fn):
     [r"""The floor's upward normal is the world's $z$ axis; in the camera's frame it is $R^\top (0, 0, 1)$ with $R$ the
 camera's orientation. Multiply out what `camera_looking` builds (the yaw drops out) and you get a unit vector in
 terms of pitch and roll alone. And $d$: what is $n \cdot p + d$ at the camera itself, $p = 0$?""",
-     r"""With the yaw gone, $R^\top (0, 0, 1) = R_z(\text{roll})^\top R_x(-\text{pitch})^\top \text{LEVEL}^\top (0, 0, 1)$.
-$\text{LEVEL}^\top (0, 0, 1) = (0, -1, 0)$ (the floor is "down" for a level camera). Applying the two rotations
+     r"""With the yaw gone, $R^\top (0, 0, 1) = R_z(\text{roll})^\top R_x(-\text{pitch})^\top \text{LEVEL}^\top (0, 0,
+1)$. $\text{LEVEL}^\top (0, 0, 1) = (0, -1, 0)$ (the floor is "down" for a level camera). Applying the two rotations
 gives $n_\text{up} = (-\cos\varphi \sin\psi,\; -\cos\varphi \cos\psi,\; -\sin\varphi)$. For the upward normal
 $d$ is the height (positive); if $d < 0$, flip both $n$ and $d$.""",
      r"""After the flip: `height = d`, `pitch = np.arcsin(-n[2])`, `roll = np.arctan2(-n[0], -n[1])`."""],
@@ -277,11 +285,10 @@ def _tests(fn):
                                        "millimetres, and the cloud is in metres")
     at_camera = np.linalg.norm(points - T_cam[:3, 3], axis=1) < 0.01
     if at_camera.any():
-        raise AssertionError(f"{at_camera.sum()} points sit at the camera itself: a pixel without a reading holds 0, and "
-                             "0 mm back-projects to the lens. Which pixels does the validity test keep, for an integer "
-                             "image?")
-    assert len(points) == np.count_nonzero(depth_mm), (
-        f"{np.count_nonzero(depth_mm)} pixels have a reading; you returned {len(points)} points")
+        raise AssertionError(f"{at_camera.sum()} points sit at the camera itself: a pixel without a reading holds 0, "
+                             "and 0 mm back-projects to the lens. Which pixels does the validity test keep, for an "
+                             "integer image?")
+    assert len(points) == 289614, f"289614 pixels have a reading (counted offline); you returned {len(points)} points"
     table = points[np.linalg.norm(points[:, :2] - box[:2], axis=1) > 0.1]       # well away from the box
     if np.abs(table[:, 2]).max() > 0.002:
         raise AssertionError(f"the table is not flat: its points range from z = {table[:, 2].min():.3f} to "
@@ -291,10 +298,11 @@ def _tests(fn):
     top = points[points[:, 2] > 0.055]
     assert np.allclose(top[:, :2].mean(axis=0), box[:2], atol=0.003), (
         f"the top of the box comes out centred at {top[:, :2].mean(axis=0).round(3)}, it stands at {box[:2]}")
-    rows, cols = np.nonzero(depth_mm)
-    first = np.array([(cols[0] + 0.5 - K_CAM[0, 2]) / K_CAM[0, 0], (rows[0] + 0.5 - K_CAM[1, 2]) / K_CAM[1, 1], 1.0])
-    assert np.allclose(points[0], transform_points(T_cam, first * depth_mm[rows[0], cols[0]] / 1000.0)[0]), (
-        "the points must come in the order of the pixels, row by row")
+    for k, want in [(0, [-0.284146, -0.540412, -0.000166]), (144807, [0.247515, 0.258646, 0.000167]),
+                    (-1, [0.579564, 0.342439, -0.000403])]:                # worked out offline
+        assert np.allclose(points[k], want, atol=1e-5), (
+            f"point {k} should be {want} (worked out offline), got {points[k].round(6)}: is each pixel "
+            "back-projected through its centre, and do the points come in the order of the pixels, row by row?")
 """,
     [r"""Delete the first line and run the tests: the first message is about points at the camera. What does
 `np.isfinite` say about an integer image? The second is about which pixel each point comes from: what does
@@ -305,7 +313,7 @@ validity test for this sensor is `depth_mm > 0`. Bug 2: `np.nonzero` returns `(r
      r"""`valid = depth_mm > 0` and `v, u = np.nonzero(valid)`."""],
     r"""
 def cloud_from_sensor(depth_mm, K, T_world_cam):
-    valid = depth_mm > 0                                           # bug 1: 0 means no reading (an integer is always finite)
+    valid = depth_mm > 0                                           # bug 1: 0 is no reading (integers are all finite)
     v, u = np.nonzero(valid)                                       # bug 2: np.nonzero gives (rows, columns) = (v, u)
     z = depth_mm[valid] / 1000.0                                   # millimetres -> metres
     x = (u + 0.5 - K[0, 2]) * z / K[0, 0]                          # invert the pinhole model through pixel centres
@@ -329,8 +337,9 @@ neighbouring points, so the normal at a pixel follows from its neighbours withou
 * Back-project first; the normal is perpendicular to the two vectors from the left neighbour's point to the right
   one's and from the upper neighbour's point to the lower one's.
 
-The tests use a tilted floor, a sphere and a box, whose normals are known exactly, and expect a 640 × 480 image
-to take well under a second (no loop over the pixels).
+The tests use a floor seen from above, the same floor seen by a camera pitched slightly up, a sphere and a box,
+whose normals are known exactly, and expect a 640 × 480 image to take well under a second (no loop over the
+pixels).
 """,
     r"""
 def depth_normals(depth, K):
@@ -361,12 +370,27 @@ def _tests(fn):
     assert np.allclose(np.linalg.norm(inner, axis=1), 1.0), "return unit normals"
     assert np.allclose(inner, up, atol=1e-6), (
         f"a flat floor seen at 40°: every normal must be the floor's, {up.round(3)} in camera axes; got for example "
-        f"{inner[len(inner) // 2].round(3)}. (Differences of depth values between pixels are not tangent vectors of the "
-        "surface: back-project the pixels to points first)")
+        f"{inner[len(inner) // 2].round(3)}. (Differences of depth values between pixels are not tangent vectors of "
+        "the surface: back-project the pixels to points first)")
+    # The camera pitched 5° up: the floor fills the lower half, and its normal has a positive z in camera axes.
+    T_up = camera_looking([0.0, 0.0, 1.0], 0.0, np.deg2rad(-5))
+    depth = render_depth_boxes(K, T_up, 160, 120)
+    normals = run(depth, K)
+    seen, pixels = backproject(K, depth)                                      # the points, and their (column, row)
+    n = normals[pixels[:, 1], pixels[:, 0]]
+    has = ~np.isnan(n[:, 0])
+    assert has.sum() > 3000, "the floor fills the lower half of the image: its inner pixels have normals"
+    facing = np.sum(n[has] * seen[has], axis=1)
+    if np.all(facing > 0):
+        raise AssertionError("with the camera pitched 5° up, every normal points away from it (n · p > 0). Here the "
+                             "floor's normal has a positive z in camera axes, so the sign of n_z does not say which "
+                             "way a normal faces: turn each normal so that n · p < 0")
+    assert np.all(facing < 0), "every normal must face the camera: n · p < 0 for the point p its pixel sees"
+    assert np.allclose(n[has], T_up[:3, :3].T @ np.array([0.0, 0.0, 1.0]), atol=1e-6), (
+        "the floor seen by a camera pitched 5° up: every normal must be the floor's upward normal, in camera axes")
     # A sphere of radius 0.3 m, 1 m in front of the camera: its normals point away from its centre.
     K = camera_intrinsics(np.deg2rad(40), 120, 120)
-    v, u = np.mgrid[0:120, 0:120] + 0.5
-    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)], axis=-1)
+    rays = backproject(K, np.ones((120, 120)))[0].reshape(120, 120, 3)       # each pixel's ray, at depth 1
     centre, radius = np.array([0.05, -0.02, 1.0]), 0.3
     a, b = np.sum(rays ** 2, axis=-1), -2 * rays @ centre
     disc = b ** 2 - 4 * a * (centre @ centre - radius ** 2)
@@ -395,10 +419,10 @@ def _tests(fn):
 """,
     [r"""An organised cloud keeps the image's layout. If every pixel's 3-D point sat at the same `[row, column]` of an
 array, where would the points of its left, right, upper and lower neighbours be?""",
-     r"""Back-project every pixel into an `(H, W, 3)` array `P` of camera-frame points (`backproject` drops pixels; do it
-yourself, with `np.indices`). The neighbours' points are `P` shifted by one pixel: `du = P[1:-1, 2:] - P[1:-1, :-2]` and `dv = P[2:, 1:-1] - P[:-2, 1:-1]` for
-the inner pixels; `n = np.cross(du, dv)`, divided by its length. Missing readings give infinities or zeros in `P`:
-mark those pixels and their neighbours invalid.""",
+     r"""Back-project every pixel into an `(H, W, 3)` array `P` of camera-frame points (`backproject` drops pixels; do
+it yourself, with `np.indices`). The neighbours' points are `P` shifted by one pixel: `du = P[1:-1, 2:] - P[1:-1, :-2]`
+and `dv = P[2:, 1:-1] - P[:-2, 1:-1]` for the inner pixels; `n = np.cross(du, dv)`, divided by its length. Missing
+readings give infinities or zeros in `P`: mark those pixels and their neighbours invalid.""",
      r"""Orientation: `flip = np.sum(n * P_inner, axis=-1) > 0`, `n[flip] *= -1`. Start from
 `out = np.full((H, W, 3), np.nan)` and fill `out[1:-1, 1:-1]` where the pixel and its four neighbours are all
 valid (`valid = np.isfinite(depth) & (depth > 0)`, and the same shifts of it)."""],
@@ -450,7 +474,8 @@ def robust_top_pose(points, threshold, rng):
 """,
     r"""
 def _tests(fn):
-    boxes = [(0.50, -0.15, 0.4, 0.06, 0.04, 0.05), (0.60, 0.12, -0.3, 0.09, 0.05, 0.03), (0.42, 0.06, 1.2, 0.05, 0.05, 0.07)]
+    boxes = [(0.50, -0.15, 0.4, 0.06, 0.04, 0.05), (0.60, 0.12, -0.3, 0.09, 0.05, 0.03),
+             (0.42, 0.06, 1.2, 0.05, 0.05, 0.07)]
     clean = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, boxes)
     noise_rng, errors, theirs = np.random.default_rng(0), [], []
     for trial in range(3):
@@ -482,11 +507,12 @@ def _tests(fn):
     e, lib = np.array(errors), np.array(theirs)
     where, height, yaw_err, length_err, width_err = e[:, 0], e[:, 1], e[:, 2], e[:, 3], e[:, 4]
     if np.mean(height) > 1.5:
-        raise AssertionError(f"the top faces read {np.mean(height):.1f} mm too high on average: that is the bias of the "
-                             "highest points. Take the height as the mean of the plane's inliers")
+        raise AssertionError(f"the top faces read {np.mean(height):.1f} mm too high on average: that is the bias of "
+                             "the highest points. Take the height as the mean of the plane's inliers")
     assert np.abs(np.mean(height)) < 0.5, f"the height of the top faces is off by {np.mean(height):+.2f} mm on average"
     if np.median(yaw_err) > 20:
-        raise AssertionError(f"the yaw is off by {np.median(yaw_err):.0f}° (median): is the x axis along the longer side?")
+        raise AssertionError(f"the yaw is off by {np.median(yaw_err):.0f}° (median): is the x axis along the longer "
+                             "side?")
     assert where.max() < 1.5, (f"the centre of a top face is up to {where.max():.1f} mm off (box_pose_from_points: "
                                f"{lib[:, 0].max():.1f} mm)")
     assert yaw_err.max() < 2.0, f"the yaw is up to {yaw_err.max():.1f}° off"
@@ -499,8 +525,8 @@ def _tests(fn):
      r"""`n, d, inliers = ransac_plane(points, 200, threshold, rng)`; `top = points[inliers]`; the height is
 `top[:, 2].mean()`. Then for yaws from 0° to 90° in small steps (a quarter of a degree), turn the inliers' $(x, y)$
 by $-\text{yaw}$ and measure the area of their axis-aligned bounding box; keep the smallest.""",
-     r"""At the best yaw $\alpha$, with $a = \cos\alpha\,x + \sin\alpha\,y$ and $b = -\sin\alpha\,x + \cos\alpha\,y$: the
-centre is the middle of the $a$ and $b$ ranges, turned back by $+\alpha$; the sides are `np.ptp(a)` and `np.ptp(b)`.
+     r"""At the best yaw $\alpha$, with $a = \cos\alpha\,x + \sin\alpha\,y$ and $b = -\sin\alpha\,x + \cos\alpha\,y$:
+the centre is the middle of the $a$ and $b$ ranges, turned back by $+\alpha$; the sides are `np.ptp(a)` and `np.ptp(b)`.
 If the $b$ side is the longer, add 90° to the yaw and swap the two sides. Return `make_T(rotz(yaw), [x, y, z])`."""],
     r"""
 def robust_top_pose(points, threshold, rng):
@@ -581,8 +607,9 @@ def _tests(fn):
     if np.all(depth_back < 0):
         raise AssertionError("with your pose every point is behind the camera: the SVD's solution has the wrong sign")
     mm, deg = wrong_by(T, T_true)
-    assert mm < 1e-3 and deg < 1e-5, f"noise-free pixels: the pose should be exact; it is {mm:.3f} mm and {deg:.5f}° off"
-    for seed, sigma in [(1, 0.5), (2, 1.0)]:                                  # pixels with half a pixel or a pixel of noise
+    assert mm < 1e-3 and deg < 1e-5, (
+        f"noise-free pixels: the pose should be exact; it is {mm:.3f} mm and {deg:.5f}° off")
+    for seed, sigma in [(1, 0.5), (2, 1.0)]:                                  # half a pixel, then a pixel of noise
         noise_rng = np.random.default_rng(seed)
         points = np.column_stack([noise_rng.uniform(0.25, 0.85, 40), noise_rng.uniform(-0.3, 0.3, 40),
                                   noise_rng.uniform(0.0, 0.4, 40)])
@@ -594,8 +621,8 @@ def _tests(fn):
             "(the SVD U S Vᵀ of the block gives U Vᵀ)")
         mm, deg = wrong_by(T, T_true)
         assert mm < 60 * sigma and deg < 1.6 * sigma, (
-            f"40 points, {sigma} pixel of noise: the pose is {mm:.1f} mm and {deg:.2f}° off (the DLT gets about 13 mm and "
-            "0.35° per half pixel here)")
+            f"40 points, {sigma} pixel of noise: the pose is {mm:.1f} mm and {deg:.2f}° off (the DLT gets about 13 mm "
+            "and 0.35° per half pixel here)")
 """,
     [r"""Write one correspondence with its unknown scale, $\lambda\,(u, v, 1)^\top = P\,(X, Y, Z, 1)^\top$, and get rid
 of $\lambda$ (it is the third row). What is left is linear in the entries of $P$. Which unit vector comes closest to

@@ -90,20 +90,23 @@ def _tests(fn):
     one = np.zeros((15, 15), dtype=bool); one[7, 7] = True              # a single occupied cell in the middle
     grown = run(one, 2.0)
     if grown.sum() == 25:
-        raise AssertionError("a single cell grew into a 5 x 5 square: that bounds each coordinate separately. The robot "
-                             "reaches every cell whose centre is within the radius: (i - k)² + (j - l)² <= r²")
+        raise AssertionError("a single cell grew into a 5 x 5 square: that bounds each coordinate separately. The "
+                             "robot reaches every cell whose centre is within the radius: (i - k)² + (j - l)² <= r²")
     if grown.sum() == 9:
-        raise AssertionError("radius 2 grew a single cell into 9 cells: a cell exactly 2 away, such as (7, 9), is within "
-                             "reach of the robot's edge too. Compare with <=, not <")
+        raise AssertionError("radius 2 grew a single cell into 9 cells: a cell exactly 2 away, such as (7, 9), is "
+                             "within reach of the robot's edge too. Compare with <=, not <")
     assert grown.sum() == 13, f"radius 2 grows one cell into 13 (a disc of lattice points), got {grown.sum()}"
     grown = run(one, 2.5)
     if grown.sum() == 13:
-        raise AssertionError("radius 2.5 grew a single cell into 13 cells: (7 + 2, 7 + 1) is sqrt(5) = 2.24 away and "
-                             "must be in. |di| + |dj| is the Manhattan distance; the disc uses the Euclidean one")
+        raise AssertionError("radius 2.5 grew a single cell into 13 cells, the disc of radius 2: (7 + 2, 7 + 1) is "
+                             "sqrt(5) = 2.24 away and must be in. Is the radius rounded down to a whole number "
+                             "before the comparison (compare di² + dj² with 2.5², not 2²), or is the distance the "
+                             "Manhattan one, |di| + |dj|, where the disc needs the Euclidean one?")
     ii, jj = np.indices(one.shape)
     assert np.array_equal(grown, (ii - 7) ** 2 + (jj - 7) ** 2 <= 6.25), (
         f"radius 2.5 around (7, 7): expected the 21 cells with (i-7)² + (j-7)² <= 6.25, got {grown.sum()} cells")
-    assert run(one, 1.5).sum() == 9, "radius 1.5 reaches the eight neighbours of a cell (the diagonal ones are sqrt(2) away)"
+    assert run(one, 1.5).sum() == 9, (
+        "radius 1.5 reaches the eight neighbours of a cell (the diagonal ones are sqrt(2) away)")
     assert np.array_equal(run(one, 0.0), one), "radius 0 changes nothing"
     edge = np.zeros((12, 12), dtype=bool); edge[0, 5] = True; edge[6, 11] = True
     grown = run(edge, 2.0)
@@ -130,11 +133,11 @@ def _tests(fn):
 """,
     [r"""Each occupied cell stamps a disc of radius $r$ onto the result. Which offsets $(di, dj)$ belong to that disc?
 There are only a few of them, and they are the same for every occupied cell.""",
-     r"""Loop over the offsets with $di^2 + dj^2 \le r^2$ (both from $-\lfloor r \rfloor$ to $\lfloor r \rfloor$). For each,
-OR into the result a copy of `occupied` shifted by $(di, dj)$, without wrapping: the shift moves cell $(i, j)$ to
+     r"""Loop over the offsets with $di^2 + dj^2 \le r^2$ (both from $-\lfloor r \rfloor$ to $\lfloor r \rfloor$). For
+each, OR into the result a copy of `occupied` shifted by $(di, dj)$, without wrapping: the shift moves cell $(i, j)$ to
 $(i + di, j + dj)$, and what falls off the map is dropped.""",
-     r"""For a shift $di \ge 0$ the source rows are `0 : n - di` and the destination rows `di : n`; for $di < 0$ they are
-`-di : n` and `0 : n + di`. In one expression: source `max(0, -di) : n - max(0, di)`, destination
+     r"""For a shift $di \ge 0$ the source rows are `0 : n - di` and the destination rows `di : n`; for $di < 0$ they
+are `-di : n` and `0 : n + di`. In one expression: source `max(0, -di) : n - max(0, di)`, destination
 `max(0, di) : n - max(0, -di)`, and the same for the columns. Start from `out = occupied.copy()`."""],
     r"""
 def inflate(occupied, radius):
@@ -210,17 +213,20 @@ def _tests(fn):
     if np.isclose(cost[1, 1], 6.0):
         raise AssertionError("(1, 1) costs 6 from (4, 4): only straight steps were used. With diagonal=True a "
                              "diagonal step is allowed and costs sqrt(2)")
-    assert np.isclose(cost[1, 1], 3 * np.sqrt(2)), f"(1, 1) is 3 diagonal steps from (4, 4): 4.243, got {cost[1, 1]:.3f}"
+    assert np.isclose(cost[1, 1], 3 * np.sqrt(2)), (
+        f"(1, 1) is 3 diagonal steps from (4, 4): 4.243, got {cost[1, 1]:.3f}")
     assert np.isclose(cost[0, 6], 2 + 2 * np.sqrt(2)), (
         f"(0, 6) is 2 diagonal and 2 straight steps from (4, 4): 4.828, got {cost[0, 6]:.3f}")
-    assert np.isclose(run(empty, (4, 4), diagonal=False)[1, 1], 6.0), "with diagonal=False, (1, 1) is 6 straight steps away"
+    assert np.isclose(run(empty, (4, 4), diagonal=False)[1, 1], 6.0), (
+        "with diagonal=False, (1, 1) is 6 straight steps away")
 
     corner = np.zeros((3, 3), dtype=bool); corner[0, 1] = True        # the diagonal (1, 1) -> (0, 0) cuts a corner
     cost = run(corner, (0, 0))
     if np.isclose(cost[1, 1], np.sqrt(2)):
-        raise AssertionError("(1, 1) reached (0, 0) by one diagonal step past the occupied cell (0, 1): a diagonal step "
-                             "may not cut the corner of an occupied cell (both cells beside it must be free)")
-    assert np.isclose(cost[1, 1], 2.0), f"with (0, 1) occupied, (1, 1) reaches (0, 0) by two straight steps: 2, got {cost[1, 1]}"
+        raise AssertionError("(1, 1) reached (0, 0) by one diagonal step past the occupied cell (0, 1): a diagonal "
+                             "step may not cut the corner of an occupied cell (both cells beside it must be free)")
+    assert np.isclose(cost[1, 1], 2.0), (
+        f"with (0, 1) occupied, (1, 1) reaches (0, 0) by two straight steps: 2, got {cost[1, 1]}")
     walled = np.zeros((5, 5), dtype=bool); walled[:, 2] = True
     cost = run(walled, (2, 0))
     assert np.all(np.isinf(cost[:, 2])), "occupied cells cannot reach the goal: their entry is np.inf"
@@ -320,7 +326,7 @@ def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=
 """,
     r"""
 def _tests(fn):
-    def is_free(q):                                    # the unit square, with a wall 2 cm thick at x = 0.5 up to y = 0.7
+    def is_free(q):                                    # the unit square; a wall 2 cm thick at x = 0.5, up to y = 0.7
         x, y = q
         return 0 <= x <= 1 and 0 <= y <= 1 and not (0.49 <= x <= 0.51 and y <= 0.7)
     sample = lambda rng: rng.uniform(0, 1, 2)
@@ -334,15 +340,16 @@ def _tests(fn):
             far = np.linalg.norm(nodes - start, axis=1).max()
             if len(nodes) > 10 and np.all(parent[1:] == 0):
                 raise AssertionError(
-                    f"seed {seed}: no path in 4000 iterations, and all {len(nodes) - 1} nodes hang directly off the root "
-                    f"(no node is farther than {far:.2f} from the start): the 'nearest' node is always node 0. Print "
-                    "the distances the nearest-node line computes: one per node?")
+                    f"seed {seed}: no path in 4000 iterations, and all {len(nodes) - 1} nodes hang directly off the "
+                    f"root (no node is farther than {far:.2f} from the start): the 'nearest' node is always node 0. "
+                    "Print the distances the nearest-node line computes: one per node?")
             raise AssertionError(f"seed {seed}: no path in 4000 iterations; the tree reached {far:.2f} from the start")
         path = np.asarray(path, dtype=float)
         assert np.allclose(path[0], start) and np.allclose(path[-1], goal), (
             "the path must begin at start and end at goal (one row per configuration)")
         steps = np.linalg.norm(np.diff(path, axis=0), axis=1)
-        assert np.all(steps <= 0.1 + 1e-9), f"a step of the path is {steps.max():.3f} long; the tree's steps are at most 0.1"
+        assert np.all(steps <= 0.1 + 1e-9), (
+            f"a step of the path is {steps.max():.3f} long; the tree's steps are at most 0.1")
         for a, b in zip(path[:-1], path[1:]):
             if not edge_free(a, b, is_free, step=0.002):
                 raise AssertionError(
@@ -414,8 +421,12 @@ def success_rates(planner, widths, seeds, budget):
 """,
     r"""
 def _tests(fn):
+    import base64, json
     widths = [0.08, 0.04, 0.02, 0.01]
-    want = {"rrt": [1.0, 1.0, 0.4, 0.1], "rrt_connect": [1.0, 0.9, 0.8, 0.7]}    # measured offline: 10 seeds, 600 iterations
+    # The fractions measured offline (10 seeds, 600 iterations), kept encoded as the hints are: the experiment is
+    # yours to run. They are decoded only to say what the experiment should have given, if yours gives otherwise.
+    want = json.loads(base64.b64decode(
+        "eyJycnQiOiBbMS4wLCAxLjAsIDAuNCwgMC4xXSwgInJydF9jb25uZWN0IjogWzEuMCwgMC45LCAwLjgsIDAuN119").decode())
     calls = []
     def counting(planner):
         def wrapped(*args, **kwargs):
@@ -433,18 +444,19 @@ def _tests(fn):
         assert np.all((0 <= got) & (got <= 1)), f"fractions lie between 0 and 1, got {got}"
         name = planner.__name__
         if not np.allclose(got, want[name]):
-            hint = (" (Does each run get its own generator, np.random.default_rng(seed)? One generator shared by all the "
-                    "runs makes every run but the first start from a different state.)")
+            hint = (" (Does each run get its own generator, np.random.default_rng(seed)? One generator shared by all "
+                    "the runs makes every run but the first start from a different state.)")
             raise AssertionError(f"{name}: success fractions {got} for widths {widths}; the experiment as specified "
                                  f"gives {want[name]}. Check the corridor (centred on y = 0.8), the wall "
                                  f"(0.4 <= x <= 0.6), start, goal and step_size.{hint}")
 """,
-    [r"""Write `is_free` for one width first: inside the square, and not in the wall unless inside the corridor. A
-closure (a function defined inside a loop over the widths, or a function that builds `is_free` for a given `w`)
-keeps the width it was made with.""",
-     r"""For each width: `wins = 0`; for `s in range(seeds)`: `path, _ = planner(start, goal, sample, is_free, 0.05,
-budget, np.random.default_rng(s), step=0.005)`; count the runs where `path is not None`. The fraction is
-`wins / seeds`.""",
+    [r"""The experiment is two loops around one call of the planner, one over the widths and one over the seeds. Of
+the planner's arguments, which one has to change with the width, and which one must be new for every run?""",
+     r"""For each width, write `is_free` for that width: inside the square, and not in the wall unless inside the
+corridor (a function defined inside the loop over the widths, or one that builds `is_free` for a given `w`, keeps
+the width it was made with). Then `wins = 0`; for `s in range(seeds)`: `path, _ = planner(start, goal, sample,
+is_free, 0.05, budget, np.random.default_rng(s), step=0.005)`; count the runs where `path is not None`. The fraction
+is `wins / seeds`.""",
      r"""`is_free(q)` is `0 <= x <= 1 and 0 <= y <= 1 and not (0.4 <= x <= 0.6 and not (0.8 - w/2 <= y <= 0.8 + w/2))`.
 Return `np.array(fractions)`."""],
     r"""
@@ -476,8 +488,8 @@ the collision checks. Write `lazy_shortest_path(points, edges, s, g, is_free, st
   none of them checked yet; the indices `s` and `g` of the start and the goal in `points`; `is_free`; and the
   `step` for `edge_free`. An edge costs the distance between its two points.
 * **Returns** `(path, info)`: the path as an `(m, d)` array whose rows are rows of `points`, from `points[s]` to
-  `points[g]` (or `None` if no path of free edges exists), and `info` with `"cost"` (the path's length, `np.inf` without a path) and
-  `"checked"`, the list of the edges you checked, each once, as pairs `(i, j)` with `i < j`.
+  `points[g]` (or `None` if no path of free edges exists), and `info` with `"cost"` (the path's length, `np.inf` without
+  a path) and `"checked"`, the list of the edges you checked, each once, as pairs `(i, j)` with `i < j`.
 * Check an edge at most once (remember the verdict) and only when it lies on a path you are about to return.
 
 The tests use the two-link arm of Part 10 (`arm_free`, which counts its calls) and compare with the eager answer;
@@ -510,11 +522,12 @@ def _tests(fn):
     calls = arm_free.calls
     assert result is not None and len(result) == 2, "return (path, info)"
     path, info = result
-    assert path is not None, ("a path of free edges exists between start and goal; your search returned None. (Deleting "
-                              "more than the one edge that collides can cut every route)")
+    assert path is not None, ("a path of free edges exists between start and goal; your search returned None. "
+                              "(Deleting more than the one edge that collides can cut every route)")
     path = np.asarray(path, dtype=float)
     checked = [tuple(int(k) for k in e) for e in info["checked"]]
-    assert np.allclose(path[0], points[s]) and np.allclose(path[-1], points[g]), "the path runs from points[s] to points[g]"
+    assert np.allclose(path[0], points[s]) and np.allclose(path[-1], points[g]), (
+        "the path runs from points[s] to points[g]")
     index = {tuple(p): k for k, p in enumerate(points)}
     walk = [index.get(tuple(p)) for p in path]
     assert None not in walk, "every point of the path must be one of `points`"
@@ -526,17 +539,26 @@ def _tests(fn):
                                  "before the path is returned, and a colliding edge deleted before searching again")
     assert all(e in checked for e in used), "every edge of the returned path must have been checked (and listed)"
     assert len(checked) == len(set(checked)), (
-        "an edge appears twice in info['checked']: remember the verdict of every edge you check, and never check it again")
-    assert all(i < j for i, j in checked) and set(checked) <= set(edges), "list checked edges as candidate pairs (i, j), i < j"
+        "an edge appears twice in info['checked']: remember the verdict of every edge you check, and never check it "
+        "again")
+    assert all(i < j for i, j in checked) and set(checked) <= set(edges), (
+        "list checked edges as candidate pairs (i, j), i < j")
+    once = sum(int(np.ceil(np.linalg.norm(points[i] - points[j]) / 0.05)) + 1 for i, j in checked)
+    assert calls <= once, (
+        f"{calls} collision checks, but the {len(checked)} edges you list cost at most {once} if each is checked "
+        "once: some edge was checked again in a later round. Remember every verdict and look it up before checking")
     if len(checked) == len(edges):
-        raise AssertionError(f"all {len(edges)} candidate edges were checked: that is the eager PRM. Check an edge only "
-                             "when it lies on the shortest path of the edges not yet known to collide")
+        raise AssertionError(f"all {len(edges)} candidate edges were checked: that is the eager PRM. Check an edge "
+                             "only when it lies on the shortest path of the edges not yet known to collide")
     got_cost = path_length(path)
-    assert np.isclose(info["cost"], got_cost), f"info['cost'] ({info['cost']:.4f}) must be the path's length ({got_cost:.4f})"
+    assert np.isclose(info["cost"], got_cost), (
+        f"info['cost'] ({info['cost']:.4f}) must be the path's length ({got_cost:.4f})")
     if got_cost > eager["cost"] + 1e-9:
-        raise AssertionError(f"your path is {got_cost:.4f} rad long; the shortest path of free edges is {eager['cost']:.4f}. "
-                             "When a path fails its check, delete only the edge that collides and search again")
-    assert np.isclose(got_cost, eager["cost"]), f"the shortest path of free edges is {eager['cost']:.4f} long, got {got_cost:.4f}"
+        raise AssertionError(f"your path is {got_cost:.4f} rad long; the shortest path of free edges is "
+                             f"{eager['cost']:.4f}. When a path fails its check, delete only the edge that collides "
+                             "and search again")
+    assert np.isclose(got_cost, eager["cost"]), (
+        f"the shortest path of free edges is {eager['cost']:.4f} long, got {got_cost:.4f}")
     assert len(checked) < 0.25 * len(edges), (
         f"{len(checked)} of {len(edges)} edges checked: the lazy search should need well under a quarter of them")
     eager_calls = sum(int(np.ceil(np.linalg.norm(points[i] - points[j]) / 0.05)) + 1 for i, j in edges)
@@ -544,7 +566,8 @@ def _tests(fn):
     # No path: cut the goal off by keeping only the edges that avoid it.
     cut = [e for e in edges if g not in e]
     path, info = fn(points.copy(), cut, s, g, arm_free, step=0.05)
-    assert path is None and np.isinf(info["cost"]), "with no edge at the goal there is no path: return None and cost inf"
+    assert path is None and np.isinf(info["cost"]), (
+        "with no edge at the goal there is no path: return None and cost inf")
 """,
     [r"""Two ingredients: a shortest-path search that can be told to ignore some edges, and a memory of the edges
 already judged. Which edges must have been checked before you may return a path, and what should happen to the
@@ -615,7 +638,9 @@ dimension $d$; then write `informed_samples(start, goal, c_best, n, rng)`.
   $\{x : |x - x_\text{start}| + |x - x_\text{goal}| \le c_\text{best}\}$.
 
 A uniform ball is the trap: a direction drawn uniformly and a radius drawn uniformly from $[0, 1]$ do not give
-it. The tests check that every point is inside, and that the points fill the inside evenly.
+it. The tests check that every point is inside, and that the points fill the inside evenly, in 2, 3, 7 and 12
+dimensions; the 100,000 points in 12 dimensions must take well under a second (drawing from a box around the set
+and keeping the points that fall inside would need about 3,000 draws per point there).
 """,
     r"""
 def informed_samples(start, goal, c_best, n, rng):
@@ -631,7 +656,8 @@ def _tests(fn):
         x = fn(start, goal, c_best, n, np.random.default_rng(seed))
         assert x is not None, "return the samples, an (n, d) array"
         x = np.asarray(x, dtype=float)
-        assert x.shape == (n, len(start)), f"return {n} points of dimension {len(start)}: shape {(n, len(start))}, got {x.shape}"
+        assert x.shape == (n, len(start)), (
+            f"return {n} points of dimension {len(start)}: shape {(n, len(start))}, got {x.shape}")
         assert np.array_equal(start, kept[0]) and np.array_equal(goal, kept[1]), "start or goal was modified"
         return x
 
@@ -642,12 +668,21 @@ def _tests(fn):
     cases = [([1.0, 2.0], [4.0, 6.0], 7.0, 6.0, 0.5803, 0.7592, 3.0625, 1.5000, 0.6091),
              ([0.5, -1.0, 2.0], [2.0, 0.5, 1.0], None, None, 0.4135, 0.7407, 0.4648, 0.3796, 0.6873),
              ([0.1, 0.4, -0.3, 1.0, 0.0, 0.7, -1.2], [1.0, -0.5, 0.2, 0.3, 0.9, 0.0, -0.4], None, None,
-              0.0903, 0.7060, 0.2019, 0.4946, 0.8585)]
+              0.0903, 0.7060, 0.2019, 0.4946, 0.8585),
+             ([0.25, 0.79, 0.55, -0.55, -0.4, 0.75, -0.99, 0.64, 0.59, -0.06, -0.39, -0.44],
+              [-0.49, -0.11, 0.01, 0.11, 0.99, 0.59, 0.24, 0.98, -0.57, -0.68, 0.23, -0.91], None, None,
+              0.0135, 0.6963, 0.2416, 1.0852, 0.9423)]
     for start, goal, c_best, c_q, inner, radius, along2, across2, middle in cases:
         start, goal = np.array(start), np.array(goal)
         c_min = np.linalg.norm(goal - start)
         c_best, c_q, d = c_best or 1.3 * c_min, c_q or 1.15 * c_min, len(start)
+        t0 = time.perf_counter()
         x = run(start, goal, c_best, 100000, d)
+        took = time.perf_counter() - t0
+        assert took < 1.0, (
+            f"d = {d}: 100,000 points took {took:.1f} s. Drawing from a box and keeping the points inside the set "
+            "needs ever more draws as d grows (about 3,000 per point in 12 dimensions): draw from the unit ball "
+            "directly, and stretch, turn and shift it")
         total = np.linalg.norm(x - start, axis=1) + np.linalg.norm(x - goal, axis=1)
         offset = x - (start + goal) / 2
         along = offset @ (goal - start) / c_min
@@ -655,13 +690,15 @@ def _tests(fn):
         if outside.any():
             if np.abs(along[outside]).max() > c_best / 2:
                 raise AssertionError(
-                    f"d = {d}: {outside.mean():.0%} of the points lie outside the set, beyond the ends of its long axis. "
-                    "On the long axis |x - start| + |x - goal| is twice the distance from the centre to the end. (Is "
-                    "the long axis turned to point from start to goal?)")
+                    f"d = {d}: {outside.mean():.0%} of the points lie outside the set, beyond the ends of its long "
+                    "axis. On the long axis |x - start| + |x - goal| is twice the distance from the centre to the "
+                    "end. (Is the long axis turned to point from start to goal?)")
             raise AssertionError(
-                f"d = {d}: {outside.mean():.0%} of the points lie outside the set, too far from its long axis. At the end "
-                "of a short axis both focal distances are equal. (Is the long axis turned to point from start to goal?)")
-        assert np.abs(offset.mean(axis=0)).max() < 0.03, f"d = {d}: the points are not centred half-way between start and goal"
+                f"d = {d}: {outside.mean():.0%} of the points lie outside the set, too far from its long axis. At the "
+                "end of a short axis both focal distances are equal. (Is the long axis turned to point from start to "
+                "goal?)")
+        assert np.abs(offset.mean(axis=0)).max() < 0.03, (
+            f"d = {d}: the points are not centred half-way between start and goal")
         fraction = np.mean(total <= c_q)
         if abs(fraction - radius) < 0.02:
             raise AssertionError(
@@ -676,16 +713,16 @@ def _tests(fn):
             f"d = {d}: the spread of the points along the start-goal axis and across it is {np.round(got, 4)}, where a "
             f"uniform sample of the set gives ({along2}, {across2})")
         assert abs(np.mean(np.abs(along) <= c_best / 4) - middle) < 0.006, (
-            f"d = {d}: {np.mean(np.abs(along) <= c_best / 4):.3f} of the points lie within c_best / 4 of the centre along "
-            f"the start-goal axis, where a uniform sample puts {middle}: the directions are not uniform (a direction is "
-            "uniform when it is a standard normal vector divided by its length)")
+            f"d = {d}: {np.mean(np.abs(along) <= c_best / 4):.3f} of the points lie within c_best / 4 of the centre "
+            f"along the start-goal axis, where a uniform sample puts {middle}: the directions are not uniform (a "
+            "direction is uniform when it is a standard normal vector divided by its length)")
     x = run([0.0, 0.0], [2.0, 0.0], 2.0 + 1e-9, 200, 1)
     assert np.all(np.abs(x[:, 1]) < 1e-3) and np.all((x[:, 0] > -1e-6) & (x[:, 0] < 2 + 1e-6)), (
         "with c_best = c_min the set is the segment from start to goal")
 """,
-    [r"""On the long axis, $|x - x_s| + |x - x_g|$ is the distance between the two ends of the ellipse, so the semi-major
-axis is $a = c_\text{best} / 2$. At the end of the short axis the two distances are equal, $c_\text{best}/2$ each,
-and the foci are $c_\text{min}/2$ from the centre: Pythagoras gives the short semi-axis. For the ball: what
+    [r"""On the long axis, $|x - x_s| + |x - x_g|$ is the distance between the two ends of the ellipse, so the
+semi-major axis is $a = c_\text{best} / 2$. At the end of the short axis the two distances are equal, $c_\text{best}/2$
+each, and the foci are $c_\text{min}/2$ from the centre: Pythagoras gives the short semi-axis. For the ball: what
 fraction of a $d$-ball's volume lies within radius $\rho$?""",
      r"""Semi-axes $a = c_\text{best}/2$ along $e_1 = (x_g - x_s)/c_\text{min}$, and $b = \sqrt{c_\text{best}^2 -
 c_\text{min}^2}/2$ along every direction perpendicular to it. In the ball the fraction within $\rho$ is $\rho^d$,

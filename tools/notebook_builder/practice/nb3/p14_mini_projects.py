@@ -9,8 +9,10 @@ CELLS.append(md(r"""
 ---
 # Mini-projects
 
-Two projects that combine the Parts of `03_planning_and_estimation.ipynb`. Each step is a task with its own tests
-and hints; a later step uses the functions you wrote in the earlier ones, so do them in order.
+Two projects that combine the Parts of `03_planning_and_estimation.ipynb`, of three steps and two. Each step is a
+task with its own tests and hints; a later step calls the functions you wrote in the earlier ones (M1.3 those of
+M1.1 and M1.2, M2.2 that of M2.1), so do them in order. Its tests first run the earlier steps' tests again, and say
+so if one of those does not pass any more.
 
 * **M1 · Lost among look-alike beacons** (Parts 10 and 11): a robot is switched on somewhere in a room with two
   walls in it. Its radio beacons all look the same, so a reading says "a beacon at 2.3 m, 40° to the left" and
@@ -27,17 +29,19 @@ from r101.envs.unicycle import unicycle_step, range_bearing
 from r101.estimation import systematic_resample, effective_sample_size, pf_estimate
 from r101.perception import depth_to_world, ransac_plane, euclidean_clusters, box_pose_from_points
 
-CELL = 0.1                                                   # M1's map: 10 m x 10 m in cells of 10 cm
-OCCUPIED = np.zeros((100, 100), dtype=bool)                  # [i, j]: the cell whose centre is ((i + 0.5), (j + 0.5)) * CELL
+CELL = 0.1                                   # M1's map: 10 m x 10 m in cells of 10 cm
+OCCUPIED = np.zeros((100, 100), dtype=bool)  # [i, j]: the cell whose centre is ((i + 0.5), (j + 0.5)) * CELL
 OCCUPIED[0, :] = OCCUPIED[-1, :] = OCCUPIED[:, 0] = OCCUPIED[:, -1] = True   # the room's walls
-OCCUPIED[30:36, :60] = True                                  # a wall from the bottom: x from 3.0 to 3.6 m, y up to 6 m
-OCCUPIED[64:70, 40:] = True                                  # a wall from the top: x from 6.4 to 7.0 m, y from 4 m
-BEACONS = np.array([[1.5, 8.5], [5.0, 1.2], [8.6, 2.0], [4.8, 8.8], [8.8, 8.3], [1.2, 3.0], [5.0, 5.0]])
-ROBOT_RADIUS, DT, BEACON_RANGE = 0.2, 0.1, 4.0
+OCCUPIED[28:34, :62] = True                  # a wall from the bottom: x from 2.8 to 3.4 m, y up to 6.2 m
+OCCUPIED[63:68, 35:] = True                  # a wall from the top: x from 6.3 to 6.8 m, y from 3.5 m
+BEACONS = np.array([[9.2, 7.7], [9.5, 9.4], [8.5, 2.4], [5.0, 9.3], [8.8, 5.0], [4.0, 0.9], [3.9, 7.8],
+                    [5.0, 1.7], [3.7, 5.8], [1.0, 8.3], [2.4, 1.6]])   # irregular: no two places look quite alike
+ROBOT_RADIUS, DT, BEACON_RANGE = 0.2, 0.1, 5.5
 BEACON_NOISE, SLIP = np.array([0.1, 0.03]), np.array([0.05, 0.05])   # std of [range, bearing] and of [v, omega]
 
 def robot_collides(x):
-    '''True if the round robot (radius ROBOT_RADIUS) centred at x[:2] overlaps an occupied cell (or leaves the map).'''
+    '''True if the round robot (radius ROBOT_RADIUS) centred at x[:2] overlaps an occupied cell (or leaves the
+    map).'''
     lo = np.floor((np.asarray(x[:2]) - ROBOT_RADIUS) / CELL).astype(int)
     hi = np.floor((np.asarray(x[:2]) + ROBOT_RADIUS) / CELL).astype(int)
     if np.any(lo < 0) or np.any(hi >= 100):
@@ -45,27 +49,28 @@ def robot_collides(x):
     for i in range(lo[0], hi[0] + 1):
         for j in range(lo[1], hi[1] + 1):
             if OCCUPIED[i, j]:
-                nearest = np.clip(x[:2], [i * CELL, j * CELL], [(i + 1) * CELL, (j + 1) * CELL])   # closest point of the cell
+                nearest = np.clip(x[:2], [i * CELL, j * CELL], [(i + 1) * CELL, (j + 1) * CELL])   # of the cell
                 if np.hypot(*(nearest - x[:2])) < ROBOT_RADIUS:
                     return True
     return False
 
 def beacon_world(start, seed):
     '''The robot, simulated: (step, truth). step(u) drives the true robot one DT with the command u = [v, omega]
-    (clipped to |v| <= 0.5 m/s, |omega| <= 1 rad/s; the wheels slip), stops it if it would hit a wall, and returns the
-    readings [range, bearing] of every beacon within BEACON_RANGE, unlabelled and shuffled. truth() is for the
-    tests only: the true poses so far, and the number of bumps.'''
-    rng, poses, bumps = np.random.default_rng(seed), [np.array(start, dtype=float)], [0]
+    (clipped to |v| <= 0.5 m/s, |omega| <= 1 rad/s; the wheels slip), stops it if it would hit a wall, and returns
+    the readings [range, bearing] of every beacon within BEACON_RANGE, unlabelled and shuffled. truth() is for the
+    tests only: the true poses so far (the start first), and the steps (1, 2, ...) at which the robot bumped.'''
+    rng, poses, bumps = np.random.default_rng(seed), [np.array(start, dtype=float)], []
     def step(u):
         u = np.clip(np.asarray(u, dtype=float), [-0.5, -1.0], [0.5, 1.0])
         new = unicycle_step(poses[-1], u + rng.normal(0.0, SLIP), DT)
         if robot_collides(new):
-            new, bumps[0] = poses[-1].copy(), bumps[0] + 1
+            new = poses[-1].copy()
+            bumps.append(len(poses))
         poses.append(new)
         readings = [range_bearing(new, b) + rng.normal(0.0, BEACON_NOISE) for b in BEACONS
                     if np.hypot(*(b - new[:2])) <= BEACON_RANGE]
         return [np.array([z[0], wrap_angle(z[1])]) for z in (readings[k] for k in rng.permutation(len(readings)))]
-    return step, lambda: (np.array(poses), bumps[0])
+    return step, lambda: (np.array(poses), list(bumps))
 
 print("M1: OCCUPIED, CELL, BEACONS, ROBOT_RADIUS, robot_collides, beacon_world")
 """))
@@ -76,9 +81,11 @@ CELLS.append(md(r"""
 
 The room is 10 m × 10 m, mapped as `OCCUPIED` in cells of 10 cm (`[i, j]` is the cell whose centre is at
 $((i + 0.5)\,\text{CELL}, (j + 0.5)\,\text{CELL})$: `i` along x, `j` along y). Two walls split it into an S: one
-rises from the bottom at x ≈ 3.3 m, one hangs from the top at x ≈ 6.7 m. Seven radio beacons stand at `BEACONS`;
-walls do not block them. The robot is Part 11's unicycle, round, of radius `ROBOT_RADIUS`; every `DT` it gets the
-range and bearing of each beacon within `BEACON_RANGE`, with noise `BEACON_NOISE`, **without the beacon's name**.
+rises from the bottom (x from 2.8 to 3.4 m, up to y = 6.2 m), one hangs from the top (x from 6.3 to 6.8 m, down to
+y = 3.5 m). Eleven radio beacons stand at `BEACONS`, spread irregularly: wherever the robot stands, at least three
+are within `BEACON_RANGE`, and no two places see quite the same pattern of them. Walls do not block them. The robot
+is Part 11's unicycle, round, of radius `ROBOT_RADIUS`; every `DT` it gets the range and bearing of each beacon
+within `BEACON_RANGE`, with noise `BEACON_NOISE`, **without the beacon's name**.
 
 `beacon_world(start, seed)` simulates it: it returns `step(u)`, the only thing a robot program may use, and a
 `truth()` that the tests keep to themselves.
@@ -111,7 +118,8 @@ def beacon_weights(particles, weights, readings, beacons, R):
 def _tests(fn):
     R = np.diag([0.2, 0.06]) ** 2
     def run(particles, weights, readings, beacons=BEACONS):
-        out = fn(np.array(particles, dtype=float), np.array(weights, dtype=float), [np.array(z, dtype=float) for z in readings],
+        out = fn(np.array(particles, dtype=float), np.array(weights, dtype=float),
+                 [np.array(z, dtype=float) for z in readings],
                  np.array(beacons, dtype=float), R)
         assert out is not None, "return the new weights"
         out = np.asarray(out, dtype=float)
@@ -139,10 +147,11 @@ def _tests(fn):
     b = np.r_[BEACONS[1] - (BEACONS[6] - a[:2]), 0.0]                 # beacon 1 seen from b as beacon 6 from a
     w = run([a, b], [0.5, 0.5], [z])
     if w[0] > 0.9:
-        raise AssertionError("a reading that is exactly beacon 6 seen from particle A, and exactly beacon 1 seen from "
-                             "particle B, gave A almost all the weight: the beacons have no names, so every beacon must "
-                             "be considered for every reading")
-    assert np.isclose(w[0], w[1], rtol=1e-3), f"both particles explain the reading equally well: equal weights, got {w.round(4)}"
+        raise AssertionError("a reading that is exactly beacon 6 seen from particle A, and exactly beacon 1 seen "
+                             "from particle B, gave A almost all the weight: the beacons have no names, so every "
+                             "beacon must be considered for every reading")
+    assert np.isclose(w[0], w[1], rtol=1e-3), (
+        f"both particles explain the reading equally well: equal weights, got {w.round(4)}")
     # Numbers worked out offline. Particle A sees both beacons one sigma from the reading; particle B sees one of
     # them one sigma away, the other about 2.2 sigma.
     pair = np.array([[2.2, 0.0], 2.0 * np.array([np.cos(0.06), np.sin(0.06)])])
@@ -160,26 +169,27 @@ def _tests(fn):
     w = run(behind, [0.5, 0.5], [[3.0, wrap_angle(np.pi - 0.02)]], [[-3.0, -0.05]])
     assert w[0] > 0.9, "a beacon straight behind the robot: wrap the bearing part of the innovation"
     run(particles, prior, [[50.0, 0.0], [60.0, 1.0]])                 # readings no particle explains: still finite
-_M1_TESTS = {"M1.1": (_tests, "beacon_weights")}                      # M1.3 runs these again first
 """,
     [r"""This is `pf_weights` with one more sum inside: for each reading, a likelihood per (particle, beacon) pair,
 summed over the beacons. Shapes help: residuals for all particles and beacons at once are an `(N, M, 2)` array.""",
-     r"""For one reading: `e = z - range_bearing(particles[:, None, :], beacons.T)` has shape `(N, M, 2)` (the
-function broadcasts the beacons' x and y against the particles; wrap `e[..., 1]`). The log of each Gaussian is `-0.5 * einsum('nmi,ij,nmj->nm', e, Rinv, e)`,
-and the log of the sum over beacons is a log-sum-exp over axis 1.""",
-     r"""Log-sum-exp safely: `m = a.max(axis=1, keepdims=True)`, `m[:, 0] + np.log(np.exp(a - m).sum(axis=1))`. Add these
-over the readings to `np.log(weights)` (ignore the divide-by-zero warning for weights of exactly 0), subtract the
-maximum, exponentiate, normalise."""],
+     r"""`h = range_bearing(particles[:, None, :], beacons.T)` has shape `(N, M, 2)` (the function broadcasts the
+beacons' x and y against the particles); it is the same for every reading of the step, so compute it once. For one
+reading, `e = z - h` with `e[..., 1]` wrapped; the log of each Gaussian is `-0.5 * np.sum((e @ R_inv) * e, axis=-1)`,
+and the log of the sum over the beacons is a log-sum-exp over axis 1.""",
+     r"""Log-sum-exp safely: `m = a.max(axis=1, keepdims=True)`, `m[:, 0] + np.log(np.exp(a - m).sum(axis=1))`. Add
+these over the readings to `np.log(weights)` (ignore the divide-by-zero warning for weights of exactly 0), subtract
+the maximum, exponentiate, normalise. (M1.3 calls this function for thousands of particles at every step: keep it
+vectorised.)"""],
     r"""
 def beacon_weights(particles, weights, readings, beacons, R):
     particles, weights = np.asarray(particles, dtype=float), np.asarray(weights, dtype=float)
     R_inv = np.linalg.inv(R)
     with np.errstate(divide="ignore"):
         log_w = np.log(weights)
+    h = range_bearing(particles[:, None, :], np.asarray(beacons, dtype=float).T)   # (N, M, 2): every pair, once
     for z in readings:
-        e = z - range_bearing(particles[:, None, :], np.asarray(beacons, dtype=float).T)   # (N, M, 2): every pair
-        e[..., 1] = wrap_angle(e[..., 1])
-        a = -0.5 * np.einsum("nmi,ij,nmj->nm", e, R_inv, e)            # log of each beacon's Gaussian (up to a constant)
+        e_r, e_b = z[0] - h[..., 0], wrap_angle(z[1] - h[..., 1])  # residuals of every (particle, beacon) pair
+        a = -0.5 * (R_inv[0, 0] * e_r ** 2 + 2 * R_inv[0, 1] * e_r * e_b + R_inv[1, 1] * e_b ** 2)   # log Gaussian
         m = a.max(axis=1, keepdims=True)
         log_w = log_w + m[:, 0] + np.log(np.exp(a - m).sum(axis=1))    # log of the sum over the beacons: log-sum-exp
     w = np.exp(log_w - log_w.max())
@@ -206,9 +216,10 @@ follow eight directions; keep only the waypoints where the path has to turn. Wri
 * **Receives** the map, `start` and `goal` (positions $(x, y)$ in metres), the `radius` (m) and the cell size.
 * **Returns** a `(k, 2)` array of waypoints in metres from `start` to `goal`, or `None`.
 
-The tests plan across the room with a radius of 0.4 m (they expect only the turning points, at most 8 waypoints,
-and a path that keeps the radius from every occupied cell's centre, give or take the cell's half-diagonal), and
-through a door that a robot fits or does not fit.
+The tests plan across the room with a radius of 0.4 m (they expect only the turning points, at most 10
+waypoints, and a path that keeps the radius from every occupied cell's centre, give or take the cell's
+half-diagonal), through a door that a robot fits or does not fit, and, for a robot of radius 0.05 m, past two posts
+of a single cell each, which a shortcut checked at points farther apart than `cell / 4` can step over.
 """,
     r"""
 def plan_path(occupied, start, goal, radius, cell=CELL):
@@ -232,16 +243,17 @@ def _tests(fn):
     path = run([1.5, 1.5], [8.5, 1.5], 0.4)
     assert path is not None, "a path exists from (1.5, 1.5) to (8.5, 1.5): up past the first wall, down past the second"
     assert path.ndim == 2 and path.shape[1] == 2, f"return a (k, 2) array of waypoints, got shape {path.shape}"
-    assert np.allclose(path[0], [1.5, 1.5]) and np.allclose(path[-1], [8.5, 1.5]), "the path starts at start and ends at goal"
+    assert np.allclose(path[0], [1.5, 1.5]) and np.allclose(path[-1], [8.5, 1.5]), (
+        "the path starts at start and ends at goal")
     gap = clearance(path)
     if gap < 0.4 - 0.08:
-        raise AssertionError(f"the path passes {gap:.2f} m from the centre of an occupied cell, with a radius of 0.4 m: is "
-                             "the map inflated by radius / cell cells, and is every shortcut checked on the inflated "
-                             "map at points at most cell / 4 apart?")
-    assert len(path) <= 8, f"{len(path)} waypoints: after shortening, the path should only keep its turning points"
+        raise AssertionError(f"the path passes {gap:.2f} m from the centre of an occupied cell, with a radius of 0.4 "
+                             "m: is the map inflated by radius / cell cells, and is every shortcut checked on the "
+                             "inflated map at points at most cell / 4 apart?")
+    assert len(path) <= 10, f"{len(path)} waypoints: after shortening, the path should only keep its turning points"
     length = np.sum(np.linalg.norm(np.diff(path, axis=0), axis=1))
-    assert length < 13.3, f"the path is {length:.2f} m long; shortened, it is 12.93 m (worked out offline)"
-    assert length > 12.5, f"the path is {length:.2f} m long: shorter than any path that keeps 0.4 m from the walls"
+    assert length < 14.0, f"the path is {length:.2f} m long; shortened, it is 13.72 m (worked out offline)"
+    assert length > 13.2, f"the path is {length:.2f} m long: shorter than any path that keeps 0.4 m from the walls"
     path = run([2.0, 8.0], [2.5, 7.0], 0.3)
     assert path is not None and len(path) == 2, "with nothing in the way, the shortened path is the straight segment"
     assert run([3.3, 3.0], [8.0, 8.0], 0.2) is None, "a start inside a wall: no path (None)"
@@ -252,14 +264,26 @@ def _tests(fn):
     assert path is not None, "a robot of radius 0.2 m fits through a door 50 cm wide (use the map you are given)"
     assert fn(door.copy(), np.array([1.0, 1.0]), np.array([3.0, 3.0]), 0.31, CELL) is None, (
         "a robot of radius 0.31 m does not fit through a door 50 cm wide: no path (None)")
-_M1_TESTS["M1.2"] = (_tests, "plan_path")
+    posts = np.zeros((20, 20), dtype=bool)                            # a free 2 m room with two posts of one cell
+    posts[6, 9] = posts[13, 10] = True
+    for start, goal in [((0.82, 1.84), (1.72, 0.41)), ((1.09, 0.48), (0.26, 1.46)), ((1.46, 0.98), (0.85, 1.66))]:
+        path = fn(posts.copy(), np.array(start), np.array(goal), 0.05, CELL)   # 0.05 m: half a cell, no growth
+        assert path is not None, f"from {start} to {goal} past two posts: a path exists"
+        path = np.asarray(path, dtype=float)
+        dense = np.vstack([np.linspace(a, b, int(np.ceil(np.linalg.norm(b - a) / 0.001)) + 1)
+                           for a, b in zip(path[:-1], path[1:])])            # every millimetre of the path
+        for i, j in np.argwhere(posts):
+            through = np.all(np.abs(dense - (np.array([i, j]) + 0.5) * CELL) < 0.03, axis=1)   # the post's middle
+            assert not through.any(), (
+                f"from {start} to {goal} the path runs straight through the post in cell ({i}, {j}): a shortcut "
+                "checked at points farther apart than cell / 4 = 2.5 cm can step over a single cell")
 """,
     [r"""Four small pieces, each of which you have met: a disc-shaped dilation of a grid, `astar`, a conversion between
 cells and metres, and a visibility test along a segment. Write and check them one at a time.""",
-     r"""Inflation: OR shifted copies of the grid for every offset $(di, dj)$ with $di^2 + dj^2 \le (r / \text{cell})^2$,
-without wrapping. Visibility of a segment $a \to b$: `n = int(np.ceil(np.linalg.norm(b - a) / (cell / 4)))`, points
-`a + s (b - a)` for `s` in `np.linspace(0, 1, n + 1)`, each converted to its cell and looked up in the inflated
-map.""",
+     r"""Inflation: OR shifted copies of the grid for every offset $(di, dj)$ with $di^2 + dj^2 \le (r /
+\text{cell})^2$, without wrapping. Visibility of a segment $a \to b$: `n = int(np.ceil(np.linalg.norm(b - a) / (cell /
+4)))`, points `a + s (b - a)` for `s` in `np.linspace(0, 1, n + 1)`, each converted to its cell and looked up in the
+inflated map.""",
      r"""Shortening: `keep = [0]`; while `keep[-1]` is not the last index, take the largest `j > keep[-1]` whose segment
 from `points[keep[-1]]` is visible (`j = keep[-1] + 1` always is: neighbouring cells), and append it. Return
 `points[keep]`."""],
@@ -304,15 +328,30 @@ Now the whole loop of Part 1, with every box filled by something you wrote. Writ
   readings; this is the only contact with the world), the `goal` $(x, y)$ in metres, a generator `rng` for the
   filter, and `max_steps`, the most calls of `step` you may make.
 * **Returns** the array of your pose estimates, one per call of `step` (`(T, 3)`).
-* **Success**, judged by the true poses, from three starts the tests choose: the robot ends within 0.3 m of the
-  goal, never bumps into a wall, and the last estimate is within 0.2 m of the true pose.
+* **Success**, judged by the true poses, from three starts the tests choose, twice each (other noise in the world
+  and another `rng`): the robot ends within 0.3 m of the goal, never bumps into a wall, and the last estimate is
+  within 0.2 m of the true pose.
 
-The robot knows `OCCUPIED`, `BEACONS`, `ROBOT_RADIUS`, `DT`, `BEACON_NOISE` and `SLIP`, not where it starts. A plan
-that works: a particle filter (Part 11's predict, your `beacon_weights`, `systematic_resample` when the effective
-sample size drops under N/2) started uniform over the free part of the room; **spin on the spot** until the cloud
-is tight; `plan_path` from the estimate with a radius that leaves room for the estimate's error; then follow the
-waypoints (turn towards the next one, drive when roughly facing it), filtering all the while. The filter should
-assume more noise than `SLIP` and `BEACON_NOISE` (twice is a good start), and no particle may stay inside a wall.
+The robot knows `OCCUPIED`, `BEACONS`, `BEACON_RANGE`, `ROBOT_RADIUS`, `DT`, `BEACON_NOISE` and `SLIP`, not where it
+starts. A plan that works (it reached the goal in all of 220 runs from 23 starts):
+
+1. **Localise.** A particle filter: Part 11's predict, your `beacon_weights`, `systematic_resample` when the
+   effective sample size drops under N/2. Start it with **20,000 particles**, uniform over the free part of the
+   room and over all headings. That many are needed: the true pose is one small spot among all positions and
+   headings, and with a few thousand particles now and then none lands near it, so the cloud settles on a place
+   that only looks similar. The filter assumes more noise than the world has, three times `BEACON_NOISE` and twice
+   `SLIP` (a filter that trusts its readings too much locks onto the first place that fits them), and a particle
+   where the robot cannot stand (its disc would overlap a wall) gets weight 0. **Spin on the spot** (the beacons
+   are seen all round, so turning costs nothing) until the cloud is tight: its weighted rms distance from the
+   estimate under 0.15 m, after at least 20 steps.
+   While it spins, give every particle a little extra noise of its own at each step (2 cm, 0.02 rad): a cloud
+   that stands still cannot otherwise creep from a place that is nearly right to the right one.
+2. **Plan once**, from the estimate, with your `plan_path` and a radius of 0.4 m, which leaves room for the
+   estimate's error (if the robot stands too close to a wall for that, try a smaller radius, above
+   `ROBOT_RADIUS`). From here on 1,000 particles are plenty, and much faster: draw them from the cloud in
+   proportion to the weights, and stop the extra noise.
+3. **Follow** the waypoints, filtering all the while: turn towards the next one, drive when roughly facing it,
+   move on to the next one within 0.2 m, stop within 0.1 m of the goal.
 """,
     r"""
 def go_to_goal(step, goal, rng, max_steps=900):
@@ -321,74 +360,120 @@ def go_to_goal(step, goal, rng, max_steps=900):
 """,
     r"""
 def _tests(fn):
-    earlier = globals().get("_M1_TESTS", {})
-    for name in ("M1.1", "M1.2"):                                     # the earlier steps first
-        assert name in earlier, f"run the check cell of {name} first: this step uses its function"
-        tests, function = earlier[name]
-        try:
-            tests(globals()[function])
-        except AssertionError as error:
-            raise AssertionError(f"{name} does not pass its tests yet; solve it first ({error})") from None
-    for start, seed in [((1.5, 1.5, 0.3), 0), ((5.0, 7.5, -2.0), 1), ((1.2, 6.0, 1.0), 2)]:
+    builds_on("M1.1", globals().get("beacon_weights"), fn)          # your weights and your planner first
+    builds_on("M1.2", globals().get("plan_path"), fn)
+    goal = np.array([8.5, 1.5])
+    for start, seed in [((1.5, 1.5, 0.3), 0), ((5.0, 8.0, -2.0), 1), ((8.5, 8.0, 2.5), 2),
+                        ((1.5, 1.5, 0.3), 3), ((5.0, 8.0, -2.0), 4), ((8.5, 8.0, 2.5), 5)]:
         step, truth = beacon_world(start, seed)
         calls = [0]
         def counted(u):
             calls[0] += 1
             assert calls[0] <= 900, "more than max_steps = 900 calls of step"
             return step(u)
-        estimates = fn(counted, np.array([8.5, 1.5]), np.random.default_rng(seed), max_steps=900)
-        assert estimates is not None, "return the array of pose estimates"
+        estimates = fn(counted, goal.copy(), np.random.default_rng(seed), max_steps=900)
+        assert estimates is not None, "return the array of pose estimates, one per call of step"
         estimates = np.asarray(estimates, dtype=float)
         poses, bumps = truth()
-        assert estimates.shape == (calls[0], 3), f"one estimate per call of step: ({calls[0]}, 3), got {estimates.shape}"
-        assert bumps == 0, (f"start {start}: the robot bumped into a wall {bumps} times. Is it where the filter thinks "
-                            "(print the cloud's spread before you plan), and does the plan leave a margin for the "
-                            "estimate's error?")
-        miss = np.hypot(*(poses[-1, :2] - [8.5, 1.5]))
-        assert miss < 0.3, f"start {start}: the robot stopped {miss:.2f} m from the goal (after {calls[0]} steps)"
-        off = np.hypot(*(estimates[-1, :2] - poses[-1, :2]))
-        assert off < 0.2, f"start {start}: the last estimate is {off:.2f} m from the true position"
+        n, run = calls[0], f"start {start}, seed {seed}"
+        assert estimates.shape == (n, 3), f"one estimate per call of step: ({n}, 3), got {estimates.shape}"
+        off = np.hypot(*(estimates[:, :2] - poses[1:, :2]).T)          # estimate t against the pose after step t
+        away = np.flatnonzero(np.hypot(*(poses[1:, :2] - poses[0, :2]).T) > 0.1)
+        if len(away) and off[away[0]] > 0.5:                          # it set off from the wrong place
+            k = away[0]
+            where = (f"{run}: the robot set off (step {k + 1}) believing it stood at {estimates[k, :2].round(2)}, "
+                     f"{off[k]:.1f} m from where it stood ({poses[k + 1, :2].round(2)})")
+            if off[k] < 1.5:
+                raise AssertionError(
+                    f"{where}: the cloud settled on a place nearby that nearly fits the readings. A cloud that "
+                    "stands still cannot creep to the right place without a little extra noise of its own at each "
+                    "step of the spin (the statement's 2 cm and 0.02 rad). And was it tight when the robot set "
+                    "off? Print its spread every 10 steps of the spin")
+            raise AssertionError(
+                f"{where}: the cloud settled on a look-alike place, one that sees almost the same pattern of "
+                "beacons. To see it happen, scatter the particles every 10 steps of the spin "
+                "(plt.scatter(particles[:, 0], particles[:, 1], s=1)): several clusters, and the wrong one wins. "
+                "With too few particles at the start none lands near the true pose (the statement's 20,000 do)")
+        if bumps:
+            k = bumps[0]
+            if off[k - 1] > 0.15:
+                then = f" (it was {off[away[0]]:.2f} m off when the robot set off)" if len(away) else ""
+                raise AssertionError(
+                    f"{run}: the robot hit a wall at step {k}, when your estimate was {off[k - 1]:.2f} m from the "
+                    f"truth{then}: the filter lost the robot while it drove. Does the predict move every particle "
+                    "with the command you sent, plus noise of its own, larger than SLIP?")
+            raise AssertionError(
+                f"{run}: the robot hit a wall at step {k}, although your estimate was only {off[k - 1]:.2f} m "
+                "off: the path, or the way it is followed, comes too close to the wall. Plan with a radius that "
+                "leaves room for the estimate's error (0.4 m), and turn towards a waypoint before driving to it")
+        miss = np.hypot(*(poses[-1, :2] - goal))
+        if miss >= 0.3:
+            if not len(away):
+                raise AssertionError(
+                    f"{run}: the robot never left its start in {n} steps. Did the cloud ever become tight enough "
+                    "to plan (print its spread every 20 steps of the spin), and does plan_path find a path from "
+                    "the estimate (print what it returns)?")
+            if np.hypot(*(estimates[-1, :2] - goal)) < 0.3:
+                raise AssertionError(
+                    f"{run}: your estimate says the robot reached the goal, but it stopped {miss:.2f} m from it: "
+                    f"the estimate drifted {off[-1]:.2f} m from the truth while the robot drove")
+            raise AssertionError(
+                f"{run}: the robot stopped {miss:.2f} m from the goal after {n} steps"
+                + (" (all of them: is it too slow, or circling round a waypoint it cannot reach?)" if n == 900
+                   else " (your program returned early)"))
+        assert off[-1] < 0.2, f"{run}: the robot arrived, but the last estimate is {off[-1]:.2f} m from it"
 """,
     [r"""Write it as three phases in one loop over the steps: localise (spin, filter), plan (once), follow (drive,
-filter). Get each to work on its own first: run the spin and print the cloud's spread every ten steps, then plan
-from the estimate and print the waypoints.""",
-     r"""Filter: `particles = unicycle_step(particles, u + rng.normal(0, 2 * SLIP, (N, 2)), DT)`; give particles that
-`robot_collides` weight 0 (or replace them); `weights = beacon_weights(particles, weights, readings, BEACONS,
-np.diag((2 * BEACON_NOISE) ** 2))`; resample when `effective_sample_size(weights) < N / 2`. Spread: the weighted
-rms distance from `pf_estimate`; plan when it is under 0.15 m.""",
-     r"""Follow: with the next waypoint `w`, `e = wrap_angle(atan2(w_y - y, w_x - x) - theta)`, command
-`[0.4 * max(0, cos(e)) if abs(e) < 0.6 else 0, clip(2 e, -1, 1)]`; move to the next waypoint within 0.2 m, stop
-within 0.1 m of the goal. Plan with a radius of about 0.4 m. Checking `robot_collides` for thousands of particles
-is slow: precompute a grid of free centre positions (the map inflated by `ROBOT_RADIUS`) and look particles up in
-it."""],
+filter). Get each to work on its own first: run the spin and print the cloud's spread every ten steps (and plot
+the particles once or twice), then plan from the estimate and print the waypoints.""",
+     r"""Free centres: the map grown by `ROBOT_RADIUS` (P10.1's rule, in cells) tells you where a particle may be;
+draw the first particles from its free cells, uniform within each cell, and look particles up in it (far faster
+than calling `robot_collides` for thousands). Filter: `particles = unicycle_step(particles, u + rng.normal(0,
+2 * SLIP, (N, 2)), DT)`; weights times the lookup (0 in a wall), then `beacon_weights(particles, weights, readings,
+BEACONS, np.diag((3 * BEACON_NOISE) ** 2))`; resample when `effective_sample_size(weights) < N / 2`. While
+spinning, also `particles = particles + rng.normal(0, 0.02, (N, 3))` after the predict. Spread: the weighted rms
+distance from `pf_estimate`.""",
+     r"""When the spread is under 0.15 m: `keep = rng.choice(N, 1000, p=weights)`, `particles = particles[keep]`,
+equal weights, then plan. Follow: with the next waypoint `w`, `e = wrap_angle(atan2(w_y - y, w_x - x) - theta)`,
+command `[0.4 * max(0, cos(e)) if abs(e) < 0.6 else 0, clip(2 e, -1, 1)]`; move to the next waypoint within 0.2 m,
+stop within 0.1 m of the goal."""],
     r"""
 def go_to_goal(step, goal, rng, max_steps=900):
-    N, R_filter = 2000, np.diag((2 * BEACON_NOISE) ** 2)
-    r = ROBOT_RADIUS / CELL + 0.71                             # centres a robot can occupy: the map grown by its radius
-    free = ~OCCUPIED.copy()
-    for di in range(-int(r) - 1, int(r) + 2):
-        for dj in range(-int(r) - 1, int(r) + 2):
-            if di * di + dj * dj <= r * r:
-                free &= ~np.roll(np.roll(OCCUPIED, di, 0), dj, 1)
-    inside = lambda p: free[np.clip((p[:, 0] / CELL).astype(int), 0, 99), np.clip((p[:, 1] / CELL).astype(int), 0, 99)]
-    cells = np.argwhere(free)
-    pick = cells[rng.integers(len(cells), size=N)]
+    n_i, n_j = OCCUPIED.shape
+    r = ROBOT_RADIUS / CELL + 0.71                             # the map grown by the robot's radius and half a cell's
+    free = ~OCCUPIED                                           # diagonal: where a robot's centre may be
+    for di in range(-int(r), int(r) + 1):
+        for dj in range(-int(r), int(r) + 1):
+            if di * di + dj * dj <= r * r:                     # P10.1's shifted slices: nothing wraps round the map
+                free[max(0, di):n_i - max(0, -di), max(0, dj):n_j - max(0, -dj)] &= \
+                    ~OCCUPIED[max(0, -di):n_i - max(0, di), max(0, -dj):n_j - max(0, dj)]
+    inside = lambda p: free[np.clip((p[:, 0] / CELL).astype(int), 0, n_i - 1),
+                            np.clip((p[:, 1] / CELL).astype(int), 0, n_j - 1)]
+    N = 20000                                                  # enough that some particle starts near the true pose
+    pick = np.argwhere(free)[rng.integers(np.count_nonzero(free), size=N)]
     particles = np.column_stack([(pick + rng.uniform(0, 1, (N, 2))) * CELL, rng.uniform(-np.pi, np.pi, N)])
-    weights, estimates, path, k, u = np.full(N, 1.0 / N), [], None, 1, np.array([0.0, 0.8])
+    weights, R_filter = np.full(N, 1.0 / N), np.diag((3 * BEACON_NOISE) ** 2)    # trust the readings less
+    estimates, path, k, u = [], None, 1, np.array([0.0, 0.8])
     for _ in range(max_steps):
         readings = step(u)
         particles = unicycle_step(particles, u + rng.normal(0.0, 2 * SLIP, (N, 2)), DT)        # predict
+        if path is None:
+            particles = particles + rng.normal(0.0, [0.02, 0.02, 0.02], (N, 3))                # creep while spinning
         weights = weights * inside(particles)                                                   # no robot in a wall
         weights = beacon_weights(particles, weights / weights.sum(), readings, BEACONS, R_filter)  # update
         x = pf_estimate(particles, weights)
         estimates.append(x)
         if effective_sample_size(weights) < 0.5 * N:                                           # resample
             particles, weights = systematic_resample(particles, weights, rng), np.full(N, 1.0 / N)
-        spread = np.sqrt(weights @ np.sum((particles[:, :2] - x[:2]) ** 2, axis=1))
         if path is None:                                                                        # localise: spin
-            u = np.array([0.0, 0.8])
+            spread = np.sqrt(weights @ np.sum((particles[:, :2] - x[:2]) ** 2, axis=1))
             if spread < 0.15 and len(estimates) > 20:
-                path = plan_path(OCCUPIED, x[:2], goal, 0.4)                                    # plan once, from the belief
+                keep = rng.choice(N, 1000, p=weights)                                          # 1000 are plenty now
+                particles, weights, N = particles[keep], np.full(1000, 1e-3), 1000
+                for radius in (0.4, 0.35, 0.3, 0.25):                                          # room for the error
+                    path = plan_path(OCCUPIED, x[:2], goal, radius)
+                    if path is not None:
+                        break
                 k = 1
             continue
         if np.hypot(*(goal - x[:2])) < 0.1:
@@ -427,7 +512,8 @@ Write `detect_boxes(depth, K, T_world_cam, rng)`: from one depth image, every bo
   pose (z up, x along the longer side), its size, and the box's height above the table plane (m).
 
 The tests render four boxes with 1 mm of depth noise and expect every centre within 2 mm, every height within
-2 mm, every side within 3 mm and every yaw within 2° of the truth.
+2 mm, every side within 3 mm and every yaw within 2° of the truth; then two boxes on a table that stands 2 cm
+higher (its plane is z = 0.02).
 """,
     r"""
 def detect_boxes(depth, K, T_world_cam, rng):
@@ -438,7 +524,8 @@ def detect_boxes(depth, K, T_world_cam, rng):
 def _tests(fn):
     boxes = [(0.48, -0.20, 0.3, 0.06, 0.03, 0.05), (0.62, -0.05, -0.5, 0.10, 0.05, 0.04),
              (0.45, 0.10, 0.9, 0.05, 0.05, 0.08), (0.66, 0.18, 0.0, 0.12, 0.09, 0.03)]
-    depth = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, boxes) + np.random.default_rng(3).normal(0, 0.001, (480, 640))
+    depth = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, boxes)
+    depth = depth + np.random.default_rng(3).normal(0, 0.001, (480, 640))
     found = fn(depth, K_CAM, T_OVERHEAD, np.random.default_rng(0))
     assert found is not None, "return a list of dicts, one per box"
     assert len(found) == 4, f"four boxes stand on the table; found {len(found)}"
@@ -449,19 +536,38 @@ def _tests(fn):
         T, size = np.asarray(box["T"], dtype=float), np.asarray(box["size"], dtype=float)
         where = 1000 * np.hypot(T[0, 3] - cx, T[1, 3] - cy)
         assert where < 2.0, f"the box at ({cx}, {cy}): its top face's centre is {where:.1f} mm off"
-        assert abs(box["height"] - lz) < 0.002, f"the box at ({cx}, {cy}) is {lz} m tall, measured {box['height']:.4f} m"
+        assert abs(box["height"] - lz) < 0.002, (
+            f"the box at ({cx}, {cy}) is {lz} m tall, measured {box['height']:.4f} m")
         assert np.allclose(sorted(size, reverse=True), [max(lx, ly), min(lx, ly)], atol=0.003), (
             f"the box at ({cx}, {cy}) has a top face of {max(lx, ly)} x {min(lx, ly)} m, measured {np.round(size, 4)}")
         assert size[0] >= size[1], "size is (length, width), the longer first"
         long_axis = yaw if lx >= ly else yaw + np.pi / 2
         turn = np.pi / 2 if np.isclose(lx, ly) else np.pi
         err = abs((np.arctan2(T[1, 0], T[0, 0]) - long_axis + turn / 2) % turn - turn / 2)
-        assert np.rad2deg(err) < 2.0, f"the box at ({cx}, {cy}): the x axis must lie along the longer side (off by {np.rad2deg(err):.1f}°)"
+        assert np.rad2deg(err) < 2.0, (
+            f"the box at ({cx}, {cy}): the x axis must lie along the longer side (off by {np.rad2deg(err):.1f}°)")
+    raised = [(0.50, -0.10, 0.6, 0.07, 0.04, 0.06), (0.62, 0.12, -0.2, 0.05, 0.05, 0.04)]   # a table at z = 0.02
+    depth = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, raised, floor_z=0.02)
+    depth = depth + np.random.default_rng(4).normal(0, 0.001, (480, 640))
+    found = fn(depth, K_CAM, T_OVERHEAD, np.random.default_rng(1))
+    assert found is not None and len(found) == 2, (
+        f"two boxes stand on the raised table; found {None if found is None else len(found)}. Is the table cut off by "
+        "the plane RANSAC found, or by a height above z = 0?")
+    for cx, cy, yaw, lx, ly, lz in raised:
+        box = min(found, key=lambda b: np.hypot(b["T"][0, 3] - cx, b["T"][1, 3] - cy))
+        if abs(box["height"] - (lz + 0.02)) < 0.002:
+            raise AssertionError(f"on a table 2 cm above z = 0, the box at ({cx}, {cy}) measured {box['height']:.3f} m "
+                                 f"tall, not {lz}: that is its top face's height above z = 0. Measure it from the "
+                                 "table's plane, which RANSAC found")
+        assert abs(box["height"] - lz) < 0.002, (
+            f"on the raised table, the box at ({cx}, {cy}) is {lz} m tall, measured {box['height']:.4f} m")
+        assert abs(box["T"][2, 3] - (0.02 + lz)) < 0.002, (
+            "the top face's pose is in the world frame: its z is the table's height plus the box's")
 """,
     [r"""This is 13.5's `detect_cubes` without the colours, with P13.5's top face, and with the height measured from the
 plane instead of assumed. Do the steps in order and check each one's output (how many points, how many clusters).""",
-     r"""`points = depth_to_world(K, T_world_cam, depth)`; `sample = points[rng.choice(len(points), 20000, replace=False)]`;
-`n, d, _ = ransac_plane(sample, 100, 0.004, rng)`; `above = points[points @ n + d > 0.008]`; then
+     r"""`points = depth_to_world(K, T_world_cam, depth)`; `sample = points[rng.choice(len(points), 20000,
+replace=False)]`; `n, d, _ = ransac_plane(sample, 100, 0.004, rng)`; `above = points[points @ n + d > 0.008]`; then
 `euclidean_clusters(above, 0.015, 50)`. For a cluster with top pose `T`: `height = T[:3, 3] @ n + d`."""],
     r"""
 def detect_boxes(depth, K, T_world_cam, rng):
@@ -473,7 +579,8 @@ def detect_boxes(depth, K, T_world_cam, rng):
             a = np.cos(yaw) * top[:, 0] + np.sin(yaw) * top[:, 1]
             b = -np.sin(yaw) * top[:, 0] + np.cos(yaw) * top[:, 1]
             if best is None or np.ptp(a) * np.ptp(b) < best[0]:
-                best = (np.ptp(a) * np.ptp(b), yaw, (a.min() + a.max()) / 2, (b.min() + b.max()) / 2, np.ptp(a), np.ptp(b))
+                best = (np.ptp(a) * np.ptp(b), yaw, (a.min() + a.max()) / 2, (b.min() + b.max()) / 2,
+                        np.ptp(a), np.ptp(b))
         _, yaw, a_mid, b_mid, side_a, side_b = best
         centre = rotz(yaw)[:2, :2] @ [a_mid, b_mid]
         if side_b > side_a:
@@ -507,8 +614,10 @@ neither finger, lowered on its side, overlaps another box. Write
   test).
 * Prefer the narrower side if it is possible and free, else the other one.
 * **Returns** `T_world_hand`, a 4×4 pose: the hand's z axis straight down, its y axis along the closing direction,
-  its origin above the box's centre at half the box's height (the fingertips' level), or `None` if neither
-  candidate is possible and free.
+  its origin above the box's centre at half the box's height (the fingertips' level, on a table at z = 0), or
+  `None` if neither candidate is possible and free.
+
+The last test runs the whole chain: a rendered depth image, your `detect_boxes`, then your function.
 """,
     r"""
 def choose_grasp(boxes, k, clearance=0.005):
@@ -517,6 +626,7 @@ def choose_grasp(boxes, k, clearance=0.005):
 """,
     r"""
 def _tests(fn):
+    builds_on("M2.1", globals().get("detect_boxes"), fn)            # the last case uses your detect_boxes
     choose = fn
     fn = lambda boxes, k: choose(boxes, k, clearance=0.005)           # the clearance of the statement, every time
 
@@ -527,7 +637,8 @@ def _tests(fn):
         T = np.asarray(T, dtype=float)
         assert T.shape == (4, 4), "return a 4 x 4 hand pose"
         R = T[:3, :3]
-        assert np.allclose(R @ R.T, np.eye(3), atol=1e-9) and np.isclose(np.linalg.det(R), 1.0), "the hand's rotation must be a rotation"
+        assert np.allclose(R @ R.T, np.eye(3), atol=1e-9) and np.isclose(np.linalg.det(R), 1.0), (
+            "the hand's rotation must be a rotation")
         assert np.allclose(R[:, 2], [0, 0, -1], atol=1e-9), "a top grasp: the hand's z axis points straight down"
         assert np.allclose(T[:2, 3], b["T"][:2, 3]) and np.isclose(T[2, 3], b["height"] / 2), (
             "the hand's origin is above the box's centre, at half its height")
@@ -563,9 +674,9 @@ def _tests(fn):
     diamond = box(0.53, 0.05, np.pi / 4, 0.04, 0.04, 0.05)               # a square turned by 45°, near the finger
     T = fn([target, diamond], 0)
     if T is not None and abs(check_pose(T, target) @ [1, 0, 0]) > 0.999:
-        raise AssertionError("a square neighbour turned by 45° blocked the width grasp: its bounding box overlaps the "
-                             "finger, the square itself does not (it is 3.5 cm from the finger's corner in |dx| + |dy|, "
-                             "and reaches 2.8 cm). Test the rectangles themselves: the separating-axis test")
+        raise AssertionError("a square neighbour turned by 45° blocked the width grasp: its bounding box overlaps "
+                             "the finger, the square itself does not (it is 3.5 cm from the finger's corner in |dx| "
+                             "+ |dy|, and reaches 2.8 cm). Test the rectangles themselves: the separating-axis test")
     assert T is not None and abs(check_pose(T, target) @ [0, 1, 0]) > 0.999, (
         "the turned square leaves the width grasp free: close across the width")
     blocked_both = [target, tight, box(0.5 + 0.03 + 0.012 + 0.02, 0.0, 0.0, 0.04, 0.10, 0.05)]
@@ -573,6 +684,19 @@ def _tests(fn):
     other = box(0.7, 0.2, 0.4, 0.07, 0.04, 0.05)
     T = fn([target, tight, other], 2)                                    # picking another box of the list
     assert T is not None and np.allclose(np.asarray(T)[:2, 3], other["T"][:2, 3]), "grasp box k of the list"
+    scene = [(0.45, -0.15, 0.5, 0.07, 0.04, 0.05), (0.65, 0.15, -0.3, 0.12, 0.09, 0.03)]   # the whole chain
+    depth = render_depth_boxes(K_CAM, T_OVERHEAD, 640, 480, scene)
+    depth = depth + np.random.default_rng(5).normal(0, 0.001, (480, 640))
+    found = detect_boxes(depth, K_CAM, T_OVERHEAD, np.random.default_rng(2))
+    near = int(np.argmin([np.hypot(b["T"][0, 3] - 0.45, b["T"][1, 3] + 0.15) for b in found]))
+    T = fn(found, near)
+    assert T is not None, "the chain: the 7 x 4 cm box detected in the image can be grasped across its width"
+    T = np.asarray(T, dtype=float)
+    assert np.allclose(T[:3, 3], [0.45, -0.15, 0.025], atol=0.003), (
+        "the chain: the hand should be above (0.45, -0.15) at 2.5 cm, half the box's height; it is at "
+        f"{T[:3, 3].round(3)}")
+    assert abs(T[:3, 1] @ np.r_[rotz(0.5)[:2, 1], 0.0]) > 0.999, "the chain: close the fingers across the box's width"
+    assert fn(found, 1 - near) is None, "the chain: the 12 x 9 cm box is wider than the opening on both sides: None"
 """,
     [r"""Two candidates, two tests each. The geometry is easiest in the target box's own frame (its x along the length,
 y along the width): there the fingers of a candidate are axis-aligned rectangles whose centres you can write down,
@@ -586,7 +710,7 @@ $h_1 |a_1 \cdot n| + h_2 |a_2 \cdot n|$. The hand: $z = (0, 0, -1)$, $y$ = the c
 vector), $x = y \times z$; `make_T(np.column_stack([x, y, z]), [cx, cy, height / 2])`."""],
     r"""
 def choose_grasp(boxes, k, clearance=0.005):
-    def rectangle(T, size):                                    # centre, axes (columns) and half-sizes of a box's top face
+    def rectangle(T, size):                                    # a top face: centre, axes (columns), half-sizes
         return T[:2, 3], T[:2, :2], np.array(size) / 2
 
     def overlap(r1, r2):                                       # the separating-axis test for two rectangles

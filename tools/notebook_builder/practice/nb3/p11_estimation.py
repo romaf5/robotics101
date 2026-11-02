@@ -1,5 +1,5 @@
-"""Practice · Part 11 · State estimation: six tasks, from fusing two sensors to an EKF that works out which landmark
-it is looking at."""
+"""Practice · Part 11 · State estimation: six tasks, from a grid posterior with correlated readings to an unscented
+Kalman filter."""
 from common import md, code, practice_cells
 
 PART = 11
@@ -42,105 +42,107 @@ def offset_range_bearing(x, landmark, offset):
     d = np.array([c * dx + s * dy - offset[0], -s * dx + c * dy - offset[1]])     # the landmark in the sensor's frame
     return np.array([np.hypot(d[0], d[1]), np.arctan2(d[1], d[0])])
 
-print("tools: kf_predict, kf_update, ekf_predict, ekf_update, pf_weights, systematic_resample, ... offset_range_bearing")
+print("tools: kf_predict, kf_update, ekf_predict, ekf_update, pf_weights, systematic_resample, ... "
+      "offset_range_bearing")
 """))
 
 # ------------------------------------------------------------------------------------------------------ P11.1
-CELLS += practice_cells("P11.1", "Two sensors that disagree", 1, "implement",
+CELLS += practice_cells("P11.1", "One clock for all the beacons", 1, "implement",
     r"""
-A robot's position is measured by several independent sensors at once: a GPS that is good to a metre in every
-direction, an ultra-wideband beacon that measures well along one axis only, a camera that sees a marker. Each
-reports a position $z_i$ with its own covariance $R_i$, and the covariances are **full matrices**, not single
-numbers. Write `fuse(zs, Rs)`, the single Gaussian that combines all of them: the product of the Gaussians
-$\mathcal N(z_i, R_i)$ (Exercise 11.1, with matrices).
+A robot finds itself with ultra-wideband (UWB) radios: it measures its range to $M$ beacons at known positions.
+Each range has its own noise, of standard deviation $\sigma$. But a range is a time of flight, and the robot's clock
+is off by an unknown amount, which adds **the same** error $b \sim \mathcal N(0, s^2)$ (in metres) to every range
+of a reading at once. The $M$ errors are not independent: the covariance of the vector of ranges is
 
-* **Receives** `zs`, a list of measurements (arrays of length $m$), and `Rs`, a list of their $m \times m$
-  covariance matrices (symmetric, positive definite), in the same order. One measurement or many.
-* **Returns** `(z, R)`: the fused mean (length $m$) and its covariance ($m \times m$).
+$$\Sigma = \sigma^2 I + s^2\, \mathbf 1 \mathbf 1^\top \qquad (\mathbf 1 \text{ a column of } M \text{ ones}).$$
 
-The tests also compare your answer with `kf_update` run once per sensor, a different route to the same Gaussian;
-`kf_predict` and `kf_update` are switched off while your function runs.
+Compute the robot's belief over a grid of positions, as 11.1's histogram filter would, from a uniform prior and one
+set of readings with this joint Gaussian likelihood. Write `grid_posterior(xs, ys, beacons, ranges, sigma, shared)`.
+
+* **Receives** the grid's coordinates `xs` (length $A$) and `ys` (length $B$), the `(M, 2)` `beacons`, the `M`
+  `ranges` read, `sigma` and `shared` ($s \ge 0$), all in metres.
+* **Returns** an `(A, B)` array: the posterior probability of each grid position `(xs[a], ys[b])`, summing to 1.
+* With a dozen sharp readings, the likelihood of a position far from the truth underflows to 0 in ordinary floats,
+  and so can every position's: work in logarithms.
+
+The tests check the shape of the belief against numbers worked out offline, including the two easy mistakes: the
+readings treated as independent, and the clock's error treated as one more independent noise per range.
 """,
     r"""
-def fuse(zs, Rs):
-    # YOUR CODE HERE: return (z, R)
+def grid_posterior(xs, ys, beacons, ranges, sigma, shared):
+    xs, ys, beacons, ranges = (np.asarray(a, dtype=float) for a in (xs, ys, beacons, ranges))
+    # YOUR CODE HERE: an (len(xs), len(ys)) array that sums to 1
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    import r101.estimation as estimation
-    def refuse(*args, **kwargs):
-        raise AssertionError("kf_predict and kf_update are switched off while fuse runs: combine the Gaussians directly")
+    def run(xs, ys, beacons, ranges, sigma, shared):
+        args = [np.array(a, dtype=float) for a in (xs, ys, beacons, ranges)]
+        kept = [a.copy() for a in args]
+        out = fn(*args, sigma, shared)
+        assert out is not None, "return the posterior, an array of shape (len(xs), len(ys))"
+        out = np.asarray(out, dtype=float)
+        assert out.shape == (len(xs), len(ys)), (
+            f"one probability per grid position: {(len(xs), len(ys))}, got {out.shape}")
+        assert all(np.array_equal(a, b) for a, b in zip(args, kept)), "an input array was modified"
+        assert np.all(np.isfinite(out)), (
+            "the posterior is not finite: with sharp readings every likelihood underflowed to 0, and 0 / 0 is nan. "
+            "Work with log-likelihoods, and subtract the largest before exponentiating")
+        assert np.all(out >= 0) and np.isclose(out.sum(), 1.0), "a posterior is non-negative and sums to 1"
+        return out
 
-    def run(zs, Rs):
-        zs, Rs = [np.array(z, dtype=float) for z in zs], [np.array(R, dtype=float) for R in Rs]
-        kept = ([z.copy() for z in zs], [R.copy() for R in Rs])
-        space = getattr(fn, "__globals__", globals())                 # the namespace the function looks names up in
-        saved = space.get("kf_update"), space.get("kf_predict"), estimation.kf_update, estimation.kf_predict
-        space["kf_update"] = space["kf_predict"] = estimation.kf_update = estimation.kf_predict = refuse
-        try:
-            out = fn(zs, Rs)
-        finally:
-            space["kf_update"], space["kf_predict"], estimation.kf_update, estimation.kf_predict = saved
-        assert out is not None and len(out) == 2, "return a pair (z, R)"
-        z, R = np.asarray(out[0], dtype=float), np.asarray(out[1], dtype=float)
-        m = len(zs[0])
-        assert z.shape == (m,) and R.shape == (m, m), f"shapes: expected z ({m},) and R ({m}, {m}), got {z.shape} and {R.shape}"
-        assert all(np.array_equal(a, b) for a, b in zip(zs + Rs, kept[0] + kept[1])), "an input array was modified"
-        return z, R
+    xs, ys = np.linspace(0.0, 6.0, 61), np.linspace(0.0, 4.0, 41)       # a 6 m x 4 m room, every 10 cm
+    def summary(p):                                                     # the belief's mean and spread, x and y
+        px, py = p.sum(axis=1), p.sum(axis=0)                           # its marginals over x and over y
+        mx, my = px @ xs, py @ ys
+        return np.array([mx, my, np.sqrt(px @ (xs - mx) ** 2), np.sqrt(py @ (ys - my) ** 2)])
 
-    z, R = run([[0.0, 0.0], [2.0, 2.0]], [np.eye(2), np.eye(2)])
-    assert np.all(np.isfinite(z)) and np.all(np.isfinite(R)), (
-        "the result is not finite: the precision of a covariance is its matrix inverse np.linalg.inv(R), not 1 / R, "
-        "which divides by the zeros off the diagonal")
-    assert not np.allclose(R, 2 * np.eye(2)), (
-        "two sensors with covariance I gave R = 2 I: either the covariances were added (the rule for a sum of two "
-        "random quantities: predict), or this is the sum of the precisions, not yet inverted. Two measurements of the "
-        "same thing add their precisions: R = (R1⁻¹ + R2⁻¹)⁻¹")
-    assert not np.allclose(R, np.eye(2)), "two equally good sensors must make you more certain than either: R halves"
-    assert np.allclose(R, np.eye(2) / 2) and np.allclose(z, [1.0, 1.0]), "two equal sensors: the mean half-way, R halved"
-    gps_x, gps_y = [1.0, 5.0], [3.0, 2.0]                           # one sensor is sharp in x, the other in y
-    R_x, R_y = np.diag([0.01, 4.0]), np.diag([4.0, 0.01])
-    z, R = run([gps_x, gps_y], [R_x, R_y])
-    if np.allclose(z, [2.0, 3.5]):
-        raise AssertionError("that is the plain average of the two readings. Each must count in proportion to its "
-                             "precision R⁻¹, and here each sensor is precise along a different axis")
-    if np.allclose(z, [2.995, 4.993], atol=2e-3):
-        raise AssertionError("the weights are the wrong way round: each reading was weighted by its covariance. A "
-                             "reading counts in proportion to its precision R⁻¹, so the sharp sensor dominates")
-    assert np.allclose(z, [1.00499, 2.00748], atol=1e-5), (
-        f"the x-sharp sensor says x = 1, the y-sharp one y = 2: expected about (1.005, 2.007), got {z.round(4)}")
-    assert np.allclose(np.diag(R), 1 / 100.25), f"the fused variances are 1 / (100 + 0.25) in both x and y, got {np.diag(R)}"
-    correlated = [np.array([[1.0, 0.9], [0.9, 1.0]]), np.array([[1.0, -0.9], [-0.9, 1.0]])]   # two tilted ellipses
-    z, R = run([[0.0, 0.0], [1.0, 0.0]], correlated)
-    mu, P, _ = kf_update(np.zeros(2), correlated[0], np.array([1.0, 0.0]), np.eye(2), correlated[1])
-    if np.allclose(R, np.diag([0.5, 0.5])) or not np.allclose(R, P, atol=1e-9):
-        raise AssertionError(f"two tilted error ellipses (correlations +0.9 and -0.9): expected R =\n{P.round(4)}\ngot\n"
-                             f"{R.round(4)}\nA precision is the matrix inverse np.linalg.inv(R), not 1 / R entry by entry")
-    assert np.allclose(z, mu), f"two tilted error ellipses: expected z = {mu.round(4)}, got {z.round(4)}"
-    rng = np.random.default_rng(0)
-    for m, count in [(3, 4), (2, 1)]:
-        zs = [rng.normal(size=m) for _ in range(count)]
-        Rs = [(lambda L: L @ L.T + 0.1 * np.eye(m))(rng.normal(size=(m, m))) for _ in range(count)]
-        z, R = run(zs, Rs)
-        mu, P = zs[0], Rs[0]
-        for zi, Ri in zip(zs[1:], Rs[1:]):                           # the Kalman route: one update per sensor
-            mu, P, _ = kf_update(mu, P, zi, np.eye(m), Ri)
-        assert np.allclose(z, mu) and np.allclose(R, P), f"{count} sensors of dimension {m}: the result differs from kf_update's"
+    beacons = [[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0], [3.0, 4.0]]
+    clean = [2.73258, 3.92601, 4.54217, 3.52131, 2.68258]               # ranges from (2.3, 1.4), with noise
+    got = summary(run(xs, ys, beacons, clean, 0.05, 0.0))
+    assert np.allclose(got, [2.31004, 1.39574, 0.03009, 0.02180], atol=1e-4), (
+        "no clock error: the belief's mean and spread (x, y, std of x, std of y) should be (2.31004, 1.39574, "
+        f"0.03009, 0.02180), worked out offline; got {got.round(5)}")
+    late = [r + 0.2 for r in clean]                                     # the same reading, the clock 0.2 m late
+    got = summary(run(xs, ys, beacons, late, 0.05, 0.15))
+    if np.allclose(got, [2.30254, 1.24336, 0.01646, 0.04963], atol=1e-3):
+        raise AssertionError("with a clock error of 0.15 m the belief came out sharp and in the wrong place: the "
+                             "readings were treated as independent. Their errors share the clock's offset: "
+                             "Σ = σ² I + s² 1 1ᵀ")
+    if np.allclose(got, [2.31429, 1.24535, 0.09730, 0.11227], atol=1e-3):
+        raise AssertionError("with a clock error of 0.15 m the belief came out vague: the clock's error was added to "
+                             "each range as an independent noise (s² on the diagonal only). It is one error shared by "
+                             "every range, so it belongs in every entry of Σ: s² 1 1ᵀ")
+    assert np.allclose(got, [2.31213, 1.39568, 0.03269, 0.02541], atol=1e-4), (
+        "a clock 0.2 m late, shared = 0.15: the belief's mean and spread should be (2.31213, 1.39568, 0.03269, "
+        f"0.02541), worked out offline; got {got.round(5)}")
+    near = summary(run(xs, ys, beacons, [r + 0.2 for r in clean], 0.05, 3.0))
+    far = summary(run(xs, ys, beacons, [r + 1.2 for r in clean], 0.05, 3.0))
+    assert np.allclose(near[:2], far[:2], atol=0.01), (
+        f"with a clock error of 3 m, adding 1 m to every range moved the belief's mean from {near[:2].round(3)} to "
+        f"{far[:2].round(3)}: when one error is shared by all the readings, mostly their differences tell where "
+        "the robot is, and a common offset should hardly matter")
+    sharp = run(np.linspace(0.0, 6.0, 121), np.linspace(0.0, 4.0, 81), beacons, clean, 0.001, 0.0)   # 1 mm sensors
+    assert sharp.max() > 0.5, "with 1 mm sensors nearly all of the belief sits in one cell"
 """,
-    [r"""Exercise 11.1 did this in one dimension. What added up there when two Gaussians were multiplied, and how was
-the mean weighted? What is the matrix version of that quantity?""",
-     r"""In 1-D the precisions $1/v_i$ add, and the mean is the precision-weighted average. With matrices the
-precision is the inverse covariance $R_i^{-1}$, and the same two sentences hold:
-$R = \big(\sum_i R_i^{-1}\big)^{-1}$ and $z = R \sum_i R_i^{-1} z_i$. The inverse is `np.linalg.inv`, a matrix
-inverse: `1 / R` would invert each entry, which is wrong as soon as an ellipse is tilted."""],
+    [r"""The readings form one vector whose error is Gaussian with covariance Σ. What is the log-likelihood of such a
+vector, up to a constant? You met its main term as the NIS of 11.5.""",
+     r"""At grid position $p$ the residual vector is $e = z - h(p)$, with $h(p)$ the distances from $p$ to every beacon,
+and $\log p(z \mid p) = -\tfrac12\, e^\top \Sigma^{-1} e$ plus a constant that is the same everywhere. With
+`np.meshgrid(xs, ys, indexing="ij")` the residuals of all positions are one `(A, B, M)` array.""",
+     r"""`Sigma = sigma**2 * np.eye(M) + shared**2 * np.ones((M, M))`; `q = np.einsum("abm,mn,abn->ab", E,
+np.linalg.inv(Sigma), E)`; `log_p = -q / 2`; then `p = np.exp(log_p - log_p.max())` and `p / p.sum()`."""],
     r"""
-def fuse(zs, Rs):
-    precisions = [np.linalg.inv(np.asarray(R, dtype=float)) for R in Rs]
-    R = np.linalg.inv(sum(precisions))                                   # precisions add (matrix inverses, not 1 / R)
-    z = R @ sum(W @ np.asarray(zi, dtype=float) for W, zi in zip(precisions, zs))   # each reading weighted by R_i⁻¹
-    return z, R
-""", "fuse")
+def grid_posterior(xs, ys, beacons, ranges, sigma, shared):
+    xs, ys, beacons, ranges = (np.asarray(a, dtype=float) for a in (xs, ys, beacons, ranges))
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    E = ranges - np.hypot(beacons[:, 0] - X[..., None], beacons[:, 1] - Y[..., None])   # (A, B, M) residuals
+    M = len(ranges)
+    S_inv = np.linalg.inv(sigma ** 2 * np.eye(M) + shared ** 2 * np.ones((M, M)))      # one clock: correlated
+    log_like = -0.5 * np.einsum("abm,mn,abn->ab", E, S_inv, E)       # the joint Gaussian, up to a constant
+    p = np.exp(log_like - log_like.max())                            # in logs: sharp readings underflow otherwise
+    return p / p.sum()
+""", "grid_posterior")
 
 # ------------------------------------------------------------------------------------------------------ P11.2
 CELLS += practice_cells("P11.2", "A sensor that is not at the centre", 2, "derive and verify",
@@ -199,10 +201,11 @@ def _tests(fn):
                              "front of the centre moves sideways, so its range and bearing change with theta in a "
                              "way that depends on the offset")
     assert np.allclose(H[:, :2], want[:, :2], atol=1e-6), (
-        f"the x and y columns differ from finite differences:\nexpected\n{want[:, :2].round(5)}\ngot\n{H[:, :2].round(5)}")
+        "the x and y columns differ from finite "
+        f"differences:\nexpected\n{want[:, :2].round(5)}\ngot\n{H[:, :2].round(5)}")
     if np.allclose(H[:, 2], -want[:, 2], atol=1e-6):
-        raise AssertionError("the theta column has the wrong sign: d = R(theta)ᵀ (l - p) - offset, and the derivative of "
-                             "R(theta)ᵀ is [[-sin, cos], [-cos, -sin]]")
+        raise AssertionError("the theta column has the wrong sign: d = R(theta)ᵀ (l - p) - offset, and the "
+                             "derivative of R(theta)ᵀ is [[-sin, cos], [-cos, -sin]]")
     assert np.allclose(H[:, 2], want[:, 2], atol=1e-6), (
         f"the theta column differs from finite differences: expected {want[:, 2].round(5)}, got {H[:, 2].round(5)}")
     H = run(x, landmark, [0.0, 0.0])
@@ -306,10 +309,11 @@ def _tests(fn):
     for k, P in enumerate(covs[:5]):
         if not np.allclose(P, P.T, atol=1e-12):
             raise AssertionError(
-                f"after step {k + 1} the covariance is not symmetric (P[0, 2] = {P[0, 2]:.5f}, P[2, 0] = {P[2, 0]:.5f}): "
-                "a covariance carried through the model A must stay symmetric. Which product of the predict step "
-                "is not symmetric for a matrix A that is not?")
-        assert np.all(np.linalg.eigvalsh((P + P.T) / 2) > 0), f"after step {k + 1} the covariance is not positive definite"
+                f"after step {k + 1} the covariance is not symmetric (P[0, 2] = {P[0, 2]:.5f}, P[2, 0] = "
+                f"{P[2, 0]:.5f}): a covariance carried through the model A must stay symmetric. Which product of the "
+                "predict step is not symmetric for a matrix A that is not?")
+        assert np.all(np.linalg.eigvalsh((P + P.T) / 2) > 0), (
+            f"after step {k + 1} the covariance is not positive definite")
     offset = means[-1, :2] - truth[-1, :2]
     if np.allclose(offset, dt * walker[2:], atol=1e-3):
         raise AssertionError(
@@ -327,7 +331,8 @@ def _tests(fn):
         x = A @ x + G @ rng.normal(0.0, sigma_a, 2)
         zs.append(x[:2] + rng.normal(0.0, sigma_z, 2))
     zs = np.array(zs)
-    means, covs = (np.asarray(a, dtype=float) for a in call(zs.copy(), dt, sigma_a, sigma_z, np.zeros(4), np.diag([1.0, 1.0, 4.0, 4.0])))
+    out = call(zs.copy(), dt, sigma_a, sigma_z, np.zeros(4), np.diag([1.0, 1.0, 4.0, 4.0]))
+    means, covs = (np.asarray(a, dtype=float) for a in out)
     mu, P = np.zeros(4), np.diag([1.0, 1.0, 4.0, 4.0])
     for k, z in enumerate(zs):
         mu, P = kf_predict(mu, P, A, sigma_a**2 * G @ G.T)
@@ -371,7 +376,150 @@ def track(zs, dt, sigma_a, sigma_z, mu0, P0):
 """, "track")
 
 # ------------------------------------------------------------------------------------------------------ P11.4
-CELLS += practice_cells("P11.4", "The particles that stopped resampling", 3, "debug",
+CELLS += practice_cells("P11.4", "Which landmark was that?", 2, "extend",
+    r"""
+In Part 11 every reading came labelled with its landmark's index. A real sensor says "something at 2.3 m, 40° to
+the left", and the filter has to decide which landmark that is, or that it is none of them (a person, a
+reflection). The standard answer reuses the innovation test of 11.5: try every landmark, and take the one with
+the **smallest squared Mahalanobis distance** of the innovation, $d^2 = y^\top S^{-1} y$, provided it is below
+the gate. Write `associate_and_update(mu, P, readings, landmarks, R, gate=9.21)`.
+
+* **Receives** the belief `mu`, `P` (pose and covariance), a list of unlabelled `readings` (each a range-bearing
+  pair $z$), the `landmarks` (an `(L, 2)` array), the measurement covariance `R` and the `gate`.
+* For each reading **in order**: compute $d^2$ against every landmark with the current belief (the bearing of the
+  innovation wrapped); if the smallest is at most `gate`, update the belief with `ekf_update` for that landmark;
+  otherwise drop the reading. The next reading uses the updated belief.
+* **Returns** `(mu, P, matches)`: the final belief and, for every reading, the index of the landmark it was matched
+  to, or `-1` if it was dropped.
+
+The tests include a case where the nearest landmark in plain distance is the wrong one, and a full run round the
+figure-eight with clutter mixed into the readings, where at least 97% of the real readings must find their landmark
+(at most 1% a wrong one), at most a tenth of the clutter may be accepted, and the position error must stay small.
+""",
+    r"""
+def associate_and_update(mu, P, readings, landmarks, R, gate=9.21):
+    # YOUR CODE HERE: return (mu, P, matches)
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    R = np.diag([0.1, 0.03]) ** 2
+    def run(mu, P, readings, landmarks, gate=9.21):
+        out = fn(np.array(mu, dtype=float), np.array(P, dtype=float), [np.array(z, dtype=float) for z in readings],
+                 np.array(landmarks, dtype=float), R, gate)
+        assert out is not None and len(out) == 3, "return (mu, P, matches)"
+        mu, P, matches = np.asarray(out[0], dtype=float), np.asarray(out[1], dtype=float), [int(m) for m in out[2]]
+        assert mu.shape == (3,) and P.shape == (3, 3), "the belief keeps its shapes: mu (3,), P (3, 3)"
+        assert len(matches) == len(readings), "one match (a landmark index or -1) per reading"
+        return mu, P, matches
+
+    pose, P_small = np.array([5.0, 5.0, 0.3]), np.diag([1e-4, 1e-4, 1e-5])
+    mu, P, matches = run(pose, P_small, [], LANDMARKS)
+    assert matches == [] and np.allclose(mu, pose) and np.allclose(P, P_small), (
+        "no readings: no matches, the belief unchanged")
+    z = range_bearing(pose, LANDMARKS[2])
+    mu, P, matches = run(pose, P_small, [z], LANDMARKS)
+    assert matches == [2], f"a reading taken of landmark 2 from the believed pose must match landmark 2, got {matches}"
+    mu, P, matches = run(pose, P_small, [[1.0, 2.5]], LANDMARKS)
+    assert matches == [-1], f"a reading 1 m away at 143°, where no landmark is, must be dropped (-1), got {matches}"
+    assert np.allclose(mu, pose) and np.allclose(P, P_small), "a dropped reading must not change the belief"
+    # Metres against radians: the reading is 0.05 m (half a sigma) off landmark A's range and 0.04 rad (1.3 sigma)
+    # off landmark B's bearing. B is nearer in plain numbers; A is far more likely.
+    origin = np.array([0.0, 0.0, 0.0])
+    A, B = np.array([3.0, 0.0]), 3.05 * np.array([np.cos(0.04), np.sin(0.04)])
+    mu, P, matches = run(origin, P_small, [[3.05, 0.0]], [B, A])
+    if matches == [0]:
+        raise AssertionError("the reading was matched to the landmark nearest in plain distance, |z - h| over metres "
+                             "and radians together. Units of noise are what make an innovation small or large: "
+                             "compare d² = yᵀ S⁻¹ y")
+    assert matches == [1], f"the reading (3.05 m, 0 rad) fits landmark A = (3, 0) best, got {matches}"
+    # Behind the robot: the measured and the predicted bearing lie on opposite sides of the seam at ±pi.
+    behind = np.array([-3.0, -0.02])
+    z = range_bearing(np.array([0.0, 0.0, 0.03]), behind)
+    mu, P, matches = run(origin, np.diag([1e-4, 1e-4, 1e-3]), [z], [behind, [3.0, 3.0]])
+    if matches == [-1]:
+        raise AssertionError(f"a reading of the landmark straight behind the robot (bearing {z[1]:+.3f}, predicted "
+                             f"{range_bearing(origin, behind)[1]:+.3f}) was dropped: wrap the bearing of the "
+                             "innovation")
+    assert matches == [0], f"the landmark behind the robot must match, got {matches}"
+    # A belief unsure of its heading (0.3 rad): a reading 0.4 rad off the predicted bearing is unsurprising.
+    unsure = np.diag([1e-4, 1e-4, 0.09])
+    mu, P, matches = run(origin, unsure, [range_bearing(np.array([0.0, 0.0, -0.4]), [3.0, 0.0])], [[3.0, 0.0]])
+    if matches == [-1]:
+        raise AssertionError("a reading 0.4 rad off the predicted bearing was dropped, though the belief's heading is "
+                             "uncertain by 0.3 rad: S = H P Hᵀ + R includes the belief's own uncertainty, not only the "
+                             "sensor's")
+    assert matches == [0], f"the only landmark must match, got {matches}"
+    # The first reading moves the belief 1 m; only then is the second one unambiguous.
+    C, A2, B2 = [0.0, 3.0], [3.0, 0.5], [3.0, -0.5]
+    truth = np.array([0.0, -1.0, 0.0])
+    readings = [range_bearing(truth, C), range_bearing(truth, B2)]
+    mu, P, matches = run(origin, np.diag([1.0, 1.0, 1e-4]), readings, [C, A2, B2])
+    if matches == [0, 1]:
+        raise AssertionError("the second reading (of landmark 2) was matched to landmark 1, which is what it looks "
+                             "like from the belief before the first update. Update with each accepted reading, then "
+                             "score the next one with the new belief")
+    assert matches == [0, 2], f"expected matches [0, 2], got {matches}"
+
+    dt, steps, x0 = 0.1, 330, np.array([5.0, 5.0, 0.0])           # three circles of the figure-eight, with clutter
+    U, world = figure_eight(steps, dt), np.random.default_rng(4)
+    X = drive(x0, U, dt, np.array([0.1, 0.1]), world)
+    mu, P = x0.copy(), np.diag([0.01, 0.01, 0.01])
+    right = wrong = clutter_kept = clutter = total = 0
+    errors = []
+    for k in range(steps):
+        mu, P = ekf_predict(mu, P, U[k], dt, np.diag([0.1, 0.1]) ** 2)
+        seen = observe(X[k + 1], LANDMARKS, np.array([0.1, 0.03]), world, max_range=3.0)
+        readings, labels = [z for _, z in seen], [i for i, _ in seen]
+        if world.random() < 0.3:                                      # clutter: a reading of no landmark
+            readings.append(np.array([world.uniform(0.5, 3.0), world.uniform(-np.pi, np.pi)]))
+            labels.append(-1)
+        order = world.permutation(len(readings))                      # readings arrive in no particular order
+        mu, P, matches = run(mu, P, [readings[i] for i in order], LANDMARKS)
+        for i, m in zip(order, matches):
+            if labels[i] >= 0:
+                total += 1; right += m == labels[i]; wrong += m not in (labels[i], -1)
+            else:
+                clutter += 1; clutter_kept += m != -1
+        errors.append(np.linalg.norm(mu[:2] - X[k + 1, :2]))
+    assert wrong <= 0.01 * total, f"{wrong} of {total} real readings were matched to the wrong landmark"
+    assert right >= 0.97 * total, f"only {right} of {total} real readings were matched to their landmark"
+    assert clutter_kept <= 0.1 * clutter, f"{clutter_kept} of {clutter} clutter readings were accepted as landmarks"
+    assert np.mean(errors) < 0.15, (
+        f"the position error averages {np.mean(errors):.2f} m over the run; it should stay small")
+""",
+    [r"""Everything $d^2$ needs is something `ekf_update` computes before it moves the estimate. Which of its lines,
+for one reading and one candidate landmark?""",
+     r"""For one reading and one landmark: the predicted measurement `range_bearing(mu, landmark)`, the innovation
+(bearing wrapped), the Jacobian `range_bearing_jacobian(mu, landmark)` and $S = H P H^\top + R$. Score every
+landmark, keep the best.""",
+     r"""Loop over the readings; inside, `d2 = [y @ np.linalg.solve(S, y) for each landmark]`, `j = argmin(d2)`; if
+`d2[j] <= gate`: `mu, P = ekf_update(mu, P, z, landmarks[j], R)` and record `j`, else record `-1`. The next
+reading is scored with the updated `mu` and `P`. (A plain `np.linalg.norm(z - range_bearing(mu, landmark))`
+would add metres to radians.)"""],
+    r"""
+def associate_and_update(mu, P, readings, landmarks, R, gate=9.21):
+    mu, P = np.array(mu, dtype=float), np.array(P, dtype=float)
+    matches = []
+    for z in readings:
+        d2 = []
+        for landmark in landmarks:                             # score this reading against every landmark
+            y = z - range_bearing(mu, landmark)
+            y[1] = wrap_angle(y[1])                            # bearings near ±pi: compare directions
+            H = range_bearing_jacobian(mu, landmark)
+            S = H @ P @ H.T + R
+            d2.append(y @ np.linalg.solve(S, y))               # squared Mahalanobis distance: noise units, not metres
+        j = int(np.argmin(d2))
+        if d2[j] <= gate:
+            mu, P = ekf_update(mu, P, z, landmarks[j], R)      # the next reading is scored with the new belief
+            matches.append(j)
+        else:
+            matches.append(-1)                                 # explained by no landmark: clutter
+    return mu, P, matches
+""", "associate_and_update")
+
+# ------------------------------------------------------------------------------------------------------ P11.5
+CELLS += practice_cells("P11.5", "The particles that stopped resampling", 3, "debug",
     r"""
 A colleague's particle filter tracks the unicycle of 11.4 from a known start, and loses it within half a
 minute. Its weights are computed with `pf_weights` and its estimate with `pf_estimate`, both correct; the loop
@@ -413,7 +561,8 @@ def _tests(fn):
     Z = [observe(X[k + 1], LANDMARKS, np.array([0.1, 0.03]), world, max_range=3.0) for k in range(steps)]
     particles = x0 + np.random.default_rng(3).normal(0.0, [0.05, 0.05, 0.03], size=(1000, 3))
     kept = particles.copy()
-    result = fn(particles, U, Z, LANDMARKS, dt, np.array([0.2, 0.2]), np.diag([0.2, 0.06]) ** 2, np.random.default_rng(1))
+    result = fn(particles, U, Z, LANDMARKS, dt, np.array([0.2, 0.2]), np.diag([0.2, 0.06]) ** 2,
+                np.random.default_rng(1))
     assert result is not None and len(result) == 3, "return (estimates, particles, weights)"
     estimates, cloud, weights = (np.asarray(a, dtype=float) for a in result)
     assert np.array_equal(particles, kept), "the particles passed in were modified: work on a copy"
@@ -425,29 +574,39 @@ def _tests(fn):
     distinct = len(np.unique(cloud, axis=0))
     if effective_sample_size(weights) < 5:
         raise AssertionError(
-            f"at the end the effective sample size is {effective_sample_size(weights):.1f} of 1000: nearly all the weight "
-            "sits on one or two particles. Resample (and reset the weights to 1/N) whenever it drops below N / 2")
+            f"at the end the effective sample size is {effective_sample_size(weights):.1f} of 1000: nearly all the "
+            "weight sits on one or two particles. Resample (and reset the weights to 1/N) whenever it drops below N "
+            "/ 2")
     if spread > 0.3:
         raise AssertionError(
-            f"after 30 s the cloud is spread over {spread:.2f} m (weighted rms distance from its mean) although "
-            f"landmarks were in view most of the time; the estimate is {error[-1]:.2f} m off. The weights are reset "
-            "to 1/N at every resampling: are the particles actually replaced by the resampled set?")
+            f"after 30 s the cloud is spread over {spread:.2f} m (weighted rms distance from its mean), although "
+            f"landmarks were in view most of the time, and the estimate is {error[-1]:.2f} m off: the readings do "
+            "not keep the cloud narrow. Print the spread and the number of distinct particles just before and just "
+            "after each resampling")
     if spread < 0.005 or distinct < 50:
         raise AssertionError(
-            f"the cloud has collapsed to {distinct} distinct poses, {spread * 1000:.1f} mm across, and the estimate is "
-            f"{error[-1]:.2f} m off: resampling copies particles, and only the motion noise of the predict step can "
-            "spread the copies apart again. Does every particle get its own draw of the noise?")
+            f"the cloud has collapsed to {distinct} distinct poses, {spread * 1000:.1f} mm across, and the estimate "
+            f"is {error[-1]:.2f} m off. Print the number of distinct particles, len(np.unique(particles, axis=0)), "
+            "after each predict")
     assert error[-100:].mean() < 0.1, (
         f"over the last 10 s the estimate is {error[-100:].mean():.2f} m off on average; a working filter stays within "
         "a few centimetres here")
+    sharp = [[(4, range_bearing(X[1], LANDMARKS[4]))]]                  # one step, one reading sharp enough to resample
+    out = fn(particles, U[:1], sharp, LANDMARKS, dt, np.array([0.2, 0.2]), np.diag([0.01, 0.003]) ** 2,
+             np.random.default_rng(2))
+    assert np.allclose(np.asarray(out[2], dtype=float), 1.0 / 1000), (
+        "one step with a reading sharp enough to force a resampling: the weights after it must all be 1/N. A copy "
+        "made by resampling stands for the weight it was drawn with; keeping its old weight too counts the reading "
+        "twice")
 """,
-    [r"""Delete the first line and run the tests: the first message describes the cloud. Print, after the resampling
-line, whether `particles` has changed (`np.unique(particles, axis=0)` counts distinct poses: after a resampling
-there should be far fewer than N).""",
+    [r"""Delete the first line and run the tests: the first message describes the cloud. Print, before and after the
+resampling line, the number of distinct poses, `len(np.unique(particles, axis=0))`: after a resampling there should
+be far fewer than N. Are the particles actually replaced by the resampled set?""",
      r"""Bug 1: `systematic_resample` returns a new array and the code throws it away, so the weights are reset to
 $1/N$ without the particles being replaced: every resampling forgets what the measurements said. Bug 2 shows once
-that is fixed: `rng.normal(0.0, motion_noise)` draws **one** noise for the whole cloud, so the copies made by
-resampling move together for ever.""",
+that is fixed, as a cloud that collapses: does every particle get its own draw of the noise?
+`rng.normal(0.0, motion_noise)` draws **one** noise for the whole cloud, so the copies made by resampling move
+together for ever.""",
      r"""`particles = systematic_resample(particles, weights, rng)`, and
 `u_noisy = u + rng.normal(0.0, motion_noise, size=(N, 2))` (one row of noise per particle; `unicycle_step` is
 batched over the rows)."""],
@@ -468,250 +627,212 @@ def run_particle_filter(particles, U, Z, landmarks, dt, motion_noise, R, rng):
     return np.array(estimates), particles, weights
 """, "run_particle_filter")
 
-# ------------------------------------------------------------------------------------------------------ P11.5
-CELLS += practice_cells("P11.5", "Sigma points instead of a tangent", 3, "implement",
-    r"""
-11.5 showed the EKF's banana: pushed through a curved model, a Gaussian's mean and covariance cannot be read off
-a tangent. "On a real robot" mentioned the alternative, the **unscented transform**: push a handful of carefully
-chosen points through the true function and measure the mean and covariance of what comes out. For a belief
-$\mathcal N(\mu, P)$ in $n$ dimensions and a parameter $\kappa$ (with $n + \kappa > 0$), the $2n + 1$ **sigma
-points** are
-
-$$\mathcal X_0 = \mu, \qquad \mathcal X_{\pm i} = \mu \pm \text{(column } i \text{ of } L), \qquad L L^\top = (n + \kappa)\,P,$$
-
-with weights $W_0 = \kappa / (n + \kappa)$ and $W_{\pm i} = 1 / (2(n + \kappa))$. Push each through $f$, then the
-weighted mean of the outputs is the estimate of the mean, and their weighted spread about it the covariance.
-Write `unscented_transform(f, mu, P, kappa)`.
-
-* **Receives** `f`, a function from a vector of length $n$ to a vector of length $m$ (call it once per sigma
-  point); `mu` (length $n$); `P` ($n \times n$, symmetric positive definite); and `kappa`.
-* **Returns** `(mean, cov)`, of lengths $m$ and $m \times m$.
-
-The tests check that it is exact for linear functions, that it gets the mean and variance of $x^2$ right, and that
-on the banana it lands where the robots really are.
-""",
-    r"""
-def unscented_transform(f, mu, P, kappa):
-    mu, P = np.asarray(mu, dtype=float), np.asarray(P, dtype=float)
-    # YOUR CODE HERE: return (mean, cov)
-    raise NotImplementedError
-""",
-    r"""
-def _tests(fn):
-    def run(f, mu, P, kappa):
-        out = fn(f, np.array(mu, dtype=float), np.array(P, dtype=float), kappa)
-        assert out is not None and len(out) == 2, "return a pair (mean, cov)"
-        mean, cov = np.atleast_1d(np.asarray(out[0], dtype=float)), np.atleast_2d(np.asarray(out[1], dtype=float))
-        return mean, cov
-
-    rng = np.random.default_rng(0)
-    A, b = rng.normal(size=(2, 3)), np.array([0.5, -1.0])
-    L0 = rng.normal(size=(3, 3)); P = L0 @ L0.T + 0.2 * np.eye(3)            # strongly correlated
-    mu = np.array([1.0, -2.0, 0.5])
-    mean, cov = run(lambda x: A @ x + b, mu, P, 1.0)
-    assert mean.shape == (2,) and cov.shape == (2, 2), f"f has 2 outputs: mean (2,) and cov (2, 2), got {mean.shape}, {cov.shape}"
-    if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(cov))):
-        raise AssertionError("the result is not finite. np.sqrt(P) takes the square root of each entry, and P has "
-                             "negative entries; the sigma points need a matrix square root L with "
-                             "L Lᵀ = (n + kappa) P: np.linalg.cholesky")
-    if not np.allclose(mean, A @ mu + b):
-        raise AssertionError(f"for a linear f the mean must be f(mu) = {(A @ mu + b).round(4)}, got {mean.round(4)}. Do "
-                             "the 2n + 1 weights sum to 1?")
-    if np.allclose(cov, A @ (np.sqrt(np.abs(P)) @ np.sqrt(np.abs(P)).T) @ A.T, atol=1e-6) or not np.all(np.isfinite(cov)):
-        raise AssertionError("the sigma points were built with np.sqrt(P), the square root of each entry. They need a "
-                             "matrix square root L with L Lᵀ = (n + kappa) P: np.linalg.cholesky")
-    Lc = np.linalg.cholesky(4 * P)
-    if np.allclose(cov, A @ (Lc.T @ Lc) @ A.T / 4, atol=1e-6):
-        raise AssertionError("the sigma points are the rows of the Cholesky factor; they must be its columns "
-                             "(L Lᵀ = (n + kappa) P is a sum over the columns of L)")
-    if np.allclose(cov, A @ P @ A.T / 4, atol=1e-6):
-        raise AssertionError("the covariance comes out (n + kappa) = 4 times too small: the sigma points sit at "
-                             "mu ± the columns of L with L Lᵀ = (n + kappa) P, not of the Cholesky factor of P")
-    assert np.allclose(cov, A @ P @ A.T), f"for a linear f the covariance must be A P Aᵀ =\n{(A @ P @ A.T).round(4)}\ngot\n{cov.round(4)}"
-    for kappa in (0.5, 2.0):
-        mean, cov = run(lambda x: A @ x + b, mu, P, kappa)
-        assert np.allclose(mean, A @ mu + b) and np.allclose(cov, A @ P @ A.T), f"kappa = {kappa}: a linear f must come out exact"
-    mean, cov = run(lambda x: x ** 2, [1.5], [[0.4]], 2.0)                    # x ~ N(1.5, 0.4), f(x) = x²
-    assert np.isclose(mean[0], 1.5 ** 2 + 0.4), (
-        f"the mean of x² for x ~ N(1.5, 0.4) is mu² + sigma² = 2.65, got {mean[0]:.4f}"
-        + (" (that is f(mu), the EKF's answer)" if np.isclose(mean[0], 2.25) else ""))
-    assert np.isclose(cov[0, 0], 4 * 1.5 ** 2 * 0.4 + 2 * 0.4 ** 2), (
-        f"with n = 1 and kappa = 2 the variance of x² comes out exact too: 4 mu² sigma² + 2 sigma⁴ = 3.92, got {cov[0, 0]:.4f}")
-
-    def drive_straight(x):                                                    # 11.5's banana: 3 m ahead, unsure of the heading
-        for _ in range(30):
-            x = unicycle_step(x, np.array([1.0, 0.0]), 0.1)
-        return x[:2]
-    mu, P = np.zeros(3), np.diag([1e-4, 1e-4, 1.0])
-    mean, cov = run(drive_straight, mu, P, 0.0)
-    robots = np.random.default_rng(1).multivariate_normal(mu, P, size=20000)
-    ends = 3.0 * np.column_stack([np.cos(robots[:, 2]), np.sin(robots[:, 2])]) + robots[:, :2]
-    true_mean, ekf_mean = ends.mean(axis=0), drive_straight(mu)
-    assert np.linalg.norm(mean - true_mean) < 0.1 * np.linalg.norm(ekf_mean - true_mean), (
-        f"on the banana the true mean is {true_mean.round(2)} (the EKF says {ekf_mean.round(2)}); yours is {mean.round(2)}")
-    J = numeric_jacobian(drive_straight, mu)                                  # the EKF's covariance, J P Jᵀ
-    true_cov = np.cov(ends.T)
-    assert np.linalg.norm(cov - true_cov) < 0.5 * np.linalg.norm(J @ P @ J.T - true_cov), (
-        f"on the banana the covariance of where the robots end is\n{true_cov.round(2)}\n(the EKF says\n"
-        f"{(J @ P @ J.T).round(2)});\nyours is\n{cov.round(2)}")
-""",
-    [r"""The statement already gives the points and the weights. What is missing is a *matrix* square root, and a
-way to measure the mean and the spread of a weighted set of output vectors. NumPy has a square root for symmetric
-positive definite matrices; which one?""",
-     r"""`L = np.linalg.cholesky((n + kappa) * P)`; the points are `mu`, then `mu + L[:, i]` and `mu - L[:, i]` for
-each `i` (columns, not rows). Weights `kappa / (n + kappa)` for the first and `1 / (2 * (n + kappa))` for the
-others: they sum to 1.""",
-     r"""`Y = np.array([f(x) for x in points])` (shape $(2n + 1, m)$), `mean = W @ Y`, `D = Y - mean`,
-`cov = (W[:, None] * D).T @ D`."""],
-    r"""
-def unscented_transform(f, mu, P, kappa):
-    mu, P = np.asarray(mu, dtype=float), np.asarray(P, dtype=float)
-    n = len(mu)
-    L = np.linalg.cholesky((n + kappa) * P)                    # L Lᵀ = (n + kappa) P: the columns are the offsets
-    points = [mu] + [mu + L[:, i] for i in range(n)] + [mu - L[:, i] for i in range(n)]
-    W = np.r_[kappa / (n + kappa), np.full(2 * n, 1.0 / (2 * (n + kappa)))]
-    Y = np.array([np.atleast_1d(f(x)) for x in points])        # push every point through the true function
-    mean = W @ Y
-    D = Y - mean
-    return mean, (W[:, None] * D).T @ D                        # weighted spread of the outputs about their mean
-""", "unscented_transform")
-
 # ------------------------------------------------------------------------------------------------------ P11.6
-CELLS += practice_cells("P11.6", "Which landmark was that?", 3, "extend",
+CELLS += practice_cells("P11.6", "An unscented Kalman filter", 3, "implement",
     r"""
-In Part 11 every reading came labelled with its landmark's index. A real sensor says "something at 2.3 m, 40° to
-the left", and the filter has to decide which landmark that is, or that it is none of them (a person, a
-reflection). The standard answer reuses the innovation test of 11.5: try every landmark, and take the one with
-the **smallest squared Mahalanobis distance** of the innovation, $d^2 = y^\top S^{-1} y$, provided it is below
-the gate. Write `associate_and_update(mu, P, readings, landmarks, R, gate=9.21)`.
+11.5 showed the EKF's banana: pushed through a curved model, a Gaussian's mean and covariance cannot be read off a
+tangent, and the EKF ends up sure of the wrong thing. "On a real robot" named the filter that needs no Jacobians,
+the **unscented Kalman filter**. It describes a belief $\mathcal N(\mu, P)$ in $n$ dimensions by $2n + 1$
+**sigma points**,
 
-* **Receives** the belief `mu`, `P` (pose and covariance), a list of unlabelled `readings` (each a range-bearing
-  pair $z$), the `landmarks` (an `(L, 2)` array), the measurement covariance `R` and the `gate`.
-* For each reading **in order**: compute $d^2$ against every landmark with the current belief (the bearing of the
-  innovation wrapped); if the smallest is at most `gate`, update the belief with `ekf_update` for that landmark;
-  otherwise drop the reading. The next reading uses the updated belief.
-* **Returns** `(mu, P, matches)`: the final belief and, for every reading, the index of the landmark it was matched
-  to, or `-1` if it was dropped.
+$$\mathcal X_0 = \mu, \qquad \mathcal X_{\pm i} = \mu \pm \text{(column } i \text{ of } L), \qquad
+L L^\top = (n + \kappa)\,P,$$
 
-The tests include a case where the nearest landmark in plain distance is the wrong one, and a full run round the
-figure-eight with clutter mixed into the readings, where at least 97% of the real readings must find their landmark
-(at most 1% a wrong one), at most a tenth of the clutter may be accepted, and the position error must stay small.
+with weights $W_0 = \kappa / (n + \kappa)$ and $W_{\pm i} = 1 / (2(n + \kappa))$, pushes them through the true
+models, and measures from what comes out every quantity the Kalman filter needs: the predicted mean and covariance,
+the predicted measurement and its covariance ($S$, with $R$ added), and, in place of $P H^\top$, the
+**cross-covariance** between the state and the measurement. Write one step of it for Part 11's robot:
+`ukf_step(mu, P, u, readings, landmarks, dt, M, R, kappa)`.
+
+* **Receives** the belief `mu`, `P`; the command `u` $= (v, \omega)$, held for `dt`; the step's `readings`, a list
+  of `(landmark index, z)` pairs as `observe` returns them; the `landmarks`; `M`, the 2×2 covariance of the noise
+  on the command (as `ekf_predict` takes it); the measurement covariance `R`; and `kappa` ≥ 0.
+* **Predict**: the command's noise is uncertainty to push through `unicycle_step` too, so the sigma points are
+  those of the five numbers (pose, noise on $v$, noise on $\omega$), with mean $(\mu, 0, 0)$ and covariance
+  $\begin{pmatrix} P & 0 \\ 0 & M \end{pmatrix}$.
+* **Update** with each reading in turn, with fresh sigma points ($n = 3$) of the belief so far.
+* **Returns** `(mu, P)` after the step, the heading wrapped to $[-\pi, \pi)$.
+
+Headings and bearings are angles: where they straddle $\pm\pi$, their mean is not the mean of the numbers, and every
+difference of two of them must be wrapped. The tests put the heading and a bearing on that seam, compare with the
+EKF where the models are nearly linear and the two filters must agree, and end with 11.5's banana: 30 steps of
+0.1 m straight ahead with the heading uncertain by 0.5 rad, against 20,000 simulated robots. There the EKF's mean
+position is 35 cm from theirs and the NEES of its position averages about 1,500; yours must come within 5 cm of
+their mean, with that NEES under 50. (No filter that keeps one Gaussian brings it down to the honest 2 here: step
+after step, the curvature of the banana is lost.) `ekf_predict` and `ekf_update` are switched off while your
+function runs.
 """,
     r"""
-def associate_and_update(mu, P, readings, landmarks, R, gate=9.21):
-    # YOUR CODE HERE: return (mu, P, matches)
+def ukf_step(mu, P, u, readings, landmarks, dt, M, R, kappa):
+    mu, P = np.asarray(mu, dtype=float), np.asarray(P, dtype=float)
+    # YOUR CODE HERE: return (mu, P) after the predict and the updates
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
+    import r101.estimation as estimation
+    def refuse(*args, **kwargs):
+        raise AssertionError("ekf_predict and ekf_update are switched off while ukf_step runs: no Jacobians here")
+    space = getattr(fn, "__globals__", globals())                     # the namespace the function looks names up in
     R = np.diag([0.1, 0.03]) ** 2
-    def run(mu, P, readings, landmarks, gate=9.21):
-        out = fn(np.array(mu, dtype=float), np.array(P, dtype=float), [np.array(z, dtype=float) for z in readings],
-                 np.array(landmarks, dtype=float), R, gate)
-        assert out is not None and len(out) == 3, "return (mu, P, matches)"
-        mu, P, matches = np.asarray(out[0], dtype=float), np.asarray(out[1], dtype=float), [int(m) for m in out[2]]
-        assert mu.shape == (3,) and P.shape == (3, 3), "the belief keeps its shapes: mu (3,), P (3, 3)"
-        assert len(matches) == len(readings), "one match (a landmark index or -1) per reading"
-        return mu, P, matches
 
-    pose, P_small = np.array([5.0, 5.0, 0.3]), np.diag([1e-4, 1e-4, 1e-5])
-    mu, P, matches = run(pose, P_small, [], LANDMARKS)
-    assert matches == [] and np.allclose(mu, pose) and np.allclose(P, P_small), "no readings: no matches, the belief unchanged"
-    z = range_bearing(pose, LANDMARKS[2])
-    mu, P, matches = run(pose, P_small, [z], LANDMARKS)
-    assert matches == [2], f"a reading taken of landmark 2 from the believed pose must match landmark 2, got {matches}"
-    mu, P, matches = run(pose, P_small, [[1.0, 2.5]], LANDMARKS)
-    assert matches == [-1], f"a reading 1 m away at 143°, where no landmark is, must be dropped (-1), got {matches}"
-    assert np.allclose(mu, pose) and np.allclose(P, P_small), "a dropped reading must not change the belief"
-    # Metres against radians: the reading is 0.05 m (half a sigma) off landmark A's range and 0.04 rad (1.3 sigma)
-    # off landmark B's bearing. B is nearer in plain numbers; A is far more likely.
-    origin = np.array([0.0, 0.0, 0.0])
-    A, B = np.array([3.0, 0.0]), 3.05 * np.array([np.cos(0.04), np.sin(0.04)])
-    mu, P, matches = run(origin, P_small, [[3.05, 0.0]], [B, A])
-    if matches == [0]:
-        raise AssertionError("the reading was matched to the landmark nearest in plain distance, |z - h| over metres and "
-                             "radians together. Units of noise are what make an innovation small or large: compare "
-                             "d² = yᵀ S⁻¹ y")
-    assert matches == [1], f"the reading (3.05 m, 0 rad) fits landmark A = (3, 0) best, got {matches}"
-    # Behind the robot: the measured and the predicted bearing lie on opposite sides of the seam at ±pi.
-    behind = np.array([-3.0, -0.02])
-    z = range_bearing(np.array([0.0, 0.0, 0.03]), behind)
-    mu, P, matches = run(origin, np.diag([1e-4, 1e-4, 1e-3]), [z], [behind, [3.0, 3.0]])
-    if matches == [-1]:
-        raise AssertionError(f"a reading of the landmark straight behind the robot (bearing {z[1]:+.3f}, predicted "
-                             f"{range_bearing(origin, behind)[1]:+.3f}) was dropped: wrap the bearing of the innovation")
-    assert matches == [0], f"the landmark behind the robot must match, got {matches}"
-    # A belief unsure of its heading (0.3 rad): a reading 0.4 rad off the predicted bearing is unsurprising.
-    unsure = np.diag([1e-4, 1e-4, 0.09])
-    mu, P, matches = run(origin, unsure, [range_bearing(np.array([0.0, 0.0, -0.4]), [3.0, 0.0])], [[3.0, 0.0]])
-    if matches == [-1]:
-        raise AssertionError("a reading 0.4 rad off the predicted bearing was dropped, though the belief's heading is "
-                             "uncertain by 0.3 rad: S = H P Hᵀ + R includes the belief's own uncertainty, not only the "
-                             "sensor's")
-    assert matches == [0], f"the only landmark must match, got {matches}"
-    # The first reading moves the belief 1 m; only then is the second one unambiguous.
-    C, A2, B2 = [0.0, 3.0], [3.0, 0.5], [3.0, -0.5]
-    truth = np.array([0.0, -1.0, 0.0])
-    readings = [range_bearing(truth, C), range_bearing(truth, B2)]
-    mu, P, matches = run(origin, np.diag([1.0, 1.0, 1e-4]), readings, [C, A2, B2])
-    if matches == [0, 1]:
-        raise AssertionError("the second reading (of landmark 2) was matched to landmark 1, which is what it looks like "
-                             "from the belief before the first update. Update with each accepted reading, then score "
-                             "the next one with the new belief")
-    assert matches == [0, 2], f"expected matches [0, 2], got {matches}"
+    def run(mu, P, u, readings, landmarks, M, kappa):
+        saved = space.get("ekf_predict"), space.get("ekf_update"), estimation.ekf_predict, estimation.ekf_update
+        space["ekf_predict"] = space["ekf_update"] = estimation.ekf_predict = estimation.ekf_update = refuse
+        try:
+            out = fn(np.array(mu, dtype=float), np.array(P, dtype=float), np.array(u, dtype=float),
+                     [(i, np.array(z, dtype=float)) for i, z in readings], np.array(landmarks, dtype=float), 0.1,
+                     np.array(M, dtype=float), R.copy(), kappa)
+        finally:
+            space["ekf_predict"], space["ekf_update"], estimation.ekf_predict, estimation.ekf_update = saved
+        assert out is not None and len(out) == 2, "return (mu, P)"
+        mu, P = np.asarray(out[0], dtype=float), np.asarray(out[1], dtype=float)
+        assert mu.shape == (3,) and P.shape == (3, 3), f"mu (3,) and P (3, 3), got {mu.shape} and {P.shape}"
+        return mu, P
 
-    dt, steps, x0 = 0.1, 330, np.array([5.0, 5.0, 0.0])           # three circles of the figure-eight, with clutter
-    U, world = figure_eight(steps, dt), np.random.default_rng(4)
-    X = drive(x0, U, dt, np.array([0.1, 0.1]), world)
-    mu, P = x0.copy(), np.diag([0.01, 0.01, 0.01])
-    right = wrong = clutter_kept = clutter = total = 0
-    errors = []
-    for k in range(steps):
-        mu, P = ekf_predict(mu, P, U[k], dt, np.diag([0.1, 0.1]) ** 2)
-        seen = observe(X[k + 1], LANDMARKS, np.array([0.1, 0.03]), world, max_range=3.0)
-        readings, labels = [z for _, z in seen], [i for i, _ in seen]
-        if world.random() < 0.3:                                      # clutter: a reading of no landmark
-            readings.append(np.array([world.uniform(0.5, 3.0), world.uniform(-np.pi, np.pi)]))
-            labels.append(-1)
-        order = world.permutation(len(readings))                      # readings arrive in no particular order
-        mu, P, matches = run(mu, P, [readings[i] for i in order], LANDMARKS)
-        for i, m in zip(order, matches):
-            if labels[i] >= 0:
-                total += 1; right += m == labels[i]; wrong += m not in (labels[i], -1)
-            else:
-                clutter += 1; clutter_kept += m != -1
-        errors.append(np.linalg.norm(mu[:2] - X[k + 1, :2]))
-    assert wrong <= 0.01 * total, f"{wrong} of {total} real readings were matched to the wrong landmark"
-    assert right >= 0.97 * total, f"only {right} of {total} real readings were matched to their landmark"
-    assert clutter_kept <= 0.1 * clutter, f"{clutter_kept} of {clutter} clutter readings were accepted as landmarks"
-    assert np.mean(errors) < 0.15, f"the position error averages {np.mean(errors):.2f} m over the run; it should stay small"
+    close = lambda A, B, rel: np.abs(A - B).max() <= rel * np.abs(B).max()   # covariances, to their scale
+    still, tiny = [0.0, 0.0], np.diag([1e-12, 1e-12])                  # standing still, (almost) no command noise
+    P0 = np.array([[0.04, 0.01, 0.002], [0.01, 0.09, -0.003], [0.002, -0.003, 0.01]])
+    mu, P = run([1.0, 2.0, 0.5], P0, still, [], LANDMARKS, tiny, 1.0)
+    if not (np.all(np.isfinite(mu)) and np.all(np.isfinite(P))):
+        raise AssertionError("the result is not finite. np.sqrt(P) takes the square root of each entry, and P has "
+                             "negative entries; the sigma points need a matrix square root L with L Lᵀ = (n + kappa) "
+                             "P: np.linalg.cholesky")
+    L0 = np.linalg.cholesky(P0)
+    if np.allclose(P, L0.T @ L0, atol=1e-6):
+        raise AssertionError("standing still, the covariance came back as Lᵀ L: the sigma points are the rows of the "
+                             "Cholesky factor; they must be its columns (L Lᵀ is a sum over the columns of L)")
+    if np.allclose(P * 6, P0, atol=1e-6):
+        raise AssertionError("standing still, the covariance came back n + kappa = 6 times too small: the sigma points "
+                             "sit at mu ± the columns of L with L Lᵀ = (n + kappa) P, not of the Cholesky factor of P")
+    assert np.allclose(mu, [1.0, 2.0, 0.5], atol=1e-9) and np.allclose(P, P0, atol=1e-9), (
+        f"a robot standing still, with no readings, keeps its belief; got mu {mu.round(4)} and P\n{P.round(5)}\n"
+        "(do the 2n + 1 weights sum to 1, and is the covariance the weighted spread about the new mean?)")
+
+    seam = np.pi - 0.02                                                 # the heading just short of the seam
+    P1 = np.diag([0.01, 0.01, 0.09])
+    mu, P = run([1.0, 2.0, seam], P1, still, [], LANDMARKS, tiny, 1.0)
+    if abs(wrap_angle(mu[2] - seam)) > 0.1:
+        raise AssertionError(f"a heading of {seam:.3f} rad, uncertain by 0.3 rad, standing still: the mean heading "
+                             f"came out {mu[2]:.3f}. The sigma points' headings lie on both sides of ±pi, and the "
+                             "mean of the numbers is not their mean direction: average the unit vectors (cos, sin)")
+    if P[2, 2] > 1.0:
+        raise AssertionError(f"on the seam the heading's variance came out {P[2, 2]:.2f} rad²: a sigma point's heading "
+                             "minus the mean heading must be wrapped before it is squared")
+    assert abs(wrap_angle(mu[2] - seam)) < 1e-9 and np.allclose(P, P1, atol=1e-9), (
+        f"standing still on the seam the belief must not change; got mu {mu.round(4)} and P\n{P.round(5)}")
+
+    mu0, P2 = np.array([2.0, 3.0, 0.4]), np.diag([1e-4, 1e-4, 1e-4])
+    u, M = np.array([1.0, 0.5]), np.diag([0.02, 0.03]) ** 2
+    mu, P = run(mu0, P2, u, [], LANDMARKS, M, 1.0)                       # driving, nearly linear: the EKF agrees
+    mu_e, P_e = ekf_predict(mu0, P2, u, 0.1, M)
+    G, _ = unicycle_jacobians(mu0, u, 0.1)
+    if np.allclose(P, G @ P2 @ G.T, rtol=0.02):
+        raise AssertionError("the predicted covariance has no trace of the command's noise M: draw the sigma points "
+                             "of the five numbers (pose, noise on v and omega) and add each point's noise to u")
+    assert np.allclose(mu, mu_e, atol=1e-4) and close(P, P_e, 1e-3), (
+        f"one step of driving, nearly linear: the predict must agree with the EKF's, mu {mu_e.round(5)} and P\n"
+        f"{P_e.round(7)}\ngot mu {mu.round(5)} and P\n{P.round(7)}")
+
+    small = np.diag([4e-4, 4e-4, 1e-4])
+    for x, landmark, where in [([2.0, 3.0, 0.4], [5.0, 4.0], "ahead"),
+                               ([5.0, 5.0, 0.01], [2.0, 5.02], "straight behind")]:
+        x, landmark = np.array(x), np.array(landmark)
+        z = range_bearing(x + [0.01, -0.015, 0.008], landmark) + [0.02, -0.01]
+        z[1] = wrap_angle(z[1])
+        mu, P = run(x, small, still, [(0, z)], [landmark], tiny, 1.0)
+        mu_e, P_e = ekf_update(x, small, z, landmark, R)
+        if where == "straight behind" and np.abs(wrap_angle(mu - mu_e)).max() > 1e-3:
+            raise AssertionError(f"a landmark straight behind the robot (bearing {z[1]:+.3f}): the update moved the "
+                                 f"belief to {mu.round(3)}, the EKF to {mu_e.round(3)}. The sigma points' predicted "
+                                 "bearings lie on both sides of ±pi: their mean is a mean direction, and both the "
+                                 "innovation and each point's bearing residual must be wrapped")
+        assert np.abs(wrap_angle(mu - mu_e)).max() < 1e-4 and close(P, P_e, 1e-3), (
+            f"one reading of a landmark {where}, nearly linear: the update must agree with the EKF's, mu "
+            f"{mu_e.round(5)} and P\n{P_e.round(7)}\ngot mu {mu.round(5)} and P\n{P.round(7)}"
+            + ("\n(Is the gain the cross-covariance times S⁻¹, and P reduced by K S Kᵀ?)" if not np.allclose(mu, x) else
+               "\n(The belief did not move: is the reading used at all?)"))
+
+    x, P3 = np.array([4.0, 4.0, -2.9]), np.diag([0.01, 0.01, 0.004])     # two readings, one after the other
+    truth = x + [0.05, -0.04, 0.03]
+    readings = [(0, wrap_angle(range_bearing(truth, LANDMARKS[0]) + [0.03, 0.01])),
+                (3, range_bearing(truth, LANDMARKS[3]))]
+    mu, P = run(x, P3, still, readings, LANDMARKS, tiny, 1.0)
+    mu_e, P_e = x, P3
+    for i, z in readings:
+        mu_e, P_e = ekf_update(mu_e, P_e, z, LANDMARKS[i], R)
+    assert np.abs(wrap_angle(mu - mu_e)).max() < 3e-3 and close(P, P_e, 5e-3), (
+        f"two readings in one step: expected about mu {mu_e.round(4)} (the EKF's), got {mu.round(4)}. Update with "
+        "each reading in turn, with fresh sigma points of the belief after the previous one")
+
+    # 11.5's banana: 3 m straight ahead, the heading uncertain by 0.5 rad, against 20,000 simulated robots.
+    mu_u, P_u = np.zeros(3), np.diag([1e-4, 1e-4, 0.25])
+    M, go = np.diag([0.02, 0.02]) ** 2, np.array([1.0, 0.0])
+    for _ in range(30):
+        mu_u, P_u = run(mu_u, P_u, go, [], LANDMARKS, M, 0.0)
+    mu_e, P_e = np.zeros(3), np.diag([1e-4, 1e-4, 0.25])
+    for _ in range(30):
+        mu_e, P_e = ekf_predict(mu_e, P_e, go, 0.1, M)
+    rng = np.random.default_rng(1)
+    robots = rng.multivariate_normal(np.zeros(3), np.diag([1e-4, 1e-4, 0.25]), size=20000)
+    for _ in range(30):
+        robots = unicycle_step(robots, go + rng.normal(0.0, [0.02, 0.02], (20000, 2)), 0.1)
+    def nees_mean(m, C):                                               # over the positions (x, y)
+        e = robots[:, :2] - m[:2]
+        return float(np.mean(np.einsum("ni,ij,nj->n", e, np.linalg.inv(C[:2, :2]), e)))
+    where, ours, theirs = robots[:, :2].mean(axis=0), nees_mean(mu_u, P_u), nees_mean(mu_e, P_e)
+    assert np.linalg.norm(mu_u[:2] - where) < 0.05, (
+        f"the banana: the robots end on average at {where.round(3)}; your belief's mean is {mu_u[:2].round(3)}, the "
+        f"EKF's {mu_e[:2].round(3)}. The predicted mean is the weighted mean of the sigma points after the motion, "
+        "not the motion of the mean")
+    assert ours < 50, (
+        f"the banana: the NEES of your belief's position averages {ours:.1f} over 20,000 robots (the EKF's: "
+        f"{theirs:.0f}; under 50 is expected): the predicted covariance is too small somewhere. Is it the weighted "
+        "spread of the moved sigma points about the new mean?")
 """,
-    [r"""Everything $d^2$ needs is something `ekf_update` computes before it moves the estimate. Which of its lines,
-for one reading and one candidate landmark?""",
-     r"""For one reading and one landmark: the predicted measurement `range_bearing(mu, landmark)`, the innovation
-(bearing wrapped), the Jacobian `range_bearing_jacobian(mu, landmark)` and $S = H P H^\top + R$. Score every
-landmark, keep the best.""",
-     r"""Loop over the readings; inside, `d2 = [y @ np.linalg.solve(S, y) for each landmark]`, `j = argmin(d2)`; if
-`d2[j] <= gate`: `mu, P = ekf_update(mu, P, z, landmarks[j], R)` and record `j`, else record `-1`. The next
-reading is scored with the updated `mu` and `P`. (A plain `np.linalg.norm(z - range_bearing(mu, landmark))`
-would add metres to radians.)"""],
+    [r"""Write it as two uses of one small tool: from a mean and a covariance, the sigma points and their weights;
+from points pushed through a model, their weighted mean and the weighted spread about it. The predict uses it on the
+motion, each update on the measurement; the angles need care in the second half of the tool.""",
+     r"""Predict: `X` = sigma points of $(\mu, 0, 0)$ and the 5×5 block covariance; `Y = unicycle_step(X[:, :3], u +
+X[:, 3:], dt)`; the new mean is the weighted mean of `Y` with the heading averaged as a direction, `atan2(W @ sin, W @
+cos)`; the new $P = \sum_i W_i\, d_i d_i^\top$ with $d_i = Y_i - \mu$, its heading entry wrapped. Update: points `X` of
+the belief, `Z` their predicted readings, $\hat z$ their weighted mean (bearing as a direction); with the wrapped
+residuals $d^x_i$ and $d^z_i$: $S = \sum W_i d^z_i d^{z\top}_i + R$ and $C = \sum W_i d^x_i d^{z\top}_i$.""",
+     r"""Then $K = C S^{-1}$, $\mu \leftarrow \mu + K\,\mathrm{wrap}(z - \hat z)$ (wrap the bearing of the innovation),
+$P \leftarrow P - K S K^\top$, and wrap $\mu$'s heading. Sigma points as rows:
+`L = np.linalg.cholesky((n + kappa) * C)`, `np.vstack([m, m + L.T, m - L.T])`; weights
+`np.r_[kappa / (n + kappa), np.full(2 * n, 0.5 / (n + kappa))]`."""],
     r"""
-def associate_and_update(mu, P, readings, landmarks, R, gate=9.21):
-    mu, P = np.array(mu, dtype=float), np.array(P, dtype=float)
-    matches = []
-    for z in readings:
-        d2 = []
-        for landmark in landmarks:                             # score this reading against every landmark
-            y = z - range_bearing(mu, landmark)
-            y[1] = wrap_angle(y[1])                            # bearings near ±pi: compare directions
-            H = range_bearing_jacobian(mu, landmark)
-            S = H @ P @ H.T + R
-            d2.append(y @ np.linalg.solve(S, y))               # squared Mahalanobis distance: noise units, not metres
-        j = int(np.argmin(d2))
-        if d2[j] <= gate:
-            mu, P = ekf_update(mu, P, z, landmarks[j], R)      # the next reading is scored with the new belief
-            matches.append(j)
-        else:
-            matches.append(-1)                                 # explained by no landmark: clutter
-    return mu, P, matches
-""", "associate_and_update")
+def ukf_step(mu, P, u, readings, landmarks, dt, M, R, kappa):
+    def sigma_points(m, C):                                    # 2n + 1 points (rows) and their weights
+        n = len(m)
+        L = np.linalg.cholesky((n + kappa) * C)                # L Lᵀ = (n + kappa) C: the offsets are its columns
+        return np.vstack([m, m + L.T, m - L.T]), np.r_[kappa / (n + kappa), np.full(2 * n, 0.5 / (n + kappa))]
+
+    def mean_and_spread(Y, W, angle):                          # column `angle` of Y holds an angle
+        m = W @ Y
+        m[angle] = np.arctan2(W @ np.sin(Y[:, angle]), W @ np.cos(Y[:, angle]))   # the mean direction
+        D = Y - m
+        D[:, angle] = wrap_angle(D[:, angle])                  # differences of angles, wrapped
+        return m, D
+
+    mu, P = np.asarray(mu, dtype=float), np.asarray(P, dtype=float)
+    X, W = sigma_points(np.r_[mu, 0.0, 0.0], np.block([[P, np.zeros((3, 2))], [np.zeros((2, 3)), M]]))
+    mu, D = mean_and_spread(unicycle_step(X[:, :3], u + X[:, 3:], dt), W, 2)   # the command's noise rides along
+    P = (W[:, None] * D).T @ D
+    for index, z in readings:                                  # one reading at a time, fresh points each time
+        X, W = sigma_points(mu, P)
+        z_hat, Dz = mean_and_spread(range_bearing(X, landmarks[index]), W, 1)
+        Dx = X - mu
+        Dx[:, 2] = wrap_angle(Dx[:, 2])
+        S = (W[:, None] * Dz).T @ Dz + R
+        C = (W[:, None] * Dx).T @ Dz                           # state against measurement: in place of P Hᵀ
+        K = C @ np.linalg.inv(S)
+        y = z - z_hat
+        y[1] = wrap_angle(y[1])
+        mu = mu + K @ y
+        mu[2] = wrap_angle(mu[2])
+        P = P - K @ S @ K.T
+        P = (P + P.T) / 2
+    return mu, P
+""", "ukf_step")

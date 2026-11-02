@@ -11,7 +11,7 @@ write, and more of it than the main notebook's exercises, and harder.
 | Part | Tasks | What they practise |
 |---|---|---|
 | 10. Motion planning | P10.1 to P10.6 | C-space of a round robot, cost-to-go maps, a broken RRT, narrow passages, lazy PRM, informed sampling |
-| 11. State estimation | P11.1 to P11.6 | fusing sensors, a Jacobian for an offset sensor, a broken Kalman filter and particle filter, the unscented transform, data association |
+| 11. State estimation | P11.1 to P11.6 | readings that share an error, a Jacobian for an offset sensor, a broken Kalman filter, data association, a broken particle filter, an unscented Kalman filter |
 | 12. SLAM | P12.1 to P12.6 | the sparsity of H, closed-form edge Jacobians, a broken ICP, chi-squared as a check, robust costs, point-to-line ICP |
 | 13. Perception | P13.1 to P13.6 | depth and range, a camera's height from the floor, a broken back-projection, surface normals, a robust box pose, a camera pose from points |
 | Mini-projects | M1.1 to M2.2 | a robot that localises among look-alike beacons and drives to a goal; a grasp chosen from a depth image |
@@ -35,11 +35,13 @@ write, and more of it than the main notebook's exercises, and harder.
   its key line explained. Hints and solutions are stored encoded, so nothing gives itself away by accident.
   Being stuck for ten minutes is part of the exercise; being stuck for an hour is what the hints are for.
 * **Every Part stands alone.** Run the four setup cells below, then any Part: each starts with a reminder of
-  what its main section taught and a cell of imports and helpers. The functions of the course package (`r101`) are
-  fair to use as tools wherever a task is not about them, and the statement says which ones are available.
+  what its main section taught and a cell of imports and helpers. The functions of the course package (`r101`)
+  are fair to use as tools wherever a task is not about them, and the statement says which ones are available (a
+  few tests switch off the one function that would do the task for you).
 
-To see every task solved, build the solutions variant:
-`python tools/notebook_builder/assemble.py 3 --practice --solutions --out 03_planning_and_estimation_practice.solutions.ipynb`.
+To see every task solved, build the solutions variant: `python tools/notebook_builder/assemble.py 3 --practice
+--solutions` writes `03_planning_and_estimation_practice.solutions.ipynb` beside this notebook (git ignores it) and
+leaves this one, your working copy, as it is.
 """)
 
 CELLS.append(code(r"""
@@ -50,21 +52,22 @@ print("ready: r101.geometry and r101.kinematics imported")
 
 CELLS.append(code(r"""
 # A synthetic depth camera, for Part 13 and the mini-projects: a floor and boxes, ray-cast for any camera.
-from r101.perception import camera_intrinsics
+from r101.geometry import make_T, rotx, rotz
+from r101.perception import camera_intrinsics, backproject
 
 LEVEL = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])    # camera axes in the world: forward = +x
 
 def camera_looking(position, yaw, pitch, roll=0.0):
-    '''T_world_cam (computer-vision axes) of a camera at `position` that looks horizontally along the world direction
-    `yaw` (rad, about z), then pitched down by `pitch` (about its own x axis) and rolled by `roll` (about its own
-    optical axis): R = Rz(yaw) LEVEL Rx(-pitch) Rz(roll).'''
+    '''T_world_cam (computer-vision axes) of a camera at `position` that looks horizontally along the world
+    direction `yaw` (rad, about z), then pitched down by `pitch` (about its own x axis) and rolled by `roll` (about
+    its own optical axis): R = Rz(yaw) LEVEL Rx(-pitch) Rz(roll).'''
     return make_T(rotz(yaw) @ LEVEL @ rotx(-pitch) @ rotz(roll), position)
 
 def render_depth_boxes(K, T_world_cam, width, height, boxes=(), floor_z=0.0):
-    '''Depth image (height, width), metres along the viewing axis, np.inf where nothing is hit: the plane z = floor_z
-    and boxes standing on it, each (cx, cy, yaw, lx, ly, lz): centre of its base, yaw about z, full sizes.'''
-    v, u = np.mgrid[0:height, 0:width] + 0.5                                  # pixel centres
-    rays = np.stack([(u - K[0, 2]) / K[0, 0], (v - K[1, 2]) / K[1, 1], np.ones_like(u)], axis=-1).reshape(-1, 3)
+    '''Depth image (height, width), metres along the viewing axis, np.inf where nothing is hit: the plane
+    z = floor_z and boxes standing on it, each (cx, cy, yaw, lx, ly, lz): centre of its base, yaw about z, full
+    sizes.'''
+    rays, _ = backproject(K, np.ones((height, width)))            # every pixel's ray, at depth 1, row by row
     d, o = rays @ T_world_cam[:3, :3].T, T_world_cam[:3, 3]        # a ray's camera z is 1: its parameter is the depth
     with np.errstate(divide="ignore", invalid="ignore"):
         depth = (floor_z - o[2]) / d[:, 2]
