@@ -172,7 +172,7 @@ def test_a_mistyped_task_id_is_named_with_the_way_to_write_it(three_hints, capsy
     assert f"no task {eid!r}: ids look like {written!r}" in out and "Run the" not in out and "nudge" not in out
 
 
-@pytest.mark.parametrize("eid", ["1.3", "P1", "hint 1", ""])
+@pytest.mark.parametrize("eid", ["4.2", "P1", "hint 1", ""])
 def test_a_string_that_is_no_task_id_at_all_gets_the_shape_of_one(three_hints, capsys, eid):
     Q.hint(eid)
     out = capsys.readouterr().out
@@ -188,10 +188,98 @@ def test_a_numpy_integer_level_is_a_level(three_hints, capsys):
     assert "1 to 3" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("eid", [["e1"], {"e1": 1}])
-def test_solution_of_an_unhashable_id_never_raises(capsys, eid):
+# ------------------------------------------------------------------- solution: the same handling of ids as hint
+@pytest.fixture
+def practice_solutions():
+    for tid in ("P1.3", "M2.1"):
+        Q.register_exercise(tid, _b64(f"the solution of {tid}"))
+
+
+@pytest.fixture
+def main_solutions():
+    for tid in ("4.1", "4.2"):
+        Q.register_exercise(tid, _b64(f"the solution of {tid}"))
+
+
+def test_solution_prints_the_solution_of_a_registered_id(practice_solutions, main_solutions, capsys):
+    Q.solution("M2.1")
+    assert capsys.readouterr().out.strip() == "the solution of M2.1"
+    Q.solution("4.2")
+    assert capsys.readouterr().out.strip() == "the solution of 4.2"
+
+
+@pytest.mark.parametrize("eid", [["P1.3"], ("P1.3",), {"P1.3": 1}, 13, 1.3, b"P1.3", None])
+def test_solution_of_an_id_that_is_not_a_string_never_raises_and_shows_how_to_write_one(practice_solutions, capsys,
+                                                                                          eid):
     Q.solution(eid)
-    assert "Run the" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "solution('M2.1')" in out and "a task id in quotes" in out
+    assert "Run the" not in out and "the solution of" not in out
+
+
+def test_solution_without_an_id_says_how_to_call_it_in_the_words_of_the_notebook(main_solutions, capsys):
+    Q.solution()
+    out = capsys.readouterr().out
+    assert out.startswith("solution() needs an exercise id in quotes, such as solution('4.2')") and "Run the" not in out
+
+
+@pytest.mark.parametrize("eid, written", [("p1.3", "P1.3"), (" P1.3 ", "P1.3"), ("m2.1", "M2.1"), ("P1.3\n", "P1.3")])
+def test_a_mistyped_id_of_a_solution_is_named_with_the_way_to_write_it(practice_solutions, capsys, eid, written):
+    # Not "run the check cell above first", which misleads when the check cell ran and the id was mistyped.
+    Q.solution(eid)
+    out = capsys.readouterr().out
+    assert f"no task {eid!r}: ids look like {written!r}. Try solution({written!r})." in out
+    assert "Run the" not in out and "the solution of" not in out
+
+
+@pytest.mark.parametrize("eid, meant", [("1.3", "P1.3"), (" 2.1", "M2.1"), ("p1.3", "P1.3")])
+def test_an_id_without_its_letter_is_named_with_the_task_it_most_likely_means(practice_solutions, capsys, eid,
+                                                                              meant):
+    # In a practice notebook '1.3' is no exercise of a main notebook: the task of this session it can only mean.
+    Q.solution(eid)
+    out = capsys.readouterr().out
+    assert f"no task {eid!r}: ids look like {meant!r}. Try solution({meant!r})." in out and "Run the" not in out
+
+
+def test_a_hint_asked_for_without_the_letter_of_the_task_is_named_too(three_hints, capsys):
+    Q.hint("1.3")
+    out = capsys.readouterr().out
+    assert "no task '1.3': ids look like 'P1.3'. Try hint('P1.3')." in out and "nudge" not in out
+
+
+def test_a_mistyped_id_of_an_exercise_of_a_main_notebook_is_named_too(main_solutions, capsys):
+    Q.solution(" 4.2")
+    out = capsys.readouterr().out
+    assert "no exercise ' 4.2': ids look like '4.2'. Try solution('4.2')." in out and "Run the" not in out
+
+
+@pytest.mark.parametrize("eid", ["4.2", "P1", "solution", ""])
+def test_a_string_that_is_no_id_of_a_practice_task_gets_the_shape_of_one(practice_solutions, capsys, eid):
+    Q.solution(eid)
+    out = capsys.readouterr().out
+    assert f"no task {eid!r}" in out and "'P1.3'" in out and "'M1.2'" in out and "Run the" not in out
+    assert "Exercise 4.2" not in out                  # this session has run practice tasks only
+
+
+@pytest.mark.parametrize("eid", ["P1", "4", "ex 4.2"])
+def test_a_string_that_is_no_id_of_an_exercise_gets_the_shape_of_one(main_solutions, capsys, eid):
+    Q.solution(eid)
+    out = capsys.readouterr().out
+    assert f"no exercise {eid!r}: ids look like '4.2'" in out and "Run the" not in out
+
+
+@pytest.mark.parametrize("eid", ["P9.9", "M9.1"])
+def test_a_well_formed_id_not_registered_yet_asks_for_its_check_cell(practice_solutions, capsys, eid):
+    Q.solution(eid)
+    out = capsys.readouterr().out
+    assert out.startswith("Run the check cell above first:") and repr(eid) in out
+
+
+def test_after_a_kernel_restart_any_id_shape_is_named(capsys):
+    # No exercise is registered yet, so the notebook is unknown: both shapes of id are named.
+    Q.solution("foo")
+    out = capsys.readouterr().out
+    assert "'P1.3'" in out and "'4.2'" in out and "Run the" not in out
 
 
 # ------------------------------------------------------------------------------------------- builds_on (mini-projects)

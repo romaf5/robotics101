@@ -17,6 +17,7 @@ __all__ = ["register_quiz", "quiz", "answer", "score", "register_exercise", "che
 _QUIZ, _EX, _SCORE, _HINTS = {}, {}, {"correct": 0, "attempted": 0}, {}
 _CHECKED = {}               # task id -> the tests its check cell ran most recently in this session (for builds_on)
 _TASK_ID = re.compile(r"[PM]\d+\.\d+")       # P<part>.<k> for a Part's task, M<project>.<step> for a mini-project
+_EXERCISE_ID = re.compile(r"\d+\.\d+")       # <part>.<k> for an exercise of a main notebook
 
 
 def _dec(b64):
@@ -104,11 +105,56 @@ def check(eid, fn, tests):
         print(f"[{eid}] PASS - all tests passed.")
 
 
-def solution(eid):
-    """Print the reference solution."""
-    if _missing(eid, _EX, "exercise"):
-        return
-    print(_dec(_EX[eid]["sol"]))
+def solution(eid=None):
+    """Print the reference solution of exercise or task `eid`.  Bad input never raises: an id that is missing, not a
+    string, or not written like one is answered as hint() answers it."""
+    if _known(eid, _EX, "solution"):
+        print(_dec(_EX[eid]["sol"]))
+
+
+def _known(eid, table, call):
+    """True if `eid` is registered in `table`, the solutions (`call` 'solution') or the hints ('hint').  Otherwise
+    False, after saying what to type instead: how to call it when `eid` is not a string, the id it most likely means
+    when it is mistyped ('p1.3' for 'P1.3'), the shape of an id when it is none, and to run the check cell first
+    only when the id is well formed but not registered yet.  Never raises.  Hints exist for the practice tasks only;
+    solutions also for the exercises of the main notebooks ('4.2'), unless this session has run practice tasks only."""
+    if isinstance(eid, str) and eid in table:
+        return True
+    ids = [k for k in table if isinstance(k, str)]
+    practice = any(_TASK_ID.fullmatch(k) for k in ids)
+    main = any(_EXERCISE_ID.fullmatch(k) for k in ids)
+    exercises = call == "solution" and (main or not practice)        # may '4.2' be an id in this session?
+    is_id = lambda s: bool(_TASK_ID.fullmatch(s) or exercises and _EXERCISE_ID.fullmatch(s))
+    noun = lambda s: "exercise" if _EXERCISE_ID.fullmatch(s) else "task"
+    example = ids[-1] if ids else "P1.3"                             # the task registered last, if any
+    if not isinstance(eid, str):
+        kind = noun(example)
+        if eid is None:
+            print(f"{call}() needs {'an' if kind == 'exercise' else 'a'} {kind} id in quotes, such as "
+                  f"{call}({example!r}): the id is in the title of each {kind}.")
+        else:
+            print(f"{call} takes {'an' if kind == 'exercise' else 'a'} {kind} id in quotes, such as "
+                  f"{call}({example!r}); got {eid!r}.")
+        return False
+    written = eid.strip().upper()
+    meant = next((p + written for p in ("", "P", "M") if p + written in table), None)   # '2.5' for 'P2.5' too
+    if meant is None and written != eid and is_id(written):
+        meant = written
+    task_ids = "'P1.3' (task 3 of Part 1) or 'M1.2' (step 2 of mini-project 1)"
+    if meant is not None:
+        print(f"no {noun(meant)} {eid!r}: ids look like {meant!r}. Try {call}({meant!r}).")
+    elif is_id(eid):
+        known = (f"the hints of task {eid!r} are" if call == "hint" else f"the solution of {noun(eid)} {eid!r} is")
+        print(f"Run the check cell above first: {known} not known yet in this session (a kernel restart forgets "
+              f"every cell that ran before it).")
+    elif exercises and main and not practice:
+        print(f"no exercise {eid!r}: ids look like '4.2', as in the title of each exercise (Exercise 4.2).")
+    elif exercises:
+        print(f"no task {eid!r}: ids look like {task_ids} in a practice notebook, '4.2' (Exercise 4.2) in a main "
+              f"one, as in the title of each task.")
+    else:
+        print(f"no task {eid!r}: ids look like {task_ids}, as in the title of each task.")
+    return False
 
 
 def register_hints(eid, hints_b64):
@@ -124,19 +170,7 @@ def hint(eid=None, level=None):
     """Print the next hint of task `eid` (one more on each call), or hint number `level`.  Bad input never raises:
     an id that is missing, not a string, or not written like one ('p1.1' for 'P1.1'), and a level that is not a
     whole number from 1 to the number of hints are answered with what to type instead."""
-    if not isinstance(eid, str):
-        print(f"hint takes a task id in quotes, such as hint('P1.3'); got {eid!r}.")
-        return
-    if eid not in _HINTS:
-        written = eid.strip().upper()
-        if not _TASK_ID.fullmatch(eid) and _TASK_ID.fullmatch(written):
-            print(f"no task {eid!r}: ids look like {written!r}. Try hint({written!r}).")
-        elif not _TASK_ID.fullmatch(eid):
-            print(f"no task {eid!r}: ids look like 'P1.3' (task 3 of Part 1) or 'M1.2' (step 2 of mini-project 1), "
-                  f"as in the title of each task.")
-        else:
-            print(f"Run the check cell above first: the hints of task {eid!r} are not known yet in this session "
-                  f"(a kernel restart forgets every cell that ran before it).")
+    if not _known(eid, _HINTS, "hint"):
         return
     h = _HINTS[eid]
     n = len(h["hints"])
