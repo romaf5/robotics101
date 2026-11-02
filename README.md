@@ -91,6 +91,20 @@ status 1. Run it first whenever something looks wrong.
   reference solution. To build a whole notebook with every solution filled in, for example notebook 1:
   `python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb`. Build it in the
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
+* **Practice notebooks**: after a main notebook (or while you work through it), its companion
+  `0N_<name>_practice.ipynb` has coding tasks only, five or six per Part and harder than the main exercises, plus
+  two mini-projects that combine the Parts. So far there is one, `01_geometry_practice.ipynb`, for Parts 1 to 4.
+  Each task is marked ★ (warm-up) to ★★★ (hard), or ★★★★ for a step of a mini-project, and has a kind: implement,
+  debug (a broken function to fix), extend, derive and verify (a formula on paper, checked numerically), or
+  measure. Every Part opens with a reminder of what its main section taught and runs on its own after the two
+  setup cells. As in the main notebooks, you fill in the cell that raises `NotImplementedError` and run the check
+  cell under it; its tests are in plain sight and often name the mistake they caught.
+* **Hints and solutions in the practice notebooks**: under each check cell, a commented line `# hint('P1.3')`.
+  Uncomment it and run the cell for the first hint; run it again for the next one. There are two or three per
+  task, from a nudge to nearly the recipe, and `hint('P1.3', 2)` shows hint 2 again. After the last hint,
+  `solution('P1.3')` prints a reference solution with its key line explained. Hints and solutions are stored
+  encoded, so none of them can be read by accident. To see every task solved:
+  `python tools/notebook_builder/assemble.py 1 --practice --solutions --out 01_geometry_practice.solutions.ipynb`.
 * **A quick pass**: `R101_FAST=1 jupyter lab` shrinks every training loop so a notebook runs through in a few
   minutes; numbers that come from training then no longer match the text. In notebook 2 it also shortens the
   simulated runs and the sample counts (the Panda's runs, the MPPI and random-shooting loops), so lines such as
@@ -100,7 +114,8 @@ status 1. Run it first whenever something looks wrong.
 
 The committed `01_geometry.ipynb` already shows every output, figure and clip, so you can read before you run.
 Running it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slowest cells are the
-ones that render short video clips. Notebook 2 took 158 seconds on the same computer, while it was busy with
+ones that render short video clips. `01_geometry_practice.ipynb` takes a few seconds as committed (every task
+reports "not implemented yet"), and its solutions variant, with all 30 tasks solved and checked, 8 seconds. Notebook 2 took 158 seconds on the same computer, while it was busy with
 other work; about half of that time goes to rendering its clips, and the four slowest cells are the Panda's
 clips, drawn by MuJoCo's software renderer.
 
@@ -191,6 +206,19 @@ name, still in the repository folder so that the relative video paths of the les
 sections they skip). `run_nb.py` prints the number of cells that raised an error and exits with status 1 if
 there were any.
 
+The practice notebooks are generated the same way, from one file per Part (and one for the mini-projects) in
+`tools/notebook_builder/practice/nbN/`. Those files hold the hints and the solutions in plain text: do not read
+them before you have tried the tasks.
+
+```bash
+python tools/notebook_builder/assemble.py 1 --practice                          # 01_geometry_practice.ipynb, without outputs
+python tools/notebook_builder/assemble.py 1 --practice --solutions --out 01_geometry_practice.solutions.ipynb   # every task solved
+python tools/notebook_builder/run_nb.py 01_geometry_practice.ipynb 01_geometry_practice.ipynb   # execute it and keep the outputs
+```
+
+**`assemble.py 1 --practice` replaces `01_geometry_practice.ipynb`**, your working copy of the tasks, as
+`assemble.py 1` replaces `01_geometry.ipynb`; give `--out` another name to keep your solutions.
+
 The videos are Manim scenes in `tools/manim_scenes/` with a local text-to-speech voice. Rendering them needs the
 development packages (`pip install -r requirements-dev.txt`), LaTeX and a few system libraries; it has been set
 up on Linux only. `tools/manim_scenes/README.md` lists what to install and the commands; the final render of
@@ -209,10 +237,11 @@ python -m pytest -q tests -m "slow and not video"       # only the long tests, a
 ```
 
 The long tests execute every notebook in both variants in fast mode on the CPU and check that every exercise
-passes when the solutions are filled in (`tests/test_notebooks.py`); the others train or run the library code of
-later Parts (behaviour cloning, PPO, the world models, the pick-and-place expert). The tests marked `video`
-check the video pipeline and need `pip install -r requirements-dev.txt`; `python -m pytest -q tests`, with no
-`-m`, runs every test, those included.
+passes when the solutions are filled in (`tests/test_notebooks.py`); they run every practice notebook too, whose
+solutions variant must pass every task and whose learner variant must report every task not implemented. The
+other long tests train or run the library code of later Parts (behaviour cloning, PPO, the world models, the
+pick-and-place expert). The tests marked `video` check the video pipeline and need
+`pip install -r requirements-dev.txt`; `python -m pytest -q tests`, with no `-m`, runs every test, those included.
 
 ## The voice
 
@@ -234,11 +263,12 @@ The robot models in `assets/` are copied unmodified from Google DeepMind's MuJoC
 01_geometry.ipynb                  notebook 1, executed (notebooks 4 and 5 will sit beside these three)
 02_physics_and_control.ipynb       notebook 2, executed
 03_planning_and_estimation.ipynb   notebook 3, executed
+01_geometry_practice.ipynb         coding tasks for Parts 1 to 4, with hints (practice notebooks of 2 to 5 to follow)
 r101/                              the shared package the notebooks import (python -m r101.doctor is the environment check)
 assets/                            robot models (MJCF) with their licences
 checkpoints/                       small pre-trained weights
 videos/                            partNN.mp4 with .srt and .vtt captions
-tools/notebook_builder/            one section file per Part, assemble.py and run_nb.py
+tools/notebook_builder/            one section file per Part (practice/: the practice notebooks'), assemble.py and run_nb.py
 tools/manim_scenes/                the video scenes, the voice and the render tools
 tools/train/                       the scripts that write checkpoints/
 tests/                             pytest suite
