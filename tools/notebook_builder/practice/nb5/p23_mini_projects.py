@@ -29,8 +29,9 @@ torque on the horizontal pole is 9.8 N·m, so the motor cannot lift it straight 
 the cart-pole did. The state is $[\theta, \dot\theta]$ with $\theta = 0$ **upright** and $\pi$ hanging (as the
 cart-pole's pole); the action is the torque, `(1,)` in N·m; one step is 50 ms. `RealPendulum` below is the real
 robot: each call steps a batch of states and **counts** the states it stepped as real interactions, and a robot made
-with a budget refuses to go beyond it. A real robot does not come with its equations; your code may use the
-pendulum only through such a robot, and the tests switch the equations off while your functions run.
+with a budget refuses to go beyond it. A real robot does not come with its equations: your code may use the pendulum
+only by **calling** such a robot, never through its equations (the tests switch them off while your functions run)
+or the robot's insides.
 """))
 
 CELLS.append(code(r"""
@@ -49,23 +50,29 @@ def pendulum_dynamics(x, u):
 pendulum_F = discretize(pendulum_dynamics, PEND_DT)
 
 
-class RealPendulum:
-    '''The real robot: robot(X, U) steps states (..., 2) under torques (..., 1), clipped to the motor's limit, by 50 ms.
-    Every state stepped counts as one real interaction (robot.calls, and RealPendulum.total over every robot made);
-    with a budget, a call that would go beyond it raises RuntimeError.'''
-    total = 0
+def _real_pendulum(physics):                      # the robot's physics stay in here, out of reach
+    class RealPendulum:
+        '''The real robot: robot(X, U) steps states (..., 2) under torques (..., 1), clipped to the motor's limit, by
+        50 ms. Every state stepped counts as one real interaction (robot.calls, and RealPendulum.total over every
+        robot made); with a budget, a call that would go beyond it raises RuntimeError.'''
+        total = 0
+        __slots__ = ("calls", "budget")
 
-    def __init__(self, budget=None):
-        self.calls, self.budget, self._F = 0, budget, pendulum_F
+        def __init__(self, budget=None):
+            self.calls, self.budget = 0, budget
 
-    def __call__(self, x, u):
-        x = np.asarray(x, dtype=float)
-        n = int(np.prod(x.shape[:-1]))
-        if self.budget is not None and self.calls + n > self.budget:
-            raise RuntimeError(f"this robot's budget of {self.budget} real steps is spent")
-        self.calls += n
-        RealPendulum.total += n
-        return self._F(x, np.clip(np.asarray(u, dtype=float)[..., 0], -PEND_U_MAX, PEND_U_MAX))
+        def __call__(self, x, u):
+            x = np.asarray(x, dtype=float)
+            n = int(np.prod(x.shape[:-1]))
+            if self.budget is not None and self.calls + n > self.budget:
+                raise RuntimeError(f"this robot's budget of {self.budget} real steps is spent")
+            self.calls += n
+            RealPendulum.total += n
+            return physics(x, np.clip(np.asarray(u, dtype=float)[..., 0], -PEND_U_MAX, PEND_U_MAX))
+    return RealPendulum
+
+
+RealPendulum = _real_pendulum(discretize(pendulum_dynamics, PEND_DT))
 
 
 def pendulum_cost(X, U):
@@ -98,7 +105,7 @@ The tests give it 300 transitions of random torques from hanging (`pendulum_rand
 members' mean predicts 300 fresh transitions of the same kind with an error of the pole's speed below a tenth of its
 typical change in a step; that the members disagree at least 5 times more upright at rest (which random torques never
 reach) than hanging at rest; that the pendulum at $\theta = \pi + 0.2$ and at $-\pi + 0.2$, the same pole, gets the same
-predicted change; and that training takes under 10 seconds.
+predicted change; and that training takes under 15 seconds.
 """,
     r"""
 def fit_pendulum(data, seed):
@@ -114,7 +121,7 @@ def _tests(fn):
         step = fn({k: v.copy() for k, v in data.items()}, 0)
         seconds = time.perf_counter() - start
     assert step is not None and callable(step), "return the function step(X, U)"
-    assert seconds < 10, f"training took {seconds:.1f} s: keep it under 10 s (a smaller network, fewer steps)"
+    assert seconds < 15, f"training took {seconds:.1f} s: keep it under 15 s (a smaller network, fewer steps)"
     fresh = pendulum_random_data(RealPendulum(), 300, seed=2)
     got = step(fresh["x"], fresh["u"])
     assert got is not None, "step returns every member's next states"
@@ -132,9 +139,9 @@ def _tests(fn):
     a = np.array([[np.pi + 0.2, 0.5], [-np.pi + 0.2, 0.5]])
     seam = np.asarray(step(a, np.array([[1.0], [1.0]])), dtype=float) - a
     if np.allclose(np.abs(seam[:, 0, 0] - seam[:, 1, 0]), 2 * np.pi, atol=0.05):
-        raise AssertionError("for the pole at theta = pi + 0.2 and at -pi + 0.2, the same pole, your members predict the "
-                             "same next angle, a whole turn from one of them: predict the change of the state, and add "
-                             "it to the state")
+        raise AssertionError("for the pole at theta = pi + 0.2 and at -pi + 0.2, the same pole, your members predict "
+                             "the same next angle, a whole turn from one of them: predict the change of the state, and "
+                             "add it to the state")
     assert np.allclose(seam[:, 0], seam[:, 1], atol=1e-5), (
         "the pendulum at theta = pi + 0.2 and at -pi + 0.2 is the same pole, yet your members predict different "
         "changes: give the network the angle as a point on the circle (cos, sin), as featurize does")
@@ -200,13 +207,16 @@ that swings the pendulum up from hanging and holds it.
 
 The tests give you 600 real steps (30 seconds of the robot's life) and a seed; then they run your controller, fixed
 (it may plan, but it learns nothing more), from hanging for 10 seconds on a fresh robot, and ask that the pendulum is
-within 0.2 rad of upright in each of the last 3 seconds. The equations are switched off while `swing_up` runs, and
-another `RealPendulum` of your own would be found out: the tests count every real step any robot makes.
+within 0.2 rad of upright in each of the last 3 seconds. The robot is your only way to the pendulum: the equations are
+switched off while `swing_up` runs, the robot keeps its physics to itself, and another `RealPendulum` of your own
+would be found out, since the tests count every real step any robot makes. They also count your calls of
+`fit_pendulum` and the calls of the models it returns: learning must spend at least a third of the budget and fit at
+least twice (it learns while it acts), and the controller must decide through a model that `fit_pendulum` returned.
 
 How you explore, plan and learn is yours. Part 20's loop works: some random torques first, then episodes from
 hanging in which MPPI plans through the model (Part 9's `mppi` takes any batched step: the members' mean is one; the
-cost is `pendulum_cost`), refitting on all the data after each. The whole check, learning and test, must take under a
-minute.
+cost is `pendulum_cost`), refitting on all the data after each. The whole check, learning and test, must take under
+two minutes.
 """,
     r"""
 def swing_up(robot, budget, seed):
@@ -217,27 +227,50 @@ def swing_up(robot, budget, seed):
 def _tests(fn):
     import time
     builds_on("M1.1", globals().get("fit_pendulum"), fn)          # your fit_pendulum first: this step stands on it
+    learn, models = globals()["fit_pendulum"], []
+
+    def counted_fit(data, seed):                         # your fit_pendulum, with its calls and its models' counted
+        step, record = learn(data, seed), {"calls": 0}
+        models.append(record)
+
+        def counted_step(X, U):
+            record["calls"] += 1
+            return step(X, U)
+        return counted_step
+
     robot, before = RealPendulum(budget=600), RealPendulum.total
     start = time.perf_counter()
-    with switched_off(pendulum_dynamics, pendulum_F):
-        try:
-            act = fn(robot, 600, 0)
-        except NotImplementedError:
-            raise
-        except RuntimeError as error:
-            raise AssertionError(f"learning went beyond the budget: {error}. Count the real steps you spend "
-                                 "(robot.calls) and stop exploring before the budget runs out") from None
-    learned = time.perf_counter() - start
+    globals()["fit_pendulum"] = counted_fit
+    try:
+        with switched_off(pendulum_dynamics, pendulum_F):
+            act = fn(robot, 600, 3)
+    except NotImplementedError:
+        raise
+    except RuntimeError as error:
+        raise AssertionError(f"learning went beyond the budget: {error}. Count the real steps you spend "
+                             "(robot.calls) and stop exploring before the budget runs out") from None
+    except AttributeError as error:
+        raise AssertionError(f"{error}: the robot keeps its insides to itself; your code may only call it, "
+                             "robot(X, U)") from None
+    finally:
+        globals()["fit_pendulum"] = learn
     assert act is not None and callable(act), "return the controller act(x)"
     spent = RealPendulum.total - before
     assert spent <= 600, (f"{spent} real steps were taken while learning, by your robot and others: the budget is 600, "
                           "and a RealPendulum of your own is real steps too")
+    assert spent >= 200 and len(models) >= 2, (
+        f"learning spent {spent} real steps and called fit_pendulum {len(models)} time(s): learn while acting, "
+        "with at least a third of the budget (200 steps) and at least two fits, each on the data so far")
     judge, x, angles = RealPendulum(), np.array([np.pi, 0.0]), []
+    consulted = sum(record["calls"] for record in models)
     with switched_off(pendulum_dynamics, pendulum_F):
         for _ in range(200):                                       # 10 s from hanging, the controller fixed
             x = judge(x, np.asarray(act(x.copy()), dtype=float).reshape(1))
             angles.append(x[0])
     seconds = time.perf_counter() - start
+    assert sum(record["calls"] for record in models) > consulted, (
+        "while your controller ran, it never called a model that your fit_pendulum returned: it must decide through "
+        "what was learned (plan through the model, as MPPI does)")
     off = np.abs(wrap_angle(np.array(angles)))
     assert np.all(off[-60:] < 0.2), (
         f"from hanging, your controller's pendulum is within 0.2 rad of upright in {np.sum(off[-60:] < 0.2)} of the "
@@ -245,7 +278,8 @@ def _tests(fn):
         f"{'at ' + str(round(0.05 * np.argmax(off < 0.2), 2)) + ' s' if (off < 0.2).any() else 'never'}). Does the "
         "model know the states the swing-up goes through? Each planned episode adds data where the plan goes; refit "
         "on all of it before the next")
-    assert seconds < 60, f"learning and the 10-second test took {seconds:.0f} s: keep the whole check under a minute"
+    assert seconds < 120, (f"learning and the 10-second test took {seconds:.0f} s: keep the whole check under two "
+                           "minutes (fewer MPPI samples, a shorter horizon)")
 """,
     [r"""Three ingredients: data (start with random torques, a hundred steps or so), a model (`fit_pendulum` on all
 the data so far), and a planner through the model. Then alternate: an episode from hanging with the planner, the new
@@ -352,7 +386,8 @@ above, **as few as possible**.
 Two questions carry the whole task: what the capture point does during a step, with the ZMP fixed at one point
 (21.2), and where a foot should land when it cannot capture the robot by itself, so that the steps after it can. The
 tests simulate your plans under the rules, and compare the number of steps with the fewest that a search over
-footstep grids found (fewer, if you find a valid plan with fewer, is fine). Each call must take under 2 seconds.
+footstep grids found (fewer, if you find a valid plan with fewer, is fine). Each call must take under 5 seconds: a grid
+of 13 × 13 candidate places for each earlier foot is fine enough, and is quick.
 """,
     r"""
 def capture_steps(com, vel, stance, side, max_steps=3):
@@ -390,7 +425,7 @@ def _tests(fn):
         got = fn(com.copy(), vel.copy(), stance.copy(), "left")
         seconds = time.perf_counter() - start
         where = f"a push of {vel} m/s on the left foot"
-        assert seconds < 2.0, f"{where}: the plan took {seconds:.1f} s: at most 2 s per call"
+        assert seconds < 5.0, f"{where}: the plan took {seconds:.1f} s: at most 5 s per call"
         if fewest is None:
             if got is not None:
                 got = np.asarray(got, dtype=float).reshape(-1, 2)

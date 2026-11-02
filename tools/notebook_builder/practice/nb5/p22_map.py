@@ -95,7 +95,8 @@ def trials_needed(failure_rate, confidence):
 # ------------------------------------------------------------------------------------------------------ P22.2
 CELLS += practice_cells("P22.2", "Is 80 of 80 better than 72 of 80?", 2, "implement",
     r"""
-TinyVLA's flow head succeeded in 80 of 80 episodes on its training tasks and the token head in 72 of 80 (Part 19).
+TinyVLA's flow head succeeded in 80 of 80 episodes on its training tasks and the token head in 72 of 80 (Part 19, on
+the GPU the checkpoints were built on; 73 of 80 when Part 19 runs on a CPU).
 Is the flow head better, or could equally good policies produce that by chance? **Fisher's exact test** answers it.
 Suppose both policies had the same success rate. Given the total number of successes, $S$, every way of choosing which
 $S$ of the $n_A + n_B$ episodes succeeded is then equally likely, so the number of A's successes follows a
@@ -106,7 +107,8 @@ scores at least as many as it did.
 Write `one_sided_p(successes_a, trials_a, successes_b, trials_b)`, returning that probability.
 
 The tests go up to a thousand trials per policy, where a factorial no longer fits in a float, and compare with values
-worked out offline to 1e-12. SciPy is not a dependency of the course: compute it yourself.
+worked out offline to 1e-12. SciPy has this test in one call, so SciPy is switched off while your function runs:
+compute it yourself.
 """,
     r"""
 def one_sided_p(successes_a, trials_a, successes_b, trials_b):
@@ -120,7 +122,8 @@ def _tests(fn):
              ((990, 1000, 980, 1000), 0.048108195543206486)]                     # worked out offline
     for args, want in cases:
         try:
-            got = fn(*args)
+            with no_scipy():
+                got = fn(*args)
         except OverflowError as error:
             raise AssertionError(f"{args}: OverflowError ({error}). 2,000! has thousands of digits: Python's integers "
                                  "are exact at any size (math.comb), and floats overflow") from None
@@ -260,8 +263,9 @@ else: embeddings, positions, normalisations, softmax, activations, sums and the 
 the code in 19.5 actually computes (`embed`, `backbone` with and without its caches, `token_act`, `flow_act`), not
 what it could skip.
 
-The tests compare with counts made by running models of several shapes through a counter, and time 1,000 calls of
-your function: counting by running the model is not deriving.
+The tests compare with counts made by running models of several shapes through a counter. Counting by running the
+model is not deriving: `TinyVLA` is switched off while your function runs, and the tests time it on 200 different
+shapes.
 """,
     r"""
 def vla_multiply_adds(config, head, steps=10):
@@ -284,7 +288,8 @@ def _tests(fn):
                ("odd", "tokens", 10): 26149968}                                 # counted offline by running the models
     configs = dict(shipped=shipped, small=small, mid=mid, odd=odd)
     for (name, head, steps), want in counted.items():
-        got = fn(dict(configs[name]), head, steps)
+        with switched_off(TinyVLA):
+            got = fn(dict(configs[name]), head, steps)
         assert got is not None, "return the number of multiply-adds"
         assert isinstance(got, (int, np.integer)) and not isinstance(got, bool), (
             f"return an int, got {type(got).__name__}")
@@ -293,11 +298,15 @@ def _tests(fn):
             raise AssertionError(f"{where}: the number of Euler steps changes nothing in your count: each step runs "
                                  "the velocity network once")
         assert got == want, f"{where}: {want:,} multiply-adds, you count {got:,} ({got - want:+,})"
-    start = time.perf_counter()
-    for i in range(1000):
-        fn(dict(shipped), "tokens" if i % 2 else "flow", 10)
-    seconds = time.perf_counter() - start
-    assert seconds < 1.0, f"1,000 counts took {seconds:.2f} s: count with formulas, do not run the model"
+    shapes = [dict(image_size=16 * (2 + i % 3), patch=4 * (1 + i % 2), d_model=16 * (1 + i % 4), n_layers=1 + i % 3,
+                   n_heads=1, horizon=2 + i % 5, act_dim=1 + i % 4, max_text=4 + i % 5, n_bins=8 + i % 9)
+              for i in range(200)]                                              # 200 different models
+    with switched_off(TinyVLA):
+        start = time.perf_counter()
+        for i, config in enumerate(shapes):
+            fn(config, "tokens" if i % 2 else "flow", 1 + i)
+        seconds = time.perf_counter() - start
+    assert seconds < 0.5, f"200 counts took {seconds:.2f} s: count with formulas, do not run the model"
 """,
     [r"""Go through the code in order and write each piece's count as a formula of the config: the convolutional stem
 (how big is the image after each stride-2 convolution, padding 1?), the projector and the state layer, one transformer
@@ -379,25 +388,27 @@ controllers under 22.2's rules: `evaluate(controllers, system, starts, steps=250
 
 It returns `{name: the number of episodes held}`, where an episode is **held** when the pole is within 0.2 rad of
 upright in each of its last `last` states (whichever way round it got there: an angle is the same after a whole
-turn) and the cart is never past ±`rail` during the episode. The cell above gives two controllers to try it on,
-`map_balance` (LQR's balance) and `map_swing_up` (an energy swing-up that hands over to the balance), and the starts
-of 22.2 (`map_starts`). The harness's numbers are wrong. Run the tests, then find and fix every bug.
+turn) and the cart is never past ±`rail` during the episode. To be fast, the harness steps the robots of every
+controller together, as one batch, and keeps only the last `last` angles of each robot. The cell above gives two
+controllers to try it on, `map_balance` (LQR's balance) and `map_swing_up` (an energy swing-up that hands over to the
+balance), and the starts of 22.2 (`map_starts`). The harness's numbers are wrong. Run the tests, then find and fix
+every bug.
 """,
     r"""
 def evaluate(controllers, system, starts, steps=250, last=50, rail=2.4):
     raise NotImplementedError     # delete this line to start debugging the code below
-    held = {}
-    for name, make in controllers.items():
-        X = starts                                        # every controller starts from the same states
-        robots = [make() for _ in range(len(X))]          # one controller per robot
-        upright = np.zeros(len(X), dtype=int)             # how many steps in a row each pole has been upright
-        for t in range(steps):
-            u = np.array([decide(x, t) for decide, x in zip(robots, X)]).reshape(-1, 1)
-            X[:] = system(X, np.clip(u, -20.0, 20.0))
-            upright = np.where(np.abs(X[:, 1]) < 0.2, upright + 1, 0)
-        on_rail = np.abs(X[:, 0]) <= rail                 # the cart is still on the rail
-        held[name] = int(np.sum((upright >= last) & on_rail))
-    return held
+    names, n = list(controllers), len(starts)
+    X = np.tile(np.asarray(starts, dtype=float), (len(names), 1))      # every controller's robots, one batch
+    robots = [controllers[name]() for _ in range(n) for name in names]  # one controller per robot
+    recent = np.full((last, len(X)), np.inf)          # the poles' last `last` angles: a ring buffer
+    farthest = np.zeros(len(X))                       # how far the carts have gone from the centre
+    for t in range(steps):
+        u = np.array([decide(x, t) for decide, x in zip(robots, X)]).reshape(-1, 1)
+        X = system(X, np.clip(u, -20.0, 20.0))
+        recent[t % last] = X[:, 1] % (2 * np.pi)       # an angle is the same after a whole turn
+        farthest = np.maximum(farthest, np.abs(X[:, 0]).max())
+    held = np.all(np.abs(recent) < 0.2, axis=0) & (farthest <= rail)
+    return {name: int(held[i * n:(i + 1) * n].sum()) for i, name in enumerate(names)}
 """,
     r"""
 def _tests(fn):
@@ -439,29 +450,29 @@ def _tests(fn):
     assert tight == {"swing-up": 7}, (f"with a rail at 1.15 m the swing-up's cart stays on it in 7 of 20 episodes "
                                      f"(rail is an argument); got {tight}")
 """,
-    [r"""Take the symptoms one by one, and for each ask what the harness saw, not what the controller did. For the
-first: what were the states LQR's robots started from? Print `starts` before and after a call.""",
-     r"""`X = starts` does not copy: `X[:] = ...` then writes every new state into the caller's array, so the next
-controller starts where the previous one ended. Once that is fixed, look at the angles of the episodes the harness
-did not count: what are they, and are those poles upright? And when is the rail checked?""",
-     r"""Three lines: `X = np.array(starts, dtype=float)`; `np.abs(wrap_angle(X[:, 1])) < 0.2`; and a flag
-`off_rail |= np.abs(X[:, 0]) > rail` updated at every step, used as `~off_rail` at the end. An evaluation bug of this
-kind makes the second method in a comparison look as good as the first, or a method look better than it is:
+    [r"""Take the symptoms one by one, and for each ask what the harness saw, not what the controller did. LQR is
+counted right when it runs alone and wrong beside the swing-up: which controller drives the robot in row $j$ of the
+batch, and which controller's count does row $j$ go to?""",
+     r"""`X` holds controller 0's $n$ robots, then controller 1's; `robots` interleaves them (robot 0 of every
+controller, then robot 1 of every controller). Once they agree, print the angles in `recent` of an episode the harness
+did not count: is $-0.05$ upright, and what does `% (2 * np.pi)` make of it? And look at `farthest` after a run: one
+number per robot, or one for all?""",
+     r"""Three lines: `robots = [controllers[name]() for name in names for _ in range(n)]`; `recent[t % last] =
+wrap_angle(X[:, 1])`, an angle in $[-\pi, \pi)$; and `farthest = np.maximum(farthest, np.abs(X[:, 0]))`, robot by
+robot. An evaluation bug of this kind makes one method in a comparison look as good as another, or better than it is:
 check the harness on a case whose answer you know before trusting its table."""],
     r"""
 def evaluate(controllers, system, starts, steps=250, last=50, rail=2.4):
-    held = {}
-    for name, make in controllers.items():
-        X = np.array(starts, dtype=float)                  # a copy: the caller's starts must not move
-        robots = [make() for _ in range(len(X))]
-        upright = np.zeros(len(X), dtype=int)
-        off_rail = np.zeros(len(X), dtype=bool)
-        for t in range(steps):
-            u = np.array([decide(x, t) for decide, x in zip(robots, X)]).reshape(-1, 1)
-            X = system(X, np.clip(u, -20.0, 20.0))
-            # upright whichever way round: the angle wrapped, so 2 pi is upright too
-            upright = np.where(np.abs(wrap_angle(X[:, 1])) < 0.2, upright + 1, 0)
-            off_rail |= np.abs(X[:, 0]) > rail             # the rail ends the episode at any step, not just the last
-        held[name] = int(np.sum((upright >= last) & ~off_rail))
-    return held
+    names, n = list(controllers), len(starts)
+    X = np.tile(np.asarray(starts, dtype=float), (len(names), 1))      # controller 0's n robots, then controller 1's
+    robots = [controllers[name]() for name in names for _ in range(n)]  # in the same order as the rows of X
+    recent = np.full((last, len(X)), np.inf)
+    farthest = np.zeros(len(X))
+    for t in range(steps):
+        u = np.array([decide(x, t) for decide, x in zip(robots, X)]).reshape(-1, 1)
+        X = system(X, np.clip(u, -20.0, 20.0))
+        recent[t % last] = wrap_angle(X[:, 1])         # in [-pi, pi): upright is near 0 from either side
+        farthest = np.maximum(farthest, np.abs(X[:, 0]))   # robot by robot
+    held = np.all(np.abs(recent) < 0.2, axis=0) & (farthest <= rail)
+    return {name: int(held[i * n:(i + 1) * n].sum()) for i, name in enumerate(names)}
 """, "evaluate")

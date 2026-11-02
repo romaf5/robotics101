@@ -165,19 +165,18 @@ def _tests(fn):
         where = f"{n} bins, gain {k}"
         if moving != moves:
             raise AssertionError(
-                f"{where}: the hand {'never stops' if moves else 'comes to rest'}, you said the opposite. Is 0 the "
-                "centre of a bin? With an even number of bins, 0 is an edge, and the two centres beside it are ±w/2"
-                if n % 2 == 0 else
-                f"{where}: the hand comes to rest, you said it moves forever. With an odd number of bins the middle "
-                "bin is centred on 0: once the command falls inside it, the decoded move is exactly zero")
+                f"{where}: in the simulations the hand never stops: from every start, once it is near the target, it "
+                "moves at every step, back and forth across it; you said it comes to rest" if moves else
+                f"{where}: in the simulations the hand comes to rest: from every start its moves become exactly zero "
+                "after a while; you said it moves forever")
         if np.isclose(size, worst / 0.02):
             raise AssertionError(f"{where}: {size:.6f} is in action units; return metres (times the step)")
         if n % 2 == 0 and np.isclose(size, worst / k) and k != 1:
-            raise AssertionError(f"{where}: the chatter does not depend on the gain. Near the target the command is "
-                                 "inside one of the two middle bins whatever k is, and each decoded move is ±w/2")
+            raise AssertionError(f"{where}: your worst error grows as the gain shrinks; in the simulations with {n} "
+                                 f"bins it is {1000 * worst:.4f} mm at gain 1 and at gain {k} alike")
         if n % 2 == 1 and k != 1 and np.isclose(size, 0.02 / n):
-            raise AssertionError(f"{where}: {size * 1000:.3f} mm ignores the gain. The hand stops once k e / s is "
-                                 "inside the middle bin: a smaller gain lets a larger error look like zero")
+            raise AssertionError(f"{where}: your worst error is the same as at gain 1; in the simulations with {n} "
+                                 f"bins it is {1 / k:g} times larger at gain {k}: {1000 * worst:.4f} mm")
         assert np.isclose(size, worst, rtol=1e-6, atol=0.0), (
             f"{where}: the largest settled |error| is {1000 * worst:.4f} mm, you said {1000 * size:.4f} mm")
     got = fn(10, 0.5, 0.01)
@@ -453,22 +452,20 @@ def _tests(fn):
     for t in (0.3, 0.7, 0.95):
         got = np.asarray(fn(x, t, modes, weights), dtype=float)
         if np.allclose(got * (1 - t), want[t], atol=1e-9):
-            raise AssertionError(f"at t = {t} your velocity is 1 / (1 - t) times too large: divide by (1 - t) once")
+            raise AssertionError(f"at t = {t} your velocity is 1 / (1 - t) times too large (at t = 0 the two agree)")
         if np.allclose(got / (1 - t), want[t], atol=1e-9):
-            raise AssertionError(f"at t = {t} your velocity is (1 - t) times too small: write x_0 in terms of x_t and "
-                                 "x_1, then x_1 - x_0 = (x_1 - x_t) / (1 - t)")
+            raise AssertionError(f"at t = {t} your velocity is (1 - t) times too small (at t = 0 the two agree)")
         assert np.allclose(got, want[t], atol=1e-9), (
-            f"wrong at t = {t} (largest error {np.abs(got - np.asarray(want[t])).max():.2e}). Given x_t = x, how "
-            "likely is each mode? x_t is the mode scaled by t plus noise scaled by (1 - t): compare the spread you "
-            "used, and the point it is centred on, with that")
+            f"wrong at t = {t} (largest error {np.abs(got - np.asarray(want[t])).max():.2e}), right at t = 0, where "
+            "every mode is as likely as its weight: what is off is how far your modes' odds move with x when t > 0")
     far = np.array([[3.0, -3.0, 3.0], [-0.5, 0.35, 0.12]])
     got = np.asarray(fn(far, 0.999, modes, weights), dtype=float)
     assert np.all(np.isfinite(got)), (
         "at t = 0.999 the velocity is NaN or inf: every mode's likelihood underflows to 0, and 0 / 0 follows. Work "
         "with log-likelihoods and subtract the largest before taking exp (the softmax trick of P19.1)")
     assert np.allclose(got, [[-2200.0, 2800.0, -2500.0], [-100.0, 50.0, -20.0]], rtol=1e-9), (
-        "at t = 0.999 the velocity is wrong: the nearest mode takes all the weight, and the velocity is "
-        "(mode - x) / (1 - t)")
+        f"at t = 0.999 the velocities at {far[0]} and {far[1]} are (-2200, 2800, -2500) and (-100, 50, -20); you "
+        f"return {got[0].round(3)} and {got[1].round(3)}")
     big = np.random.default_rng(1).normal(size=(2000, 32))
     modes32, w6 = np.random.default_rng(2).uniform(-1, 1, size=(6, 32)), np.full(6, 1 / 6)
     start = time.perf_counter()
@@ -502,17 +499,19 @@ CELLS += practice_cells("P19.6", "Beam search over action tokens", 3, "extend",
     r"""
 The token head decodes greedily: the most likely bin, then the most likely next bin given that one, and so on. The
 chunk it ends with need not be the most likely chunk: a slightly less likely first token can open a much more likely
-rest. Language models search wider with a **beam**: keep the `beam` most likely partial chunks at every step instead
-of one. Write `beam_chunk(model, image, text, proprio, beam)` for TinyVLA's token head.
+rest. Language models search wider with a **beam**: after each token, keep the `beam` most likely partial sequences
+among those that extend the ones kept before (all of them while there are fewer), instead of one. Write
+`beam_chunk(model, image, text, proprio, beam)` for TinyVLA's token head.
 
 * **Receives** a TinyVLA with `head="tokens"`, one input (a batch of 1, as `model.act` takes it) and the beam width.
 * **Returns** `(chunk, log_prob)`: the chunk `(horizon, act_dim)` of bin centres (as `model.act` decodes them) of the
   most likely complete token sequence the search ends with, and that sequence's total log-probability (the sum over
   its tokens of the log-probability the model gave each one, given the input and the tokens before it).
 
-The search: start from the empty sequence; at each of the `model.n_actions` steps, extend every kept sequence by
-every bin, score each extension by its total log-probability, and keep the `beam` best of all of them (all, while
-there are fewer). `beam=1` is greedy decoding and must give `model.act`'s chunk.
+`beam=1` is greedy decoding and must give `model.act`'s chunk. And a beam must cost, per kept sequence, what greedy
+decoding costs: the tests count the tokens that pass through the transformer and allow the prefix once, then one new
+token for each kept sequence at each later step, $P + \text{beam}\,(N - 1)$ tokens in all ($P$ = `model.n_prefix`,
+$N$ = `model.n_actions`).
 
 The model's own pieces are yours to use (19.5 shows `embed`, `backbone` with its caches, `to_logits`,
 `action_words`, `action_position`, `kind`, `token_logits`). The tests build tiny token heads, where every sequence can
@@ -543,6 +542,27 @@ def _tests(fn):
         proprio = torch.from_numpy(r.normal(size=(1, 4))).float()
         return model.eval(), image, torch.from_numpy(tokenize("put the red cube in the yellow zone"))[None], proprio
 
+    def counted(model, *frame_and_beam):                # fn's answer, and the tokens its layers processed
+        seen = [0]
+
+        def count(module, args, kwargs):
+            x = args[0] if args else kwargs["x"]
+            seen[0] += x.shape[0] * x.shape[1]
+        handle = model.blocks[0].register_forward_pre_hook(count, with_kwargs=True)
+        try:
+            return fn(model, *frame_and_beam), seen[0]
+        finally:
+            handle.remove()
+
+    costs = []                                           # checked once every answer is right
+
+    def cost(model, beam, seen, where):
+        budget = model.n_prefix + beam * (model.n_actions - 1)
+        assert seen <= budget, (
+            f"{where}: your search sent {seen} tokens through the transformer; the prefix once ({model.n_prefix} "
+            f"tokens) and then one new token per kept sequence at each later step is at most {budget}. Keep the keys "
+            "and values of what the transformer has already read, and let every new sequence continue its parent's")
+
     centre = lambda seq: -1 + (np.asarray(seq) + 0.5) * 0.4                 # 5 bins over [-1, 1]
     expected = {5: {1: ((4, 2, 0, 3), -3.6457), 2: ((4, 2, 1, 1), -3.4951), 3: ((4, 2, 4, 2), -3.3893),
                     625: ((4, 2, 4, 2), -3.3893)},
@@ -550,7 +570,7 @@ def _tests(fn):
     for seed, by_beam in expected.items():
         model, image, text, proprio = tiny(seed)
         for beam, (seq, log_prob) in by_beam.items():
-            got = fn(model, image, text, proprio, beam)
+            got, seen = counted(model, image, text, proprio, beam)
             assert got is not None and len(got) == 2, "return the pair (chunk, log_prob)"
             chunk = np.asarray(got[0].detach() if torch.is_tensor(got[0]) else got[0], dtype=float)
             assert chunk.shape == (2, 2), f"the chunk is (horizon, act_dim) = (2, 2) here, got {chunk.shape}"
@@ -569,6 +589,7 @@ def _tests(fn):
                 f"chunk {chunk.reshape(-1).round(2)} with log-probability {value:.4f}. Is every extension scored by "
                 "the total log-probability of its whole sequence, and are the beam best kept among the extensions of "
                 "all kept sequences together?")
+            costs.append((model, beam, seen, where))
     model, image, text, proprio = tiny(5)
     every = torch.tensor(list(itertools.product(range(5), repeat=4)))
     with torch.no_grad():
@@ -583,7 +604,7 @@ def _tests(fn):
     frame = (image_tensor(obs["image"]), torch.from_numpy(tokenize(instruction(TASKS[2])))[None],
              torch.from_numpy(obs["state"][PROPRIO])[None])
     start = time.perf_counter()
-    got = fn(tokens, *frame, 4)
+    got, seen = counted(tokens, *frame, 4)
     seconds = time.perf_counter() - start
     chunk = np.asarray(got[0].detach() if torch.is_tensor(got[0]) else got[0], dtype=float)
     assert chunk.shape == (8, 4), f"the shipped token head's chunk is (8, 4), got {chunk.shape}"
@@ -591,6 +612,8 @@ def _tests(fn):
         f"on the shipped token head, beam 4 finds a chunk of log-probability -2.464 where greedy decoding gets -4.448; "
         f"you returned {float(got[1]):.3f}")
     assert seconds < 20, f"a beam of 4 over 32 tokens took {seconds:.0f} s: decode the kept sequences as one batch"
+    for args in costs + [(tokens, 4, seen, "the shipped token head, beam 4")]:
+        cost(*args)
 """,
     [r"""Keep, for each kept sequence, its tokens and its total log-probability. One step: compute the next token's
 log-probabilities for every kept sequence (log-softmax of the logits), add each sequence's total to its row, and pick

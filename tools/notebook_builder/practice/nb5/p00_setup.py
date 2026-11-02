@@ -12,7 +12,7 @@ it than the main notebook's exercises, and harder.
 |---|---|---|
 | 19. Vision-language-action models | P19.1 to P19.6 | reading a token's distribution, quantised commands in a loop, chunks as frequency tokens, which word moves the arm, the velocity a perfect flow head learns, beam search over action tokens |
 | 20. World models | P20.1 to P20.5 | a change across the angle's seam, what a latent knows, planning with every member's future, noise against ignorance, two logs that lie |
-| 21. Humanoids and whole-body control | P21.1 to P21.6 | the orbital energy, the ZMP with a foot on a step, the G1's push bound in every direction, walking planned backwards, forces in friction cones, a balance controller that cheats |
+| 21. Humanoids and whole-body control | P21.1 to P21.6 | the orbital energy, the ZMP with a foot on a step, the G1's push bound in every direction, walking planned backwards with a rolling foot, forces in friction cones, pushes that should fall |
 | 22. The map | P22.1 to P22.5 | how many trials, comparing two success rates, LQR's catch on a longer pole, the arithmetic of a TinyVLA decision, an evaluation that lied |
 | Mini-projects | M1.1 to M2.2 | a pendulum swung up through a model learned from a few hundred real steps; a humanoid pushed, stepping to a stop |
 
@@ -38,10 +38,12 @@ it than the main notebook's exercises, and harder.
   main section taught and a cell of imports. The functions of the course package (`r101`) are fair to use as
   tools wherever a task is not about them, and the statement says which ones are available. Where one function
   of the package would do the task for you, the tests switch it off while your function runs (they replace it, in
-  its module and under any name this notebook gave it, with one that refuses), and the statement says so.
+  its module and under any name this notebook gave it, with one that refuses), and the statement says so. In the
+  same way SciPy is switched off in the two tasks whose algorithm one SciPy call would replace.
 * **CPU only, seconds per task.** The tasks that train a network train small ones, with the seeds the statement
   gives, in seconds; the shipped checkpoints of notebook 5 (TinyVLA, the latent model) are loaded, never retrained.
-  Most check cells finish within a few seconds on a laptop, the one that learns while it acts (M1.2) within a minute.
+  Most check cells finish within a few seconds on a laptop; the one that learns while it acts (M1.2) takes about
+  half a minute, and its limit is two.
 
 To see every task solved, build the solutions variant: `python tools/notebook_builder/assemble.py 5 --practice
 --solutions` writes `05_the_frontier_practice.solutions.ipynb` beside this notebook (git ignores it) and leaves this
@@ -80,6 +82,58 @@ class switched_off:
     def __exit__(self, *exc):
         for where, name, f in self.saved:
             where[name] = f
+        return False
+
+
+class no_scipy:
+    '''`with no_scipy(): ...`: SciPy refuses while the block runs. An `import scipy...` fails, and every name this
+    notebook bound to SciPy (a module, a function, a distribution) refuses to be used. Two tasks whose whole point is
+    the algorithm (P21.5, P22.2) use it, and their statements say so.'''
+
+    def __init__(self):
+        self.names = sys._getframe(1).f_globals
+
+    @staticmethod
+    def _from_scipy(value):
+        try:
+            name = str(value.__name__ if isinstance(value, type(sys)) else
+                       getattr(value, "__module__", None) or type(value).__module__)
+        except Exception:
+            return False
+        return name == "scipy" or name.startswith("scipy.")
+
+    def __enter__(self):
+        message = ("SciPy is switched off while your function runs (the statement says so): write the algorithm "
+                   "yourself, with NumPy")
+
+        class Refused:
+            def __getattr__(self, name):
+                raise AssertionError(message)
+
+            def __call__(self, *args, **kwargs):
+                raise AssertionError(message)
+
+        self.modules = {name: module for name, module in sys.modules.items()
+                        if name == "scipy" or name.startswith("scipy.")}
+        for name in list(self.modules) + ["scipy"]:
+            sys.modules[name] = None                      # `import scipy...` now raises ImportError
+        self.saved = [(name, value) for name, value in list(self.names.items())
+                      if not name.startswith("__") and self._from_scipy(value)]
+        for name, _ in self.saved:
+            self.names[name] = Refused()
+        self.message = message
+        return self
+
+    def __exit__(self, kind, error, trace):
+        sys.modules.pop("scipy", None)
+        for name in list(sys.modules):
+            if name.startswith("scipy.") and sys.modules[name] is None:
+                del sys.modules[name]
+        sys.modules.update(self.modules)
+        for name, value in self.saved:
+            self.names[name] = value
+        if kind is not None and issubclass(kind, ImportError) and "scipy" in str(error):
+            raise AssertionError(self.message) from None
         return False
 
 

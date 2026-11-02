@@ -262,6 +262,16 @@ def _tests(fn):
         "the members of each sample's cost (np.std's default, dividing by E), added with weight beta?")
     got3 = np.asarray(fn(model, x0, plan.copy(), np.random.default_rng(5), 3.0, n_samples=64), dtype=float)
     assert np.allclose(got3[:, 0], want[3.0], atol=1e-5), "with beta = 3 the update is wrong"
+    other = np.asarray(fn(model, x0, plan.copy(), np.random.default_rng(5), 1.0, n_samples=64, sigma=2.5, lam=0.5,
+                          u_limit=2.0), dtype=float)
+    if np.allclose(other[:, 0], want[1.0], atol=1e-5):
+        raise AssertionError("with sigma = 2.5, lam = 0.5 and u_limit = 2 your update is the one for the default "
+                             "settings: sigma, lam and u_limit are arguments")
+    assert np.allclose(other[:, 0], [-1.5254222674, -1.3076554915, -1.177200927, -1.1509163906, -0.781903015,
+                                     -0.7729948607, -0.3302501089, 0.359161422, 0.7923334396, 1.145594635,
+                                     1.0741566392, 1.3064883979], atol=1e-5), (
+        "with sigma = 2.5, lam = 0.5 and u_limit = 2 the update differs from the one worked out offline: is each of "
+        "the three used as passed (the noise's scale, the weights' temperature, the clip)?")
     high = np.full((12, 1), 19.0)
     clipped = np.asarray(fn(model, x0, high, np.random.default_rng(5), 1.0, n_samples=64), dtype=float)
     assert np.all(clipped <= 20.0 + 1e-9), ("a plan near the limit: the update must average the clipped perturbations "
@@ -332,7 +342,7 @@ the pole's speed: the members' standard deviations, averaged, match the true noi
 at least 2.5 times larger where the pole lies sideways ($|\sin\theta| > 0.9$) than near upright or hanging
 ($|\sin\theta| < 0.2$) (the truth is 5.3 times); the members agree there (the spread of their means at most 0.35 of
 the noise); their average predicts the noise-free next state to within 0.3 of the noise; and away from the data (pole
-speeds of 9 to 12 rad/s) they disagree at least 1.5 times more than in the box. Training must take under 30 seconds.
+speeds of 9 to 12 rad/s) they disagree at least 1.5 times more than in the box. Training must take under 45 seconds.
 """,
     r"""
 def fit_probabilistic(data, seed):
@@ -347,7 +357,7 @@ def _tests(fn):
     predict = fn({k: v.copy() for k, v in data.items()}, 0)
     seconds = time.perf_counter() - start
     assert predict is not None and callable(predict), "return the function predict(x, u)"
-    assert seconds < 30, f"training took {seconds:.0f} s: keep it under 30 s (smaller networks or fewer steps)"
+    assert seconds < 45, f"training took {seconds:.0f} s: keep it under 45 s (smaller networks or fewer steps)"
     r = np.random.default_rng(7)
     x = r.uniform([-1.0, -np.pi, -2.0, -4.0], [1.0, np.pi, 2.0, 4.0], size=(3000, 4))
     u = r.uniform(-20.0, 20.0, size=(3000, 1))
@@ -453,7 +463,9 @@ programs. Here there are two:
   that force moves the robot over the step to the next tick's reading. The driver logs it when it receives it, a few
   milliseconds after the reading it was computed from.
 
-Between episodes the robot is reset (a second or more); and both loggers sometimes lose a row.
+Between episodes the robot is reset, which usually takes a second or more and sometimes no time at all (the clock
+runs on, and the next episode's first reading comes one tick after the last one). Both loggers sometimes lose a row,
+and the driver's log is written by two threads, so now and then two of its rows come out of time order.
 `make_transitions(states, commands, dt=0.02)` should turn the two logs into the transitions a model learns from:
 `{"x", "u", "x_next"}`, one row for every pair of readings one step `dt` apart in the same episode **whose force is
 known**, with that force; every such pair, and nothing else. The version below does not. Run the tests, read what they
@@ -479,13 +491,13 @@ def _tests(fn):
             x = np.array([0.0, np.pi, 0.0, 0.0]) + r.uniform(-0.05, 0.05, 4)
             for k in range(n + 1):
                 reads.append((clock, e, x))
+                u = r.uniform(-20.0, 20.0, size=1)                       # a force at every tick, the last one too
+                sent.append((clock + r.uniform(0.002, 0.005), u))        # received 2 to 5 ms after the reading
                 if k < n:
-                    u = r.uniform(-20.0, 20.0, size=1)
-                    sent.append((clock + r.uniform(0.002, 0.005), u))    # received 2 to 5 ms after the reading
                     steps.append((len(reads) - 1, len(sent) - 1))       # reading i, its command, reading i + 1
                     x = cartpole_step(x, u)
                 clock += 0.02
-            clock += 1.37                                                # the reset between episodes
+            clock += 1.37 if e != 1 else 0.0                             # the resets: 1.37 s, then an instant one
         keep_r = np.setdiff1d(np.arange(len(reads)), lost_readings)
         keep_c = np.setdiff1d(np.arange(len(sent)), lost_commands)
         order = np.arange(len(keep_c))
@@ -513,11 +525,27 @@ def _tests(fn):
             f"force u does not take x to x_next. A model fitted to them learns that the force does almost nothing: a "
             f"straight-line fit says each newton changes the cart's speed by {fit[4, 2]:+.4f} m/s in a step, where the "
             f"real cart-pole's change is about +0.0196 m/s per newton")
-    if not possible.all():
+    row = {tuple(state): i for i, state in enumerate(states["x"])}
+    logged = [row[tuple(a)] for a, b in zip(X, Xn) if tuple(a) in row and row[tuple(a)] + 1 < len(states["x"])
+              and np.array_equal(states["x"][row[tuple(a)] + 1], b)]           # pairs of readings next in the log
+    across = [i for i in logged if states["episode"][i] != states["episode"][i + 1]]
+    gaps = [i for i in logged if states["episode"][i] == states["episode"][i + 1]
+            and abs(states["t"][i + 1] - states["t"][i] - 0.02) > 0.01]
+    if gaps:
         raise AssertionError(
-            f"{(~possible).sum()} of your {len(X)} transitions are impossible: some force takes x to x_next in one "
-            "step, but not the one you paired with it. Look at those transitions, at the commands received around "
-            "their readings, and at what the driver's log says (and does not say) about them")
+            f"{len(gaps)} of your transitions pair two readings "
+            f"{1000 * (states['t'][gaps[0] + 1] - states['t'][gaps[0]]):.0f} ms apart, a reading between them lost: no "
+            "one step of 20 ms takes x to x_next")
+    if (~possible).sum() > len(across):
+        raise AssertionError(
+            f"{(~possible).sum() - len(across)} of your {len(X)} transitions are impossible: some force takes x to "
+            "x_next in one step, but not the one you paired with it. Look at those transitions, at the commands "
+            "received around their readings, and at what the driver's log says (and does not say) about them")
+    if across:
+        raise AssertionError(
+            f"{len(across)} of your transitions go from the last reading of an episode to the first reading of the "
+            "next: no force took the robot there, the reset did (that reset took no time, so the two readings are "
+            "one step apart)")
     assert len(X) == known, (f"the logs hold {known} pairs of readings one step apart in an episode whose force is "
                              f"known; your {len(X)} transitions are all real ones, but {known - len(X)} are missing")
     states, commands, known = make_logs(21, lost_readings=[3, 4, 100], lost_commands=[0, 54, 55, 56, 140])
