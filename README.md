@@ -115,9 +115,9 @@ it top to bottom took 47 seconds on 4 CPU threads of a desktop computer; the slo
 short video clips. `01_geometry_practice.ipynb` takes 5 seconds as committed (every task reports "not implemented yet"),
 and its solutions variant, with all 30 tasks solved and checked, about 10 seconds. Notebook 2 took 158 seconds on the
 same computer, while it was busy with other work; about half of that time goes to rendering its clips, and the four
-slowest cells are the Panda's clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 58 seconds on the
-CPU of the same computer (8 threads, at a load average of 6 to 18 from other work; 6 minutes 18 seconds at a load of 4
-to 6 when it was first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61
+slowest cells are the Panda's clips, drawn by MuJoCo's software renderer. Notebook 4 took 6 minutes 51 seconds on the
+CPU of the same computer (8 threads, at a load average of 6 to 9 from other work; 6 minutes 18 seconds at a load of 4 to
+6 when it was first committed); its slowest cells train policies live, the longest Part 15's randomised cart-pole (61
 and 68 seconds in those two runs). In fast mode (`R101_FAST=1`) it took 70 seconds. A laptop was not measured.
 
 Notebook 5 took 5 minutes 53 seconds on the CPU of the same computer (8 threads, at a load average of 8 to 11 from
