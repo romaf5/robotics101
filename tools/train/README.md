@@ -10,6 +10,7 @@ python tools/train/nb4.py cartpole_dr         # rebuild one file into checkpoint
 python tools/train/nb4.py all                 # rebuild every file, in the registry's order
 python tools/train/nb4.py cartpole_dr --out /tmp/try --seed 3      # another seed, somewhere else
 python tools/train/nb4.py cartpole_swingup --fast --out /tmp/smoke # a few seconds; no thresholds
+python tools/train/nb4.py all --record        # add the recorded seed runs to files that lack them; no training
 ```
 
 Options: `--seed` (default: the seed of the shipped file), `--device` (default `cpu`: these small networks train
@@ -19,7 +20,11 @@ fastest of 1, 2 and 4 for a batched cart-pole run, 5.3 s against 8.2 s and 5.7 s
 "(not checked)") and never writes anywhere under `checkpoints/`; it writes only with `--out` elsewhere. A run is
 deterministic for a seed, a device type, a thread count and a machine and library build: rebuilt here, every shipped
 cart-pole file of stage A came back with the same weights. On another machine expect other numbers within the seed
-spreads below; the slow tests therefore check the thresholds and a loose band, not equality.
+spreads below; the slow tests therefore check the thresholds and a loose band, not equality. `--record` trains
+nothing: it adds an entry's recorded metrics (`Entry.recorded`: other training seeds' results, each with its
+`source`; every build stores them too) to the entry's existing file in `--out`, keeps every tensor and every stored
+value, refuses a file that already holds other values under a recorded key, and writes as a build does (a `.partial`
+file, the size limit, then a rename).
 
 Every `.pt` file holds `{"state_dict", "config", "metrics"}` (tensors and plain containers; it loads with
 `torch.load(..., weights_only=True)`); every `.npz` holds plain arrays plus `config` and `metrics` as JSON strings
@@ -133,12 +138,26 @@ randomisation alone already holds the real robot (`cartpole_dr`), so they served
   family; never the test), and the best iterate is kept (the shipped one: iteration 35). The student acts on the mean
   of its guesses since its history filled up (the first 16 steps, on its latest guess). The file holds the estimator
   only; its config names the teacher's fingerprint, which `hub.load_student` checks. Rebuild the teacher, then the
-  student.
+  student. Its control, `STUDENT_REGRESSION_ONLY` (not an entry), differs only in `act_on_estimate=False`: the teacher
+  acts on the true physics in every iteration (see "All seeds").
 - `pick_demos`: `collect_pick_demos(300, seed=0, noise=0.3, tasks=TASKS)`; its config stores the task list and both
   colour lists, since `task` holds indices into them. `reach_demos`: `collect_reach_demos(200, seed=0, sides=(-1, 1),
   wobble=0.02)`. Every array the collectors return is stored under its own name.
 
 ## All seeds
+
+Every value of the two tables below, times aside, is stored in the shipped file of its entry as
+`metrics["seed_runs"]`: one list per measure with one value per seed of `seed_runs["seeds"]`, under the key that
+holds the file's own value (`seed_runs["wide"]` beside `metrics["wide"]`), rounded as recorded (shares and effort to 4
+decimals, returns and times to upright to 0.1: `nb4.recorded_round`), with `shipped` (the file's own seed), `rule`
+(how it was chosen) and a `source` that says which runs produced the values and how they were recorded. They are
+recorded constants of the registry (`CARTPOLE_SEED_RUNS` in `nb4.py`, each entry's `recorded`): a rebuild stores them
+unchanged beside its own result and prints whether it reproduces its own seed's values, and `nb4.py <entry> --record`
+adds them to a file built before they existed (fix round 4 did so for the shipped files: no training, every tensor
+and every other stored value unchanged). `cartpole_dr_wide.pt` also holds the 4M-step runs, as
+`seed_runs["half_budget"]` (with its `settings`), and `cartpole_student.pt` the regression-only control below, as
+`seed_runs["regression_only"]`. `cartpole_swingup.pt` holds no seed runs: its seeds are those of
+`cartpole_nominal.pt` (the same setting and seeds, so the same policies), and Part 14 prints no spread of them.
 
 Step one (the test range; files from stage A's seed runs, re-evaluated for the cost columns on 200 nominal episodes):
 
@@ -176,9 +195,38 @@ Step two (the wide family; each student on the teacher of its own seed; every se
 | `cartpole_student` | 1 | 0.8375 | 189.1 | 0.94 | 1.00 | 0.965 | 58.4 | 348 / 417 |
 | `cartpole_student` | 2 | 0.7375 | 180.2 | 0.75 | 0.99 | 0.895 | 64.1 | 302 / 402 |
 
-(The randomised 4M seed 2 run failed outright: its nominal upright share is 0.27, so the registry refused it. Only
-the shipped seed of `cartpole_dr` was evaluated on the wide family; the re-review measured it at 0.7925 and 0.8175 on
-wide draws of two other evaluation seeds, 777 and 2718.)
+(The randomised 4M seed 2 run failed outright: its nominal upright share is 0.27, so the registry refused it and
+only its log was left. Fix round 4 ran it again with the same function, `_ppo_entry(ROBUST, ranges=WIDE_RANGE,
+wide=True)` on seed 2 with 2 threads, and it printed every value of that log again, times aside; the values in the
+file are that run's. The follow-up round's seed runs of `cartpole_dr_wide` (seeds 0-2 at 8M, 0 and 1 at 4M) and of
+`cartpole_teacher` had measured real 2 on an earlier candidate robot: their real 2 values above, and in the files,
+are those of the same seed runs re-evaluated once `REAL_ROBOT_2` was fixed (the same evaluation episodes); every
+other value is the seed run's own, and the students were trained after that choice. Only the shipped seed of
+`cartpole_dr` was evaluated on the wide family; the re-review measured it at 0.7925 and 0.8175 on wide draws of two
+other evaluation seeds, 777 and 2718.)
+
+**The student fitted by plain regression** (`cartpole_student.pt`, `metrics["seed_runs"]["regression_only"]`;
+measured in fix round 4 by the registry's own functions, `run_entry` with `_student_entry(STUDENT_REGRESSION_ONLY)`,
+2 threads): the shipped student's settings with one change, `act_on_estimate=False`, so that the teacher acts on the
+true physics in every iteration and the student is fitted on the teacher's own episodes only (no DAgger); each seed
+on the same teacher as the DAgger student of that seed (`teachers`: their fingerprints).
+
+| Student | Seed | Wide (400) | Wide return | Real 2 | Real robot | Range | Time to upright | Iterate kept |
+|---|---|---|---|---|---|---|---|---|
+| DAgger (`cartpole_student`) | **0** | 0.8925 | 195.9 | 0.92 | 1.00 | 0.990 | 64.0 | 35 |
+| DAgger | 1 | 0.8375 | 189.1 | 0.94 | 1.00 | 0.965 | 58.4 | 25 |
+| DAgger | 2 | 0.7375 | 180.2 | 0.75 | 0.99 | 0.895 | 64.1 | 25 |
+| plain regression | 0 | 0.895 | 195.2 | 0.99 | 0.99 | 0.965 | 61.0 | 20 |
+| plain regression | 1 | 0.8175 | 184.3 | 0.96 | 1.00 | 0.970 | 59.0 | 30 |
+| plain regression | 2 | 0.7725 | 182.3 | 0.77 | 0.93 | 0.895 | 60.7 | 25 |
+
+Measured, on these three seeds: the student fitted by plain regression is not reliably worse than the DAgger student.
+On wide draws it is higher on seeds 0 and 2 (by 0.25 and 3.5 points) and lower on seed 1 (by 2 points); on the real
+robot 0.99 / 1.00 / 0.93 against 1.00 / 1.00 / 0.99; on real 2 higher on every seed; and it passes the student's
+thresholds. Stage A's report measured a regression-only student failing on the real robot (0.04), but that was
+another student: trained on the test range by stage A's loop (no aggregation, the last iterate kept, acting on its
+latest guess), on one seed and another evaluation seed; that number is in no file and does not describe the student
+shipped now. Why DAgger's data make no measurable difference here is not measured.
 
 ## What trains live on a laptop
 
@@ -199,28 +247,34 @@ calls the notebook's `r101.learn` function and shrinks its loops with `r101.core
 train, seed=...)` to `REGISTRY` in `nb4.py`. A threshold is `(metric key, ">=", "<=" or "<", bound)`; a bound may be
 a callable of the context, for thresholds relative to another entry's file (read it with
 `nb4.read_file(ctx.find("pick_bc_20.pt"))`). `tests/test_checkpoints.py` is parametrised over the registry and checks
-the new file at once (a `.npz` is loaded in full through `hub.load_demos`); add its row to the tables above.
+the new file at once (a `.npz` is loaded in full through `hub.load_demos`); add its row to the tables above. Results
+measured outside the entry's own run, such as its other training seeds, go into `Entry(..., recorded={"seed_runs":
+{...}})`: per measure a list with one value per seed of `"seeds"`, under the key and at the depth that hold the file's
+own value, with `"shipped"`, `"rule"` and a `"source"` saying which runs produced them; every build stores them, and
+`nb4.py <entry> --record` adds them to an existing file (`.pt` only).
 
 ## The entries of stage B: imitation (Parts 16, 17 and 18)
 
 Same machine and PyTorch, CPU, **2 threads** (the registry's default; every file stores its thread count in
-`threads`), the machine shared and loaded (load average 15-60 during these runs), at most four of these jobs at a
-time (three in fix rounds 2 and 3). **What a rebuild reproduces:** on this machine, with this PyTorch build and 2
-threads, `python tools/train/nb4.py <entry>` reproduces the shipped file: the same weights bit for bit and every
-stored value except the times (checked by a hash over every tensor and a comparison of every stored value, for
-every imitation file it was run on in the three fix rounds). On another machine or library build (a MacBook,
+`threads`), the machine shared and loaded (load average 15-60 where it was recorded; see below), at most four of
+these jobs at a time (three in fix rounds 2 and 3). **What a rebuild reproduces:** on this machine, with this PyTorch
+build and 2 threads, `python tools/train/nb4.py <entry>` reproduces the shipped file: the same weights bit for bit
+and every stored value except the times (checked by a hash over every tensor and a comparison of every stored value,
+for every imitation file it was run on in the three fix rounds). On another machine or library build (a MacBook,
 another PyTorch) the weights differ in their late digits and the metrics by about the evaluation noise and the
 spread over seeds given below; that is what the thresholds are for.
 
-**Build order.** Some entries read another entry's file (the one this run wrote into `--out` if there is one, else
-the shipped one in `checkpoints/`): `pick_bc_300` reads `pick_bc_20.pt` (a relative threshold); `pick_act`,
+**Build order.** Some entries read another entry's file (the file of that name in `--out` if there is one, from
+this run or an earlier one, else the shipped one in `checkpoints/`; so build into a fresh `--out`, or one that holds
+only files this build should read): `pick_bc_300` reads `pick_bc_20.pt` (a relative threshold); `pick_act`,
 `pick_diffusion` and `pick_flow` read `pick_bc_300.pt` (a relative threshold and the `bc_300` comparison);
-`pick_size_control` reads `pick_bc_curve.pt` (its small column); `pick_flow` reads `pick_size_control.pt` (it copies
-`wide_cloning` from it, and refuses a `--fast` one in a full build). The registry's order, which `nb4.py all`
-follows, builds every file after the files it reads. Rebuild `pick_bc_curve`, `pick_size_control` and `pick_flow`
-together and in that order: the size control's small column is the curve's eight networks at 300 demonstrations,
-and `pick_flow.pt` holds a copy of the size control, so rebuilding one of them alone leaves the three files
-disagreeing (a test checks that they agree).
+`pick_size_control` reads `pick_bc_curve.pt` (its small column; it takes the curve's networks only from a curve built
+like itself, `--fast` or full); `pick_flow` reads `pick_size_control.pt` (it copies `wide_cloning` from it, and
+refuses a `--fast` one in a full build). The registry's order, which `nb4.py all` follows, builds every file after
+the files it reads. Rebuild `pick_bc_curve`, `pick_size_control` and `pick_flow` together and in that order: the size
+control's small column is the curve's eight networks at 300 demonstrations, and `pick_flow.pt` holds a copy of the
+size control, so rebuilding the curve or the size control alone leaves the files disagreeing (a test checks that
+they agree); `pick_flow` rebuilt alone re-copies the size control and agrees with it.
 
 "Train" is the training call alone (wall / CPU seconds); "total" adds the evaluations stored in the file. **The
 times in the tables are those stored in the shipped files** (`train_wall_seconds`, `train_cpu_seconds`,
@@ -232,9 +286,10 @@ time at `nice -n 10`, beside other work; the load was not recorded); for `pick_s
 fix round 3's after a host reboot (2026-11-01, one job at a time at `nice -n 10`, load 17-52). The same training
 takes different times run to run on this shared machine: the seed runs' times (the earlier ones, in the stage-B
 report) fall within ±30 % of the rebuilds of fix rounds 1 and 2, and fix round 3's first rebuild took 1.2 to 2.1
-times as long to train the same networks as the rebuild before it (fix round 1's for `reach_act`, fix round 2's
-for the others). Every file also stores its network's size (`n_parameters`) and the gradient steps that trained
-it (`gradient_steps`), and so does every control trained inside an entry.
+times as long per training call as the rebuild before it (fix round 1's for `reach_act`, fix round 2's for the
+others; the curve's fifteen networks together 2.0 times, one by one 1.0 to 3.3 times). Every file also stores its
+network's size (`n_parameters`) and the gradient steps that trained it (`gradient_steps`), and so does every control
+trained inside an entry.
 
 **Evaluation.** Every policy is evaluated on the same episodes, apart from the demonstrations': on the reaching
 task 100 episodes of `rollout(policy, 100, seed=12345)`; on pick-and-place 100 layouts `eval_seeds(100, 12345)` (all
@@ -297,10 +352,19 @@ from the times and the fields the rounds added (and, in round 2, the size contro
 was bit-identical in rounds 2 and 3 to round 1's. `pick_size_control.pt` is new in round 3 (metrics only, no
 weights): its 16 networks trained again and the 8 it takes from `pick_bc_curve.pt` give, value for value and times
 aside, what `pick_flow` had measured itself in round 2, so `pick_flow.pt`'s copy, `wide_cloning`, kept every value.
+In fix round 4 (2026-11-01) `nb4.py all --record` added `metrics["seed_runs"]`, the entry's three training seeds as
+recorded (below), to `reach_chunk.pt`, `reach_act.pt` and `pick_act.pt` (and to five cart-pole files), training
+nothing: every tensor and every other stored value is unchanged (a hash over every tensor and a comparison of every
+stored value with the files before), and a rebuild stores the same `seed_runs`.
 
 ### The reaching task (Parts 16-18): all seeds
 
-Success (collision) on 100 episodes; sides are shares of all episodes. Seeds 0 / 1 / 2, shipped seed in bold.
+Success (collision) on 100 episodes; sides are shares of all episodes. Seeds 0 / 1 / 2, shipped seed in bold. Every
+`reach_chunk` and `reach_act` row is stored for all three seeds in the entry's file, `metrics["seed_runs"]`: one value
+per seed under the key and at the depth of the file's own value (`seed_runs["by_horizon"]["8"]["success"]`,
+`seed_runs["collapsed"]["execute_8"]["left"]`, `seed_runs["posterior"]["decode_zero"]["end_x"]`, ...), recorded from
+stage B's registry runs `nb4.py <entry> --seed 0`, `1` and `2` (their `source` says so; the run of the shipped seed
+holds the shipped file's weights bit for bit and equals it in every value both hold).
 
 | Policy | Seed 0 | Seed 1 | Seed 2 |
 |---|---|---|---|
@@ -508,8 +572,16 @@ episodes, the common layouts; `bc_300` is the shipped cloning policy (seed 2) on
 | for reference: cloning, 256 × 256 (`pick_bc_curve`, 300 demonstrations; seeds 0-7: the table below) | 0.72 (stalled 0.24) | 0.88 (stalled 0.09) | 0.77 (stalled 0.20) |
 
 **Which seeds are in a file.** A column other than the shipped seed's is a registry seed run (`nb4.py <entry> --seed
-S`, kept outside `checkpoints/`), quoted here and not in a shipped file, with three exceptions: the two controls the
-stall argument below rests on, and the size control. The β-10 every-step row: seed 0 is measured by `pick_act` itself
+S`, kept outside `checkpoints/`), quoted here and not in a shipped file, with three exceptions: every `pick_act` row
+(ACT, its alternatives and the two controls trained beside it), the single-step flow control, and the size control.
+The `pick_act` rows other than the collapsed ACT's 8 of 16 and every step are stored for all three seeds in
+`pick_act.pt` as `metrics["seed_runs"]`, one value per seed under the key and at the depth of the file's own value
+(`seed_runs["zero_z"]["success"]`, `seed_runs["chunk_mlp"]["replan_every_step"]["stalled"]`,
+`seed_runs["collapsed"]["zero_z_ensemble"]["lifted"]`; for each setting success, above, reached, lifted, parked,
+stalled, the action change and the mean episode length), recorded from stage B's registry runs `nb4.py pick_act
+--seed 0`, `1` and `2` (their `source` says so: seed 0's run holds this file's weights bit for bit and equals it in
+each of the 232 values both hold). The collapsed ACT's rows, which the stall argument below rests on, are in
+`metrics["collapsed"]["seed_runs"]`. The β-10 every-step row: seed 0 is measured by `pick_act` itself
 (`metrics["collapsed"]["replan_every_step"]`); seeds 1 and 2 were measured with the same evaluation code on the same
 layouts in fix round 1, seed 1 on the stage-B exploration model (the same settings; the seed-0 exploration model
 gives seed 0's stored values exactly) and seed 2 on a model trained with the registry's settings. All three are
@@ -550,9 +622,9 @@ units); held-out: the MSE of the same network on 40 demonstrations it never saw 
 Paired by seed (`metrics["paired"]`, with the mean, range and standard error of each difference in
 `metrics["summary"]`): the wide network stalls more than the small one on 5 of the 8 seeds and less on 3 (mean
 +0.09, about 1.8 standard errors); trained a third as long, it stalls more than the small one on 5 and less on 3
-(mean +0.04, about 1.0), and less than at full length on 5 and more on 3 (mean −0.05, about 1.3). The re-review's
-own retraining of the same recipe (wide seeds 0, 3, 4 and 7, small seeds 3, 4 and 7, short seeds 0 and 1, and seed
-7's losses) agrees with these to every printed digit. For comparison, the single-step flow policy (881,668
+(mean +0.04, about 1.0), and less than at full length on 5 and more on 3 (mean −0.05, about 1.3). The re-reviews'
+own retraining of the same recipe (wide seeds 0, 3, 4, 5 and 7; short seeds 0, 1, 3 and 6; small seeds 3, 4, 5 and
+7; with their losses) agrees with these to every printed digit. For comparison, the single-step flow policy (881,668
 parameters, 5,000 steps) on its three seeds: success 0.98 / 0.96 / 0.97, stalled 0.01 / 0.00 / 0.00.
 
 **Size and training budget of every pick-and-place policy and control** (the files' values; 2 threads):
@@ -626,8 +698,8 @@ size control on eight):
   their mean commands almost no motion and no grip, is consistent with stalls that end still, gripper open, at or
   just above the cube, but it was not measured here (it would need the demonstrations' action spread at the stall
   points). The measurements above show only which policies stall, not why; the push test of the shipped cloning
-  policy (Part 16 section, `stall_push`) measures where its low stalls rest relative to where its grip would
-  close, not why its motion rests there.
+  policy (Part 16 section, `stall_push`) measures how many low stalls succeed after one push of 10 or 5 mm down or
+  10 mm up (21, 10 and 0 of 26), not where its grip would close nor why its motion rests there.
 - Getting past the cube is not the whole task: ChunkMLP then fails to place (0.02-0.61); ACT (with β 0.01 or a
   collapsed latent at β 10) and the generative policies succeed 0.92-1.00. ChunkMLP and ACT are both trained by
   `act_train` with the same L1 loss (stored in the files: ChunkMLP's `chunk_mlp.settings.recon` in `pick_act.pt` and
@@ -673,8 +745,9 @@ the shipped files):
 - Load a checkpoint (`TRAIN = False`): `reach_diffusion` 92-189 s (256 wide, 3,000 steps); `reach_act` 116-229 s
   for one model, and the entry trains two (the collapsed control); `pick_dagger` 6.5-11 minutes (the training call
   includes dagger's own evaluations after each round); `pick_bc_curve` 20 models (15 for the curve, 5 more at 300
-  demonstrations), 25 minutes with evaluations in fix round 2 and 35 in fix round 3 (which also measures each
-  network's error on the 40 held-out demonstrations at 300); `pick_diffusion` 3-3.5 minutes; `pick_flow` 1.9-4.5
+  demonstrations), 25 minutes with evaluations in fix round 2 and 35 in fix round 3 (at a higher, unrecorded load;
+  its training calls took 2.0 times as long; the held-out error it now also measures costs about 12 s);
+  `pick_diffusion` 3-3.5 minutes; `pick_flow` 1.9-4.5
   minutes (plus 2.4-4 minutes for its single-step control: the entry takes 10 minutes in all with its evaluations
   and the expert's reference, and trains no network of the size control, which it copies from
   `pick_size_control.pt`); `pick_act` 8-18 minutes per model (and the entry trains a second ACT and a ChunkMLP:
