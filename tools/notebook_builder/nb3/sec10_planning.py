@@ -674,10 +674,10 @@ def branches(tree):
     '''A tree's edges as segments, in the order its nodes were added (node 0 is the root and has none).'''
     return [tree["nodes"][[k, tree["parent"][k]]] for k in range(1, len(tree["nodes"]))]
 
-def growth_clip(slow=scaled(2, 8), fast=scaled(20, 80)):
-    '''Frames of a clip: both planners' trees, gaining the same number of nodes per frame: `slow` per frame until
-    RRT-Connect is done, so that its two trees can be seen taking turns, then `fast` per frame for the RRT (four
-    times as many per frame in fast mode).'''
+def growth_clip(connect_per_frame=scaled(2, 8), rrt_per_frame=scaled(20, 80)):
+    '''Frames of a clip: both planners' trees, gaining the same number of nodes per frame: `connect_per_frame` per
+    frame until RRT-Connect is done, so that its two trees can be seen taking turns, then `rrt_per_frame` per frame
+    for the RRT (four times as many per frame in fast mode).'''
     fig, axes = plt.subplots(1, 2, figsize=(6.4, 3.5), dpi=75)
     draw_cspace(axes[0], "RRT"); draw_cspace(axes[1], "RRT-Connect")
     start_tree, goal_tree = (branches(t) for t in con_info["trees"])
@@ -690,8 +690,8 @@ def growth_clip(slow=scaled(2, 8), fast=scaled(20, 80)):
         ax.plot(*Q_START, "o", color=BLUE); ax.plot(*Q_GOAL, "o", color=GREEN)
     plt.tight_layout()
     frames = []
-    switch = len(both) + slow                              # by this many branches RRT-Connect is done: speed up
-    for m in [*range(0, switch, slow), *range(switch, len(plans[0][0]) + fast, fast)]:
+    switch = len(both) + connect_per_frame                 # by this many branches RRT-Connect is done: speed up
+    for m in [*range(0, switch, connect_per_frame), *range(switch, len(plans[0][0]) + rrt_per_frame, rrt_per_frame)]:
         for ax, lines, (segments, colour, path) in zip(axes, drawn, plans):
             lines.set_segments(segments[:m]); lines.set_color(colour[:m])
             if m >= len(segments) and len(ax.lines) == 2:                        # this planner is done: draw its path once

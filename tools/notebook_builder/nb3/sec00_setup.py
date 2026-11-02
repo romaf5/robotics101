@@ -9,7 +9,7 @@ seeing the world through a depth camera. You implement each idea, watch it run, 
 
 The four Parts walk the loop of Part 1 backwards from *control*, where notebook 2 stopped: *plan* (Part 10),
 then *estimate* (Parts 11 and 12), then *sense* (Part 13). Each Part takes away something the one before was
-handed: the planner is given the robot's state, the filters of Part 11 a map, SLAM its measurements as clean
+handed: the planner is given the robot's state, the filters of Part 11 a map, SLAM its measurements as ready-made
 numbers, and Part 13 starts from pixels.
 
 | Part | What you build |

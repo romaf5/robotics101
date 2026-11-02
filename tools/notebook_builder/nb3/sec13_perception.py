@@ -638,7 +638,7 @@ for name, cloud in [("overhead, cubes only", points), ("front, arm in view", poi
     n_ls, d_ls = fit_plane(cloud)
     n_rs, d_rs, _ = ransac_plane(voxel_downsample(cloud, 0.01), 100, threshold, np.random.default_rng(0))
     fits[name] = (n_ls, d_ls, n_rs, d_rs)
-    print(f"{name:21s} {100 * not_table:13.1f} % {1000 * height_at(n_ls, d_ls, 0.55, 0.0):14.2f}"
+    print(f"{name:21s} {100 * not_table:13.1f} % {1000 * height_at(n_ls, d_ls, 0.55, 0.0):15.2f}"
           f" {1000 * height_at(n_rs, d_rs, 0.55, 0.0):8.2f}")
 """))
 
@@ -1014,8 +1014,9 @@ whose position the robot already knows, such as its own gripper.
 
 CELLS += quiz_cells("13.3",
     "A camera hangs 2 m above a workbench, looking straight down. Its true position is 5 mm to the side of the "
-    "position in the calibration file; its orientation and its depth readings are exact. About how far from the "
-    "truth does the pipeline place an object on the bench?",
+    "position in the calibration file; its orientation and its depth readings are exact. How far from the truth "
+    "does the pipeline place an object on the bench, and how does that change with the object's distance from "
+    "the camera?",
     ["About 5 mm, whatever the distance: a sideways shift moves every back-projected point by the same vector",
      "More, the further the object: the 5 mm offset is multiplied by the distance, as a tilt's error is",
      "Less, the further the object: perspective divides the shift by the distance, so far points barely move",

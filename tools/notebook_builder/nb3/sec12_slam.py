@@ -366,8 +366,9 @@ CELLS += quiz_cells("12.1",
      "It follows the camera's chain: for each step the minimum keeps one measurement and drops the other"], "A",
     "The wheel-built path leaves the wheel springs at rest, but the camera springs between the same poses "
     "disagree with it, so there is energy to lose. Each step is now measured twice, and the minimum puts it at "
-    "the information-weighted average of its two measurements: the noise of a step shrinks (by about a third "
-    "for two equal sensors), and so, on average, does the drift. It does not go away, because nothing ties a late pose to an "
+    "the information-weighted average of its two measurements: the noise of a step shrinks (for two equal, "
+    "independent sensors the variance halves, so the standard deviation is divided by √2, which makes it about "
+    "29 % smaller), and so, on average, does the drift. It does not go away, because nothing ties a late pose to an "
     "early one except the chain itself: the averaged steps still accumulate. Only a measurement between distant "
     "poses, a loop closure, can cancel accumulated error. 'Nothing' is the right answer for a single chain, "
     "which has exactly one measurement per step and nothing to reconcile. A sum of squares never picks one of "
