@@ -209,7 +209,9 @@ for name, stored in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     print(f"loaded tinyvla_{name}.pt: {stored['parameters']:,} parameters, {stored['steps']:,} training steps on "
           f"{stored['frames']:,} frames of {stored['demonstrations']:,} demonstrations; stored success on the training "
           f"tasks {stored['success']:.3f} ({stored['eval_seed_kind']} evaluation seeds, {stored['episodes_per_task']} "
-          f"episodes per task)")
+          f"episodes per task, evaluated on {stored['evaluation_device']['gpu'].split(',')[0]}; "
+          f"{stored['cpu_reevaluation']['final_seeds']['success']:.3f} on "
+          f"{stored['cpu_reevaluation']['machine'].split(',')[0]})")
 
 r = VLA_EP0[0]
 with torch.no_grad():
@@ -835,7 +837,8 @@ were measured:** 20 fresh layouts per task, from seeds no demonstration uses (th
 be used once per model after its settings had been chosen on other, "development" seeds; the token head is the one
 exception, printed below), with the receding horizon of Part 17:
 plan a chunk of 8, run its first 4, plan again. An episode succeeds when the named cube rests in the named zone with
-the fingers open, within 200 steps (10 s).
+the fingers open, within 200 steps (10 s). The stored rates were measured on the build machine's GPU; the same
+evaluation was repeated on its CPU, and both are printed below.
 
 For reference, two policies without a camera, trained on the same demonstrations and labels (small MLPs, one action
 at a time):
@@ -855,12 +858,28 @@ for name, s in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     labels = {"expert": "the expert's clean actions", "executed": "the executed actions"}[s["labels"]]
     print(f"{name:6s} head trained on {s['demonstrations']:,} demonstrations ({s['frames']:,} frames; labels: {labels}), "
           f"images shifted by up to {s['shift']} pixel(s), {s['steps']:,} steps of {s['batch_size']} frames")
-print("\nsuccess on the four training tasks, 20 episodes per task (stored; final evaluation seeds)\n")
-print(f"{'':22s}" + "".join(f"{c[0]}->{z[0]:7s}" for c, z in VLA_TRAIN_TASKS) + "  mean")
+VLA_DEVICE_NAME = {"cuda": "GPU", "cpu": "CPU"}
+print("\nsuccess on the four training tasks, 20 episodes per task (stored; final evaluation seeds; evaluated on the "
+      "build machine's GPU or CPU)\n")
+print(f"{'':27s}" + "".join(f"{c[0]}->{z[0]:7s}" for c, z in VLA_TRAIN_TASKS) + "  mean")
 for name, stored in vla_rows.items():
-    print(f"{name:22s}" + "".join(f"{stored['per_task'][instruction(t)]:<10.2f}" for t in VLA_TRAIN_TASKS)
-          + f"  {stored['success']:.3f}")
+    where = stored["evaluation_device"]["device"] if "evaluation_device" in stored else stored["device"]
+    print(f"{name + ', ' + VLA_DEVICE_NAME[where]:27s}" + "".join(f"{stored['per_task'][instruction(t)]:<10.2f}"
+                                                                for t in VLA_TRAIN_TASKS) + f"  {stored['success']:.3f}")
+    if "cpu_reevaluation" in stored:                    # the same evaluation of the same weights, on the CPU
+        cpu = stored["cpu_reevaluation"]["final_seeds"]
+        print(f"{'   the same, on its CPU':27s}" + "".join(f"{cpu['per_task'][instruction(t)]:<10.2f}"
+                                                         for t in VLA_TRAIN_TASKS) + f"  {cpu['success']:.3f}")
 print("\n(r->y is 'put the red cube in the yellow zone', and so on)")
+for name, stored in (("flow", VLA_FLOW_STORED), ("token", VLA_TOKENS_STORED)):
+    differ = stored["cpu_reevaluation"]["final_seeds"]["tasks_that_differ"]
+    print(f"the {name} head on the CPU against the GPU: the same number of successes on every task" + "".join(
+          f" but {task!r}, {d['cpu_successes']} of {d['episodes']} against {d['stored_successes']}"
+          for task, d in differ.items()))
+tie = VLA_TOKENS_STORED["cpu_reevaluation"]["final_seeds"]["gpu_like"]["outcomes_that_differ"][0]
+print(f"   (with the GPU's rounding imitated on the CPU, the one episode that changes is {tie['instruction']!r} number "
+      f"{tie['episode']}: at one step its two most likely action tokens are "
+      f"{tie['smallest_logit_margin_there']['cpu']:.4f} apart in score, and the rounding picks the other one)")
 for kind in ("target-state", "full-state"):
     print(f"\n{kind} MLP:", VLA_BASELINES[kind][2400]["sees"])
 earlier = VLA_TOKENS_STORED["earlier_final_runs"][0]
@@ -877,18 +896,25 @@ CELLS.append(md(r"""
 
 * The flow head completes every one of its 80 training-task episodes; the token head most of them (the per-task
   columns). Both read an image and a sentence and nothing else about the cubes.
+* The device hardly matters: on the build machine's CPU the flow head scores exactly what it scored on the GPU, and
+  the token head wins one more episode. That one episode turns on a near-tie. The token head takes the most likely
+  token at every step, and where two tokens score almost the same, the slightly different rounding of a GPU (which
+  computes some of the image encoder's convolutions with fewer bits) can pick the other one; the closed loop then
+  turns one different token into a different episode. The flow head has no such choice to tip. Another computer may
+  tip other near-ties in the same way (a Mac was not tested).
 * The target-state MLP, which never has to find anything, is perfect too, and the full-state MLP, which must tie the
   colour words to the right positions but sees them exactly, very nearly so. On the training tasks, reading the
   scene from pixels costs these image models little.
 * The token head was trained twice to its final evaluation (the last printed paragraph): with images shifted by up
   to four pixels it succeeded in a third of the episodes; with one pixel, chosen on the development seeds, in nine
-  of ten. Both runs are stored, because the second used the final seeds a second time for that head.
+  of ten (both evaluated on the GPU). Both runs are stored, because the second used the final seeds a second time for
+  that head.
 """))
 
 CELLS.append(md(r"""
 Here are both heads on four fresh layouts, one per training task, on your machine. Four episodes are an anecdote,
-not a measurement: they show what success and failure look like, and the stored 80 episodes say how often each
-happens.
+not a measurement: they show what success and failure look like. How often each happens takes many episodes, and,
+as the cell's last lines show, even 80 depend on which layouts they are.
 """))
 
 CELLS.append(code(r"""
@@ -903,13 +929,32 @@ for name, model in (("flow", VLA_FLOW), ("tokens", VLA_TOKENS)):
               + f" after {run['steps']} steps")
 for name, stored in (("flow", VLA_FLOW_STORED), ("tokens", VLA_TOKENS_STORED)):
     wins, n = sum(run["success"] for run in vla_live[name]), len(vla_live[name])
-    p = stored["success"]
-    line = f"{name:6s} head: {wins} of {n} here; stored {p:.3f} over 80 episodes"
-    if wins < n:                                       # how surprising a failure is, at the stored rate
+    print(f"{name:6s} head: {wins} of {n} here; stored over 80 episodes on the final evaluation seeds: "
+          f"{stored['success']:.3f} on the build machine's GPU, {stored['cpu_reevaluation']['final_seeds']['success']:.3f} "
+          "on its CPU")
+
+layouts = VLA_TOKENS_STORED["layout_dependence"]                 # the token head on three ranges of layouts (stored)
+print("\nthe token head on the four training tasks on the build machine's CPU, 20 fresh layouts per range (stored):")
+for key, what in (("final", "the final evaluation seeds"), ("development", "the development seeds"),
+                  ("part19_live", "this check's range (its first four layouts above)")):
+    r = layouts["ranges"][key]
+    print(f"   {what:50s} {r['successes']:3d} of {r['episodes']} = {r['success']:.3f}")
+pooled = layouts["pooled"]
+print(f"   {'all three':50s} {pooled['successes']:3d} of {pooled['episodes']} = {pooled['success']:.3f}")
+live = layouts["part19_live_layouts"]
+print("   this check's four episodes there: " + ", ".join(e["reason"] for e in live) + " (the same with the GPU's rounding "
+      "imitated)")
+hard = layouts["hardest_layouts"]
+print(f"   on three of the four layouts (all four tasks on each) it fails {hard['failures']} of {hard['episodes']} "
+      f"episodes; on the other 17 layouts of the range {hard['failures_on_the_other_17_layouts']} of "
+      f"{hard['episodes_on_the_other_17_layouts']}")
+for name, head, stored in (("flow", "flow", VLA_FLOW_STORED), ("tokens", "token", VLA_TOKENS_STORED)):
+    wins, n = sum(run["success"] for run in vla_live[name]), len(vla_live[name])
+    if wins < n:                                       # how surprising a failure is, if every layout were alike
+        p = stored["layout_dependence"]["pooled"]["success"] if "layout_dependence" in stored else stored["success"]
         as_bad = sum(math.comb(n, k) * p ** k * (1 - p) ** (n - k) for k in range(wins + 1))
-        line += (f"; a policy that succeeds with probability {p:.3f} does as badly or worse in {n} episodes with "
-                 f"probability {as_bad:.3f}")
-    print(line)
+        print(f"if the {head} head succeeded with probability {p:.3f} on every layout, {wins} or fewer of {n} would "
+              f"happen with probability {as_bad:.3f}")
 
 def vla_side_by_side(*clips, scale=3):
     '''Clips of camera frames (T, 96, 96, 3), enlarged and side by side; a shorter clip holds its last frame.'''
@@ -926,14 +971,21 @@ show_video(vla_side_by_side(vla_live["flow"][k]["frames"], vla_live["tokens"][k]
 """))
 
 CELLS.append(md(r"""
-**What to notice.** The flow head succeeded on all four layouts. The token head failed on most of them, and the last
-printed line says how surprising that is: if it truly succeeded 90 % of the time on every layout, a result this bad
-would turn up in well under one sample of four in a hundred. So these layouts are harder for it than the final
-evaluation's were: success rates are averages over layouts, and a policy can be reliable on most layouts and poor on
-a few. In the clip (as it ran when this Part was written), the flow head (left) carries the cube to the zone; the token
-head (right) lifts the cube, loses it on the way so that it lands just outside the zone, and spends the rest of the ten
+**What to notice.** The flow head succeeded on all four layouts. The token head failed on three of them, worse than
+its stored rate suggests. Your computer is not the GPU the stored rates came from, but that is not the reason here:
+run on the build machine's CPU, these four episodes end as they did here (the line "this check's four episodes
+there"), and imitating the GPU's rounding does not change them. The reason is the layouts. The stored block above runs the token head on three ranges of 20 fresh layouts, 80
+episodes each: same weights, same tasks, and its rate moves from 0.825 to 0.912 with the layouts it meets, so the
+stored 0.900 is one sample, near the top of that spread. Three of your four layouts are among the hardest of their
+range (the line before the last). Even at the rate of all three ranges together, a result this bad turns up about
+once in a hundred tries of four episodes (the last line), and that calculation treats every layout as equally hard,
+which the lines above show they are not. A success rate is an average over layouts, and a policy can be reliable on
+most layouts and poor on a few.
+
+In the clip (as it ran when this Part was written), the flow head (left) carries the cube to the zone; the token head
+(right) lifts the cube, loses it on the way so that it lands just outside the zone, and spends the rest of the ten
 seconds moving about with its fingers closed on nothing: it never looks back at the cube. Decoding token by token is
-not worse in principle; this token head is simply the less reliable of the two shipped models (the stored rates).
+not worse in principle; this token head is simply the less reliable of the two shipped models (the table above).
 
 **Inference time** was measured in 19.3: tens of milliseconds per chunk for the flow head on a CPU, several times that
 for the token head. A chunk of 8 actions lasts 0.4 s of the robot's time and only the first half runs before the
@@ -1109,19 +1161,25 @@ results, 20 episodes per task, with both baselines at two dataset sizes:
 """))
 
 CELLS.append(code(r"""
-print(f"{'':30s} {'red->purple':>12s} {'blue->yellow':>13s}  held out  training")
+print(f"{'':33s} {'red->purple':>12s} {'blue->yellow':>13s}  held out  training")
 table = {**{k: v for k, v in vla_rows.items()},
          "target-state MLP, 600 demos": VLA_BASELINES["target-state"][600],
          "full-state MLP, 600 demos": VLA_BASELINES["full-state"][600]}
 for name, stored in table.items():
-    print(f"{name:30s} " + "".join(f"{stored['per_task'][instruction(t)]:>12.2f} " for t in VLA_HELD_OUT)
-          + f" {stored['held_out_success']:8.3f}  {stored['success']:8.3f}")
+    where = VLA_DEVICE_NAME[stored["evaluation_device"]["device"] if "evaluation_device" in stored else stored["device"]]
+    rows = [(f"{name}, {where}", stored)]
+    if "cpu_reevaluation" in stored:                    # the same evaluation of the same weights, on the CPU
+        rows.append(("   the same, on its CPU", stored["cpu_reevaluation"]["final_seeds"]))
+    for label, s in rows:
+        print(f"{label:33s} " + "".join(f"{s['per_task'][instruction(t)]:>12.2f} " for t in VLA_HELD_OUT)
+              + f" {s['held_out_success']:8.3f}  {s['success']:8.3f}")
 
 fig, ax = plt.subplots(figsize=(9, 3.4))
 x = np.arange(len(TASKS))
 for i, (name, stored) in enumerate(vla_rows.items()):
+    where = VLA_DEVICE_NAME[stored["evaluation_device"]["device"] if "evaluation_device" in stored else stored["device"]]
     ax.bar(x + 0.2 * (i - 1.5), [stored["per_task"][instruction(t)] for t in TASKS], width=0.19, color=PALETTE[[6, 1, 2, 4][i]],
-           label=name)
+           label=f"{name} ({where})")
 ax.set_xticks(x); ax.set_xticklabels([f"{c} → {z}" + ("\n(held out)" if (c, z) in VLA_HELD_OUT else "") for c, z in TASKS], fontsize=8)
 ax.set_ylim(0, 1.05)
 finish(ax, "success per task, 20 episodes each (stored; 2,400 demonstrations)", None, "success", legend=False)

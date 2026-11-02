@@ -192,6 +192,11 @@ SUCCESS_FLOW, SUCCESS_TOKENS = FLOW_M["success"], TOKENS_M["success"]
 EPISODES = FLOW_M["episodes_per_task"] * len(TRAIN)
 assert EPISODES == 80 and SUCCESS_FLOW == 1.0 and np.isclose(SUCCESS_TOKENS, 0.9)
 #   "over eighty test episodes, the flow version succeeds in all of them, the token version in nine of ten"
+assert FLOW_M["evaluation_device"]["device"] == TOKENS_M["evaluation_device"]["device"] == FLOW_M["device"] == "cuda"
+#   on screen: "evaluated on the GPU of the computer that trained them" (the evaluation ran in the training process)
+_CPU_FLOW, _CPU_TOKENS = (m["cpu_reevaluation"]["final_seeds"] for m in (FLOW_M, TOKENS_M))
+assert _CPU_FLOW["success"] == 1.0 and round(10 * _CPU_TOKENS["success"]) == 9   # the narration holds on a CPU too
+assert all(np.isclose(_CPU_FLOW["per_task"][k], v) for k, v in FLOW_M["per_task"].items())   # act 4's grid too
 
 # ---- Act 4: the held-out sentences; what the flow head does on blue -> yellow (the final evaluation seeds)
 PER_TASK = {task: FLOW_M["per_task"][instruction(task)] for task in TASKS}
@@ -626,15 +631,18 @@ class Part19(R101Scene):
         self.wait(2.0)                                                # time to look at both end states
         right = Group(*texts, *ends, end_tag)
         score = VGroup(T(f"flow head  {SUCCESS_FLOW:.3f}", size=40), T(f"token head  {SUCCESS_TOKENS:.3f}", size=40))
-        score.arrange(DOWN, buff=0.45, aligned_edge=LEFT).move_to([3.3, 0.3, 0])
+        score.arrange(DOWN, buff=0.45, aligned_edge=LEFT).move_to([3.3, 1.1, 0])    # room below for the device
         score_tag = VGroup(label("success on the four training sentences", size=28),
                            label(f"{EPISODES} episodes for each head", size=28)).arrange(DOWN, buff=0.12)
         score_tag.next_to(score, UP, buff=0.45)
+        where = VGroup(label("evaluated on the GPU", size=26),
+                       label("of the computer that trained them", size=26)).arrange(DOWN, buff=0.08)
+        where.next_to(score, DOWN, buff=0.45)
         with self.say("Over eighty test episodes, the flow version succeeds in all of them, the token version in nine "
                       "of ten.") as tr:
             self.play(FadeOut(right), run_time=0.8)
             self.remove(*right)
-            self.play(FadeIn(score_tag), FadeIn(score[0]), run_time=1.2)
+            self.play(FadeIn(score_tag), FadeIn(score[0]), FadeIn(where), run_time=1.2)
             self.wait_until(tr, 0.7)
             self.play(FadeIn(score[1]), run_time=max(0.8, tr.get_remaining_duration()))
         self.wait(1.0)
