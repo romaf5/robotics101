@@ -380,8 +380,10 @@ CELLS.append(md(r"""
 A model step and a network call are not the same amount of work, so to put every method's decision in one unit the
 next cell counts arithmetic. It runs one model step, Part 5's equations as PPO's environment writes them in torch
 inside the library's RK4 step, while torch counts every number that an addition, subtraction, multiplication,
-division, power, sine or cosine produces. A network is counted in multiply-adds, one per weight, and a multiply-add
-counts as one operation.
+division, power, sine or cosine produces. A network is counted in multiply-adds, one per weight. The model step's
+additions and multiplications are counted separately, so a network's multiply-add would be two of them: counting it
+as one flatters the networks by up to a factor of two and changes no ranking. MPPI's scoring of each rolled-out
+state (the cost) is left out as well.
 """))
 
 CELLS.append(code(r"""
@@ -398,7 +400,9 @@ class MapOps(torch.overrides.TorchFunctionMode):
         self.ops = 0
 
     def __torch_function__(self, func, types, args=(), kwargs=None):
+        # torch calls this for every torch function applied to tensors inside the `with` block, operators included
         out = func(*args, **(kwargs or {}))
+        # .strip("_") makes a dunder name such as __getitem__ comparable with the plain names in ARITHMETIC
         if getattr(func, "__name__", "").strip("_") in self.ARITHMETIC:
             self.ops += out.numel()
         return out
@@ -542,8 +546,9 @@ map_ops_text = lambda n: f"{n:,.0f}" if n < 1e6 else f"{n / 1e6:,.1f} million"
 print(f"{'method':26s}{'needs':28s}{'before acting':22s}{'ops per decision':>18s}{'ms':>8s}")
 for name, needs, before, ops, ms in map_cost_rows:
     print(f"{name:26s}{needs:28s}{before:22s}{map_ops_text(ops):>18s}{ms:8.2f}")
-print("(ops: the arithmetic operations of the gain, the network or the model steps, a multiply-add counted as one;\n"
-      " the sampling and weighting of the two MPPI planners are left out)")
+print("(ops: the arithmetic operations of the gain, the network or the model steps; a network's multiply-add counts\n"
+      " as one, the model step's additions and multiplications as one each, which flatters the networks by up to two;\n"
+      " the sampling, the weighting and the scoring of the rolled-out states of the two MPPI planners are left out)")
 
 map_fixes = [  # method, as built, long pole as designed, the fix, long pole after the fix
     ("LQR, balance", map_lqr_runs["balance, pole as built"], map_lqr_runs["balance, pole 50 % longer"],
@@ -728,7 +733,9 @@ CELLS += exercise_cells("22.1",
 
 Write `pick_method(has_model, has_demos, needs_guarantee, contact_rich)`, four yes-or-no answers about a project:
 
-* `has_model`: you have equations (or a simulator built from them) accurate enough to predict the robot's motion;
+* `has_model`: you have equations (or a simulator built from them) accurate enough to predict the robot's motion (where nothing must be
+  promised, False means that nobody can write the equations either: a mechanism you can write equations for is
+  identified first, Part 15, and then has a model);
 * `has_demos`: you have demonstrations of the task, from a person or a scripted expert;
 * `needs_guarantee`: you must promise a property in advance (stay in a region, never pass a limit);
 * `contact_rich`: the task is made of making and breaking contact (feet, fingers, objects pushed and grasped).
@@ -807,6 +814,13 @@ def _tests(fn):
         if args == (False, False, False, False) and got == "optimal control":
             raise AssertionError(f"{name}: there is no model to optimise against, and no equations to write one "
                                  "from: learn it from data (Part 20)")
+        if args == (True, False, False, True) and got == "model-based RL":
+            raise AssertionError(f"{name}: the simulator already is a model, and a fast one: learning another model "
+                                 "from real steps would throw it away. Learn the policy in the simulator (Parts 14 "
+                                 "and 21)")
+        if args == (True, False, False, True) and got == "imitation learning":
+            raise AssertionError(f"{name}: there are no demonstrations to imitate; the simulator can supply the "
+                                 "experience instead (Parts 14 and 21)")
         if args == (False, False, False, False) and got == "imitation learning":
             raise AssertionError(f"{name}: there are no demonstrations to imitate")
         if args == (False, True, False, True) and got in ("RL in simulation", "model-based RL"):
