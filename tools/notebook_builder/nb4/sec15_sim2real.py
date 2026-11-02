@@ -432,7 +432,7 @@ CELLS.append(src("learn.adapt", "Redrawn"))
 CELLS.append(md(r"""
 Training is Part 14's `ppo_train` unchanged, with the shipped file's settings: 256 environments, learning rate
 $10^{-3}$, 4,000,000 steps (against 1,500,000 for the nominal policy, since the randomised task is harder), seed 2.
-This is the longest cell of the Part: about a minute on the build machine's CPU, under load (a laptop may differ).
+This is the longest cell of the Part: about 60 to 75 s on the build machine's CPU, under load (a laptop may differ).
 """))
 
 CELLS.append(code(r"""
@@ -441,7 +441,7 @@ dr_config, dr_stored = dr_file["config"], dr_file["metrics"]
 dr_steps = scaled(dr_config["total_steps"], 65_536)
 torch.set_num_threads(2)
 print(f"PPO on {dr_steps:,} steps of 256 randomised cart-poles: "
-      + ("about a minute on the build machine's CPU, under load (a laptop may differ)" if not FAST
+      + ("about 60 to 75 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
          else "a few seconds (fast mode)")
       + f"; the shipped run's training took {dr_stored['train_wall_seconds']:.0f} s of wall time there, on 2 threads, "
         "under load")

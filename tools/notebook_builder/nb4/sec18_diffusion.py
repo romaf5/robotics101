@@ -232,8 +232,8 @@ CELLS.append(src("learn.diffusion", "generative_train"))
 
 CELLS.append(code(r"""
 p18_steps = scaled(2000)
-print(f"Training a diffusion model on the ring: {p18_steps:,} steps on one CPU thread, about {0.01 * p18_steps:.0f} s "
-      "on the build machine, under load (a laptop may differ)...")
+print(f"Training a diffusion model on the ring: {p18_steps:,} steps on one CPU thread, about {0.01 * p18_steps:.0f} to "
+      f"{0.0125 * p18_steps:.0f} s on the build machine, under load (a laptop may differ)...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():
     p18_ddpm, p18_ddpm_log = generative_train("ddpm", p18_ring, None, steps=p18_steps, device="cpu", seed=0)
@@ -472,7 +472,7 @@ print("length of the chord:", np.linalg.norm(p18_pair[1] - p18_pair[0]).round(2)
 CELLS.append(code(r"""
 p18_steps = scaled(2000)
 print(f"Training a flow-matching model on the ring: {p18_steps:,} steps on one CPU thread, about "
-      f"{0.01 * p18_steps:.0f} s on the build machine, under load (a laptop may differ)...")
+      f"{0.01 * p18_steps:.0f} to {0.0125 * p18_steps:.0f} s on the build machine, under load (a laptop may differ)...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():
     p18_flow, p18_flow_log = generative_train("flow", p18_ring, None, steps=p18_steps, device="cpu", seed=0)
@@ -697,8 +697,8 @@ p18_reach_demos, _, _ = load_demos("reach_demos.npz")         # 200 demonstratio
 p18_demo_args = (p18_reach_demos["obs"], p18_reach_demos["action"], p18_reach_demos["episode"], 16)
 
 p18_steps = scaled(2000)
-print(f"Training the flow policy: {p18_steps:,} steps, 128 wide, on one CPU thread; about {0.01 * p18_steps:.0f} s "
-      "on the build machine, under load (a laptop may differ)...")
+print(f"Training the flow policy: {p18_steps:,} steps, 128 wide, on one CPU thread; about {0.01 * p18_steps:.0f} to "
+      f"{0.0125 * p18_steps:.0f} s on the build machine, under load (a laptop may differ)...")
 p18_t0 = time.perf_counter()
 with p18_one_thread():
     p18_reach_flow = policy_train("flow", *p18_demo_args, p18_steps, hidden=128, device="cpu", seed=0)[:3]
