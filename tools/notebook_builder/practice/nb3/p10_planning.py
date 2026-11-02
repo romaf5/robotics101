@@ -290,17 +290,20 @@ def cost_to_go(occupied, goal, diagonal=True):
 CELLS += practice_cells("P10.3", "The tree that grew as a chain", 2, "debug",
     r"""
 A colleague wrote an RRT with plain loops ("easier to read than NumPy", they say). On the test world (a point robot
-in the unit square, and a thin wall from $y = 0$ to $y = 0.7$ in the middle, with the way round above it) its tree
-does not branch: it grows as one long chain. Once that is fixed, the paths it finds cross the wall, which a plot
-shows at once. The function has **two bugs**, and the second shows only once the first is fixed. Delete its first
-line, run the tests to see the symptoms, then find and fix both.
+in the unit square, and a thin wall in the middle, 1.05 cm thick, from $y = 0$ to $y = 0.7$, with the way round
+above it) its tree does not branch: it grows as one long chain. Once that is fixed, the paths it finds cross the
+wall, which a plot shows at once. The function has **two bugs**, and the second shows only once the first is
+fixed. Delete its first line, run the tests to see the symptoms, then find and fix both.
 
 * **Receives** `start`, `goal`, `sample(rng)`, `is_free(q)`, the `step_size` of the tree, `max_iters`, a generator
   `rng` and the `goal_bias`, as the package's `rrt`.
 * **Returns** `(path, info)`: the path as an array of configurations from `start` to `goal` (or `None`), and
   `info` with the tree's `"nodes"` and `"parent"` arrays and the number of `"iters"`.
 * Every segment of the tree, and so of the path, must be free, checked at points at most 1 cm apart, both ends
-  included, as `edge_free(..., step=0.01)` checks it. The tests judge every segment that way.
+  included (as `edge_free(..., step=0.01)` checks it). The tests measure exactly how far each segment runs inside
+  the wall and refuse any run longer than 1 cm, which no such check can let through.
+
+`rrt` and `rrt_connect` are switched off while your function runs: the colleague's code is what you fix.
 """,
     r"""
 def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=0.05):
@@ -339,13 +342,41 @@ def plan_rrt(start, goal, sample, is_free, step_size, max_iters, rng, goal_bias=
 """,
     r"""
 def _tests(fn):
-    def is_free(q):                                    # the unit square; a wall 2 cm thick at x = 0.5, up to y = 0.7
+    import r101.planning as planning
+    x0, x1 = 0.49475, 0.50525                          # the wall: x from x0 to x1 (1.05 cm), y up to 0.7
+    def is_free(q):                                    # the unit square, less the wall
         x, y = q
-        return 0 <= x <= 1 and 0 <= y <= 1 and not (0.49 <= x <= 0.51 and y <= 0.7)
+        return 0 <= x <= 1 and 0 <= y <= 1 and not (x0 <= x <= x1 and y <= 0.7)
+    def inside(a, b):                                  # how long a stretch of the segment a-b lies in the wall, exactly
+        t0, t1, d = 0.0, 1.0, b - a
+        for p, dp, lo, hi in ((a[0], d[0], x0, x1), (a[1], d[1], -1.0, 0.7)):
+            if abs(dp) < 1e-15:
+                if not lo <= p <= hi:
+                    return 0.0
+                continue
+            u, v = (lo - p) / dp, (hi - p) / dp
+            t0, t1 = max(t0, min(u, v)), min(t1, max(u, v))
+        return max(0.0, t1 - t0) * float(np.linalg.norm(d))
+    def refuse(*args, **kwargs):
+        raise AssertionError("rrt and rrt_connect are switched off while plan_rrt runs: fix the colleague's code")
+    space = getattr(fn, "__globals__", globals())                     # the namespace the function looks names up in
+    names = ("rrt", "rrt_connect", "rrt_star")
+    def call(*args, **kwargs):
+        saved = [space.get(n) for n in names] + [getattr(planning, n) for n in names]
+        for n in names:
+            space[n] = refuse
+            setattr(planning, n, refuse)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            for n, a, b in zip(names, saved[:3], saved[3:]):
+                space[n] = a
+                setattr(planning, n, b)
     sample = lambda rng: rng.uniform(0, 1, 2)
     start, goal = np.array([0.2, 0.2]), np.array([0.8, 0.2])
     for seed in range(4):
-        result = fn(start.copy(), goal.copy(), sample, is_free, 0.1, 4000, np.random.default_rng(seed), goal_bias=0.05)
+        result = call(start.copy(), goal.copy(), sample, is_free, 0.1, 4000, np.random.default_rng(seed),
+                      goal_bias=0.05)
         assert result is not None and len(result) == 2, "return (path, info)"
         path, info = result
         nodes, parent = np.asarray(info["nodes"], dtype=float), np.asarray(info["parent"])
@@ -364,22 +395,35 @@ def _tests(fn):
         assert np.all(steps <= 0.1 + 1e-9), (
             f"a step of the path is {steps.max():.3f} long; the tree's steps are at most 0.1")
         for a, b in zip(path[:-1], path[1:]):
-            if not edge_free(a, b, is_free, step=0.01):
+            if inside(a, b) > 0.01:
                 raise AssertionError(
-                    f"seed {seed}: the path jumps through the wall between {a.round(3)} and {b.round(3)}. Both ends "
-                    "are free, the segment between them is not. How many points of a branch does the colleague's "
-                    "check look at, how far apart are they, and how thick is the wall?")
+                    f"seed {seed}: the path crosses the wall between {a.round(4)} and {b.round(4)}: "
+                    f"{1000 * inside(a, b):.1f} mm of that segment lie inside it. Both ends are free, the segment "
+                    "between them is not. How many points of a branch does the colleague's check look at, how far "
+                    "apart are they, and how thick is the wall?")
+        for k, q in enumerate(nodes):
+            assert is_free(q), (f"seed {seed}: node {k} at {q.round(4)} lies inside the wall: a branch is checked with "
+                                "both of its ends")
         for k in range(1, len(nodes)):
-            assert 0 <= parent[k] < k and edge_free(nodes[parent[k]], nodes[k], is_free, step=0.01), (
-                f"seed {seed}: the branch from node {parent[k]} to node {k} of the tree is not free (checked at "
-                "points 1 cm apart)")
+            assert 0 <= parent[k] < k, f"seed {seed}: node {k} has parent {parent[k]}: a parent comes before its node"
+            run = inside(nodes[parent[k]], nodes[k])
+            assert run <= 0.01, (
+                f"seed {seed}: the branch from node {parent[k]} to node {k} runs {1000 * run:.1f} mm inside the wall: "
+                "a check whose points are more than 1 cm apart can step over that much")
         assert path[:, 1].max() > 0.7, "to get round the wall the path must pass above y = 0.7"
+    # Every sample at (0.5, 0.3), inside the wall and one step from the start: no branch may join the tree.
+    _, info = call(np.array([0.4, 0.3]), goal.copy(), lambda rng: np.array([0.5, 0.3]), is_free, 0.1, 20,
+                   np.random.default_rng(9), goal_bias=0.0)
+    nodes = np.asarray(info["nodes"], dtype=float)
+    assert all(is_free(q) for q in nodes), (
+        "every sample at (0.5, 0.3), inside the wall, 10 cm from the start (0.4, 0.3): a branch from the start to it "
+        "joined the tree. The end of a branch must be checked as well as the points between")
 """,
     [r"""Delete the first line and run the tests: the first message describes the shape of the tree. Print, for a
 few iterations, the index `nearest()` returns and the distances it compared on the way: is it the closest node?""",
      r"""Bug 1: `nearest()` never lowers `best_d`, so every node beats infinity and the last one wins: each new node
 grows from the newest. Bug 2 shows once that is fixed: `segment_free` looks at 3 points of a 10 cm branch, 5 cm
-apart, and a wall 2 cm thick fits between them.""",
+apart, and a wall 1.05 cm thick fits between them.""",
      r"""Add `best_d = d` beside `best_k = k`. Make `segment_free` look at points at most 1 cm apart, both ends
 included: `return edge_free(a, b, is_free, step=0.01)`."""],
     r"""

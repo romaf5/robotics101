@@ -286,6 +286,9 @@ def _tests(fn):
     depth_mm[0:24, 0:80] = 65535                                      # and a corner it reports as beyond range
     points = run(depth_mm, K_CAM, T_cam)
     assert points.ndim == 2 and points.shape[1] == 3, f"return an (M, 3) array, got shape {points.shape}"
+    assert np.all(np.isfinite(points)), (
+        f"{np.sum(~np.all(np.isfinite(points), axis=1))} points are nan or inf: drop the pixels without a reading "
+        "(0) or beyond range (65535) from the cloud; do not keep them as nan or inf")
     far = np.linalg.norm(points - T_cam[:3, 3], axis=1).max()
     assert far < 60, (f"points come out {far:.1f} m from the camera: 65535 is the sensor's 'beyond range', not a "
                       "distance")
