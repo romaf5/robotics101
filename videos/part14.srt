@@ -35,214 +35,214 @@ practises in simulation, in many copies at once. Here are a
 hundred and twenty eight of them, all running one policy.
 
 10
-00:00:35,633 --> 00:00:38,319
+00:00:35,666 --> 00:00:38,353
 The score is high when the pole is up and the
 
 11
-00:00:38,419 --> 00:00:41,725
+00:00:38,453 --> 00:00:41,758
 cart is near the middle, and never below a small floor.
 
 12
-00:00:41,833 --> 00:00:45,115
+00:00:41,866 --> 00:00:45,148
 After a hundred thousand steps of training, the policy
 
 13
-00:00:45,215 --> 00:00:48,246
+00:00:45,248 --> 00:00:48,280
 has learned that pushing hard swings the pole, and
 
 14
-00:00:48,346 --> 00:00:50,877
+00:00:48,380 --> 00:00:50,910
 every cart drives off the end of its rail.
 
 15
-00:00:51,366 --> 00:00:56,014
+00:00:51,386 --> 00:00:56,034
 After three hundred thousand, the carts stay on, and the poles spin round
 
 16
-00:00:56,114 --> 00:00:59,981
+00:00:56,134 --> 00:01:00,001
 and round. Each turn passes the top and earns a little. It is
 
 17
-00:01:00,081 --> 00:01:03,818
+00:01:00,101 --> 00:01:03,838
 a trap: better than anything so far, and far from the goal.
 
 18
-00:01:04,300 --> 00:01:07,819
+00:01:04,320 --> 00:01:07,839
 After one and a half million steps, every pole swings
 
 19
-00:01:07,919 --> 00:01:10,824
+00:01:07,939 --> 00:01:10,844
 up once and stays there. No one told it how.
 
 20
-00:01:12,300 --> 00:01:15,926
+00:01:12,320 --> 00:01:15,946
 Each round of training has three steps. Collect: every
 
 21
-00:01:16,026 --> 00:01:19,376
+00:01:16,046 --> 00:01:19,396
 copy runs the current policy for thirty two steps.
 
 22
-00:01:19,466 --> 00:01:23,371
+00:01:19,486 --> 00:01:23,391
 Score: for every step, how much better than expected did things
 
 23
-00:01:23,471 --> 00:01:27,502
+00:01:23,491 --> 00:01:27,522
 go? That is the advantage, summed backwards through each episode.
 
 24
-00:01:27,633 --> 00:01:31,378
+00:01:27,653 --> 00:01:31,398
 Update: nudge the policy towards the better actions, but
 
 25
-00:01:31,478 --> 00:01:34,400
+00:01:31,498 --> 00:01:34,420
 not too far, which is what PPO's clipping is
 
 26
-00:01:34,500 --> 00:01:37,421
+00:01:34,520 --> 00:01:37,441
 for. Then collect again with the new policy.
 
 27
-00:01:38,900 --> 00:01:42,869
+00:01:38,920 --> 00:01:42,889
 One detail matters on robots. An episode can end because
 
 28
-00:01:42,969 --> 00:01:46,648
+00:01:42,989 --> 00:01:46,668
 the robot failed, or only because the clock ran out.
 
 29
-00:01:46,733 --> 00:01:50,779
+00:01:46,753 --> 00:01:50,799
 After a failure, nothing follows: the future is worth zero. After a
 
 30
-00:01:50,879 --> 00:01:54,616
+00:01:50,899 --> 00:01:54,636
 time limit, the robot would have gone on earning, so the value
 
 31
-00:01:54,716 --> 00:01:57,649
+00:01:54,736 --> 00:01:57,669
 of the state it reached stands in for the future.
 
 32
-00:01:57,766 --> 00:02:01,696
+00:01:57,786 --> 00:02:01,716
 Get this wrong, and identical states get different targets: here
 
 33
-00:02:01,796 --> 00:02:04,403
+00:02:01,816 --> 00:02:04,423
 ten when cut by the clock, and as little as
 
 34
-00:02:04,503 --> 00:02:06,858
+00:02:04,523 --> 00:02:06,878
 one when the same steps end in failure.
 
 35
-00:02:08,766 --> 00:02:13,766
+00:02:08,786 --> 00:02:13,786
 The reward is the specification. This walker, simulated in MuJoCo,
 
 36
-00:02:13,866 --> 00:02:17,474
+00:02:13,886 --> 00:02:17,494
 has six motors and is trained with the same PPO.
 
 37
-00:02:17,566 --> 00:02:21,618
+00:02:17,586 --> 00:02:21,638
 Pay it for forward speed and nothing else, and it learns exactly
 
 38
-00:02:21,718 --> 00:02:25,381
+00:02:21,738 --> 00:02:25,401
 that: a bounding run at about four metres a second, in the
 
 39
-00:02:25,481 --> 00:02:28,170
+00:02:25,501 --> 00:02:28,190
 air most of the time, one leg a stiff pole.
 
 40
-00:02:28,300 --> 00:02:32,616
+00:02:28,320 --> 00:02:32,636
 Ask instead for a speed of one point two metres a second, for staying
 
 41
-00:02:32,716 --> 00:02:36,840
+00:02:32,736 --> 00:02:36,860
 up, little effort, an upright body, and feet in time with a clock.
 
 42
-00:02:36,966 --> 00:02:39,998
+00:02:36,953 --> 00:02:39,985
 Trained on that reward alone, it walks at the right
 
 43
-00:02:40,098 --> 00:02:43,130
+00:02:40,085 --> 00:02:43,116
 speed, but it limps: one leg does the stepping, and
 
 44
-00:02:43,230 --> 00:02:45,770
+00:02:43,216 --> 00:02:45,757
 the other foot never gets ahead of the hip.
 
 45
-00:02:45,900 --> 00:02:50,129
-Nothing in the reward says the two legs should take equal turns. A
+00:02:45,886 --> 00:02:50,306
+Nothing in the reward says the two legs should share the work equally.
 
 46
-00:02:50,229 --> 00:02:54,589
-symmetry loss in training says it: in the mirrored state, act as the
+00:02:50,406 --> 00:02:54,567
+A symmetry loss in training says it: in the mirrored state, act as
 
 47
-00:02:54,689 --> 00:02:58,328
-mirror image of what you do now. With it, both legs walk.
+00:02:54,667 --> 00:02:58,506
+the mirror image of what you do now. With it, both legs walk.
 
 48
-00:03:02,433 --> 00:03:05,580
+00:03:02,886 --> 00:03:06,034
 Two thirds of this walk's reward is the speed term.
 
 49
-00:03:05,680 --> 00:03:08,509
+00:03:06,134 --> 00:03:08,962
 Staying up and the clock pay most of the rest,
 
 50
-00:03:08,609 --> 00:03:11,693
+00:03:09,062 --> 00:03:12,146
 and the penalties together cost about one percent.
 
 51
-00:03:13,566 --> 00:03:18,480
+00:03:14,020 --> 00:03:18,933
 One more choice: what the action means. Instead of torques, the policy
 
 52
-00:03:18,580 --> 00:03:22,490
+00:03:19,033 --> 00:03:22,944
 can send target angles to a PD controller, as in Part 6.
 
 53
-00:03:22,600 --> 00:03:27,160
+00:03:23,053 --> 00:03:27,614
 Same reward, same training. The walk comes out lower and cheaper: about
 
 54
-00:03:27,260 --> 00:03:31,428
+00:03:27,714 --> 00:03:31,881
 two thirds of the energy per metre, with the feet barely lifting.
 
 55
-00:03:31,533 --> 00:03:34,158
+00:03:31,986 --> 00:03:34,611
 But by our measures it is not smoother: its
 
 56
-00:03:34,258 --> 00:03:37,073
+00:03:34,711 --> 00:03:37,526
 torques change more from one step to the next.
 
 57
-00:03:39,000 --> 00:03:42,918
+00:03:39,453 --> 00:03:43,371
 Reinforcement learning works for robots because simulation is
 
 58
-00:03:43,018 --> 00:03:45,685
+00:03:43,471 --> 00:03:46,138
 cheap. And the robot does exactly what its
 
 59
-00:03:45,785 --> 00:03:48,716
+00:03:46,238 --> 00:03:49,169
 reward and its training ask for, nothing more.
 
 60
-00:03:49,616 --> 00:03:52,796
+00:03:50,069 --> 00:03:53,249
 These policies fill the plan and control boxes,
 
 61
-00:03:52,896 --> 00:03:56,494
+00:03:53,349 --> 00:03:56,948
 handed the simulator's true state. Next: what happens
 
 62
-00:03:56,594 --> 00:03:59,356
+00:03:57,048 --> 00:03:59,809
 when the real robot is not the simulator.
 
