@@ -687,7 +687,7 @@ error stays small the whole way.
 """))
 
 CELLS.append(code(r"""
-# two 3 s runs, one clip: about 9 s on the build machine's CPU, under load (a laptop may differ)
+# two 3 s runs, one clip: about 9 to 10 s on the build machine's CPU, under load (a laptop may differ)
 Q_B = np.array([0.9, 0.3, -0.3, -1.3, 0.2, 1.8, 0.3])                    # a pose reaching forward and to the left
 T_GLIDE = scaled(2.0, 0.5)                                                # seconds the glide takes (fast mode: less)
 
