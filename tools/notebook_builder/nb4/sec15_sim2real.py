@@ -387,7 +387,7 @@ CELLS.append(md(r"""
 """))
 
 CELLS.append(code(r"""
-print("13 evaluations of 100 episodes: about 3 to 4 s on the build machine's CPU, under load (a laptop may differ)")
+print("13 evaluations of 100 episodes: about 3 to 5 s on the build machine's CPU, under load (a laptop may differ)")
 for name, values in [("delay", [0, 1, 2]), ("l", [0.3, 0.4, 0.5, 0.8]), ("gain", [0.7, 1.0])]:
     shares = success_sweep(nominal_policy, name, values, base=REAL_ROBOT)
     print(f"the real robot with only {name:5s} changed: "

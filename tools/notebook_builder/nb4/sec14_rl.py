@@ -986,7 +986,7 @@ def run14(make_decider, n, task="swingup", seed=12345):
 
 
 n14 = scaled(20, 2)
-print(f"{n14} episodes each for LQR, the iLQR plan and the PPO policies (all three balance seeds): about 5 to 7 s on "
+print(f"{n14} episodes each for LQR, the iLQR plan and the PPO policies (all three balance seeds): about 5 to 8 s on "
       "the build machine's CPU, under load (a laptop may differ)")
 balance14_runs = [run14(lambda: ppo14_decider(model, norm), n14, "balance") for model, norm, _ in balance14]
 ppo14_balance = {"success": np.mean([r["success"] for r in balance14_runs]), "episodes": n14 * len(balance14_runs),
@@ -1006,7 +1006,7 @@ rows14 = [  # (controller, task, model steps before acting, model steps per deci
 CELLS.append(code(r"""
 mppi14_samples, mppi14_episodes = scaled(256, 32), scaled(2, 1)
 print(f"MPPI: {mppi14_episodes} episodes, {mppi14_samples} sampled futures of 50 steps per decision; "
-      + ("about 4 to 5 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
+      + ("about 4 to 6 s on the build machine's CPU, under load (a laptop may differ)" if not FAST
          else "a second (fast mode)"))
 cart14.count, start = 0, time.perf_counter()
 mppi14_result = run14(lambda: mppi14_decider(mppi14_samples), mppi14_episodes)

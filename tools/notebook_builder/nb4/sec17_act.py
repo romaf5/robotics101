@@ -328,7 +328,7 @@ from r101.envs.reach2d import collect_reach_demos
 
 p17_left_demos = collect_reach_demos(scaled(200, 10), seed=0, sides=(-1,))   # 200 demonstrations, all on the left
 print(f"training a ChunkMLP on {len(p17_left_demos['side'])} demonstrations, all on the left ({p17_epochs} epochs): "
-      + ("about 7 to 9 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
+      + ("about 7 to 10 s on the build machine's CPU, under load (a laptop may differ) ..." if not FAST
          else "a second or two (fast mode) ..."))
 p17_left_mlp, p17_left_norms, _ = act_train(p17_left_demos["obs"], p17_left_demos["action"],
                                             p17_left_demos["episode"], P17_H, epochs=p17_epochs,
