@@ -490,11 +490,11 @@ The judge has two parts. In simulation: the balance task of `BatchedCartPole` (`
 starts within 0.1 of upright; the episode fails if the pole leans past 0.4 rad or the cart leaves the rail), the
 controller reading the simulator's true state `env.state` at every step, its commands clipped by the motor to
 $[-1, 1]$ as usual. And on paper: the linearised delayed loop of every robot must be stable (the spectral radius of
-P15.1's matrix below 1). Where it is not, the pole never settles: small errors grow until the motor saturates, and
-the pole wobbles on, or falls later. The tests draw 1000 robots from each of three families, add the 16 corners of
-each, and want the pole held for 5 s on at least 99% of them and every one of them stable. The families are
-`TEST_RANGE`, long poles on weak, late motors, and a wide family: poles of 0.4 to 1 m and 0.05 to 0.3 kg, motors
-of half to one and a half times the datasheet's force, zero to three steps late.
+P15.1's matrix below 1). Where it is not, the pole or the cart never settles: small errors grow until the motor
+saturates, and the robot wobbles or drifts on, or the pole falls later. The tests draw 1000 robots from each of
+three families, add the 16 corners of each, and want the pole held for 5 s on at least 99% of them and every one of
+them stable. The families are `TEST_RANGE`, long poles on weak, late motors, and a wide family: poles of 0.4 to 1 m
+and 0.05 to 0.3 kg, motors of half to one and a half times the datasheet's force, zero to three steps late.
 
 The wide family is hard. We found no LQR gain designed for one of its robots (any corner or its middle, Part 8's
 weights, $R$ from 0.1 to 1000) under which all its robots are stable, nor among the softer gains of a grid of LQR
@@ -559,19 +559,24 @@ def _tests(fn):
         robots = robots_of(family, 1000, 3)
         count, fell = held(K, robots, 4)
         rho = radii(K, robots)
+        unstable = int((rho >= 1).sum())
+        search = (" Every robot is unstable: the search has stopped above 1, while a K whose least stable robot is "
+                  "stable exists. Start it elsewhere, or let it run longer" if unstable == 1016 else "")
         if count < 0.99 * 1016:
-            worst = {k: int(v[fell][0]) if k == "delay" else round(float(v[fell][0]), 2) for k, v in robots.items()}
+            j = int(np.flatnonzero(fell.numpy())[0])
+            worst = {k: int(v[j]) if k == "delay" else round(float(v[j]), 2) for k, v in robots.items()}
             raise AssertionError(
                 f"{name}: your K = {K.round(3).tolist()} held the pole on {count} of 1016 robots, fewer than 99% "
-                f"(K_NOM: {nominal_held} on TEST_RANGE); it fell, for example, on the robot {worst}. The spectral "
-                f"radius of its least stable robot is {rho.max():.4f}")
-        if (rho >= 1).any():
+                f"(K_NOM: {nominal_held} on TEST_RANGE); it fell, for example, on the robot {worst}, whose spectral "
+                f"radius is {rho[j]:.4f}. On paper {unstable} of the 1016 robots are unstable, the least stable of "
+                f"them at {rho.max():.4f}." + search)
+        if unstable:
             j = int(np.argmax(rho))
             worst = {k: int(v[j]) if k == "delay" else round(float(v[j]), 2) for k, v in robots.items()}
             raise AssertionError(
                 f"{name}: your K = {K.round(3).tolist()} held the pole for 5 s on {count} of 1016 robots, but the "
-                f"linearised loop of {int((rho >= 1).sum())} of them is unstable (spectral radius up to "
-                f"{rho.max():.4f}, on the robot {worst}): there the pole never settles, it wobbles on or falls later")
+                f"linearised loop of {unstable} of them is unstable (spectral radius up to {rho.max():.4f}, on the "
+                f"robot {worst}): there the pole or the cart never settles, and the pole may fall later." + search)
 """,
     [r"""What makes one gain fail on some robots? P15.2 measured it for `K_NOM`: a strong gain tolerates little delay
 and little motor weakness. What would a gain that works for the whole family have to give up, and how would you

@@ -422,12 +422,13 @@ def ars_balance(seed=0, iterations=38, directions=16, keep=8, step=0.05, nu=0.05
 CELLS += practice_cells("M2.2", "Randomise inside the search", 4, "extend",
     r"""
 Your M2.1 policy has seen one robot. Part 15's answer is domain randomisation: train on robots drawn from a family.
-In random search that is a change to the evaluation: every iteration, draw a handful of robots from the family and
-score the candidates on them. Write `ars_robust(family, seed)`, which returns $w$, an array $(4,)$, for the same
-policy $a = \operatorname{clip}(w \cdot x, -1, 1)$, searched on robots drawn from `family` (a dict of ranges as
-Part 15's `TEST_RANGE`; the delay as integers, both ends included). As in M2.1, scoring every candidate of an
-iteration on the same robots and starts keeps the comparison of $w + \nu\delta$ with $w - \nu\delta$ fair and the
-search less noisy.
+In random search that is a change to the evaluation: score the candidates on robots drawn from the family. We
+recommend a fresh handful every iteration, so that the search cannot tune itself to a few of them. Write
+`ars_robust(family, seed)`, which returns $w$, an array $(4,)$, for the same policy
+$a = \operatorname{clip}(w \cdot x, -1, 1)$, searched on robots drawn from `family` (a dict of ranges as Part 15's
+`TEST_RANGE`; the delay as integers, both ends included). As in M2.1, scoring every candidate of an iteration on the
+same robots and starts keeps the comparison of $w + \nu\delta$ with $w - \nu\delta$ fair and the search less
+noisy.
 
 The tests use a family far wider than Part 15's test range: motors from 0.3 to 1.5 times their nominal strength and
 delays of 0 to **4** control steps, past the cliff of P15.2 where `K_NOM` has no stable gain at all. Your policy must

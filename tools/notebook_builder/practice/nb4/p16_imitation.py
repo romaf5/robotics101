@@ -602,54 +602,101 @@ the data already says. Write `ask_wisely(lane, demos, budget, seed=0)`: a DAgger
 worth a label and asks about at most `budget` of them in all.
 
 * **Receives** `lane`, which offers `starts`, `step` and `inside` as `Lane` does (driving is free: simulate as much
-  as you like) and `expert(poses)`, the only way to the expert; the clean demonstrations `demos` (`"obs"`,
-  `"action"`, free); the integer `budget`; and a seed for your own draws.
-* **Returns** a policy: a function from observations $(n, 4)$ to turn rates $(n,)$, for example a `knn_policy` of
-  the demonstrations and your labels.
+  as you like), `expert(poses)`, the only way to the expert, and the constants `speed` (1.5 m/s) and `dt` (0.05 s);
+  the clean demonstrations `demos`, with `"obs"` and `"action"` only; the integer `budget`; and a seed for your
+  own draws.
+* **Returns** `(poses, labels)`: the poses you asked the expert about, an array $(m, 3)$, and its answers there,
+  $(m,)$, with $m$ at most `budget`.
 
-Every pose passed to `lane.expert` counts against the budget (asking twice about one pose costs two), and the lane
-refuses once it is spent. The tests give a budget of 300 labels, on this Part's oval and on a stadium turned and
-moved off the origin, and want at least 95% of 300 noisy cars kept in the lane for 20 s on each; your function has
-30 s per lane. Spending the budget the plain way does not reach that: one round of a single car, every pose
-labelled, keeps under 15% of the cars; as many poses drawn at random from many cars' drives keep 44% to 77%.
-`LANE`, `Lane`, `expert_policy` and `demonstrations` are switched off while your function runs.
+The tests judge your choice of poses, not a policy of yours: they clone the demonstrations and your labelled poses
+themselves, with `knn_policy` ($k = 5$), and want that clone to keep at least 95% of 300 noisy cars in the lane for
+20 s, on this Part's oval and on the stadium of P16.5; every label must be the expert's answer at its pose. Every
+pose passed to `lane.expert` counts against the budget (asking twice about one pose costs two), and the lane refuses
+once it is spent. Your function has 30 s per lane. Spending the budget the plain way does not reach that: one round
+of a single car, every pose labelled, keeps under 15% of the cars; as many poses drawn at random from the drives of
+many cars, in rounds, keep 38% to 88% (over 30 seeds). `LANE`, `STADIUM`, `Stadium`, `expert_policy` and
+`demonstrations` are switched off while your function runs, and so is `Lane`, except its constants.
 """,
     r"""
 def ask_wisely(lane, demos, budget, seed=0):
-    # YOUR CODE HERE: return policy(obs (n, 4)) -> turn rates (n,), with at most `budget` expert labels
+    # YOUR CODE HERE: return (poses (m, 3), labels (m,)), the poses you asked lane.expert about and its answers
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
     class Budgeted:                                  # the lane as fn may use it: drive freely, ask a few times
         def __init__(self, lane, budget):
-            self.asked, self.budget = 0, budget
+            asked = [0]
+
+            def expert(poses):                       # the expert, counting every pose against the budget
+                poses = np.atleast_2d(poses)
+                asked[0] += len(poses)
+                assert asked[0] <= budget, (
+                    f"the expert's budget of {budget} labels is spent ({asked[0]} asked): choose the poses")
+                return lane.expert(poses)
+            self.expert = expert
             self.starts = lambda n, rng: lane.starts(n, rng)
             self.step = lambda poses, turn, rng, noise=None: lane.step(poses, turn, rng, noise)
             self.inside = lambda poses: lane.inside(poses)
-            self._ask = lambda poses: lane.expert(poses)
+            self.speed, self.dt = lane.speed, lane.dt
 
-        def expert(self, poses):
-            poses = np.atleast_2d(poses)
-            self.asked += len(poses)
-            assert self.asked <= self.budget, (
-                f"the expert's budget of {self.budget} labels is spent ({self.asked} asked): choose the poses")
-            return self._ask(poses)
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)
+            raise AssertionError(f"lane offers starts, step, inside, expert, speed and dt; not {name}")
 
-    why = "the expert is reachable only through lane.expert in this task, on its budget"
+    class Given(dict):                               # the demonstrations: "obs" and "action" only
+        def __missing__(self, key):
+            raise AssertionError(f"demos holds 'obs' and 'action' only, not {key!r}: the demonstrated poses and "
+                                 "episodes are not given in this task")
+
+    real = Lane
+
+    class Constants:                                 # Lane while fn runs: its constants, and nothing else
+        speed, dt, half_width, max_turn = real.speed, real.dt, real.half_width, real.max_turn
+
+        def __init__(self, *args, **kwargs):
+            raise AssertionError(why)
+
+        def expert(*args, **kwargs):
+            raise AssertionError(why)
+        errors = starts = step = inside = expert
+
+    why = ("Lane, LANE, Stadium, STADIUM, expert_policy and demonstrations are switched off in this task: the expert "
+           "is reachable only through lane.expert, on its budget")
     for lane, demos, name in ((LANE, DEMOS, "this Part's oval"), (STADIUM, STADIUM_DEMOS, STADIUM.name)):
         budgeted = Budgeted(lane, 300)
+        given = Given(obs=demos["obs"].copy(), action=demos["action"].copy())
         start = time.perf_counter()
-        with switched_off(["LANE", "Lane", "expert_policy", "demonstrations"], why):
-            policy = fn(budgeted, {k: v.copy() for k, v in demos.items()}, 300, 0)
+        globals()["Lane"] = Constants
+        try:
+            with switched_off(["LANE", "STADIUM", "STADIUM_DEMOS", "Stadium", "expert_policy", "demonstrations"], why):
+                out = fn(budgeted, given, 300, 0)
+        finally:
+            globals()["Lane"] = real
         seconds = time.perf_counter() - start
-        assert callable(policy), "return a policy: a function of observations"
         assert seconds <= 30, f"{name}: ask_wisely took {seconds:.0f} s, more than the 30 s allowed"
-        share = drive(lane, policy, seed=21)
-        clone = drive(lane, knn_policy(demos["obs"], demos["action"]), seed=21)
+        assert isinstance(out, tuple) and len(out) == 2 and not callable(out[0]), (
+            "return (poses, labels): the poses you asked the expert about and its answers. The tests clone the "
+            "demonstrations and those labels themselves, whatever policy you build")
+        poses, labels = np.asarray(out[0], dtype=float).reshape(-1, 3), np.asarray(out[1], dtype=float).reshape(-1)
+        assert len(poses) == len(labels), f"{len(poses)} poses but {len(labels)} labels"
+        assert len(poses) <= 300, f"{name}: {len(poses)} labelled poses, more than the budget of 300"
+        if len(poses):
+            wrong = ~np.isclose(labels, lane.expert(poses), atol=1e-5)
+            assert not wrong.any(), (
+                f"{name}: {int(wrong.sum())} of your {len(poses)} labels are not the expert's answer at their pose: "
+                "return the poses you asked lane.expert about, and what it said")
+        clone = knn_policy(np.vstack([demos["obs"], lane_obs(poses)]), np.r_[demos["action"], labels])   # k = 5
+        share = drive(lane, clone, seed=21)
+        if len(poses) == 0:
+            raise AssertionError(
+                f"{name}: your function returned no labelled poses, and the clone of the demonstrations alone keeps "
+                f"{share:.0%} of the cars: the tests judge the clone of the demonstrations and your labels, whatever "
+                "policy you build")
         assert share >= 0.95, (
-            f"{name}: with {budgeted.asked} labels your policy kept {share:.0%} of the cars in the lane (cloning the "
-            f"demonstrations alone: {clone:.0%}); expected at least 95%")
+            f"{name}: the clone of the demonstrations and your {len(poses)} labels kept {share:.0%} of the cars in "
+            "the lane; expected at least 95%")
 """,
     [r"""Most poses a clone's car visits are like poses already in the data: a label there teaches nothing new.
 Which poses would a label change the clone's answer at? You can find them before you ask, by driving.""",
@@ -657,14 +704,17 @@ Which poses would a label change the clone's answer at? You can find them before
 clone (free), and measure how far each visited pose is from the data so far (P16.1's distance, in the observation's
 units). Ask about the farthest ones, but only while the car is still in the lane (`lane.inside`): a car that has
 left it is lost, and a label out there teaches the clone nothing it will use. Spread the asked poses out, so that
-two of them are not near each other; add the labels, clone again, and drive again.""",
+two of them are not near each other; add the labels, clone again (`knn_policy`, as the tests will), and drive
+again.""",
      r"""Ten rounds of 300 / 10 labels; 60 cars for 400 steps per round, each recorded only until it first leaves
 the lane; the distance of `lane_obs` of each recorded pose to the data's observations by a `cKDTree`; greedily pick
-the farthest, skipping one within 0.25 of a pose already picked; `knn_policy` of everything after each round."""],
+the farthest, skipping one within 0.25 of a pose already picked; `knn_policy` of everything after each round;
+return all the asked poses and their labels, stacked."""],
     r"""
 def ask_wisely(lane, demos, budget, seed=0, rounds=10, cars=60, steps=400, spacing=0.25):
     luck = np.random.default_rng(seed)
     data_obs, data_turn = demos["obs"], demos["action"]
+    asked, answers = np.zeros((0, 3)), np.zeros(0)
     policy = knn_policy(data_obs, data_turn)
     for _ in range(rounds):
         at, visited, alive = lane.starts(cars, luck), [], np.ones(cars, dtype=bool)
@@ -681,8 +731,9 @@ def ask_wisely(lane, demos, budget, seed=0, rounds=10, cars=60, steps=400, spaci
                 break
             if not chosen or np.linalg.norm(o[chosen] - o[i], axis=1).min() >= spacing:
                 chosen.append(i)
-        data_obs = np.vstack([data_obs, o[chosen]])
-        data_turn = np.r_[data_turn, lane.expert(visited[chosen])]  # labels only where the clone strays, still inside
+        said = lane.expert(visited[chosen])                        # labels only where the clone strays, still inside
+        asked, answers = np.vstack([asked, visited[chosen]]), np.r_[answers, said]
+        data_obs, data_turn = np.vstack([data_obs, o[chosen]]), np.r_[data_turn, said]
         policy = knn_policy(data_obs, data_turn)
-    return policy
+    return asked, answers
 """, "ask_wisely")

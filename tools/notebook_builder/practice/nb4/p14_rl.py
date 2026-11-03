@@ -480,7 +480,8 @@ instead of calling `gae` (the advantages $G_t - V(s_t)$ are then exactly GAE's).
 far worse than with the library's loop. For every row $t$ and environment, the batch must hold:
 
 * `obs`: the network's input at that step, the observation normalised by `obs_norm` as it was when the policy
-  acted (`obs_norm` is updated with every observation the environment returns, before acting on it);
+  acted (`obs_norm` is updated with each observation the policy acts on, just before acting on it, and with nothing
+  else: not with `info["final_obs"]`, nor with the observation the last step returns);
 * `actions`, `log_probs`: the action the Gaussian policy drew (the environment clips the command itself) and its
   log-probability;
 * `values`: the critic's value of `obs`;
@@ -592,7 +593,8 @@ def _tests(fn):
     if not torch.allclose(norm.mean, seen.mean(0), atol=1e-3) or not torch.allclose(
             norm.var.sqrt(), seen.std(0, unbiased=False), rtol=0.02, atol=1e-3):
         raise AssertionError(
-            "after collecting, obs_norm's statistics do not describe the observations the environment returned")
+            "after collecting, obs_norm's statistics are not those of exactly the observations the policy acted on "
+            "(the first one, then the one each step returned but the last), each once")
     for t in range(48):
         drawn_at = [x for step, x in model.inputs if step == t and x.shape == (64, 5)]
         if drawn_at and not any(torch.allclose(batch["obs"][t], x, atol=1e-5) for x in drawn_at):

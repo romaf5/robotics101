@@ -69,7 +69,7 @@ def switched_off(names, why):
 
         def __getattr__(self, attribute):
             if attribute.startswith("__"):
-                raise AttributeError(attribute)
+                raise AttributeError(f"{attribute}: {why}")
             raise AssertionError(why)
     for op in ("getitem", "iter", "array", "neg", "pos", "abs", "add", "radd", "sub", "rsub", "mul", "rmul", "matmul",
                "rmatmul", "truediv", "rtruediv", "pow", "float", "int", "index"):     # a switched-off array or number

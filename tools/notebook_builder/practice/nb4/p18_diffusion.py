@@ -601,12 +601,13 @@ def _tests(fn):
     gaps = {n: float((x - target).norm(dim=1).mean()) for n, x in landed.items()}
     if gaps[1] < 0.15 and max(gaps[2], gaps[4]) >= 0.15:
         raise AssertionError(
-            "one step of your student lands where the teacher goes, but 2 and 4 steps land on average "
-            f"{gaps[2]:.2f} and {gaps[4]:.2f} away: a velocity field must be right all along the path, at every t, "
-            "not only at t = 0")
+            f"one step of your student lands where the teacher goes ({gaps[1]:.3f} away on average), but 2 and 4 "
+            f"steps land on average {gaps[2]:.3f} and {gaps[4]:.3f} away: a velocity field must be right all along "
+            "the path, at every t, not only at t = 0")
     for n, gap in gaps.items():
-        assert gap < 0.15, (f"{n} Euler step{'s' if n > 1 else ''} of your student land on average {gap:.2f} from "
-                           "where the teacher's 50 steps take the same noise; expected under 0.15")
+        steps = "1 Euler step of your student lands" if n == 1 else f"{n} Euler steps of your student land"
+        assert gap < 0.15, (f"{steps} on average {gap:.3f} from where the teacher's 50 steps take the same noise; "
+                            "expected under 0.15")
 """,
     [r"""A field whose sample paths are **straight** lines from noise to data is followed exactly by one Euler step,
 and by any number. The teacher's own paths bend. Which training pairs would teach a new field whose paths are
