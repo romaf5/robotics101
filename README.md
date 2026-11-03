@@ -38,8 +38,8 @@ Five notebooks, 22 Parts. Every Part has its lesson video, at least two quizzes 
 | | 21 | Humanoids and whole-body control | 4:06 |
 | | 22 | The map | 4:29 |
 
-All five notebooks are complete and committed with their outputs, so you can read before you run. Three practice
-notebooks add harder coding tasks for Parts 1 to 13 ("How to study" below); those for notebooks 4 and 5 are still
+All five notebooks are complete and committed with their outputs, so you can read before you run. Four practice
+notebooks add harder coding tasks for Parts 1 to 13 and 19 to 22 ("How to study" below); the one for notebook 4 is still
 being reviewed and will follow.
 
 ## Setup
@@ -98,22 +98,24 @@ status 1. Run it first whenever something looks wrong.
   `python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb`. Build it in the
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
 * **Practice notebooks**: after a main notebook, or while you work through it, its companion
-  `0N_<name>_practice.ipynb` has coding tasks only, harder than the main exercises: six per Part, from ★ (warm-up)
+  `0N_<name>_practice.ipynb` has coding tasks only, harder than the main exercises: five or six per Part, from ★ (warm-up)
   to ★★★ (hard), then two mini-projects whose steps (★★★★) combine the Parts. Each task has a kind: implement,
   debug (a broken function to fix), extend, derive and verify (a formula on paper, checked numerically), or
-  measure. Three are complete; those for notebooks 4 and 5 will follow.
+  measure. Four are complete; the one for notebook 4 will follow.
 
   | Practice notebook | Parts | Tasks |
   |---|---|---|
   | `01_geometry_practice.ipynb` | 1 to 4 | 30: 24 for the Parts, 6 mini-project steps |
   | `02_physics_and_control_practice.ipynb` | 5 to 9 | 36: 30 for the Parts, 6 mini-project steps |
   | `03_planning_and_estimation_practice.ipynb` | 10 to 13 | 29: 24 for the Parts, 5 mini-project steps |
+  | `05_the_frontier_practice.ipynb` | 19 to 22 | 26: 22 for the Parts, 4 mini-project steps |
 
-  The mini-projects: a Panda built from its data sheet, and a planar arm that plans its reach around obstacles
-  (practice 1); a cart-pole swung up on a short rail with your own iLQR and flown in MuJoCo, and the Panda's reach
-  planned round a ball with MPPI under a compute budget, then followed by the simulated robot under your own
-  controller (practice 2); a robot lost among look-alike beacons that finds itself and drives to a goal, and a grasp
-  chosen from a depth image (practice 3).
+  The mini-projects: a Panda built from its data sheet, and a planar arm that plans its reach around obstacles (practice
+  1); a cart-pole swung up on a short rail with your own iLQR and flown in MuJoCo, and the Panda's reach planned round a
+  ball with MPPI under a compute budget, then followed by the simulated robot under your own controller (practice 2); a
+  robot lost among look-alike beacons that finds itself and drives to a goal, and a grasp chosen from a depth image
+  (practice 3); a pendulum swung up through a model learned from a few hundred real steps, and a pushed humanoid
+  stepping to a stop on a robot that is not quite its model (practice 5).
 
   Every Part opens with a reminder of what its main section taught and runs on its own after the setup cells. As in
   the main notebooks, you fill in the cell that raises `NotImplementedError` and run the check cell under it; its
@@ -156,6 +158,7 @@ under more load. A laptop was not measured and may differ.
 | 1 Geometry | 6 s | 5.7 | 10 s, all 30 tasks PASS | 6.0 |
 | 2 Physics and control | 6 s | 5.2 | 44 s, all 36 tasks PASS | 5.8 to 6.1 |
 | 3 Planning and estimation | 5 s | 5.4 | 29 s, all 29 tasks PASS | 5.6 |
+| 5 The frontier | 5 s | 2.3 | 28 s, all 26 tasks PASS | 2.1 to 3.3 |
 
 A practice notebook as committed runs every check cell against your empty starters, so each task reports "not
 implemented yet"; its solutions variant (`assemble.py N --practice --solutions`) solves and checks every task.
@@ -405,7 +408,8 @@ course.
 02_physics_and_control_practice.ipynb
                                    coding tasks for Parts 5 to 9, with hints
 03_planning_and_estimation_practice.ipynb
-                                   coding tasks for Parts 10 to 13, with hints (notebooks 4 and 5's to follow)
+                                   coding tasks for Parts 10 to 13, with hints
+05_the_frontier_practice.ipynb     coding tasks for Parts 19 to 22, with hints (notebook 4's to follow)
 r101/                              the package the notebooks import (python -m r101.doctor checks the setup)
 assets/                            robot models (MJCF): two from MuJoCo Menagerie, the course's walker
 checkpoints/                       small pre-trained weights and demonstration sets, with their measurements
