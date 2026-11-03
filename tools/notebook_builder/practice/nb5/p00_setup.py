@@ -12,7 +12,7 @@ it than the main notebook's exercises, and harder.
 |---|---|---|
 | 19. Vision-language-action models | P19.1 to P19.6 | reading a token's distribution, quantised commands in a loop, chunks as frequency tokens, which word moves the arm, the velocity a perfect flow head learns, beam search over action tokens |
 | 20. World models | P20.1 to P20.5 | a change across the angle's seam, what a latent knows, planning with every member's future, noise against ignorance, two logs that lie |
-| 21. Humanoids and whole-body control | P21.1 to P21.6 | the orbital energy, the ZMP with a foot on a step, the G1's push bound in every direction, walking planned backwards with a rolling foot, forces in friction cones, pushes that should fall |
+| 21. Humanoids and whole-body control | P21.1 to P21.6 | the orbital energy, the ZMP with a foot on a step, the G1's push bound in every direction, pushes that should fall, walking planned backwards with a rolling foot, forces in friction cones |
 | 22. The map | P22.1 to P22.5 | how many trials, comparing two success rates, LQR's catch on a longer pole, the arithmetic of a TinyVLA decision, an evaluation that lied |
 | Mini-projects | M1.1 to M2.2 | a pendulum swung up through a model learned from a few hundred real steps; a humanoid pushed, stepping to a stop |
 
@@ -88,7 +88,7 @@ class switched_off:
 class no_scipy:
     '''`with no_scipy(): ...`: SciPy refuses while the block runs. An `import scipy...` fails, and every name this
     notebook bound to SciPy (a module, a function, a distribution) refuses to be used. Two tasks whose whole point is
-    the algorithm (P21.5, P22.2) use it, and their statements say so.'''
+    the algorithm (P21.6, P22.2) use it, and their statements say so.'''
 
     def __init__(self):
         self.names = sys._getframe(1).f_globals

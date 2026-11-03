@@ -50,11 +50,15 @@ def pendulum_dynamics(x, u):
 pendulum_F = discretize(pendulum_dynamics, PEND_DT)
 
 
+class BudgetSpent(RuntimeError):
+    '''What a RealPendulum raises when a call would take it beyond its budget of real steps.'''
+
+
 def _real_pendulum(physics):                      # the robot's physics stay in here, out of reach
     class RealPendulum:
         '''The real robot: robot(X, U) steps states (..., 2) under torques (..., 1), clipped to the motor's limit, by
         50 ms. Every state stepped counts as one real interaction (robot.calls, and RealPendulum.total over every
-        robot made); with a budget, a call that would go beyond it raises RuntimeError.'''
+        robot made); with a budget, a call that would go beyond it raises BudgetSpent (a RuntimeError).'''
         total = 0
         __slots__ = ("calls", "budget")
 
@@ -65,7 +69,7 @@ def _real_pendulum(physics):                      # the robot's physics stay in 
             x = np.asarray(x, dtype=float)
             n = int(np.prod(x.shape[:-1]))
             if self.budget is not None and self.calls + n > self.budget:
-                raise RuntimeError(f"this robot's budget of {self.budget} real steps is spent")
+                raise BudgetSpent(f"this robot's budget of {self.budget} real steps is spent")
             self.calls += n
             RealPendulum.total += n
             return physics(x, np.clip(np.asarray(u, dtype=float)[..., 0], -PEND_U_MAX, PEND_U_MAX))
@@ -244,12 +248,12 @@ def _tests(fn):
     try:
         with switched_off(pendulum_dynamics, pendulum_F):
             act = fn(robot, 600, 3)
-    except NotImplementedError:
-        raise
-    except RuntimeError as error:
+    except BudgetSpent as error:
         raise AssertionError(f"learning went beyond the budget: {error}. Count the real steps you spend "
                              "(robot.calls) and stop exploring before the budget runs out") from None
     except AttributeError as error:
+        if getattr(error, "obj", None) is not robot:      # an honest bug of the learner's own, reported as it is
+            raise
         raise AssertionError(f"{error}: the robot keeps its insides to itself; your code may only call it, "
                              "robot(X, U)") from None
     finally:

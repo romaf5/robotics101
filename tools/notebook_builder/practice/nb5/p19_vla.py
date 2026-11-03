@@ -563,6 +563,22 @@ def _tests(fn):
             f"tokens) and then one new token per kept sequence at each later step is at most {budget}. Keep the keys "
             "and values of what the transformer has already read, and let every new sequence continue its parent's")
 
+    def consistent(model, frame, chunk, value, where):   # the value returned against the model's own score
+        tokens = model.tokenizer.encode(torch.tensor(chunk.reshape(1, -1), dtype=torch.float32))
+        with torch.no_grad():
+            scored = model.token_logits(*frame, tokens).log_softmax(-1)[:, :model.n_actions]
+            truth = float(scored.gather(2, tokens[:, :, None]).sum())
+        if np.isclose(value, truth, atol=2e-3 if model.n_actions > 8 else 2e-4):
+            return
+        if np.isclose(value * model.n_actions, truth, atol=2e-3):
+            raise AssertionError(f"{where}: you return the mean log-probability per token, {value:.4f}; return the "
+                                 f"sum over the tokens, {truth:.4f}")
+        raise AssertionError(
+            f"{where}: the log-probability you return, {value:.4f}, is not the one the model gives the tokens you "
+            f"return, {truth:.4f} (each token's log-probability given the input and the tokens before it, summed). If "
+            "you add up the right terms, the terms themselves are off: does each new token read its own sequence's "
+            "keys and values (the caches reordered by parent), at its own position?")
+
     centre = lambda seq: -1 + (np.asarray(seq) + 0.5) * 0.4                 # 5 bins over [-1, 1]
     expected = {5: {1: ((4, 2, 0, 3), -3.6457), 2: ((4, 2, 1, 1), -3.4951), 3: ((4, 2, 4, 2), -3.3893),
                     625: ((4, 2, 4, 2), -3.3893)},
@@ -575,15 +591,16 @@ def _tests(fn):
             chunk = np.asarray(got[0].detach() if torch.is_tensor(got[0]) else got[0], dtype=float)
             assert chunk.shape == (2, 2), f"the chunk is (horizon, act_dim) = (2, 2) here, got {chunk.shape}"
             value = float(got[1])
+            where = f"tiny model {seed}, beam {beam}"
             if np.all(chunk == np.round(chunk)) and chunk.max() > 1:
                 raise AssertionError("return the chunk as bin centres, as model.act decodes it, not as bin indices")
-            if beam == 1:
-                greedy = model.act(image, text, proprio)[0].numpy()
-                assert np.allclose(chunk, greedy), "beam=1 is greedy decoding: it must give model.act's chunk"
             if value > 0 or np.isclose(value, np.exp(log_prob), atol=1e-3):
                 raise AssertionError("return the log-probability (a sum of log-probabilities, negative), not a "
                                      "probability")
-            where = f"tiny model {seed}, beam {beam}"
+            consistent(model, (image, text, proprio), chunk, value, where)
+            if beam == 1:
+                greedy = model.act(image, text, proprio)[0].numpy()
+                assert np.allclose(chunk, greedy), "beam=1 is greedy decoding: it must give model.act's chunk"
             assert np.isclose(value, log_prob, atol=2e-4) and np.allclose(chunk.reshape(-1), centre(seq)), (
                 f"{where}: the search should end with the tokens {seq} (log-probability {log_prob}); you returned the "
                 f"chunk {chunk.reshape(-1).round(2)} with log-probability {value:.4f}. Is every extension scored by "
@@ -608,6 +625,7 @@ def _tests(fn):
     seconds = time.perf_counter() - start
     chunk = np.asarray(got[0].detach() if torch.is_tensor(got[0]) else got[0], dtype=float)
     assert chunk.shape == (8, 4), f"the shipped token head's chunk is (8, 4), got {chunk.shape}"
+    consistent(tokens, frame, chunk, float(got[1]), "the shipped token head, beam 4")
     assert np.isclose(float(got[1]), -2.464, atol=2e-3), (
         f"on the shipped token head, beam 4 finds a chunk of log-probability -2.464 where greedy decoding gets -4.448; "
         f"you returned {float(got[1]):.3f}")

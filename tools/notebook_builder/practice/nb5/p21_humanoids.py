@@ -1,5 +1,5 @@
-"""Practice · Part 21 · Humanoids and whole-body control: six tasks, from the orbital energy to forces in friction
-cones and pushes a simulation wrongly survives."""
+"""Practice · Part 21 · Humanoids and whole-body control: six tasks, from the orbital energy to walking planned
+backwards and forces in friction cones."""
 from common import md, code, practice_cells
 
 PART = 21
@@ -280,7 +280,164 @@ def push_bounds(n_directions):
 """, "push_bounds")
 
 # ------------------------------------------------------------------------------------------------------ P21.4
-CELLS += practice_cells("P21.4", "Walking planned backwards, heel to toe", 3, "derive and verify",
+CELLS += practice_cells("P21.4", "Pushes that should fall", 2, "debug",
+    r"""
+A colleague wrote a simulation of the ankle strategy for the linear inverted pendulum, to find out which pushes a
+robot standing on one sole (from `heel` to `toe` along $x$) can absorb without stepping. Its controller is the
+capture-point feedback that many humanoids use: ask for the ZMP $p = \xi + k(\xi - c)/\omega$, with $c$ the sole's
+centre, so that $\dot\xi = -k(\xi - c)$ and the capture point returns to the centre; the floor can only give a ZMP
+inside the sole.
+
+The robot cannot measure its velocity. At every tick of its control loop (every `dt` seconds) it reads the COM's
+position, divides the difference of the last two readings by the time between them, and smooths that with a
+first-order low-pass filter of time constant $\tau$ = 4 ms (its encoder is noisy):
+$\hat v \leftarrow \hat v + (\Delta t/\tau)(v_\text{raw} - \hat v)$, the first estimate being the first raw one. The
+capture point it acts on is the reading plus $\hat v/\omega$. One tick before $t = 0$, as the push ended, it read
+$x_0 - v_0\,$`dt`.
+
+`balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81)` starts the COM at `x0` with the push's
+velocity `v0` and returns `(xs, ps, xis, fell)`: for every tick, the position read, the ZMP the floor gave and the
+capture point the controller acted on; and whether the COM left the sole. By 21.2, the robot must recover from
+exactly the pushes whose capture point lies on the sole. The colleague's table says otherwise. Run the tests, then
+find and fix what is wrong. The physics of the pendulum may be stepped with the explicit Euler step as written (a
+step of a few milliseconds is small enough).
+""",
+    r"""
+FILTER = 0.5                   # the velocity filter's gain: how much of each new raw velocity it takes in
+
+def balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81):
+    raise NotImplementedError     # delete this line to start debugging the code below
+    w = np.sqrt(g / z_c)
+    centre = (heel + toe) / 2
+    x, v = x0, v0                                        # the true state: the physics' own, never measured
+    previous, v_hat = x0 - v0 * dt, None                 # the reading one tick before the push ended
+    xs, ps, xis = [], [], []
+    for _ in range(round(seconds / dt)):
+        reading = x                                      # the encoder
+        raw = (reading - previous) / dt
+        v_hat = raw if v_hat is None else v_hat + FILTER * (raw - v_hat)      # smoothed
+        previous = reading
+        xi = reading + v_hat / w                         # the measured capture point
+        p = xi + k * (xi - centre) / w                   # capture-point feedback
+        xs.append(reading)
+        xis.append(xi)
+        ps.append(min(max(p, heel), toe))                # the floor can only push inside the sole
+        x, v = x + dt * v, v + dt * w ** 2 * (x - p)     # the linear inverted pendulum, one Euler step
+        if not heel <= x <= toe:
+            return np.array(xs), np.array(ps), np.array(xis), True
+    return np.array(xs), np.array(ps), np.array(xis), False
+""",
+    r"""
+def _tests(fn):
+    heel, toe, z_c = -0.06, 0.12, 0.7
+    w, centre = np.sqrt(9.81 / z_c), 0.03
+    push = lambda frac: frac * (toe - centre) * w        # the speed that puts the capture point frac of the way
+
+    def run(x0, v0, dt, where):
+        got = fn(x0, v0, heel, toe, z_c, 4.0, dt, 3.0)    # every setting passed: none is yours
+        assert got is not None and len(got) == 4, "return (xs, ps, xis, fell)"
+        xs, ps, xis = (np.asarray(a, dtype=float) for a in got[:3])
+        fell = bool(got[3])
+        if not np.all(np.isfinite(xis)):
+            n = int(np.argmax(~np.isfinite(xis)))
+            raise AssertionError(f"{where}: at tick {n} the controller's capture point is {xis[n]}: its velocity "
+                                 "estimate blew up")
+        if fell:                                         # the last reading, a tick before the COM left the sole
+            edge = "heel" if abs(xs[-1] - heel) < abs(xs[-1] - toe) else "toe"
+            off = abs(xs[-1] - (heel if edge == "heel" else toe))
+            assert off <= 0.01, (
+                f"{where}: you report a fall after {len(xs)} ticks ({len(xs) * dt:.3f} s), yet the last reading puts "
+                f"the COM {100 * off:.1f} cm {'inside' if heel <= xs[-1] <= toe else 'outside'} the sole, from its "
+                f"{edge}: fell says whether the COM left the sole")
+        else:
+            out = np.flatnonzero((xs < heel) | (xs > toe))
+            assert out.size == 0, (f"{where}: the COM was read outside the sole at tick {out[0] if out.size else 0}, "
+                                   "yet you report no fall: fell says whether the COM left the sole")
+        return xs, ps, xis, fell
+
+    def measured(xs, xis, x0, v0, dt, where):            # the statement's estimator, from the readings logged
+        previous, v_hat = x0 - v0 * dt, None
+        for n, reading in enumerate(xs):
+            raw = (reading - previous) / dt
+            v_hat = raw if v_hat is None else v_hat + dt / 0.004 * (raw - v_hat)
+            previous = reading
+            want = reading + v_hat / w
+            assert np.isclose(xis[n], want, rtol=0.0, atol=1e-9), (
+                f"{where}: at tick {n} the controller acted on a capture point of {xis[n]:.6f} m, but the readings "
+                f"it logged and the robot's estimator (the last two readings differenced, then the low-pass filter "
+                f"with tau = 4 ms) give {want:.6f} m. The controller can use only what the robot measures")
+
+    xs, ps, xis, fell = run(centre, push(0.5), 0.002, "a push halfway to the toes")
+    assert len(xs) == len(ps) == len(xis) == 1500 or fell, ("one reading, one ZMP and one capture point per tick: 3 s "
+                                                            "at 2 ms is 1,500 ticks")
+    assert not fell, "a push whose capture point lies halfway to the toes knocks the robot over; it should be absorbed"
+    swing = np.ptp(xs[-500:])
+    assert swing < 1e-3 and abs(xs[-1] - centre) < 1e-3, (
+        f"a push whose capture point lies halfway to the toes: 3 s later the COM still swings by {100 * swing:.1f} cm "
+        f"over the last second and is {100 * abs(xs[-1] - centre):.1f} cm from the sole's centre. Capture-point "
+        "feedback with k = 4 should have brought it to rest above the centre within a second or so")
+    for frac in (1.03, 1.5, 3.0):
+        xs, ps, xis, fell = run(centre, push(frac), 0.002, f"a push to {100 * frac:.0f}% of the way to the toes")
+        assert ps.min() >= heel - 1e-12 and ps.max() <= toe + 1e-12, (
+            "a ZMP outside the sole in the log: the floor cannot push there")
+        assert fell, (f"the robot survives a push whose capture point lies {frac:.2f} times as far as the toes, and "
+                      "the ZMPs in its log never leave the sole. By 21.2 no ZMP inside the sole can stop that push: "
+                      "its capture point runs away from the toes. What moved the simulated COM?")
+    for dt in (0.002, 0.001, 0.005):
+        where = f"dt = {1000 * dt:g} ms"
+        for frac in (0.9, 0.97):
+            xs, ps, xis, fell = run(centre, push(frac), dt, f"{where}, a push to {100 * frac:.0f}%")
+            measured(xs, xis, centre, push(frac), dt, f"{where}, a push to {100 * frac:.0f}%")
+            assert not fell, (f"{where}: a push whose capture point lies {100 * frac:.0f}% of the way to the toes "
+                              "knocks the robot over: with the ZMP at the toes the capture point stops there and comes "
+                              "back, so this push can be absorbed")
+            assert abs(xs[-1] - centre) < 1e-3, (
+                f"{where}: after a push to {100 * frac:.0f}% the COM does not come to rest above the centre")
+        xs, ps, xis, fell = run(centre, push(1.03), dt, f"{where}, a push to 103%")
+        assert fell, f"{where}: the robot survives a push to 103% of the way to the toes"
+        xs, ps, xis, fell = run(centre, -push(1.03) * (centre - heel) / (toe - centre), dt, f"{where}, a push back")
+        assert fell, f"{where}: the robot survives a push backwards, 103% of the way to the heel"
+    back = -push(0.8) * (centre - heel) / (toe - centre)
+    xs, ps, xis, fell = run(centre, back, 0.001, "dt = 1 ms, a push backwards")
+    measured(xs, xis, centre, back, 0.001, "dt = 1 ms, a push backwards")
+    assert not fell and abs(xs[-1] - centre) < 1e-3, "a push backwards, 80% of the way to the heel, must be absorbed"
+""",
+    [r"""Take the symptoms one at a time. For the pushes the robot should not survive: plot the COM and the ZMPs in the
+log, tick by tick. The log says the ZMP stayed on the sole; is the ZMP in the log the one the physics used?""",
+     r"""The physics steps the COM with the wish `p`, and the clip reaches only the log: compute the ZMP the floor can
+give first, and let the log and the physics both use it. Then the other loop rates: the filter's gain 0.5 is
+$\Delta t/\tau$ for one `dt` only.""",
+     r"""Two changes: `p = min(max(xi + k * (xi - centre) / w, heel), toe)`, used by the log and the Euler step alike;
+and `v_hat + dt / TAU * (raw - v_hat)` with `TAU = 0.004`. A simulation that lets the controller's wish act instead of
+what the floor can do always looks better than the robot it is meant to predict, and a constant tuned for one loop
+rate quietly breaks at the next one."""],
+    r"""
+TAU = 0.004                    # the velocity filter's time constant, in seconds
+
+def balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81):
+    w = np.sqrt(g / z_c)
+    centre = (heel + toe) / 2
+    x, v = x0, v0
+    previous, v_hat = x0 - v0 * dt, None
+    xs, ps, xis = [], [], []
+    for _ in range(round(seconds / dt)):
+        reading = x
+        raw = (reading - previous) / dt
+        v_hat = raw if v_hat is None else v_hat + dt / TAU * (raw - v_hat)    # the gain dt / tau, right at any dt
+        previous = reading
+        xi = reading + v_hat / w
+        p = min(max(xi + k * (xi - centre) / w, heel), toe)   # the ZMP the floor can give...
+        xs.append(reading)
+        xis.append(xi)
+        ps.append(p)
+        x, v = x + dt * v, v + dt * w ** 2 * (x - p)     # ...is the one that moves the COM, not the wish
+        if not heel <= x <= toe:
+            return np.array(xs), np.array(ps), np.array(xis), True
+    return np.array(xs), np.array(ps), np.array(xis), False
+""", "balance")
+
+# ------------------------------------------------------------------------------------------------------ P21.5
+CELLS += practice_cells("P21.5", "Walking planned backwards, heel to toe", 3, "derive and verify",
     r"""
 21.3 planned a walk with preview control: LQR, a summed error, gains 1.6 s into the future. There is a shorter way,
 the one many walking controllers use today, and it can follow a real foot's roll. During step $i$
@@ -352,15 +509,17 @@ def _tests(fn):
             f"your last capture point is {xi[-1].round(4)}, the last footstep's centre {steps[-1]}: the robot stands "
             "there with the ZMP at that centre, and from your capture point the COM would not come to rest above it")
         if np.linalg.norm(x_end - steps[-1]) > 1e-3:
+            miss = np.linalg.norm(seen[-1] - steps[-1])           # the capture point as the ZMP arrives there
+            miss = f"{100 * miss:.1f} cm" if miss < 1 else "more than a metre"
             plain = np.asarray(fn(steps, 0.6, 0.7, np.array([0.0, 0.0]), 0.0)[0], dtype=float)
             if np.allclose(plain, v0):
                 raise AssertionError(
                     "your v0 is the same with a roll of 10 cm and with none: the ZMP's roll changes nothing in your "
-                    f"answer, and the COM ends {100 * np.linalg.norm(x_end - steps[-1]):.1f} cm from the last footstep")
+                    f"answer, and the capture point arrives on the last footstep {miss} from its centre")
             k = int(np.argmax(np.linalg.norm(seen - xi, axis=1) > 1e-6)) if not np.allclose(seen, xi) else None
             raise AssertionError(
-                f"from your v0 = {v0.round(4)} the COM ends {100 * np.linalg.norm(x_end - steps[-1]):.1f} cm from the "
-                f"last footstep, still moving at {np.linalg.norm(v_end):.2f} m/s: it ran away. "
+                f"from your v0 = {v0.round(4)} the capture point arrives on the last footstep {miss} from its centre, "
+                "so the COM runs away from it instead of coming to rest. "
                 + (f"The capture points you return are not those of the walk from your v0: when the ZMP arrives on "
                    f"footstep {k}, the walk's is {seen[k].round(4)}, yours {xi[k].round(4)}" if k is not None else
                    "Your capture points are those of the walk from your v0, step after step: so the first is off, and "
@@ -417,8 +576,8 @@ def dcm_walk(footsteps, step_time, z_c, com0, roll, g=9.81):
     return w * (xi[0] - com0), xi                   # xi = x + v / w at t = 0
 """, "dcm_walk")
 
-# ------------------------------------------------------------------------------------------------------ P21.5
-CELLS += practice_cells("P21.5", "Forces the floor can give", 3, "extend",
+# ------------------------------------------------------------------------------------------------------ P21.6
+CELLS += practice_cells("P21.6", "Forces the floor can give", 3, "extend",
     r"""
 21.5 ended with the quadratic programme of real whole-body controllers: joint accelerations, torques and **contact
 forces** together, the forces inside friction cones. Here is its contact half. A robot stands on contact points on a
@@ -558,142 +717,3 @@ def floor_forces(points, mu, mass, com, com_acc, g=9.81):
         return None
     return lam.reshape(len(points), 4) @ edges
 """, "floor_forces")
-
-# ------------------------------------------------------------------------------------------------------ P21.6
-CELLS += practice_cells("P21.6", "Pushes that should fall", 3, "debug",
-    r"""
-A colleague wrote a simulation of the ankle strategy for the linear inverted pendulum, to find out which pushes a
-robot standing on one sole (from `heel` to `toe` along $x$) can absorb without stepping. Its controller is the
-capture-point feedback that many humanoids use: ask for the ZMP $p = \xi + k(\xi - c)/\omega$, with $c$ the sole's
-centre, so that $\dot\xi = -k(\xi - c)$ and the capture point returns to the centre; the floor can only give a ZMP
-inside the sole.
-
-The robot cannot measure its velocity. At every tick of its control loop (every `dt` seconds) it reads the COM's
-position, divides the difference of the last two readings by the time between them, and smooths that with a
-first-order low-pass filter of time constant $\tau$ = 4 ms (its encoder is noisy):
-$\hat v \leftarrow \hat v + (\Delta t/\tau)(v_\text{raw} - \hat v)$, the first estimate being the first raw one. The
-capture point it acts on is the reading plus $\hat v/\omega$. One tick before $t = 0$, as the push ended, it read
-$x_0 - v_0\,$`dt`.
-
-`balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81)` starts the COM at `x0` with the push's
-velocity `v0` and returns `(xs, ps, xis, fell)`: for every tick, the position read, the ZMP the floor gave and the
-capture point the controller acted on; and whether the COM left the sole. By 21.2, the robot must recover from
-exactly the pushes whose capture point lies on the sole. The colleague's table says otherwise. Run the tests, then
-find and fix what is wrong. The physics of the pendulum may be stepped with the explicit Euler step as written (a
-step of a few milliseconds is small enough).
-""",
-    r"""
-FILTER = 0.5                   # the velocity filter's gain: how much of each new raw velocity it takes in
-
-def balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81):
-    raise NotImplementedError     # delete this line to start debugging the code below
-    w = np.sqrt(g / z_c)
-    centre = (heel + toe) / 2
-    x, v = x0, v0                                        # the true state: the physics' own, never measured
-    previous, v_hat = x0 - v0 * dt, None                 # the reading one tick before the push ended
-    xs, ps, xis = [], [], []
-    for _ in range(round(seconds / dt)):
-        reading = x                                      # the encoder
-        raw = (reading - previous) / dt
-        v_hat = raw if v_hat is None else v_hat + FILTER * (raw - v_hat)      # smoothed
-        previous = reading
-        xi = reading + v_hat / w                         # the measured capture point
-        p = xi + k * (xi - centre) / w                   # capture-point feedback
-        xs.append(reading)
-        xis.append(xi)
-        ps.append(min(max(p, heel), toe))                # the floor can only push inside the sole
-        x, v = x + dt * v, v + dt * w ** 2 * (x - p)     # the linear inverted pendulum, one Euler step
-        if not heel <= x <= toe:
-            return np.array(xs), np.array(ps), np.array(xis), True
-    return np.array(xs), np.array(ps), np.array(xis), False
-""",
-    r"""
-def _tests(fn):
-    heel, toe, z_c = -0.06, 0.12, 0.7
-    w, centre = np.sqrt(9.81 / z_c), 0.03
-    push = lambda frac: frac * (toe - centre) * w        # the speed that puts the capture point frac of the way
-
-    def run(x0, v0, dt):
-        got = fn(x0, v0, heel, toe, z_c, 4.0, dt, 3.0)    # every setting passed: none is yours
-        assert got is not None and len(got) == 4, "return (xs, ps, xis, fell)"
-        xs, ps, xis = (np.asarray(a, dtype=float) for a in got[:3])
-        return xs, ps, xis, bool(got[3])
-
-    def measured(xs, xis, x0, v0, dt, where):            # the statement's estimator, from the readings logged
-        previous, v_hat = x0 - v0 * dt, None
-        for n, reading in enumerate(xs):
-            raw = (reading - previous) / dt
-            v_hat = raw if v_hat is None else v_hat + dt / 0.004 * (raw - v_hat)
-            previous = reading
-            want = reading + v_hat / w
-            assert np.isclose(xis[n], want, rtol=0.0, atol=1e-9), (
-                f"{where}: at tick {n} the controller acted on a capture point of {xis[n]:.6f} m, but the readings "
-                f"it logged and the robot's estimator (the last two readings differenced, then the low-pass filter "
-                f"with tau = 4 ms) give {want:.6f} m. The controller can use only what the robot measures")
-
-    xs, ps, xis, fell = run(centre, push(0.5), 0.002)
-    assert len(xs) == len(ps) == len(xis) == 1500 or fell, ("one reading, one ZMP and one capture point per tick: 3 s "
-                                                            "at 2 ms is 1,500 ticks")
-    assert not fell, "a push whose capture point lies halfway to the toes knocks the robot over; it should be absorbed"
-    swing = np.ptp(xs[-500:])
-    assert swing < 1e-3 and abs(xs[-1] - centre) < 1e-3, (
-        f"a push whose capture point lies halfway to the toes: 3 s later the COM still swings by {100 * swing:.1f} cm "
-        f"over the last second and is {100 * abs(xs[-1] - centre):.1f} cm from the sole's centre. Capture-point "
-        "feedback with k = 4 should have brought it to rest above the centre within a second or so")
-    for frac in (1.03, 1.5, 3.0):
-        xs, ps, xis, fell = run(centre, push(frac), 0.002)
-        assert ps.min() >= heel - 1e-12 and ps.max() <= toe + 1e-12, (
-            "a ZMP outside the sole in the log: the floor cannot push there")
-        assert fell, (f"the robot survives a push whose capture point lies {frac:.2f} times as far as the toes, and "
-                      "the ZMPs in its log never leave the sole. By 21.2 no ZMP inside the sole can stop that push: "
-                      "its capture point runs away from the toes. What moved the simulated COM?")
-    for dt in (0.002, 0.001, 0.005):
-        where = f"dt = {1000 * dt:g} ms"
-        for frac in (0.9, 0.97):
-            xs, ps, xis, fell = run(centre, push(frac), dt)
-            measured(xs, xis, centre, push(frac), dt, f"{where}, a push to {100 * frac:.0f}%")
-            assert not fell, (f"{where}: a push whose capture point lies {100 * frac:.0f}% of the way to the toes "
-                              "knocks the robot over: with the ZMP at the toes the capture point stops there and comes "
-                              "back, so this push can be absorbed")
-            assert abs(xs[-1] - centre) < 1e-3, (
-                f"{where}: after a push to {100 * frac:.0f}% the COM does not come to rest above the centre")
-        xs, ps, xis, fell = run(centre, push(1.03), dt)
-        assert fell, f"{where}: the robot survives a push to 103% of the way to the toes"
-    back = -push(0.8) * (centre - heel) / (toe - centre)
-    xs, ps, xis, fell = run(centre, back, 0.001)
-    measured(xs, xis, centre, back, 0.001, "dt = 1 ms, a push backwards")
-    assert not fell and abs(xs[-1] - centre) < 1e-3, "a push backwards, 80% of the way to the heel, must be absorbed"
-""",
-    [r"""Take the symptoms one at a time. For the pushes the robot should not survive: plot the COM and the ZMPs in the
-log, tick by tick. The log says the ZMP stayed on the sole; is the ZMP in the log the one the physics used?""",
-     r"""The physics steps the COM with the wish `p`, and the clip reaches only the log: compute the ZMP the floor can
-give first, and let the log and the physics both use it. Then the other loop rates: the filter's gain 0.5 is
-$\Delta t/\tau$ for one `dt` only.""",
-     r"""Two changes: `p = min(max(xi + k * (xi - centre) / w, heel), toe)`, used by the log and the Euler step alike;
-and `v_hat + dt / TAU * (raw - v_hat)` with `TAU = 0.004`. A simulation that lets the controller's wish act instead of
-what the floor can do always looks better than the robot it is meant to predict, and a constant tuned for one loop
-rate quietly breaks at the next one."""],
-    r"""
-TAU = 0.004                    # the velocity filter's time constant, in seconds
-
-def balance(x0, v0, heel, toe, z_c, k=4.0, dt=0.002, seconds=3.0, g=9.81):
-    w = np.sqrt(g / z_c)
-    centre = (heel + toe) / 2
-    x, v = x0, v0
-    previous, v_hat = x0 - v0 * dt, None
-    xs, ps, xis = [], [], []
-    for _ in range(round(seconds / dt)):
-        reading = x
-        raw = (reading - previous) / dt
-        v_hat = raw if v_hat is None else v_hat + dt / TAU * (raw - v_hat)    # the gain dt / tau, right at any dt
-        previous = reading
-        xi = reading + v_hat / w
-        p = min(max(xi + k * (xi - centre) / w, heel), toe)   # the ZMP the floor can give...
-        xs.append(reading)
-        xis.append(xi)
-        ps.append(p)
-        x, v = x + dt * v, v + dt * w ** 2 * (x - p)     # ...is the one that moves the COM, not the wish
-        if not heel <= x <= toe:
-            return np.array(xs), np.array(ps), np.array(xis), True
-    return np.array(xs), np.array(ps), np.array(xis), False
-""", "balance")

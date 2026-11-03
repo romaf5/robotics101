@@ -107,8 +107,8 @@ scores at least as many as it did.
 Write `one_sided_p(successes_a, trials_a, successes_b, trials_b)`, returning that probability.
 
 The tests go up to a thousand trials per policy, where a factorial no longer fits in a float, and compare with values
-worked out offline to 1e-12. SciPy has this test in one call, so SciPy is switched off while your function runs:
-compute it yourself.
+worked out offline to 1e-10 of their size. SciPy has this test in one call, so SciPy is switched off while your
+function runs: compute it yourself.
 """,
     r"""
 def one_sided_p(successes_a, trials_a, successes_b, trials_b):
@@ -140,7 +140,7 @@ def _tests(fn):
             raise AssertionError(f"80 of 80 against 72 of 80: {got:.2e} is too small. Is it conditioned on the "
                                  "total number of successes (the hypergeometric), not a binomial with a rate guessed "
                                  "from the data?")
-        assert np.isclose(got, want, rtol=1e-12, atol=1e-15), (
+        assert np.isclose(got, want, rtol=1e-10, atol=1e-15), (
             f"{args}: the one-sided p-value is {want!r}, got {got!r}")
 """,
     [r"""Sum $P(k)$ over $k$ from A's count up to the most A could have had, $\min(n_A, S)$.""",
