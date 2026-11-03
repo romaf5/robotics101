@@ -197,15 +197,16 @@ may differ)").
   on the CPU, and notebooks 4 and 5 once more on the Apple GPU (`mps`) when PyTorch sees it. It does not run on every
   push because macOS minutes count tenfold on a private repository.
 * What it showed on 3 November 2026 (macOS 15 on Apple silicon, the pinned PyTorch 2.14.1 and MuJoCo 3.15.0): the long
-  job executed every main notebook and every practice notebook top to bottom in fast mode on the CPU with 0 errors
-  (notebook 1 in 51 s, 2 in 35 s, 3 in 20 s, 4 in 50 s, 5 in 65 s; the practice notebooks of 1 to 3 in 13, 3 and 3 s),
-  and notebooks 4 and 5 again on the Apple GPU (`mps`), with 0 errors, in 57 and 60 s; the whole job took seven and a
-  half minutes. The quick job's doctor chose `mps` and its training step converged there, and the quick tests passed
-  (987 passed, 5 skipped, in 4 minutes 22 seconds), after one test was corrected: a walker reference re-recorded by
-  simulation differs in its last bits on Apple silicon, so the test now asks only that the policy and its reference
-  belong together there. GitHub's Mac is a virtual machine without accelerated OpenGL, so MuJoCo rendered there through
-  the software fallback. What it did not show: a run in normal mode (fast mode shortens the live training cells), and a
-  MacBook's own speed. `python -m r101.doctor` on your own MacBook remains the check of your machine.
+  job executed every main notebook and the practice notebooks of 1 to 3 (those of 4 and 5 came later and have not run on
+  a Mac) top to bottom in fast mode on the CPU with 0 errors (notebook 1 in 51 s, 2 in 35 s, 3 in 20 s, 4 in 50 s, 5 in
+  65 s; the practice notebooks of 1 to 3 in 13, 3 and 3 s), and notebooks 4 and 5 again on the Apple GPU (`mps`), with 0
+  errors, in 57 and 60 s; the whole job took seven and a half minutes. The quick job's doctor chose `mps` and its
+  training step converged there, and the quick tests passed (987 passed, 5 skipped, in 4 minutes 22 seconds), after one
+  test was corrected: a walker reference re-recorded by simulation differs in its last bits on Apple silicon, so the
+  test now asks only that the policy and its reference belong together there. GitHub's Mac is a virtual machine without
+  accelerated OpenGL, so MuJoCo rendered there through the software fallback. What it did not show: a run in normal mode
+  (fast mode shortens the live training cells), and a MacBook's own speed. `python -m r101.doctor` on your own MacBook
+  remains the check of your machine.
 
 ## Devices
 
@@ -364,9 +365,9 @@ course.
 * **One machine measured the times.** Every run time in this README and in the notebooks, apart from the macOS
   job's, comes from the computer that built the course (an AMD Ryzen Threadripper 3970X shared with other work), on
   its CPU unless a GPU is named. No laptop was measured; a laptop may differ.
-* **The Mac is checked in fast mode.** On GitHub's Apple-silicon runner every notebook ran top to bottom in fast mode
-  with 0 errors, on the CPU and, for notebooks 4 and 5, on the Apple GPU; the quick tests passed ("On a MacBook"). No
-  notebook has been run on a Mac in normal mode, and no MacBook was timed.
+* **The Mac is checked in fast mode.** On GitHub's Apple-silicon runner every main notebook and practice notebooks 1 to
+  3 ran top to bottom in fast mode with 0 errors, on the CPU and, for notebooks 4 and 5, on the Apple GPU; the quick
+  tests passed ("On a MacBook"). No notebook has been run on a Mac in normal mode, and no MacBook was timed.
 * **Every notebook run reported here used the CPU** (`--device cpu`). With an NVIDIA GPU, PyTorch picks `cuda`
   for the few cells that use the chosen device (Part 16's cloning networks, and Part 20's latent model when it is
   retrained); the rest runs on the CPU there too.
