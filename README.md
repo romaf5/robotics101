@@ -97,11 +97,11 @@ status 1. Run it first whenever something looks wrong.
   reference solution. To build a whole notebook with every solution filled in, for example notebook 1:
   `python tools/notebook_builder/assemble.py 1 --solutions --out 01_geometry.solutions.ipynb`. Build it in the
   repository folder, beside `videos/`, so that its lesson cells find the videos; git ignores `*.solutions.ipynb`.
-* **Practice notebooks**: after a main notebook, or while you work through it, its companion
-  `0N_<name>_practice.ipynb` has coding tasks only, harder than the main exercises: five or six per Part, from ★ (warm-up)
-  to ★★★ (hard), then two mini-projects whose steps (★★★★) combine the Parts. Each task has a kind: implement,
-  debug (a broken function to fix), extend, derive and verify (a formula on paper, checked numerically), or
-  measure. Four are complete; the one for notebook 4 will follow.
+* **Practice notebooks**: after a main notebook, or while you work through it, its companion `0N_<name>_practice.ipynb`
+  has coding tasks only, harder than the main exercises: five or six per Part, from ★ (warm-up) to ★★★ (hard), then two
+  mini-projects whose steps (★★★★) combine the Parts. Each task has a kind: implement, debug (a broken function to fix),
+  extend, derive and verify (a formula on paper, checked numerically), or measure. Four are complete; the one for
+  notebook 4 will follow.
 
   | Practice notebook | Parts | Tasks |
   |---|---|---|
@@ -158,7 +158,7 @@ under more load. A laptop was not measured and may differ.
 | 1 Geometry | 6 s | 5.7 | 10 s, all 30 tasks PASS | 6.0 |
 | 2 Physics and control | 6 s | 5.2 | 44 s, all 36 tasks PASS | 5.8 to 6.1 |
 | 3 Planning and estimation | 5 s | 5.4 | 29 s, all 29 tasks PASS | 5.6 |
-| 5 The frontier | 5 s | 2.3 | 28 s, all 26 tasks PASS | 2.1 to 3.3 |
+| 5 The frontier (not in the fresh clone: run on 3 November) | 5 s | 2.3 | 28 s, all 26 tasks PASS | 2.1 to 3.3 |
 
 A practice notebook as committed runs every check cell against your empty starters, so each task reports "not
 implemented yet"; its solutions variant (`assemble.py N --practice --solutions`) solves and checks every task.
