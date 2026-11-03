@@ -225,3 +225,19 @@ def test_the_committed_practice_notebook_is_the_learner_variant_executed(n):
     for c in checks:
         tid = c.metadata["practice"]["task"]
         assert f"[{tid}] not implemented yet" in "".join(o.get("text", "") for o in c.outputs), tid
+
+
+def test_practice_notebook_5_covers_parts_19_to_22_and_two_mini_projects():
+    # Notebook 5's practice companion: Parts 19 to 22 (Part 22, the synthesis, with five tasks), then M1 and M2.
+    assert assemble.practice_filename(5) == "05_the_frontier_practice.ipynb"
+    assert 5 in assemble.practice_notebooks()
+    nb = assemble.build(5, practice=True)
+    found = tasks(nb)
+    by_part = {}
+    for tid in _ids_in_order(nb):
+        by_part.setdefault(found[tid]["part"], []).append(tid)
+    assert list(by_part) == [19, 20, 21, 22, "M"], list(by_part)
+    assert [len(by_part[p]) for p in (19, 20, 21, 22)] == [6, 5, 6, 5]
+    assert by_part["M"] == ["M1.1", "M1.2", "M2.1", "M2.2"]
+    for part in (19, 20, 21):                    # at least two hard tasks in each of the frontier's Parts
+        assert sum(found[tid]["stars"] == 3 for tid in by_part[part]) >= 2, part
