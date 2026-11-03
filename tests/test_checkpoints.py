@@ -3,6 +3,7 @@ tools/train/nb5.py, and the registries' mechanisms."""
 import hashlib
 import importlib.util
 import os
+import platform
 import subprocess
 import sys
 
@@ -960,10 +961,17 @@ def test_nb5_fast_run_writes_into_out_and_nothing_into_checkpoints(tmp_path, nam
     # the shipped latent model predates the "always hanging" guess (world models fix round 2): it lacks that error
     newer = {"angle_error_hanging"} if name == "latent_cartpole" else set()
     assert set(config) == set(shipped_config) and set(metrics) == set(shipped_metrics) | {"build"} | newer
-    assert {k for k in config if config[k] != shipped_config[k]} <= {"total_steps"}  # --fast: fewer steps only
+    # The fast run re-records the walker's reference by simulation. On the machine that built the shipped files it is
+    # the same motion bit for bit; on another platform (GitHub's macOS arm64 runner) float arithmetic differs in the
+    # last bits, so the samples, and their hash, differ there: only the pair's own agreement is required.
+    built_here = platform.system() == "Linux" and platform.machine() == "x86_64"
+    allowed = {"total_steps"} if built_here else {"total_steps", "reference_fingerprint"}
+    assert {k for k in config if config[k] != shipped_config[k]} <= allowed  # --fast: fewer steps only
     if name == "walker_track":  # the pair belongs together, as the shipped pair does
         _, reference = nb5.read_file(out / "walker_reference.npz")
-        assert config["reference_fingerprint"] == reference["fingerprint"] == shipped_config["reference_fingerprint"]
+        assert config["reference_fingerprint"] == reference["fingerprint"]
+        if built_here:
+            assert config["reference_fingerprint"] == shipped_config["reference_fingerprint"]
     assert _snapshot(hub.CHECKPOINTS) == before
 
 
