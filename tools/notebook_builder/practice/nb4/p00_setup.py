@@ -11,11 +11,11 @@ and more of it than the main notebook's exercises, and harder.
 
 | Part | Tasks | What they practise |
 |---|---|---|
-| 14. RL for robots | P14.1 to P14.6 | a mirror symmetry, episodes in a batched rollout, squashed actions, PPO's gradient by hand, a collector's bugs, holding a command for several steps |
+| 14. RL for robots | P14.1 to P14.6 | a mirror symmetry, episodes in a batched rollout, squashed actions, PPO's gradient by hand, a collector's λ-returns debugged, holding a command for several steps |
 | 15. Sim-to-real | P15.1 to P15.5 | a delay as part of the state, a controller's cliffs computed exactly, a randomiser's bugs, identification by least squares, one gain for every robot |
-| 16. Imitation | P16.1 to P16.5 | distance to the demonstrations, demonstrations that show recoveries, how much noise to inject, a DAgger's bugs, teach and repeat |
+| 16. Imitation | P16.1 to P16.6 | distance to the demonstrations, demonstrations that show recoveries, how much noise to inject, a DAgger's bugs, teach and repeat, DAgger on a budget of labels |
 | 17. Chunking and ACT | P17.1 to P17.5 | checking plans before running them, latency, an ensembler's bugs, ensembling that respects the modes, a conditional VAE |
-| 18. Diffusion and flow | P18.1 to P18.6 | $\varepsilon$, $x_0$ and $v$; the DDPM posterior; DDIM with $\eta$; Heun's method; the exact field of a mixture; reflow |
+| 18. Diffusion and flow | P18.1 to P18.6 | $\varepsilon$, $x_0$ and $v$; the DDPM posterior; DDIM with $\eta$; Heun's method; the exact field of a mixture; one step where the teacher needs fifty |
 | Mini-projects | M1.1 to M2.2 | two ways round from scratch; random search on a thousand cart-poles, one robot and then a family |
 
 ### How the tasks work
@@ -63,8 +63,18 @@ def switched_off(names, why):
     AssertionError saying `why`: under its name in this notebook and in every module of r101 that has it. A
     dotted name ("torch.autograd.grad", "torch.Tensor.backward") is switched off on its module or class. The
     tests use it so that a task cannot be passed by calling the package's own version of what it asks for.'''
-    def refuse(*args, **kwargs):
-        raise AssertionError(why)
+    class Refused:                         # calling it, using an attribute of it, or computing with it, raises
+        def __call__(self, *args, **kwargs):
+            raise AssertionError(why)
+
+        def __getattr__(self, attribute):
+            if attribute.startswith("__"):
+                raise AttributeError(attribute)
+            raise AssertionError(why)
+    for op in ("getitem", "iter", "array", "neg", "pos", "abs", "add", "radd", "sub", "rsub", "mul", "rmul", "matmul",
+               "rmatmul", "truediv", "rtruediv", "pow", "float", "int", "index"):     # a switched-off array or number
+        setattr(Refused, f"__{op}__", Refused.__call__)
+    refuse = Refused()
     saved = []                                                  # (owner, name, original), restored afterwards
     for name in names:
         if "." in name:

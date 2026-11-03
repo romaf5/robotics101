@@ -121,7 +121,8 @@ Write `posterior(schedule, t)`.
 * **Returns** `(c0, ct, var)`, three tensors shaped like `t`.
 
 The tests check your coefficients against a regression of $x_{t-1}$ on $(x_0, x_t)$ over many samples of the
-forward process, and against values worked out offline; 1000 calls with all 100 steps must take under a second.
+forward process at six steps, and against values worked out offline at all 100; 1000 calls with all 100 steps must
+take under a second.
 """,
     r"""
 def posterior(schedule, t):
@@ -151,13 +152,31 @@ def _tests(fn):
             f"forward process gives {coef[0]:.4f} x0 + {coef[1]:.4f} x_t")
         assert abs(var[k] - resid) < 0.01 * max(float(resid), 1e-3) + 2e-5, (
             f"step {t}: your variance is {var[k]:.6f}; the regression's residual variance is {resid:.6f}")
-    want = torch.tensor([[1.0, 0.0, 0.0], [0.6389619, 0.3610439, 0.0004035], [0.1782734, 0.8217133, 0.0041464],
-                         [0.04314, 0.9542683, 0.0296511], [0.0300914, 0.9051947, 0.1712614],
-                         [0.0116873, 0.7069137, 0.4998634]], dtype=torch.float64)   # worked out offline
-    got = torch.stack([c0, ct, var], 1)
-    assert torch.allclose(got, want, rtol=2e-4, atol=1e-7), (
-        f"against the offline values: rows (t; c0, ct, var) differ: got {got.numpy().round(6).tolist()}")
+    import base64, json, zlib
+    want = torch.tensor(json.loads(zlib.decompress(base64.b64decode(   # all 100 steps, worked out offline
+        "eNo9VottpjEIW6UDtBKvAJml6v5rnE3473RSWpKPgLGd/v6qvH/fX/z/9/31++Op4q3fX/wh/H5/hfiZLU052fH9xR8iElvuNls37CR2sOYt"
+        "bByN2UhLN5zkWgcbaW8jok0agWh9G/e+Arzk4gusqry+js8GMojgDku7Zty4/TZUbjs2do32fAWXi6EzLbvFqrpeKg1ejw2sylRX6m2YhaN5"
+        "rF5sEA29DTnCAFfiFUj4Old1xC82cMOR7btuXRSPRZzh89KUhKFpBO0wfO2DkipBCt5xdAE/KcKkp5Ontd+IjvgVfm2O2o/ZqyTOjCCOVzNc"
+        "D51Qv8gdAJOn3fXBXHWIMtCdcL/THidRtwMFLJjyy+1aiWOu0QwffUkwiOJE+ha7PHulleQMqpx1Z2z4CEFHk4bdU8sEcxckNbvK5ltsp1rk"
+        "h6k1k3S/mZrYwWkFvoTm1kuifYPhHl6m5IcB6G8IoFhS88PkTB0eEyqg/wrUk8nTAJinfdvRqCiSRQqwZ+zQgKugMgU2aAcJtxJX42kDhgjX"
+        "h0AWbEd5B8K99FF8TEVJh5AXJhtWG7bpIV209MPCg7rvIWnL7W5UFDf25QUVqwocwq/tLKayHh6omF9W87LOp4ZG6fjVDrppyVcv1HlY/sHJ"
+        "ttVNtQ1Nk9fFfTkrOJADNSJYawjQLkkIOrGwfp/nnIHY2IPFqx54UrNBbC/ouYIYbxBig69f8FwqzZPSITKxImEzbuQQHOuudILUs7qDYucq"
+        "Z5oy5xdAeCsAYhzBpciU1HjRoi3hFjLCdBkfZ1wAY2T09GbwnqHK0EFeubGX0Wc8z2Ydav2A7CQUFPHk1UT0ZwhPidlKVJEQzBma0QVe+BBv"
+        "UHtolu4f5bImZJ6yC+df2Oh8PxARe2xZOkLJPO3QIlsX3UKEY4NnsD4TydcfBD7h9hpF2kfntNsf1DP6hfmtUdMNMFhanfnHW/FCTJM+uU+c"
+        "TRIT7jEcK+2Vv7MyPCzjDVf2dcDVyuYlSXlILfZxUNoBdHPpPA68ZeM6cTR6yB3PNR3hXKF4LdrdjVjhXc4X4CrNKOzGOsalRrDArOaxWpko"
+        "qEV4tcel9KwotN80YnCHp/YqeKQHQJ38xNvY6xrjxphW5PhALedhDxMvZ3+gs/4/z/x4gMndi/ekPvkZx2MVNDjxkE9B9DBo6NrY0M31Wb2z"
+        "UZo69L33fqDj0wV3qB6i4er8GPYQEHZIVwVN4AA7+RsP7SZcaCavLw3ZL9s5nLMrpLqKkqnYWGmN5u3UapjOgE/vgHWCz+QzJxl04UAzxqq8"
+        "2ybYRm+E+FKoPPzNoCu9xKh49WgNjvYGGx1EnoMdnebf3z+AAdUp"))), dtype=torch.float64).cumsum(0) / 1e7
+    # want: (100, 3), c0, ct and var at t = 1..100
     every = torch.arange(1, 101)
+    got = torch.stack([torch.as_tensor(x, dtype=torch.float64).reshape(-1) for x in fn(sch, every)], 1)
+    off = ~torch.isclose(got, want, rtol=2e-4, atol=1e-7)
+    if off.any():
+        t, j = off.nonzero()[0].tolist()
+        raise AssertionError(
+            f"against the values worked out offline for all 100 steps, {int(off.any(1).sum())} steps differ, the "
+            f"first at t = {t + 1}: {('c0', 'ct', 'var')[j]} = {float(got[t, j]):.7f}, expected "
+            f"{float(want[t, j]):.7f}")
     start = time.perf_counter()
     for _ in range(1000):
         fn(sch, every)
@@ -204,7 +223,7 @@ generator)`.
 
 Jump through the same times as `ddim_sample` (`np.linspace(T, 0, steps + 1).round()`), and draw from `generator`
 in this order: the starting noise `torch.randn(shape, generator=generator)` first, then one such draw for every jump
-that does not end at step 0 (also when $\sigma = 0$). With that order the tests can demand exactly `ddim_sample`'s
+that does not end at step 0. With that order the tests can demand exactly `ddim_sample`'s
 samples at $\eta = 0$ and `ddpm_sample`'s at $\eta = 1$ with $T$ steps, from the same generator; then they check the
 spread at $\eta = 0.5$ on data whose best noise prediction is known. `ddpm_sample` and `ddim_sample` are switched off
 while your function runs.
@@ -498,68 +517,108 @@ def mixture_velocity(x, t, means, std, weights):
 """, "mixture_velocity")
 
 # ------------------------------------------------------------------------------------------------------ P18.6
-CELLS += practice_cells("P18.6", "Straighten the flow until one step is enough", 3, "extend",
+CELLS += practice_cells("P18.6", "One step where the teacher needs fifty", 3, "extend",
     r"""
-One Euler step of a flow returns the mean of the data (18.4), because the training pairs a noise sample with a data
-sample at random, and the lines through any point lead to both clumps. **Reflow** (Liu, Gong and Liu, *Flow Straight
-and Fast*, 2022) trains a second flow on pairs that do not cross: noise samples paired with **where the first flow
-takes them**. Lines between such pairs hardly cross, the second field is nearly constant along each path, and a few
-steps, even one, follow it. The first cell of this Part trained the first flow, `TEACHER`, on Part 18's two clumps.
-Write `reflow(teacher, seed=0)`.
+The first cell of this Part trained a flow, `TEACHER`, on Part 18's two clumps. Integrated with 50 Euler steps it
+samples them well; with one step it returns the mean of the data (18.4), between the clumps. Fifty network calls per
+sample is too slow for a policy that must answer at the robot's rate. Make a new velocity field that does the
+teacher's work in a step or two: write `fast_student(teacher, seed=0)`, which returns `student(x, t)` such that a few
+Euler steps of the student take each noise sample where 50 Euler steps of the teacher take **the same** sample.
 
-* **Receives** `teacher`, a trained `Denoiser` of 2-D samples (call it as `teacher(x, t)`, `x` $(n, 2)$, $t$ a
-  number in $[0, 1]$), and a seed for your own draws.
+* **Receives** `teacher`, the trained flow as a function `teacher(x, t)` (`x` $(n, 2)$, $t$ a number in $[0, 1]$;
+  it returns velocities $(n, 2)$), and a seed for your own draws.
 * **Returns** a velocity field `student(x, t)` with the same call, as a `Denoiser` or any function.
 
-Generate the pairs, train the student on them, return it; the whole in under 90 s. The tests sample your student
-with **one** Euler step from fresh noise: at least 75% of the samples must land within 0.5 of a clump's centre
-$(\pm 1.5, 0)$, at least 35% at each, and on average within 0.3 of where the teacher takes the same noise in 50 steps.
-`generative_train` is fine for the teacher, not for the student: it pairs noise and data at random, which is what
-reflow undoes.
+The tests sample your student from fresh noise with **1, 2 and 4** Euler steps ($x \leftarrow x + v(x, k/n)/n$ for
+$k = 0..n-1$). For each, the samples must land on average within 0.15 of where the teacher's 50 steps take the same
+noise; with one step, at least 75% must land within 0.5 of a clump's centre $(\pm 1.5, 0)$, at least 35% at each.
+Everything, the training included, must take under 90 s, and one call of the student may cost at most three calls of
+the teacher.
+The teacher answers only while your function runs, and not under any name while your student samples; `TEACHER`
+itself and `generative_train` are switched off while your function runs.
 """,
     r"""
-def reflow(teacher, seed=0):
+def fast_student(teacher, seed=0):
     # YOUR CODE HERE: return student(x, t)
     raise NotImplementedError
 """,
     r"""
 def _tests(fn):
-    print("reflow: your pairs and your training (the reference takes about 10 s) ...")
+    net, lent = TEACHER, {"open": True}
+
+    @torch.no_grad()
+    def teacher(x, t):                               # the teacher, lent to fn while it runs
+        assert lent["open"], "the teacher was lent for training only: your student may not call it"
+        return net(x, t)
+
+    why = "TEACHER and generative_train are switched off in this task: use the teacher you are given, and train"
+    print("fast_student: your training (the reference takes about 10 s) ...")
     start = time.perf_counter()
-    with switched_off(["generative_train"], "generative_train pairs noise and data at random: write the training"):
-        student = fn(TEACHER)
+    with switched_off(["TEACHER", "generative_train"], why):
+        student = fn(teacher)
+    lent["open"] = False
     seconds = time.perf_counter() - start
-    assert seconds <= 90, f"reflow took {seconds:.0f} s, more than the 90 s allowed"
+    assert seconds <= 90, f"fast_student took {seconds:.0f} s, more than the 90 s allowed"
+    assert callable(student), "return the student, a function student(x, t)"
     g = torch.Generator().manual_seed(123)
     noise = torch.randn(4000, 2, generator=g)
     with torch.no_grad():
-        one = noise + torch.as_tensor(student(noise, 0.0)).float()                # one Euler step
-        teacher_one = noise + TEACHER(noise, 0.0)
-        target = noise.clone()
+        target, teacher_ms = noise.clone(), []       # where the teacher's 50 Euler steps take the same noise
         for i in range(50):
-            target = target + TEACHER(target, i / 50) / 50
+            clock = time.perf_counter()
+            target = target + net(target, i / 50) / 50
+            teacher_ms.append((time.perf_counter() - clock) * 1e3)
+        teacher_one = noise + net(noise, 0.0)
+        landed, student_ms = {}, []
+
+        def refuse(*args, **kwargs):
+            raise AssertionError("your student may not call the teacher: it must do the work itself")
+        net.forward = refuse                         # under any name, the teacher refuses while the student samples
+        try:
+            for n in (1, 2, 4):
+                x = noise.clone()
+                for k in range(n):
+                    clock = time.perf_counter()
+                    v = student(x, k / n)
+                    student_ms.append((time.perf_counter() - clock) * 1e3)
+                    x = x + torch.as_tensor(v).float().reshape(4000, 2) / n
+                landed[n] = x
+        finally:
+            del net.forward
+    teacher_ms, student_ms = float(np.median(teacher_ms)), float(np.median(student_ms))
+    assert student_ms <= 3 * teacher_ms, (
+        f"one call of your student for 4000 points takes {student_ms:.1f} ms, more than three calls of the teacher "
+        f"({teacher_ms:.1f} ms each): the student must do the work in one evaluation of a network of its own")
     centres = torch.tensor([[-1.5, 0.0], [1.5, 0.0]])
-    near = (torch.cdist(one, centres).min(1).values < 0.5)
+    one = landed[1]
+    near = (torch.cdist(one, centres).min(1).values < 0.5).float().mean()
     teacher_near = (torch.cdist(teacher_one, centres).min(1).values < 0.5).float().mean()
-    side = one[:, 0] > 0
-    assert near.float().mean() >= 0.75, (
-        f"one Euler step of your student puts {near.float().mean():.0%} of the samples within 0.5 of a clump "
-        f"(the teacher's one step: {teacher_near:.0%}, at the mean of the data); expected at least 75%")
-    assert min(side.float().mean(), 1 - side.float().mean()) >= 0.35, (
-        f"{side.float().mean():.0%} of the samples land on the right: keep both clumps, at least 35% each")
-    gap = (one - target).norm(dim=1).mean()
-    assert gap < 0.3, (f"one step of your student lands on average {gap:.2f} from where the teacher's 50 steps take "
-                       "the same noise: the student should follow the teacher's own pairing")
+    right = (one[:, 0] > 0).float().mean()
+    assert near >= 0.75, (
+        f"one Euler step of your student puts {near:.0%} of the samples within 0.5 of a clump (the teacher's one "
+        f"step: {teacher_near:.0%}, at the mean of the data); expected at least 75%")
+    assert min(right, 1 - right) >= 0.35, f"{right:.0%} of the samples land on the right: keep both clumps, 35% each"
+    gaps = {n: float((x - target).norm(dim=1).mean()) for n, x in landed.items()}
+    if gaps[1] < 0.15 and max(gaps[2], gaps[4]) >= 0.15:
+        raise AssertionError(
+            "one step of your student lands where the teacher goes, but 2 and 4 steps land on average "
+            f"{gaps[2]:.2f} and {gaps[4]:.2f} away: a velocity field must be right all along the path, at every t, "
+            "not only at t = 0")
+    for n, gap in gaps.items():
+        assert gap < 0.15, (f"{n} Euler step{'s' if n > 1 else ''} of your student land on average {gap:.2f} from "
+                           "where the teacher's 50 steps take the same noise; expected under 0.15")
 """,
-    [r"""Two stages: make pairs with the teacher, then fit a new field to straight lines between the paired points.
-What makes these pairs different from the random pairs the teacher was trained on?""",
-     r"""Pairs: noise $z \sim \mathcal N(0, I)$, then integrate the teacher from $t = 0$ to 1 with many small steps
-(50 Euler steps is plenty): $x_1 = \Phi(z)$. Training: for each pair pick $t \sim U(0, 1)$, $x_t = (1 - t) z + t
-x_1$, and regress the student's $v(x_t, t)$ onto $x_1 - z$, exactly flow matching's loss with the pairs fixed.""",
-     r"""10,000 pairs; a `Denoiser(2, 0, hidden=128, n_blocks=2)`; AdamW at 1e-3 with a cosine decay, about 1200
-steps of batches of 256; return the trained network in eval mode."""],
+    [r"""A field whose sample paths are **straight** lines from noise to data is followed exactly by one Euler step,
+and by any number. The teacher's own paths bend. Which training pairs would teach a new field whose paths are
+straight and still end where the teacher's end?""",
+     r"""Reflow (Liu, Gong and Liu, *Flow Straight and Fast*, 2022): pair each noise sample $z$ with where the
+teacher takes it, $x_1 = \Phi(z)$ (integrate the teacher with many small steps), and train the student by flow
+matching on these **fixed** pairs: $t \sim U(0, 1)$, $x_t = (1 - t) z + t x_1$, regress $v(x_t, t)$ onto
+$x_1 - z$. Lines between such pairs hardly cross, so the student's field is nearly constant along each path.""",
+     r"""10,000 pairs from 50 Euler steps of the teacher; a `Denoiser(2, 0, hidden=128, n_blocks=2)`; AdamW at 1e-3
+with a cosine decay, about 1200 steps of batches of 256; return the trained network in eval mode."""],
     r"""
-def reflow(teacher, seed=0, pairs=10_000, steps=1200):
+def fast_student(teacher, seed=0, pairs=10_000, steps=1200):
     stream = torch.Generator().manual_seed(seed)
     torch.manual_seed(seed)
     with torch.no_grad():                                 # the teacher's own coupling: noise -> where it takes it
@@ -577,4 +636,4 @@ def reflow(teacher, seed=0, pairs=10_000, steps=1200):
         loss = ((student(xt, t.squeeze(1)) - (x1[i] - z[i])) ** 2).mean()
         optimizer.zero_grad(); loss.backward(); optimizer.step(); decay.step()
     return student.eval()
-""", "reflow")
+""", "fast_student")

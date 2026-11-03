@@ -238,6 +238,23 @@ def test_practice_4_switches_the_package_off_and_back_on():
         with space["switched_off"](["gae"], "off"):
             raise ValueError("an error inside the block")
     assert ppo.gae is gae, "restored even when the block raises"
+    # an object switched off refuses its attributes too (autograd's engine is reached through one), but not the
+    # dunders that introspection asks for
+    from torch.autograd.variable import Variable
+    engine = Variable._execution_engine
+    with space["switched_off"](["torch.autograd.variable.Variable._execution_engine"], "off in this task"):
+        with pytest.raises(AssertionError, match="off in this task"):
+            Variable._execution_engine.run_backward
+        assert not hasattr(Variable._execution_engine, "__wrapped__")
+    assert Variable._execution_engine is engine
+    # and a switched-off value (an array of gains, say) refuses to be indexed or computed with
+    space["K_NOM"] = [1.0, 2.0]
+    with space["switched_off"](["K_NOM"], "off in this task"):
+        with pytest.raises(AssertionError, match="off in this task"):
+            space["K_NOM"][0]
+        with pytest.raises(AssertionError, match="off in this task"):
+            -space["K_NOM"]
+    assert space["K_NOM"] == [1.0, 2.0]
 
 
 @pytest.mark.parametrize("n", PRACTICE)

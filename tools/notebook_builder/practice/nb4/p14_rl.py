@@ -344,10 +344,10 @@ samples teach the policy something and which teach it nothing. Write
 * **Returns** `(grad_mu, grad_log_std)`: $\partial L / \partial \mu$, shape $(B, d)$, and
   $\partial L / \partial\,\texttt{log\_std}$, shape $(d,)$.
 
-Automatic differentiation is switched off while your function runs (`backward`, `torch.autograd`, `torch.func`).
-The tests compare your gradients with autograd's afterwards, to about $10^{-8}$, on batches that include samples on
-both sides of the clip, with both signs of the advantage, and some within $10^{-7}$ of the clip's edges (no sample
-sits exactly on an edge, where $L$ has a kink).
+Automatic differentiation is switched off while your function runs (`backward`, `torch.autograd`, `torch.func` and
+the engine underneath them). The tests compare your gradients with autograd's afterwards, to about $10^{-8}$, on
+batches that include samples on both sides of the clip, with both signs of the advantage, and some within $10^{-7}$
+of the clip's edges (no sample sits exactly on an edge, where $L$ has a kink).
 """,
     r"""
 def surrogate_grads(mu, log_std, actions, old_log_probs, advantages, clip):
@@ -360,7 +360,9 @@ def _tests(fn):
     off = ["torch.autograd.grad", "torch.autograd.backward", "torch.Tensor.backward", "torch.func.grad",
            "torch.func.grad_and_value", "torch.func.vjp", "torch.func.jvp", "torch.func.jacrev", "torch.func.jacfwd",
            "torch.func.hessian", "torch.autograd.functional.jacobian", "torch.autograd.functional.vjp",
-           "torch.autograd.functional.jvp", "torch.autograd.functional.hessian", "torch.autograd.forward_ad.make_dual"]
+           "torch.autograd.functional.jvp", "torch.autograd.functional.hessian", "torch.autograd.forward_ad.make_dual",
+           "torch.autograd.graph._engine_run_backward", "torch.autograd.variable.Variable._execution_engine",
+           "torch._C._ImperativeEngine"]                             # and the engine underneath them
 
     def call(*args):
         with switched_off(off, "automatic differentiation is switched off in this task: derive the gradient"):
@@ -466,146 +468,268 @@ def surrogate_grads(mu, log_std, actions, old_log_probs, advantages, clip):
 """, "surrogate_grads")
 
 # ------------------------------------------------------------------------------------------------------ P14.5
-CELLS += practice_cells("P14.5", "A collector that teaches the critic the wrong thing", 3, "debug",
+CELLS += practice_cells("P14.5", "A faster collector with its own λ-returns", 3, "debug",
     r"""
-A colleague replaced the collection step of `ppo_train` by the function below: it runs the policy for `n_steps` in
-every environment and returns the rollout PPO learns from, and the observation to continue from. With it, PPO
-learns the swing-up far worse than with the library's loop. The batch must hold, for every row $t$ and environment:
+A colleague wrote a faster collector for PPO. It runs the policy for `n_steps` in every environment, then evaluates
+the critic on the whole rollout in one batched pass, and computes the value targets itself as **λ-returns**, by the
+backward recursion
 
-* `obs`: the network's input at that step, the observation normalised by `obs_norm`, whose running statistics
-  must describe the observations the environment returns (updated with them at every step, before acting, as
-  `ppo_train` does);
-* `actions`, `log_probs`: the action the Gaussian policy drew and its log-probability (the environment clips the
-  command itself);
-* `values`: the critic's value of `obs`; `rewards`, `terminated`, `truncated`: what the step returned;
-* `next_values`: the critic's value of the state the step reached.
+$$G_t = r_t + \gamma\big((1 - \lambda)\,V(s_{t+1}) + \lambda\,G_{t+1}\big),$$
+
+instead of calling `gae` (the advantages $G_t - V(s_t)$ are then exactly GAE's). With it, PPO learns the swing-up
+far worse than with the library's loop. For every row $t$ and environment, the batch must hold:
+
+* `obs`: the network's input at that step, the observation normalised by `obs_norm` as it was when the policy
+  acted (`obs_norm` is updated with every observation the environment returns, before acting on it);
+* `actions`, `log_probs`: the action the Gaussian policy drew (the environment clips the command itself) and its
+  log-probability;
+* `values`: the critic's value of `obs`;
+* `returns`: the λ-return, which uses nothing from a later episode: where the robot failed (`terminated`) nothing
+  follows, where the time limit cut the episode (`truncated`) the critic's value of the state it reached stands in
+  for what would have followed, and after the last row $G_T = V(s_T)$, the critic's value of the observation the
+  last step returned;
+* `advantages`: `returns - values`.
 
 There are **three** bugs. Delete the first line, run the tests, and fix them one by one; the tests report what the
-batch holds that it should not, not where the mistake is. Keep the function's structure and signature;
-`ppo_train` is not needed (and does not help).
+batch holds that it should not, not where the mistake is. Keep the function's structure and signature. The tests run
+it on the cart-pole with the shipped swing-up policy and a fresh normaliser, and on a small scripted environment
+(4 environments whose episodes end on a fixed schedule, observations of 3 numbers, actions of 2) with a linear
+stand-in for the model (it has `dist` and `value`), whose returns they compare with stored numbers. `env` offers what
+`BatchedCartPole` offers (`n`, `obs_dim`, `act_dim`, `step`, `reset`). `gae` and `ppo_train` are switched off while
+your function runs.
 """,
     r"""
 @torch.no_grad()
-def collect(env, model, obs_norm, obs, n_steps):
+def collect(env, model, obs_norm, obs, n_steps, gamma=0.99, lam=0.95):
     raise NotImplementedError("delete this line, run the tests, then find and fix the three bugs below")
     T, N = n_steps, env.n
-    batch = {k: torch.zeros(T, N) for k in ("log_probs", "values", "rewards", "next_values")}
-    batch["obs"], batch["actions"] = torch.zeros(T, N, env.obs_dim), torch.zeros(T, N, env.act_dim)
-    batch["terminated"], batch["truncated"] = (torch.zeros(T, N, dtype=torch.bool) for _ in range(2))
+    raw, final = torch.zeros(T + 1, N, env.obs_dim), torch.zeros(T, N, env.obs_dim)
+    actions, log_probs, rewards = torch.zeros(T, N, env.act_dim), torch.zeros(T, N), torch.zeros(T, N)
+    terminated, truncated = (torch.zeros(T, N, dtype=torch.bool) for _ in range(2))
     for t in range(T):
-        x = obs_norm(obs)
-        obs_norm.update(x)
-        dist = model.dist(x)
-        action = dist.sample().clamp(-1.0, 1.0)                    # the motor's limit
-        batch["obs"][t], batch["actions"][t] = x, action
-        batch["log_probs"][t], batch["values"][t] = dist.log_prob(action).sum(-1), model.value(x)
-        obs, batch["rewards"][t], batch["terminated"][t], batch["truncated"][t], info = env.step(action)
-    # each step reached the state the next row starts from; the last row reached obs
-    batch["next_values"][:-1] = batch["values"][1:]
-    batch["next_values"][-1] = model.value(obs_norm(obs))
+        raw[t] = obs
+        obs_norm.update(obs)
+        dist = model.dist(obs_norm(obs))
+        actions[t] = dist.sample()                                  # unclipped: the environment clips
+        log_probs[t] = dist.log_prob(actions[t]).sum(-1)
+        obs, rewards[t], terminated[t], truncated[t], info = env.step(actions[t])
+        final[t] = info["final_obs"]                                # the state step t reached
+    raw[T] = obs
+    # the critic on the whole rollout in one batched pass: far faster than 2T small ones
+    x = obs_norm(raw)
+    values, final_values = model.value(x), model.value(obs_norm(final))    # (T + 1, N) and (T, N)
+    # λ-returns, backwards from G_T = V(s_T): G_t = r_t + γ((1 - λ) V(s_t+1) + λ G_t+1)
+    returns, G = torch.zeros(T, N), values[T]
+    for t in reversed(range(T)):
+        cut = terminated[t] | truncated[t]
+        nxt = torch.where(cut, final_values[t], values[t + 1])   # where an episode ended, row t + 1 is a new one
+        G = rewards[t] + gamma * ((1 - lam) * nxt + lam * G)
+        returns[t] = G
+    batch = {"obs": x[:T], "actions": actions, "log_probs": log_probs, "values": values[:T], "returns": returns,
+             "advantages": returns - values[:T]}
     return batch, obs
 """,
     r"""
 def _tests(fn):
-    import copy
+    import base64, json, zlib
 
-    class Recorder:                                          # passes everything through and remembers each step
+    class Recorder:                                  # the environment, which also remembers what each step sent
         def __init__(self, env):
             self.env, self.steps = env, []
-            self.n, self.obs_dim, self.act_dim, self.device = env.n, env.obs_dim, env.act_dim, env.device
 
-        def reset(self, env_ids=None):
-            return self.env.reset(env_ids)
+        def __getattr__(self, name):                 # everything else (n, obs_dim, reset, t, state, ...) as env's
+            return getattr(self.env, name)
 
         def step(self, action):
             out = self.env.step(action)
-            self.steps.append([x.clone() for x in out[:4]] + [{k: v.clone() for k, v in out[4].items()}])
+            self.steps.append([torch.as_tensor(action).clone()] + [x.clone() for x in out[:4]])
             return out
 
-    torch.manual_seed(0)
+    class Spy:                                       # the model, which also remembers the input of each dist call
+        def __init__(self, model, env):
+            self.model, self.env, self.inputs = model, env, []
+
+        def __getattr__(self, name):
+            return getattr(self.model, name)
+
+        def dist(self, x):
+            self.inputs.append((len(self.env.steps), x.clone()))
+            return self.model.dist(x)
+
+    def call(*args, **kwargs):
+        with switched_off(["gae", "ppo_train", "r101.learn.ppo.gae", "r101.learn.ppo.ppo_train"],
+                          "gae and ppo_train are switched off in this task: the collector computes its own targets"):
+            out = fn(*args, **kwargs)
+        assert out is not None and len(out) == 2, "return two things: (batch, obs)"
+        return out
+
+    # 1. the cart-pole, with the shipped swing-up policy and a fresh normaliser
+    trained = hub.load_ppo("cartpole_nominal.pt")[0]
     env = Recorder(BatchedCartPole(64, task="swingup", seed=0, episode_steps=20))
-    model, norm = ActorCritic(5, 1), RunningNorm(5)                  # an untrained policy: standard deviation 1
+    model, norm = Spy(trained, env), RunningNorm(5)
     first = env.reset()
-    out = fn(env, model, norm, first, 48)
-    assert out is not None and len(out) == 2, "return two things: (batch, obs)"
-    batch, last = out
+    torch.manual_seed(0)
+    batch, last = call(env, model, norm, first, 48)
     shapes = {"obs": (48, 64, 5), "actions": (48, 64, 1), "log_probs": (48, 64), "values": (48, 64),
-              "rewards": (48, 64), "next_values": (48, 64), "terminated": (48, 64), "truncated": (48, 64)}
+              "returns": (48, 64), "advantages": (48, 64)}
     for k, s in shapes.items():
         assert k in batch and tuple(batch[k].shape) == s, f"batch[{k!r}] should have shape {s}"
-    seen = torch.cat([first[None], torch.stack([s[0] for s in env.steps[:-1]])])   # what the policy acted on
-    flat = seen.reshape(-1, 5)
-    if not torch.allclose(norm.mean, flat.mean(0), atol=1e-3) or not torch.allclose(
-            norm.var.sqrt(), flat.std(0, unbiased=False), rtol=0.02, atol=1e-3):
-        raise AssertionError(
-            f"after collecting, obs_norm's statistics do not describe the observations the environment returned: "
-            f"for θ_dot its mean is {norm.mean[4]:.3f} and its standard deviation {norm.var[4].sqrt():.3f}, while "
-            f"those observations' are {flat[:, 4].mean():.3f} and {flat[:, 4].std(unbiased=False):.3f}")
+    sent = torch.stack([s[0] for s in env.steps]).reshape(48, 64, 1)
+    assert torch.equal(batch["actions"], sent), "actions: the commands the policy drew and sent to the environment"
     at_limit = (batch["actions"].abs() == 1.0).float().mean().item()
     assert at_limit < 0.01, (
-        f"{at_limit:.0%} of the stored actions are exactly ±1, but this policy's Gaussian (standard deviation 1) "
-        "draws a value of exactly ±1 essentially never: the batch must hold what the policy drew, and its "
-        "log-probability")
-    dist = model.dist(batch["obs"].reshape(-1, 5))
-    assert torch.allclose(batch["log_probs"].reshape(-1), dist.log_prob(batch["actions"].reshape(-1, 1)).sum(-1),
-                          atol=1e-4), "log_probs is not the log-probability of the stored actions under the policy"
-    assert torch.allclose(batch["values"], model.value(batch["obs"]), atol=1e-5), (
-        "values is not the critic's value of obs")
-    assert torch.equal(batch["rewards"], torch.stack([s[1] for s in env.steps])) and torch.equal(
-        batch["terminated"], torch.stack([s[2] for s in env.steps])) and torch.equal(
-        batch["truncated"], torch.stack([s[3] for s in env.steps])), (
-        "rewards, terminated, truncated: as the steps returned them")
-    assert torch.equal(last, env.steps[-1][0]), "return the observation the last step returned, to continue from"
-    # next_values, judged with a trained critic (the shipped swing-up policy) whose values tell the states apart
-    trained, trained_norm = hub.load_ppo("cartpole_nominal.pt")[:2]
-    env = Recorder(BatchedCartPole(64, task="swingup", seed=1, episode_steps=20))
-    trained_norm = copy.deepcopy(trained_norm)
-    batch, _ = fn(env, trained, trained_norm, env.reset(), 48)
-    ended = torch.stack([s[2] | s[3] for s in env.steps])
-    reached = torch.stack([torch.where((s[2] | s[3])[:, None], s[4]["final_obs"], s[0]) for s in env.steps])
-    started = torch.stack([s[0] for s in env.steps])                                 # the returned observations
+        f"{at_limit:.0%} of the stored actions are exactly ±1, a value the policy's Gaussian essentially never "
+        "draws: the batch must hold what the policy drew")
     with torch.no_grad():
-        want, fresh = trained.value(trained_norm(reached)), trained.value(trained_norm(started))
-    got = batch["next_values"]
-    tol = float(0.02 * want.abs().mean())
-    assert torch.allclose(got[~ended], want[~ended], atol=tol), (
-        "next_values differs from the critic's value of the state the step reached, at steps where nothing ended")
-    if not torch.allclose(got[ended], want[ended], atol=tol):
+        log_ratio = trained.dist(batch["obs"]).log_prob(batch["actions"]).sum(-1) - batch["log_probs"]
+    if log_ratio.abs().max() > 1e-3:
+        r = log_ratio.exp()
         raise AssertionError(
-            f"at the {int(ended.sum())} steps where an episode was cut by the time limit, next_values averages "
-            f"{got[ended].mean():.2f}, which is what the critic gives the first states of the new episodes "
-            f"({fresh[ended].mean():.2f}), not the states those steps reached ({want[ended].mean():.2f}): the "
-            "targets bootstrap a time limit from the wrong state")
+            f"before any update, PPO's ratio π(a | obs) / π_old(a | obs) must be 1 on every sample of a fresh batch; "
+            f"on this one it ranges from {r.min():.2g} to {r.max():.3g}: the batch's inputs, actions and "
+            "log-probabilities do not belong together")
+    seen = torch.cat([first[None], torch.stack([s[1] for s in env.steps[:-1]])]).reshape(-1, 5)
+    if not torch.allclose(norm.mean, seen.mean(0), atol=1e-3) or not torch.allclose(
+            norm.var.sqrt(), seen.std(0, unbiased=False), rtol=0.02, atol=1e-3):
+        raise AssertionError(
+            "after collecting, obs_norm's statistics do not describe the observations the environment returned")
+    for t in range(48):
+        drawn_at = [x for step, x in model.inputs if step == t and x.shape == (64, 5)]
+        if drawn_at and not any(torch.allclose(batch["obs"][t], x, atol=1e-5) for x in drawn_at):
+            raise AssertionError(
+                f"row {t}: obs is not the input the policy drew its action at (the input of model.dist before step "
+                f"{t}), so the log-probabilities score the actions at states the policy did not act in")
+    assert batch["obs"][0].mean(0).abs().max() < 0.01, (
+        "row 0: the inputs are not normalised with statistics that include the observations the policy acted on")
+    with torch.no_grad():
+        assert torch.allclose(batch["values"], trained.value(batch["obs"]), atol=1e-4), (
+            "values is not the critic's value of obs")
+    assert torch.allclose(batch["advantages"], batch["returns"] - batch["values"], atol=1e-5), (
+        "advantages: returns - values")
+    assert torch.equal(last, env.steps[-1][1]), "return the observation the last step returned, to continue from"
+
+    # 2. the returns, on a scripted environment and a linear stand-in for the model, against stored numbers
+    ends = {(3, 0): "trunc", (8, 0): "term", (2, 1): "term", (9, 1): "trunc", (1, 3): "trunc", (5, 3): "trunc",
+            (6, 3): "term"}                          # (step, environment): how that step ends the episode
+
+    class Scripted:                                  # 4 environments whose episodes end on the schedule above
+        n, obs_dim, act_dim, device = 4, 3, 2, "cpu"
+
+        def reset(self, env_ids=None):
+            self.k, self.t, self.ep = 0, torch.zeros(4), torch.zeros(4)
+            return self._observe()
+
+        def _observe(self):
+            return torch.stack([self.t / 4, torch.cos(self.ep), torch.arange(4.0) / 4], -1)
+
+        def step(self, action):
+            assert tuple(torch.as_tensor(action).shape) == (4, 2), "step takes the actions of all environments"
+            self.t = self.t + 1
+            reward = 1.0 + 0.5 * self.t - 0.25 * torch.arange(4.0)
+            term = torch.tensor([ends.get((self.k, i)) == "term" for i in range(4)])
+            trunc = torch.tensor([ends.get((self.k, i)) == "trunc" for i in range(4)])
+            self.k, final = self.k + 1, self._observe()
+            self.t, self.ep = torch.where(term | trunc, 0.0, self.t), self.ep + (term | trunc)
+            return self._observe(), reward, term, trunc, {"final_obs": final}
+
+    class Linear:                                    # a linear policy (2 actions) and a linear critic
+        def dist(self, x):
+            mu = x @ torch.tensor([[1.0, -0.5], [0.3, 0.8], [-0.6, 0.2]])
+            return torch.distributions.Normal(mu, torch.full_like(mu, 0.5))
+
+        def value(self, x):
+            return 2.0 + x @ torch.tensor([3.0, -1.0, 0.5])
+
+    term = torch.tensor([[ends.get((t, i)) == "term" for i in range(4)] for t in range(10)])
+    trunc = torch.tensor([[ends.get((t, i)) == "trunc" for i in range(4)] for t in range(10)])
+    ended = term | trunc
+    to_end = torch.full((10, 4), -1)                 # steps from t to the end of its episode (-1: not in the rollout)
+    failed = torch.zeros(10, 4, dtype=torch.bool)    # whether that end is a failure
+    for i in range(4):
+        for t in reversed(range(10)):
+            if ended[t, i]:
+                to_end[t, i], failed[t, i] = 0, term[t, i]
+            elif t < 9 and to_end[t + 1, i] >= 0:
+                to_end[t, i], failed[t, i] = to_end[t + 1, i] + 1, failed[t + 1, i]
+    stored = json.loads(zlib.decompress(base64.b64decode(
+        "eNqFUMkNg0AMbIUCkOX7qAWl/zZiG1Ce+ewy7NhzXJcAhp0HQ8l95xzu3EDhPonmFqjYK5dpoLwDvID2CcP5PBx8gBgtkHfXQAHNjMHG"
+        "ww14dg3QFpYYHDjkBB+p3rfQWnpmHXJ1CrJfEYYTgDSjCbg6RIC3rpqsN5sBXh1q17POOZciWn0Tgq4OtfdbN1Hscx5Xgar6ug7XZgSw"
+        "S2057DGbqSpHJor6PyUUef7qSuAsfvtibCeWY9tRnsaojZj1BxPQlhYdtGh9qzSbDBhNl2E+VXR9ETXrS/FmWGgtQ03jV15AOdMyJLnW"
+        "g1e8/XkHEF4TJpOwE6WvB3L1p8AurmNNPu+g47WLSKv/JX6+5Yx0wA==")))
+    for lam, want in zip((0.0, 0.95), stored):
+        env = Scripted()
+        norm = RunningNorm(3)
+        norm.count = 1e12                            # statistics that no longer move: the inputs are the observations
+        batch, _ = call(env, Linear(), norm, env.reset(), 10, gamma=0.9, lam=lam)
+        got, want = batch["returns"], torch.tensor(want).reshape(10, 4)
+        off = (got - want).abs() > 1e-3
+        if not off.any():
+            continue
+        t, i = off.nonzero()[0].tolist()
+        first = f"for example environment {i} at step {t}: {float(got[t, i]):.4f}, expected {float(want[t, i]):.4f}"
+        gap = (got - want).abs()
+        if lam == 0.0 and not off[~ended].any():
+            where = ("where the robot failed (terminated)" if not off[trunc].any() else
+                     "where the time limit cut an episode (truncated)" if not off[term].any() else
+                     "where an episode ended, failed or cut by the time limit")
+            raise AssertionError(
+                f"with lam = 0 each return is a one-step target; yours are right except at the {int(off.sum())} "
+                f"steps {where}: there they are off by {float(gap[off].min()):.3f} to {float(gap[off].max()):.3f}")
+        if lam == 0.0:
+            raise AssertionError(f"with lam = 0 each return is a one-step target; yours differ at steps where no "
+                                 f"episode ended, {first}")
+        if not off[to_end < 0].any():
+            by = ", ".join(f"{float(gap[off & (to_end == d)].mean()):.3f} "
+                           + ("at the step that ends it" if d == 0 else f"{d} step{'s' if d > 1 else ''} before")
+                           for d in range(3) if (off & (to_end == d)).any())
+            which = (" (only in those cut by the time limit)" if not off[failed].any() else
+                     " (only in those ending in a failure)" if not off[~failed & (to_end >= 0)].any() else "")
+            raise AssertionError(
+                "with lam = 0 your returns are right, and with lam = 0.95 they are right in the episodes still "
+                f"running when the rollout stops, but off in the episodes that end within it{which}: on average by "
+                f"{by}")
+        raise AssertionError(f"with lam = 0.95 the returns differ from the λ-returns, {first}")
 """,
-    [r"""Fix them in the order the tests report them. For the first: what does `obs_norm` see, and what should its
-statistics be the statistics of? For the second: what did the Gaussian actually draw, and which number must PPO's
-ratio compare at the first update?""",
-     r"""Bug 1: the normaliser is updated with the already normalised observation, so its statistics drift towards
-those of normalised data; update it with `obs`. Bug 2: the action is clipped before it is stored and scored; keep
-the sample (the environment clips the command). Bug 3: at a row where an episode ended, the next row starts a new
-episode, so `values[t + 1]` is the value of a fresh start, not of where the episode got to.""",
-     r"""Inside the loop: `obs_norm.update(obs)` then `x = obs_norm(obs)`; `action = dist.sample()`; after the step,
-`ended = terminated | truncated` for that row, `reached = torch.where(ended[:, None], info["final_obs"], obs)`, and
-`batch["next_values"][t] = model.value(obs_norm(reached))`; drop the two lines after the loop."""],
+    [r"""Fix them in the order the tests report them. For the first: the ratio compares the policy at the stored
+input with the log-probability stored with it. At which input was each action drawn, and which statistics
+normalised the stored one?""",
+     r"""Bug 1: `obs_norm(raw)` after the loop normalises every row with the final statistics, not with those the
+policy acted with; store each step's input as you compute it. Bug 2: where the robot failed, nothing follows, so the
+target bootstraps from 0, not from the critic's value of the failed state. Bug 3: at a row that ended an episode,
+$G_{t+1}$ is the return of the **next** episode; the λ-chain must restart there, from the same bootstrap as the
+one-step part.""",
+     r"""In the loop: `obs_norm.update(obs)`, `x[t] = obs_norm(obs)`, `dist = model.dist(x[t])`, and after the step
+`reached[t] = obs_norm(info["final_obs"])`; after it `x[T] = obs_norm(obs)`. In the recursion:
+`boot = torch.where(terminated[t], 0, final_values[t])`, `nxt = torch.where(cut, boot, values[t + 1])`,
+`G = torch.where(cut, boot, G)` before `G = rewards[t] + ...`."""],
     r"""
 @torch.no_grad()
-def collect(env, model, obs_norm, obs, n_steps):
+def collect(env, model, obs_norm, obs, n_steps, gamma=0.99, lam=0.95):
     T, N = n_steps, env.n
-    batch = {k: torch.zeros(T, N) for k in ("log_probs", "values", "rewards", "next_values")}
-    batch["obs"], batch["actions"] = torch.zeros(T, N, env.obs_dim), torch.zeros(T, N, env.act_dim)
-    batch["terminated"], batch["truncated"] = (torch.zeros(T, N, dtype=torch.bool) for _ in range(2))
+    x, reached = torch.zeros(T + 1, N, env.obs_dim), torch.zeros(T, N, env.obs_dim)
+    actions, log_probs, rewards = torch.zeros(T, N, env.act_dim), torch.zeros(T, N), torch.zeros(T, N)
+    terminated, truncated = (torch.zeros(T, N, dtype=torch.bool) for _ in range(2))
     for t in range(T):
-        obs_norm.update(obs)                                       # bug 1: the statistics of the raw observations
-        x = obs_norm(obs)
-        dist = model.dist(x)
-        action = dist.sample()                                     # bug 2: keep the sample; the environment clips
-        batch["obs"][t], batch["actions"][t] = x, action
-        batch["log_probs"][t], batch["values"][t] = dist.log_prob(action).sum(-1), model.value(x)
-        obs, batch["rewards"][t], batch["terminated"][t], batch["truncated"][t], info = env.step(action)
-        # bug 3: where an episode ended, the next row is a new episode; the step reached info["final_obs"]
-        ended = batch["terminated"][t] | batch["truncated"][t]
-        reached = torch.where(ended[:, None], info["final_obs"], obs)
-        batch["next_values"][t] = model.value(obs_norm(reached))
+        obs_norm.update(obs)
+        x[t] = obs_norm(obs)                     # bug 1: the input the policy acts on, with this step's statistics
+        dist = model.dist(x[t])
+        actions[t] = dist.sample()
+        log_probs[t] = dist.log_prob(actions[t]).sum(-1)
+        obs, rewards[t], terminated[t], truncated[t], info = env.step(actions[t])
+        reached[t] = obs_norm(info["final_obs"])
+    x[T] = obs_norm(obs)
+    values, final_values = model.value(x), model.value(reached)
+    returns, G = torch.zeros(T, N), values[T]
+    for t in reversed(range(T)):
+        cut = terminated[t] | truncated[t]
+        # bug 2: nothing follows a failure; a time limit bootstraps from the critic's value of the state reached
+        boot = torch.where(terminated[t], torch.zeros(N), final_values[t])
+        nxt = torch.where(cut, boot, values[t + 1])
+        G = torch.where(cut, boot, G)            # bug 3: G of row t + 1 belongs to the next episode; restart
+        G = rewards[t] + gamma * ((1 - lam) * nxt + lam * G)
+        returns[t] = G
+    batch = {"obs": x[:T], "actions": actions, "log_probs": log_probs, "values": values[:T], "returns": returns,
+             "advantages": returns - values[:T]}
     return batch, obs
 """, "collect")
 
@@ -627,8 +751,11 @@ times as long:
 * `obs` $(N, 5)$: for an environment whose episode ended, the first observation of a **fresh** episode that has not
   yet taken a step; for the others, the observation after the $k$ steps.
 
-`env` is a `BatchedCartPole`; `env.reset(ids)` starts fresh episodes in the environments `ids` only (a boolean mask
-or indices) and returns the observations of all of them. With `k = 1`, `repeat_step` is exactly `env.step`.
+`env` is a `BatchedCartPole` (the tests wrap it to record the calls; everything it offers, such as `env.n`,
+`env.obs_dim`, `env.t` and `env.state`, passes through); `env.reset(ids)` starts fresh episodes in the environments
+`ids` only (a boolean mask or indices) and returns the observations of all of them. With `k = 1`, `repeat_step` is
+exactly `env.step`. The tests also use a rail so short and episodes so brief that one call can see an episode cut by
+the time limit and the next one fail.
 """,
     r"""
 def repeat_step(env, action, k):
@@ -640,7 +767,9 @@ def _tests(fn):
     class Recorder:                                          # passes everything through and remembers each step
         def __init__(self, env):
             self.env, self.log = env, []
-            self.n, self.obs_dim, self.act_dim, self.device = env.n, env.obs_dim, env.act_dim, env.device
+
+        def __getattr__(self, name):                         # n, obs_dim, t, state, ...: those of the environment
+            return getattr(self.env, name)
 
         def reset(self, env_ids=None):
             self.log.append(("reset", env_ids))
@@ -651,12 +780,14 @@ def _tests(fn):
             self.log.append(("step", [x.clone() for x in out[:4]] + [{k: v.clone() for k, v in out[4].items()}]))
             return out
 
-    base = BatchedCartPole(48, task="balance", seed=3, episode_steps=6)
-    env = Recorder(base)
-    env.reset()
     gen = torch.Generator().manual_seed(1)
-    checked_end = checked_mid = 0
-    for call in range(6):
+    checked_end = checked_mid = later_end = 0
+    for call in range(10):
+        if call in (0, 6):                                   # then a short rail and brief episodes: two ends a call
+            base = BatchedCartPole(48, task="balance", seed=3, episode_steps=6) if call == 0 else BatchedCartPole(
+                48, task="balance", seed=6, episode_steps=2, x_limit=0.05)
+            env = Recorder(base)
+            env.reset()
         action = 2 * torch.rand(48, 1, generator=gen) - 1
         t_before = base.t.clone()
         env.log.clear()
@@ -683,10 +814,13 @@ def _tests(fn):
                 checked_mid += 1
                 continue
             s = steps[first_end]
+            later = [x[2][i] or x[3][i] for x in steps[first_end + 1:]]
+            later_end += any(later)
             assert bool(terminated[i]) == bool(s[2][i]) and bool(truncated[i]) == bool(s[3][i]), (
                 f"environment {i}'s episode ended at step {first_end + 1} of 4 ("
-                + ("terminated" if s[2][i] else "truncated") + "): the flags must say so even when the later steps "
-                "end nothing")
+                + ("terminated" if s[2][i] else "truncated") + "): the flags must say so, and say only that, "
+                + ("although a later step ended the next episode too" if any(later) else
+                   "even when the later steps end nothing"))
             if abs(float(reward[i]) - sum(float(x[1][i]) for x in steps)) < 1e-5 and abs(
                     sum(float(x[1][i]) for x in steps) - want_r) > 1e-5:
                 raise AssertionError(
@@ -704,7 +838,8 @@ def _tests(fn):
             assert torch.allclose(obs[i], base._observe()[i]), (
                 f"environment {i}: obs should be the first observation of its fresh episode")
             checked_end += 1
-    assert checked_end >= 20 and checked_mid >= 20, "test data: too few endings (please report this)"
+    assert checked_end >= 20 and checked_mid >= 20 and later_end >= 10, (
+        "test data: too few endings (please report this)")
     twin_a, twin_b = BatchedCartPole(48, task="balance", seed=5, episode_steps=6), BatchedCartPole(
         48, task="balance", seed=5, episode_steps=6)
     twin_a.reset(); twin_b.reset()

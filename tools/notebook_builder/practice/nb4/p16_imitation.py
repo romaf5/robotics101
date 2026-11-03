@@ -1,5 +1,5 @@
-"""Practice · Part 16 · Imitation: five tasks on a lane-keeping car, from measuring how far a learner strays from its
-demonstrations to driving with no expert at all."""
+"""Practice · Part 16 · Imitation: six tasks on a lane-keeping car, from measuring how far a learner strays from its
+demonstrations to driving with no expert at all and asking an expert as little as possible."""
 from common import md, code, practice_cells
 
 PART = 16
@@ -125,8 +125,30 @@ def expert_policy(lane):
     return lambda o: lane.expert(np.column_stack([o[:, :2], np.arctan2(o[:, 3], o[:, 2])]))
 
 
+class Stadium(Lane):
+    '''A lane of two straights joined by half-circles, driven anticlockwise, turned by `angle` and moved by
+    `shift`; everything else as Lane.'''
+    def __init__(self, straight=4.0, radius=2.0, angle=0.6, shift=(1.5, -0.8), noise=0.5):
+        self.noise, self.name = noise, f"a stadium of {straight:g} m straights and {radius:g} m half-circles"
+        s = np.linspace(0, 2 * straight + 2 * np.pi * radius, 4001)[:-1]          # arc length along the centre line
+        arc, top = straight + np.pi * radius, 2 * straight + np.pi * radius
+        phi = np.where(s < arc, -np.pi / 2 + (s - straight) / radius, np.pi / 2 + (s - top) / radius)
+        x = np.select([s < straight, s < arc, s < top],
+                      [s - straight / 2, straight / 2 + radius * np.cos(phi), straight / 2 - (s - arc)],
+                      -straight / 2 + radius * np.cos(phi))
+        y = np.select([s < straight, s < arc, s < top], [-radius, radius * np.sin(phi), radius], radius * np.sin(phi))
+        c, si = np.cos(angle), np.sin(angle)
+        self.centre = np.column_stack([c * x - si * y + shift[0], si * x + c * y + shift[1]])
+        d = np.diff(np.vstack([self.centre, self.centre[:1]]), axis=0)
+        self.tangent, self.spacing = np.arctan2(d[:, 1], d[:, 0]), np.linalg.norm(d, axis=1).mean()
+        self.curvature = np.where((s < straight) | ((s >= arc) & (s < top)), 0.0, 1 / radius)
+        self._tree = cKDTree(self.centre)
+
+
 LANE = Lane()
 DEMOS = demonstrations(LANE)
+STADIUM = Stadium()                                   # a lane of another shape, for P16.5's and P16.6's tests
+STADIUM_DEMOS = demonstrations(STADIUM, seed=7)
 print(f"{len(DEMOS['action'])} demonstrated steps (10 episodes of 20 s). Of 300 cars with noisy steering, the "
       f"expert keeps {drive(LANE, expert_policy(LANE)):.0%} in the lane for 20 s, cloning from its demonstrations "
       f"{drive(LANE, knn_policy(DEMOS['obs'], DEMOS['action'])):.0%}")
@@ -146,8 +168,9 @@ distance from each state the learner visits to the nearest demonstrated state, f
 
 The tests use $M$ = 20,000 states and $N$ = 40,000 demonstrated ones, whose full table of distances would take
 6.4 GB: compute it in blocks, with NumPy, holding at most 300 MB of arrays at a time (the tests measure NumPy's peak
-with `tracemalloc`), in under 10 s. Search trees are switched off (`cKDTree` and `KDTree` of `scipy.spatial`, and
-`torch.cdist`): this is the brute force, done right.
+with `tracemalloc`), in under 20 s. Search trees are switched off (`cKDTree` and `KDTree` of `scipy.spatial`), and
+so is `torch.cdist`: this is the brute force, done right. `scipy.spatial.distance.cdist` is allowed for a block, as
+brute force too, though the matrix product of hint 2 is faster.
 """,
     r"""
 def demo_distance(states, demo_states, scale):
@@ -189,7 +212,7 @@ def _tests(fn):
         tracemalloc.stop()
     assert peak <= 300, (
         f"20,000 x 40,000 distances took {peak:.0f} MB of NumPy arrays at their peak: work in blocks of rows")
-    assert seconds <= 10, f"20,000 x 40,000 distances took {seconds:.1f} s: vectorise each block"
+    assert seconds <= 20, f"20,000 x 40,000 distances took {seconds:.1f} s: vectorise each block"
     check = rng.choice(20_000, 20, replace=False)
     want = np.sqrt(((big_a[check, None] - big_b[None]) ** 2).sum(-1)).min(1)
     assert np.allclose(got[check], want, atol=1e-6), "on the large test the distances are wrong for some rows"
@@ -360,7 +383,7 @@ def noise_sweep(lane, noises):
 """, "noise_sweep")
 
 # ------------------------------------------------------------------------------------------------------ P16.4
-CELLS += practice_cells("P16.4", "A DAgger that does not get better", 3, "debug",
+CELLS += practice_cells("P16.4", "A DAgger that does not get better", 2, "debug",
     r"""
 A colleague's DAgger for the lane car. `dagger(lane, demos, rounds, cars, steps, beta, seed)` should:
 
@@ -374,7 +397,8 @@ A colleague's DAgger for the lane car. `dagger(lane, demos, rounds, cars, steps,
   `np.random.default_rng(seed)`.
 
 After three rounds its cars still leave the lane. Delete the first line, run the tests, and fix what they find; they
-report what the data and the cars show, not where the bugs are.
+report what the data and the cars show, not where the bugs are. The tests also run it on a stand-in lane whose
+expert always turns at +1 and with a stand-in for `knn_policy` whose clone always turns at -1, and count who drove.
 """,
     r"""
 def dagger(lane, demos, rounds, cars, steps, beta, seed):
@@ -425,6 +449,45 @@ def _tests(fn):
         "executed?")
     share = drive(LANE, policy, seed=5)
     assert share >= 0.95, f"after 3 rounds the clone keeps {share:.0%} of the cars in the lane; expected at least 95%"
+
+    class Stub:                                   # a lane that records the executed turn rates; its expert says +1
+        def __init__(self):
+            self.executed = []
+
+        def starts(self, n, rng):
+            return np.column_stack([rng.normal(size=(n, 2)), np.zeros(n)])
+
+        def expert(self, poses):
+            return np.ones(len(poses))
+
+        def step(self, poses, turn, rng, noise=None):
+            self.executed.append(np.asarray(turn, dtype=float).reshape(-1).copy())
+            return poses + [0.05, 0.0, 0.0]
+
+    real = globals()["knn_policy"]
+    globals()["knn_policy"] = lambda obs, actions, k=5: (lambda o: -np.ones(len(np.atleast_2d(o))))
+    try:
+        stub = Stub()
+        fn(stub, {"obs": np.zeros((4, 4)), "action": -np.ones(4)}, 4, 200, 50, 0.8, 0)
+    finally:
+        globals()["knn_policy"] = real
+    executed = np.array(stub.executed)
+    assert executed.shape == (200, 200) and np.isin(executed, (-1.0, 1.0)).all(), (
+        "with the stand-ins (4 rounds of 200 cars for 50 steps, the expert's turn rate +1 and the clone's -1), "
+        "each step should execute +1 or -1 for each of the 200 cars")
+    by_round = executed.reshape(4, 50, 200)
+    expert_share = (by_round == 1.0).mean(axis=(1, 2))
+    shared = by_round[(expert_share > 0.05) & (expert_share < 0.95)].reshape(-1, 200)   # rounds with both drivers
+    mixed = ((shared == 1.0).any(1) & (shared == -1.0).any(1)).mean() if len(shared) else 1.0
+    assert mixed > 0.9, (
+        f"in {1 - mixed:.0%} of the steps every car was driven by the same one, the expert or the clone: draw who "
+        "drives for each car at each step")
+    per_car = ((executed[:50] == 1.0).any(0) & (executed[:50] == -1.0).any(0)).mean()
+    assert per_car > 0.9, "in round 0 most cars were driven by the same one at every step: draw at each step"
+    want = 0.8 * (1 - np.arange(4) / 4)
+    assert np.abs(expert_share - want).max() < 0.05, (
+        f"with beta = 0.8 and 4 rounds, the expert drove {np.round(expert_share, 2).tolist()} of the steps in rounds "
+        f"0 to 3; expected beta_r = beta (1 - r / rounds) = {want.round(2).tolist()}")
 """,
     [r"""Fix them in the order the tests report them. The first report is about the labels: take one row of the
 data and follow its observation and its label back through the loop. Where does each come from, and at which
@@ -467,9 +530,11 @@ robot must then drive it alone ("repeat"). Write `teach(poses, episode)`.
 * **Returns** a policy: a function from observations $(n, 4)$, $[x, y, \cos, \sin]$, to turn rates $(n,)$.
 
 The policy may use the demonstrated poses however you like (they are your only map of the lane), but not the
-expert, a `Lane` object or its centre line. The tests teach on three lanes it has not seen (other shapes, one with
-noisier steering) and want at least 95% of 300 noisy cars kept in the lane for 20 s on each; one call of your
-policy for 300 cars must take under 20 ms, since `drive` calls it 400 times.
+expert, a `Lane` object or its centre line; the car's speed, 1.5 m/s (`Lane.speed`), is known. The tests teach on
+three lanes it has not seen: two ovals of other shapes, one of them with noisier steering, and a stadium (two
+straights joined by half-circles) turned and moved off the origin. They want at least 95% of 300 noisy cars kept in
+the lane for 20 s on each; one call of your policy for 300 cars must take under 20 ms, since `drive` calls it 400
+times.
 """,
     r"""
 def teach(poses, episode):
@@ -478,8 +543,9 @@ def teach(poses, episode):
 """,
     r"""
 def _tests(fn):
-    for lane in (Lane(4.5, 2.2), Lane(3.0, 3.0), Lane(4.0, 2.5, noise=0.7)):
-        demos = demonstrations(lane, seed=7)
+    for lane, name in ((Lane(4.5, 2.2), "an oval of 4.5 x 2.2 m"), (Lane(4.0, 2.5, noise=0.7), "an oval of 4 x 2.5 m"),
+                       (STADIUM, STADIUM.name)):
+        demos = STADIUM_DEMOS if lane is STADIUM else demonstrations(lane, seed=7)
         poses, episode = demos["pose"].copy(), demos["episode"].copy()
         policy = fn(poses, episode)
         assert np.array_equal(poses, demos["pose"]) and np.array_equal(episode, demos["episode"]), (
@@ -496,8 +562,8 @@ def _tests(fn):
         share = drive(lane, policy, seed=11)
         clone = drive(lane, knn_policy(demos["obs"], demos["action"]), seed=11)
         assert share >= 0.95, (
-            f"on an oval of {lane.a} x {lane.b} m with steering noise {lane.noise}, your policy kept {share:.0%} of "
-            f"the cars in the lane (cloning: {clone:.0%}); expected at least 95%")
+            f"on {name} with steering noise {lane.noise}, your policy kept {share:.0%} of the cars in the lane "
+            f"(cloning: {clone:.0%}); expected at least 95%")
 """,
     [r"""Cloning maps a pose to an action and has nothing to say off the demonstrations. The demonstrations also
 tell you where the lane **is**. If you knew the path to follow, what would you do with a car that is off it?""",
@@ -527,3 +593,96 @@ def teach(poses, episode, lookahead=8):
     return policy
 """, "teach")
 
+# ------------------------------------------------------------------------------------------------------ P16.6
+CELLS += practice_cells("P16.6", "DAgger on a budget", 3, "implement",
+    r"""
+DAgger asks the expert about every pose its cars visit: P16.4's three rounds of 10 cars for 20 s are 12,000 labels.
+A person labelling a robot's states runs out of patience long before that, and most of those labels repeat what
+the data already says. Write `ask_wisely(lane, demos, budget, seed=0)`: a DAgger that chooses **which** poses are
+worth a label and asks about at most `budget` of them in all.
+
+* **Receives** `lane`, which offers `starts`, `step` and `inside` as `Lane` does (driving is free: simulate as much
+  as you like) and `expert(poses)`, the only way to the expert; the clean demonstrations `demos` (`"obs"`,
+  `"action"`, free); the integer `budget`; and a seed for your own draws.
+* **Returns** a policy: a function from observations $(n, 4)$ to turn rates $(n,)$, for example a `knn_policy` of
+  the demonstrations and your labels.
+
+Every pose passed to `lane.expert` counts against the budget (asking twice about one pose costs two), and the lane
+refuses once it is spent. The tests give a budget of 300 labels, on this Part's oval and on a stadium turned and
+moved off the origin, and want at least 95% of 300 noisy cars kept in the lane for 20 s on each; your function has
+30 s per lane. Spending the budget the plain way does not reach that: one round of a single car, every pose
+labelled, keeps under 15% of the cars; as many poses drawn at random from many cars' drives keep 44% to 77%.
+`LANE`, `Lane`, `expert_policy` and `demonstrations` are switched off while your function runs.
+""",
+    r"""
+def ask_wisely(lane, demos, budget, seed=0):
+    # YOUR CODE HERE: return policy(obs (n, 4)) -> turn rates (n,), with at most `budget` expert labels
+    raise NotImplementedError
+""",
+    r"""
+def _tests(fn):
+    class Budgeted:                                  # the lane as fn may use it: drive freely, ask a few times
+        def __init__(self, lane, budget):
+            self.asked, self.budget = 0, budget
+            self.starts = lambda n, rng: lane.starts(n, rng)
+            self.step = lambda poses, turn, rng, noise=None: lane.step(poses, turn, rng, noise)
+            self.inside = lambda poses: lane.inside(poses)
+            self._ask = lambda poses: lane.expert(poses)
+
+        def expert(self, poses):
+            poses = np.atleast_2d(poses)
+            self.asked += len(poses)
+            assert self.asked <= self.budget, (
+                f"the expert's budget of {self.budget} labels is spent ({self.asked} asked): choose the poses")
+            return self._ask(poses)
+
+    why = "the expert is reachable only through lane.expert in this task, on its budget"
+    for lane, demos, name in ((LANE, DEMOS, "this Part's oval"), (STADIUM, STADIUM_DEMOS, STADIUM.name)):
+        budgeted = Budgeted(lane, 300)
+        start = time.perf_counter()
+        with switched_off(["LANE", "Lane", "expert_policy", "demonstrations"], why):
+            policy = fn(budgeted, {k: v.copy() for k, v in demos.items()}, 300, 0)
+        seconds = time.perf_counter() - start
+        assert callable(policy), "return a policy: a function of observations"
+        assert seconds <= 30, f"{name}: ask_wisely took {seconds:.0f} s, more than the 30 s allowed"
+        share = drive(lane, policy, seed=21)
+        clone = drive(lane, knn_policy(demos["obs"], demos["action"]), seed=21)
+        assert share >= 0.95, (
+            f"{name}: with {budgeted.asked} labels your policy kept {share:.0%} of the cars in the lane (cloning the "
+            f"demonstrations alone: {clone:.0%}); expected at least 95%")
+""",
+    [r"""Most poses a clone's car visits are like poses already in the data: a label there teaches nothing new.
+Which poses would a label change the clone's answer at? You can find them before you ask, by driving.""",
+     r"""Work in rounds, as DAgger does, but spend only part of the budget in each: drive many cars with the current
+clone (free), and measure how far each visited pose is from the data so far (P16.1's distance, in the observation's
+units). Ask about the farthest ones, but only while the car is still in the lane (`lane.inside`): a car that has
+left it is lost, and a label out there teaches the clone nothing it will use. Spread the asked poses out, so that
+two of them are not near each other; add the labels, clone again, and drive again.""",
+     r"""Ten rounds of 300 / 10 labels; 60 cars for 400 steps per round, each recorded only until it first leaves
+the lane; the distance of `lane_obs` of each recorded pose to the data's observations by a `cKDTree`; greedily pick
+the farthest, skipping one within 0.25 of a pose already picked; `knn_policy` of everything after each round."""],
+    r"""
+def ask_wisely(lane, demos, budget, seed=0, rounds=10, cars=60, steps=400, spacing=0.25):
+    luck = np.random.default_rng(seed)
+    data_obs, data_turn = demos["obs"], demos["action"]
+    policy = knn_policy(data_obs, data_turn)
+    for _ in range(rounds):
+        at, visited, alive = lane.starts(cars, luck), [], np.ones(cars, dtype=bool)
+        for _ in range(steps):                                     # driving is free: let the clone show its mistakes
+            visited.append(at[alive])
+            at = lane.step(at, policy(lane_obs(at)), luck)
+            alive &= lane.inside(at)                               # a car that left the lane is lost: ask no more
+        visited = np.concatenate(visited)
+        o = lane_obs(visited)
+        far, _ = cKDTree(data_obs).query(o)                        # how far each visited pose is from the data
+        chosen = []
+        for i in np.argsort(-far):                                 # the farthest first, spread out
+            if len(chosen) == budget // rounds:
+                break
+            if not chosen or np.linalg.norm(o[chosen] - o[i], axis=1).min() >= spacing:
+                chosen.append(i)
+        data_obs = np.vstack([data_obs, o[chosen]])
+        data_turn = np.r_[data_turn, lane.expert(visited[chosen])]  # labels only where the clone strays, still inside
+        policy = knn_policy(data_obs, data_turn)
+    return policy
+""", "ask_wisely")

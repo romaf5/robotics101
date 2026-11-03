@@ -151,13 +151,15 @@ def stable_gains(K, delay, l=0.5, mp=0.1):
 """,
     r"""
 def _tests(fn):
+    import base64, json
     builds_on("P15.1", globals().get("delayed_closed_loop"), fn)
-    K_SOFT = np.array([[-0.0276, 1.8942, -0.1235, 0.3776]])          # LQR with R = 10: a softer gain
-    cases = [(K_NOM, 0, 0.5, 0.1, (0.13483, 2.71666)), (K_NOM, 1, 0.5, 0.1, (0.14791, 1.19815)),
-             (K_NOM, 2, 0.5, 0.1, (0.1708, 0.62444)), (K_NOM, 3, 0.5, 0.1, None),
-             (K_SOFT, 0, 0.8, 0.25, (0.44037, 5.0)), (K_SOFT, 2, 0.8, 0.25, (0.47274, 3.75369)),
-             (K_SOFT, 4, 0.8, 0.25, (0.54972, 1.61416)), (K_NOM, 1, 0.8, 0.25, (1.40544, 2.14426))]
-    for K, d, l, mp, want in cases:          # worked out offline, by bisection on the spectral radius to 1e-6
+    K_SOFT = np.array([[-0.0276, 1.8942, -0.1235, 0.3776]])          # a softer gain than K_NOM
+    cases = [(K_NOM, 0, 0.5, 0.1), (K_NOM, 1, 0.5, 0.1), (K_NOM, 2, 0.5, 0.1), (K_NOM, 3, 0.5, 0.1),
+             (K_SOFT, 0, 0.8, 0.25), (K_SOFT, 2, 0.8, 0.25), (K_SOFT, 4, 0.8, 0.25), (K_NOM, 1, 0.8, 0.25)]
+    wants = json.loads(base64.b64decode(          # worked out offline, by bisection on the spectral radius to 1e-6
+        "W1swLjEzNDgzLCAyLjcxNjY2XSwgWzAuMTQ3OTEsIDEuMTk4MTVdLCBbMC4xNzA4LCAwLjYyNDQ0XSwgbnVsbCwgWzAuNDQwMzcsIDUu"
+        "MF0sIFswLjQ3Mjc0LCAzLjc1MzY5XSwgWzAuNTQ5NzIsIDEuNjE0MTZdLCBbMS40MDU0NCwgMi4xNDQyNl1d"))
+    for (K, d, l, mp), want in zip(cases, wants):
         got = fn(K.copy(), d, l=l, mp=mp)
         where = f"delay {d}, l = {l}, mp = {mp}" + (", the softer gain" if K is K_SOFT else ", K_NOM")
         if want is None:
@@ -346,7 +348,8 @@ with $m_c$ = 1 kg and $g$ = 9.81 m/s², and the force held over each step of 0.0
 `BatchedCartPole`). Write `identify(states, commands)`.
 
 * **Receives** `states`, a NumPy array $(T + 1, 4)$ of logged states $[p, \theta, \dot p, \dot\theta]$, 0.02 s
-  apart, read with sensor noise (standard deviation 0.01 in every component; $\theta$ counts full turns), and
+  apart, read with sensor noise (standard deviation 0.01 in every component; $\theta$ is not wrapped to
+  $(-\pi, \pi]$: it keeps counting past a full turn), and
   `commands` $(T,)$, the commands the policy sent between them, before the motor clipped them.
 * **Returns** a dict with `"l"`, `"mp"`, `"gain"` (floats) and `"delay"` (an integer from 0 to 4).
 
@@ -392,6 +395,14 @@ def _tests(fn):
 
     shown = lambda est: ", ".join(f"{k} {float(est[k]):.3f}" for k in ("l", "mp", "gain")) + f", delay {est['delay']}"
     est, errors, ok = check((0.6, 0.15, 0.9, 0), 11, amplitude=0.8)       # within the motor's limit, no delay
+    if not ok:
+        states, commands = make_log(0.6, 0.15, 0.9, 0, 11, amplitude=0.8)
+        early = fn(states, np.append(commands[1:], 0.0))                   # every command one step earlier
+        if int(early["delay"]) == 0 and abs(early["l"] / 0.6 - 1) <= 0.03 and abs(early["gain"] / 0.9 - 1) <= 0.03:
+            raise AssertionError(
+                f"a robot with l 0.6, mp 0.15, gain 0.9 and no delay: you found {shown(est)}, but given every "
+                "command one step earlier your fit is right: your force arrives one step late. With delay d the "
+                "force during step t comes from the command sent at step t - d")
     assert ok, (f"a robot with l 0.6, mp 0.15, gain 0.9 and no delay, logged under commands that never exceed the "
                 f"motor's limit: you found {shown(est)}. Check the equations you fit and how you estimate the "
                 "accelerations")
@@ -411,6 +422,13 @@ def _tests(fn):
                 raise AssertionError(f"a robot with {robot[3]} step(s) of delay was identified with none "
                                      f"({shown(est)}): the force at step t comes from the command sent `delay` "
                                      "steps earlier")
+            physics = abs(errors["l"]) <= 0.03 and abs(errors["mp"]) <= 0.15 and abs(errors["gain"]) <= 0.03
+            if physics and abs(int(est["delay"]) - robot[3]) == 1:
+                raise AssertionError(
+                    f"robot l {robot[0]}, mp {robot[1]}, gain {robot[2]}, delay {robot[3]} (log {seed}): you found "
+                    f"{shown(est)}, right but for one step of delay: your force arrives one step "
+                    + ("early" if int(est["delay"]) > robot[3] else "late") + ". With delay d the force during step "
+                    "t comes from the command sent at step t - d")
             assert ok, (f"robot l {robot[0]}, mp {robot[1]}, gain {robot[2]}, delay {robot[3]} (log {seed}): you "
                         f"found {shown(est)}")
     logs = [make_log(*robot, 30 + k) for k, robot in enumerate(robots * 4)]
@@ -468,12 +486,20 @@ with which the linear controller $a = -K x$ balances **every** robot of a family
   `(low, high)`, `"delay"` as integers `(low, high)`, both ends included.
 * **Returns** `K`, a NumPy array $(1, 4)$.
 
-The judge: the balance task of `BatchedCartPole` (`task="balance"`: 250 steps from starts within 0.1 of upright;
-the episode fails if the pole leans past 0.4 rad or the cart leaves the rail), the controller reading the
-simulator's true state `env.state` at every step, its commands clipped by the motor to $[-1, 1]$ as usual. The tests
-draw 1000 robots from each of two families, `TEST_RANGE` and a family of long poles on weak, late motors, add the 16
-corners of each, and want the pole held on at least 99% of them. Any method is fair: LQR with weights you choose,
-a search over $K$ judged by the spectral radii of P15.1's matrices, or by simulating many robots at once. Your
+The judge has two parts. In simulation: the balance task of `BatchedCartPole` (`task="balance"`: 250 steps from
+starts within 0.1 of upright; the episode fails if the pole leans past 0.4 rad or the cart leaves the rail), the
+controller reading the simulator's true state `env.state` at every step, its commands clipped by the motor to
+$[-1, 1]$ as usual. And on paper: the linearised delayed loop of every robot must be stable (the spectral radius of
+P15.1's matrix below 1). Where it is not, the pole never settles: small errors grow until the motor saturates, and
+the pole wobbles on, or falls later. The tests draw 1000 robots from each of three families, add the 16 corners of
+each, and want the pole held for 5 s on at least 99% of them and every one of them stable. The families are
+`TEST_RANGE`, long poles on weak, late motors, and a wide family: poles of 0.4 to 1 m and 0.05 to 0.3 kg, motors
+of half to one and a half times the datasheet's force, zero to three steps late.
+
+The wide family is hard. We found no LQR gain designed for one of its robots (any corner or its middle, Part 8's
+weights, $R$ from 0.1 to 1000) under which all its robots are stable, nor among the softer gains of a grid of LQR
+weights on the nominal robot; a search for the $K$ whose **least stable robot is as stable as possible**, judged
+by the spectral radii of P15.1's matrices on a grid of the family's robots, finds one. Any method is fair. Your
 function has 30 s per family.
 """,
     r"""
@@ -484,10 +510,11 @@ def robust_gain(family):
     r"""
 def _tests(fn):
     import itertools
+    builds_on("P15.1", globals().get("delayed_closed_loop"), fn)
 
     @torch.no_grad()
     def held(K, robots, seed):
-        '''Share of robots ({name: tensor (n,)}) on which a = -K x keeps the pole up for 250 steps; the worst one.'''
+        '''How many robots ({name: tensor (n,)}) a = -K x keeps balanced for 250 steps, and which fell.'''
         n = len(robots["l"])
         env = BatchedCartPole(n, task="balance", seed=seed)
         for name in ("l", "mp", "gain"):
@@ -499,7 +526,14 @@ def _tests(fn):
         for _ in range(env.episode_steps):
             _, _, terminated, _, _ = env.step(-(env.state @ K.T))
             fell |= terminated
-        return 1 - fell.float().mean().item(), fell
+        return int((~fell).sum()), fell
+
+    def radii(K, robots):
+        '''The spectral radius of each robot's delayed closed loop (P15.1).'''
+        K = np.asarray(K, dtype=float).reshape(1, 4)
+        return np.array([np.abs(np.linalg.eigvals(delayed_closed_loop(
+            *cartpole_AB(float(l), float(mp), float(g)), K, int(d)))).max()
+            for l, mp, g, d in zip(robots["l"], robots["mp"], robots["gain"], robots["delay"])])
 
     def robots_of(family, n, seed):
         g = torch.Generator().manual_seed(seed)
@@ -511,9 +545,10 @@ def _tests(fn):
         return out
 
     LATE_AND_WEAK = {"l": (0.6, 1.2), "mp": (0.1, 0.3), "gain": (0.4, 0.8), "delay": (1, 2)}
-    nominal_share, _ = held(K_NOM, robots_of(TEST_RANGE, 1000, 1), 2)
-    for name, family in (("TEST_RANGE", TEST_RANGE), ("long poles, weak late motors", LATE_AND_WEAK)):
-        saved = dict(family)
+    WIDE = {"l": (0.4, 1.0), "mp": (0.05, 0.3), "gain": (0.5, 1.5), "delay": (0, 3)}
+    nominal_held, _ = held(K_NOM, robots_of(TEST_RANGE, 1000, 1), 2)
+    for name, family in (("TEST_RANGE", TEST_RANGE), ("long poles, weak late motors", LATE_AND_WEAK),
+                         ("the wide family", WIDE)):
         start = time.perf_counter()
         K = fn(dict(family))
         seconds = time.perf_counter() - start
@@ -522,36 +557,65 @@ def _tests(fn):
         assert K.size == 4 and np.all(np.isfinite(K)), f"K is a (1, 4) array of finite numbers, got {K}"
         assert seconds <= 30, f"{name}: robust_gain took {seconds:.0f} s, more than the 30 s allowed"
         robots = robots_of(family, 1000, 3)
-        share, fell = held(K, robots, 4)
-        if share < 0.99:
-            worst = {k: round(float(v[fell][0]), 2) for k, v in robots.items()}
+        count, fell = held(K, robots, 4)
+        rho = radii(K, robots)
+        if count < 0.99 * 1016:
+            worst = {k: int(v[fell][0]) if k == "delay" else round(float(v[fell][0]), 2) for k, v in robots.items()}
             raise AssertionError(
-                f"{name}: your K = {K.round(3).tolist()} held the pole on {share:.1%} of 1016 robots (K_NOM: "
-                f"{nominal_share:.1%} on TEST_RANGE); it fell, for example, on the robot {worst}")
+                f"{name}: your K = {K.round(3).tolist()} held the pole on {count} of 1016 robots, fewer than 99% "
+                f"(K_NOM: {nominal_held} on TEST_RANGE); it fell, for example, on the robot {worst}. The spectral "
+                f"radius of its least stable robot is {rho.max():.4f}")
+        if (rho >= 1).any():
+            j = int(np.argmax(rho))
+            worst = {k: int(v[j]) if k == "delay" else round(float(v[j]), 2) for k, v in robots.items()}
+            raise AssertionError(
+                f"{name}: your K = {K.round(3).tolist()} held the pole for 5 s on {count} of 1016 robots, but the "
+                f"linearised loop of {int((rho >= 1).sum())} of them is unstable (spectral radius up to "
+                f"{rho.max():.4f}, on the robot {worst}): there the pole never settles, it wobbles on or falls later")
 """,
     [r"""What makes one gain fail on some robots? P15.2 measured it for `K_NOM`: a strong gain tolerates little delay
 and little motor weakness. What would a gain that works for the whole family have to give up, and how would you
 know you have one without simulating forever?""",
      r"""Score a candidate $K$ on a grid of robots of the family (the ends and middles of each range, every delay):
-its worst spectral radius, from P15.1's matrices with `cartpole_AB`. Then search over candidates. LQR offers a
-convenient family of them: a larger $R$ (a dearer command) gives softer gains, and the weight on the cart's
-position decides how hard it is held in place.""",
-     r"""For `R` in `np.logspace(-1, 3, 9)` and `qp` in `(0.001, 0.01, 0.1, 1)`: `K = lqr_infinite(A_NOM, B_NOM,
-np.diag([qp, 10, 0.1, 0.1]), np.array([[R]]))[0]`; score it by the largest spectral radius over the grid of robots
-(three lengths, both masses, three gains, every delay); return the best."""],
+its worst spectral radius, from P15.1's matrices with `cartpole_AB`. That score is a function of the four numbers
+of $K$: minimise it. It has kinks (the worst robot changes), so use an optimiser that needs no gradient, such as
+Nelder-Mead (`scipy.optimize.minimize(score, K0, method="Nelder-Mead")`), started from a soft LQR gain; LQR with a
+dear command (large $R$) and a light weight on the cart's position gives good starts.""",
+     r"""Grid: three lengths, both masses, three gains, every delay. Starts: `lqr_infinite(A_NOM, B_NOM,
+np.diag([qp, 10, 0.1, 0.1]), np.array([[R]]))[0]` for `R` in `np.logspace(-1, 3, 9)` and `qp` in
+`(0.001, 0.01, 0.1, 1)`; keep the three with the lowest score, run Nelder-Mead from each (`maxiter` a few
+thousand), and return the best. Build each delay's matrices once and change only the row of $K$ between scores:
+the search then takes about a second."""],
     r"""
 def robust_gain(family):
     import itertools
-    grid = [(cartpole_AB(l, mp, gain), d) for l, mp, gain in itertools.product(
-                np.linspace(*family["l"], 3), family["mp"], np.linspace(*family["gain"], 3))
-            for d in range(family["delay"][0], family["delay"][1] + 1)]
+    from scipy.optimize import minimize
+    robots = [(cartpole_AB(l, mp, gain), d) for l, mp, gain in itertools.product(
+                  np.linspace(*family["l"], 3), family["mp"], np.linspace(*family["gain"], 3))
+              for d in range(family["delay"][0], family["delay"][1] + 1)]
+    zero = np.zeros((1, 4))
+    stacks = {}                                       # each delay's matrices with K = 0, built once
+    for (A, B), d in robots:
+        stacks.setdefault(d, []).append((delayed_closed_loop(A, B, zero, d), B[:, 0]))
 
-    def worst_radius(K):                             # the least stable robot of the grid decides
-        return max(np.abs(np.linalg.eigvals(delayed_closed_loop(A, B, K, d))).max() for (A, B), d in grid)
+    def worst_radius(k):                              # the least stable robot of the grid decides
+        k, worst = np.ravel(k), 0.0
+        for d, items in stacks.items():
+            M = np.stack([m for m, _ in items])
+            if d == 0:
+                M = M - np.stack([b for _, b in items])[:, :, None] * k     # A - B K
+            else:
+                M[:, 4, :4] = -k                      # the command sent now enters the pipe
+            worst = max(worst, np.abs(np.linalg.eigvals(M)).max())
+        return worst
 
-    # LQR's weights give a family of candidates: a dearer command (larger R) gives softer gains, which tolerate
-    # weaker motors and more delay; keep the candidate whose worst robot is the most stable
+    # start from the best soft LQR gains, then search K itself: minimise the worst spectral radius over the grid
+    # (min-max), with Nelder-Mead, which needs no gradient of this kinked score
     candidates = [lqr_infinite(A_NOM, B_NOM, np.diag([qp, 10.0, 0.1, 0.1]), np.array([[R]]))[0]
                   for R in np.logspace(-1, 3, 9) for qp in (0.001, 0.01, 0.1, 1.0)]
-    return min(candidates, key=worst_radius)
+    starts = sorted(candidates, key=worst_radius)[:3]
+    best = min((minimize(worst_radius, K.ravel(), method="Nelder-Mead",
+                         options={"maxiter": 3000, "xatol": 1e-6, "fatol": 1e-8}) for K in starts),
+               key=lambda result: result.fun)
+    return best.x.reshape(1, 4)
 """, "robust_gain")
