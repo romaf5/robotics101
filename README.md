@@ -184,20 +184,23 @@ may differ)").
   slowly, and the doctor's "render" line says so; on a MacBook's own screen you should not see that note.
 * Apart from Python itself, nothing comes from Homebrew: the video encoder (ffmpeg) is inside the
   `imageio-ffmpeg` package.
-* No notebook has been executed on a Mac yet. The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's Apple
-  Silicon runner and only when you start it by hand: from the repository's Actions tab ("Run workflow"), or with `gh
-  workflow run mac-smoke.yml` (add `-f long=true` for the long job). Its quick job (limit 30 minutes, always run) is the
-  doctor, a line that prints whether PyTorch sees MPS, and the quick test command of "Tests" below; its long job (limit
-  90 minutes, only when the input `long` is true, false by default) executes every main and practice notebook top to
-  bottom in fast mode (`R101_FAST=1`) on the CPU, and notebooks 4 and 5 once more on the Apple GPU (`mps`) when PyTorch
-  sees it. It does not run on every push because macOS minutes count tenfold on a private repository.
-* What the quick job showed when it was last run (12 October 2026, on the course as it was then, macOS 15 on Apple
-  silicon, PyTorch 2.14.1, MuJoCo 3.15.0): PyTorch saw MPS, the doctor chose the `mps` device and its training step
-  converged there, and the quick tests passed (649 passed, 7 skipped, in 3 minutes 28 seconds; the whole job took
-  four and a half minutes). GitHub's Mac is a virtual machine without accelerated OpenGL, so MuJoCo rendered there
-  through the software fallback. What it did not show: the tests run their PyTorch code on the CPU, so the only
-  thing that ran on the Apple GPU was the doctor's small network. The long job has not been run yet.
-  `python -m r101.doctor` on your own MacBook remains the check of your machine.
+* The macOS check, `.github/workflows/mac-smoke.yml`, runs on GitHub's Apple Silicon runner and only when you start it
+  by hand: from the repository's Actions tab ("Run workflow"), or with `gh workflow run mac-smoke.yml` (add `-f
+  long=true` for the long job). Its quick job (limit 30 minutes, always run) is the doctor, a line that prints whether
+  PyTorch sees MPS, and the quick test command of "Tests" below; its long job (limit 90 minutes, only when the input
+  `long` is true, false by default) executes every main and practice notebook top to bottom in fast mode (`R101_FAST=1`)
+  on the CPU, and notebooks 4 and 5 once more on the Apple GPU (`mps`) when PyTorch sees it. It does not run on every
+  push because macOS minutes count tenfold on a private repository.
+* What it showed on 3 November 2026 (macOS 15 on Apple silicon, the pinned PyTorch 2.14.1 and MuJoCo 3.15.0): the long
+  job executed every main notebook and every practice notebook top to bottom in fast mode on the CPU with 0 errors
+  (notebook 1 in 51 s, 2 in 35 s, 3 in 20 s, 4 in 50 s, 5 in 65 s; the practice notebooks of 1 to 3 in 13, 3 and 3 s),
+  and notebooks 4 and 5 again on the Apple GPU (`mps`), with 0 errors, in 57 and 60 s; the whole job took seven and a
+  half minutes. The quick job's doctor chose `mps` and its training step converged there, and the quick tests passed
+  (987 passed, 5 skipped, in 4 minutes 22 seconds), after one test was corrected: a walker reference re-recorded by
+  simulation differs in its last bits on Apple silicon, so the test now asks only that the policy and its reference
+  belong together there. GitHub's Mac is a virtual machine without accelerated OpenGL, so MuJoCo rendered there through
+  the software fallback. What it did not show: a run in normal mode (fast mode shortens the live training cells), and a
+  MacBook's own speed. `python -m r101.doctor` on your own MacBook remains the check of your machine.
 
 ## Devices
 
@@ -356,9 +359,9 @@ course.
 * **One machine measured the times.** Every run time in this README and in the notebooks, apart from the macOS
   job's, comes from the computer that built the course (an AMD Ryzen Threadripper 3970X shared with other work), on
   its CPU unless a GPU is named. No laptop was measured; a laptop may differ.
-* **The Mac is checked only in part.** The quick macOS job passed on 12 October 2026 ("On a MacBook"); the long job,
-  which executes every notebook, has not been run yet. No notebook has been executed on a Mac, on its CPU or on its
-  GPU.
+* **The Mac is checked in fast mode.** On GitHub's Apple-silicon runner every notebook ran top to bottom in fast mode
+  with 0 errors, on the CPU and, for notebooks 4 and 5, on the Apple GPU; the quick tests passed ("On a MacBook"). No
+  notebook has been run on a Mac in normal mode, and no MacBook was timed.
 * **Every notebook run reported here used the CPU** (`--device cpu`). With an NVIDIA GPU, PyTorch picks `cuda`
   for the few cells that use the chosen device (Part 16's cloning networks, and Part 20's latent model when it is
   retrained); the rest runs on the CPU there too.
